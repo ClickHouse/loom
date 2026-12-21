@@ -1,7 +1,7 @@
 """`search.query` over a named set of namespaces: every section reads the names the
 caller may read; the others, unreadable or unknown alike, are only counted in
 `namespaces_unread_count`, and two requests that differ only in those names answer
-alike.
+alike, neither naming one in its answer or in a statement it ran (`system.query_log`).
 
 Telling an unreadable name from a readable one needs a server that checks bearers
 (`LOOM_AUTH_REQUIRED=true`); with auth off every name is readable and the cases that
@@ -17,17 +17,18 @@ import httpx
 import pytest
 
 from tests.integration._eventually import wait_until
+from tests.integration._op_timing import statements_by_call
 from tests.integration._resources import auth_on, unique_org
 
 pytestmark = pytest.mark.usefixtures("ch_target_required")
 
 
-def _post(url: str, token: str, op: str, body: dict[str, Any]) -> dict[str, Any]:
+def _post(url: str, token: str, op: str, body: dict[str, Any]) -> httpx.Response:
     r = httpx.post(
         f"{url}/v1/{op}", json=body, headers={"Authorization": f"Bearer {token}"}, timeout=60.0
     )
     assert r.status_code == 200, f"{op}: {r.status_code} {r.text[:300]}"
-    return dict(r.json())
+    return r
 
 
 def _answered(out: dict[str, Any]) -> dict[str, Any]:
@@ -50,10 +51,11 @@ def _answered(out: dict[str, Any]) -> dict[str, Any]:
 
 
 async def test_a_named_set_reads_the_readable_names_and_counts_the_rest(
-    control_plane_url: str, mint_test_token: Any
+    control_plane_url: str, mint_test_token: Any, ch_client: Any
 ) -> None:
     """Fails when a section reads a name the caller cannot read, when an unreadable or
-    unknown name is named in the answer, or when the answer tells the two apart."""
+    unknown name is named in the answer or in the text of a statement the search ran,
+    or when the answer tells the two apart."""
     if not await auth_on(control_plane_url):
         pytest.skip("needs a server that enforces auth (LOOM_AUTH_REQUIRED=true)")
     org, tag = unique_org("named-set"), uuid.uuid4().hex[:6]
@@ -76,7 +78,8 @@ async def test_a_named_set_reads_the_readable_names_and_counts_the_rest(
             },
         )
 
-    def search(names: list[str]) -> dict[str, Any]:
+    def search(names: list[str]) -> tuple[dict[str, Any], str]:
+        """The answer, and the request id its statements are tagged with."""
         body = {
             "org": org,
             "namespace": kb,
@@ -84,18 +87,24 @@ async def test_a_named_set_reads_the_readable_names_and_counts_the_rest(
             "namespaces": names,
             "coverage": "full",
         }
-        return _post(control_plane_url, reader, "search.query", body)
+        r = _post(control_plane_url, reader, "search.query", body)
+        return dict(r.json()), r.headers["X-Request-Id"]
 
-    def both_found() -> dict[str, Any] | None:
-        out = search([kb, shared, restricted, f"no-such-{tag}"])
+    def both_found() -> tuple[dict[str, Any], str] | None:
+        out, request_id = search([kb, shared, restricted, f"no-such-{tag}"])
         found = {h.get("namespace") or kb for h in out["memory"]["results"]}
-        return out if found == {kb, shared} else None
+        return (out, request_id) if found == {kb, shared} else None
 
-    out = wait_until(both_found, max_wait=30.0, description="both readable rows to be found")
+    out, first = wait_until(both_found, max_wait=30.0, description="both readable rows")
     assert out["namespaces_unread_count"] == 2
-    assert restricted not in str(out) and f"no-such-{tag}" not in str(out)
-    again = search([kb, shared, other, f"missing-{tag}"])
+    again, second = search([kb, shared, other, f"missing-{tag}"])
     assert _answered(again) == _answered(out)
+    unread = (restricted, f"no-such-{tag}", other, f"missing-{tag}")
+    assert [name for name in unread if name in str(out) or name in str(again)] == []
+    ran = statements_by_call(ch_client, "search.query", [first, second])
+    assert all(ran.values()), "each search runs statements under its request's tag"
+    texts = [statement.query for statements in ran.values() for statement in statements]
+    assert [name for name in unread if any(name in text for text in texts)] == []
 
 
 async def test_a_named_set_leaves_out_the_addressed_namespace_unless_listed(
@@ -117,7 +126,7 @@ async def test_a_named_set_leaves_out_the_addressed_namespace_unless_listed(
 
     def kb_found() -> dict[str, Any] | None:
         body = {"org": org, "namespace": home, "query": "deploy freeze", "namespaces": [kb]}
-        out = _post(control_plane_url, token, "search.query", body)
+        out = dict(_post(control_plane_url, token, "search.query", body).json())
         return out if out["memory"]["results"] else None
 
     out = wait_until(kb_found, max_wait=30.0, description="the listed namespace's row")

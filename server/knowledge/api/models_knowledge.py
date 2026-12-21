@@ -147,8 +147,9 @@ from server.settings.catalog import DERIVED_FROM_CEILING, REPLACES_CEILING
 # ============================================================
 
 
-# The other namespaces a read names (`knowledge.search`, `knowledge.list`), each checked
-# by `readable_namespaces`.
+# The other namespaces a read names, each checked as a read of its own: refused when
+# unreadable by `knowledge.search` and `knowledge.list` (`readable_namespaces`), left out
+# and counted by `search.query` (`readable_named`).
 NamedNamespaces = Annotated[
     list[Annotated[str, Field(min_length=1, max_length=256)]], Field(max_length=100)
 ]

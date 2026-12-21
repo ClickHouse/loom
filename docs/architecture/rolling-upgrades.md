@@ -13886,8 +13886,11 @@ in ClickHouse as before.
      `known_as_of` from memory alone, its coverage naming documents as not read then,
      where N also searches the addressed namespace's documents; the coverage block says
      which. A memory page's `cut.next` that names `namespaces`, read by N-1, continues
-     over its default scope. Nothing is stored. The mixed-version gate checks the named
-     set and the document filters across both builds (`named_namespaces_across`).
+     over its default scope, and so does the next page of a listing by date that N
+     parked over a named set, without the document filters; that page's `set_changed`
+     is true when the scope it reads is not the set. Nothing is stored. The
+     mixed-version gate checks the named set and the document filters across both
+     builds (`named_namespaces_across`).
 
 ## What checks them
 

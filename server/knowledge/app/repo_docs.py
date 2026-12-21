@@ -269,7 +269,8 @@ def repo_input(input: KnowledgeSearchInput, repo_namespace: str) -> KnowledgeSea
         lexical_weight=input.lexical_weight,
         narrow_spans=input.narrow_spans,
         collapse_sections=input.collapse_sections,
-        # A model reranker would outlast this additive leg's deadline.
+        # A model reranker or a brute-force scan (`brute_force`) would outlast this
+        # additive leg's deadline.
         rerank="none",
         lifecycle=input.lifecycle,
         exclude=list(input.exclude),

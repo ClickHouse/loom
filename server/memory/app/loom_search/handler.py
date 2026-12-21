@@ -126,7 +126,7 @@ async def handle_search(input: SearchInput) -> SearchOutput:
             coverage = _at_a_time(cov, past, empty=empty, view=plan.view)
         else:
             coverage = finish_coverage(cov, empty=empty, view=plan.view)
-        if plan.named is not None and not plan.named:
+        if plan.named == ():
             # A named set the caller reads none of: nothing it asked for was searched.
             coverage = coverage.model_copy(update={"complete": False})
         metrics.record_coverage("search.query", coverage)

@@ -2,11 +2,17 @@
 
 from __future__ import annotations
 
+import asyncio
+from typing import TYPE_CHECKING
+
 from server.auth import authz
 from server.auth.context import current_auth
 from server.auth.gateway import personal_namespace
 from server.core.errors import AuthInsufficientError, IdentityIncompleteError, ValidationError
 from server.operations.base import Role
+
+if TYPE_CHECKING:
+    from server.auth.jwt import AuthInfo
 
 
 async def readable_namespaces(org: str, namespace: str, names: list[str]) -> list[str]:
@@ -39,8 +45,9 @@ async def _gated(
     org: str, namespace: str, names: list[str], *, strict: bool
 ) -> tuple[list[str], int]:
     """Each of `names` once, in order, gated as a read, `namespace` passing unchecked,
-    and how many distinct names were left out. `strict` raises for the first one the
-    caller may not read; otherwise it is left out and counted."""
+    and how many distinct names were left out. `strict` checks them one at a time and
+    raises for the first one the caller may not read; otherwise the checks run together
+    and a name refused, unverifiable or unresolvable is left out and counted."""
     auth = current_auth()
     out: list[str] = []
     seen: set[str] = set()
@@ -55,16 +62,25 @@ async def _gated(
         if resolved in seen:
             continue
         seen.add(resolved)
-        if resolved != namespace:
+        if strict and resolved != namespace:
             try:
                 await authz.check_authorized(auth, Role.VIEWER, org=org, namespace=resolved)
             except PermissionError as e:  # refused, or unverifiable (`e.unverified`)
-                if strict:
-                    raise AuthInsufficientError(str(e)) from e
-                continue
-            except IdentityIncompleteError:
-                if strict:
-                    raise
-                continue
+                raise AuthInsufficientError(str(e)) from e
         out.append(resolved)
+    if not strict:
+        others = [ns for ns in out if ns != namespace]
+        reads = await asyncio.gather(*(_reads(auth, org, ns) for ns in others))
+        refused = {ns for ns, read in zip(others, reads, strict=True) if not read}
+        out = [ns for ns in out if ns not in refused]
     return out, len(seen) - len(out)
+
+
+async def _reads(auth: AuthInfo | None, org: str, namespace: str) -> bool:
+    """Whether the caller may read `namespace`: False for a refusal, a check that could
+    not be verified and an identity the check finds incomplete."""
+    try:
+        await authz.check_authorized(auth, Role.VIEWER, org=org, namespace=namespace)
+    except (PermissionError, IdentityIncompleteError):
+        return False
+    return True

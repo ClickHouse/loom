@@ -4,6 +4,7 @@ and one the caller may not read alike."""
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 import pytest
@@ -77,3 +78,22 @@ async def test_an_incomplete_identity_for_one_name_counts_it_and_reads_the_rest(
     """Fails when a name whose check finds the identity incomplete refuses the whole
     search instead of counting as unread."""
     assert await readable.readable_named("acme", "team", ["unnamed", "kb"]) == (["kb"], 1)
+
+
+async def test_the_names_are_checked_together(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when the names are checked one after another, so a search naming many waits
+    for the sum of their checks: each check here waits until every one has started."""
+    names = ["kb", "shared", "restricted"]
+    started: list[str] = []
+    every_one = asyncio.Event()
+
+    async def check_authorized(auth: Any, role: Any, *, org: str, namespace: str) -> None:
+        started.append(namespace)
+        if len(started) == len(names):
+            every_one.set()
+        await asyncio.wait_for(every_one.wait(), timeout=1.0)
+        if namespace not in READABLE:
+            raise PermissionError(f"no read on {namespace}")
+
+    monkeypatch.setattr(readable.authz, "check_authorized", check_authorized)
+    assert await readable.readable_named("acme", "team", names) == (["kb", "shared"], 1)

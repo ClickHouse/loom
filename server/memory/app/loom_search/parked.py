@@ -87,7 +87,7 @@ from server.memory.api.models_loom_search import SearchInput, SearchOutput
 from server.memory.api.models_search import MemorySearchInput
 from server.memory.app import search_pages
 from server.memory.app.loom_search.fanout import conversation_words, memory_section
-from server.memory.app.loom_search.plan import knowledge_input, named_set
+from server.memory.app.loom_search.plan import Named, knowledge_input, named_set
 from server.memory.app.search.output import (
     REFILL_PER_MISSING_HIT,
     parked_rows_output,
@@ -927,9 +927,12 @@ async def search_query_recent_page(
         args,
         str(blob.get("repo") or ""),
     )
-    answer = await _served_refs(asked, blob_key, blob)
+    # The refs and the documents past the cursor are read over the names of a named set
+    # the caller still reads, checked once for both.
+    named = await named_set(asked)
+    answer = await _served_refs(asked, blob_key, blob, named.readable)
     sections = _page_sections(input, answer)
-    listed = await _listed_on(asked, answer, note)
+    listed = await _listed_on(asked, answer, note, named)
     if listed.section is not None:
         sections["knowledge"] = _joined(sections["knowledge"], listed.section)
     applied = [*answer.applied, *(a for a in listed.applied if a not in answer.applied)]
@@ -945,19 +948,24 @@ async def search_query_recent_page(
     return out
 
 
-async def _served_refs(asked: SearchInput, blob_key: str, blob: Mapping[str, Any]) -> PageAnswer:
+async def _served_refs(
+    asked: SearchInput,
+    blob_key: str,
+    blob: Mapping[str, Any],
+    names: tuple[str, ...] | None,
+) -> PageAnswer:
     """The refs of the listing's page `blob` read again as a version 3 page reads them,
-    all in one window, and kept in the book, so a cut of this page parks them again
-    beside the cursor. No window is needed: they are the hits a reply budget cut from one
-    page of the listing, at most the `top_k` of each section a search by date serves
-    (knowledge and conversations), and a cut of this page parks the ones it leaves out
-    instead of naming where its own list continues, as a version 3 page does."""
+    all in one window, over a named set's readable names `names`, and kept in the book,
+    so a cut of this page parks them again beside the cursor. No window is needed: they
+    are the hits a reply budget cut from one page of the listing, at most the `top_k` of
+    each section a search by date serves (knowledge and conversations), and a cut of this
+    page parks the ones it leaves out instead of naming where its own list continues, as
+    a version 3 page does."""
     refs: list[ParkedRef] = list(blob.get("refs") or [])
     for org, namespaces in _namespaces(asked, refs).items():
         await narrow_to(org, namespaces)
     answer = PageAnswer(blob_key, {}, 0)
     if refs:
-        names = (await named_set(asked)).readable
         with query_step_tag(PAGE_TAG), named_scope(asked.org, names):
             await _serve_window("search.query", asked, blob, list(enumerate(refs)), answer)
     return answer
@@ -976,11 +984,14 @@ class _ListedOn(NamedTuple):
     applied: tuple[Applied, ...] = ()
 
 
-async def _listed_on(asked: SearchInput, answer: PageAnswer, note: RecentNote) -> _ListedOn:
+async def _listed_on(
+    asked: SearchInput, answer: PageAnswer, note: RecentNote, named: Named
+) -> _ListedOn:
     """The documents after the cursor of the listing `note` continues, when it has one
     and the refs `answer` served left room in the knowledge section's `top_k`: the
     knowledge section runs from the cursor under the first call's arguments `asked`, over
-    the scope the caller reads now, and its cursor is the next page's. When it does not
+    the scope the caller reads now (a named set's readable names, `named`, checked once
+    for the page), and its cursor is the next page's. When it does not
     run the listing keeps its cursor. When it fails the listing ends there, its coverage
     naming the leg that failed: a next page from the same cursor would repeat the
     failure, and the caller searches again. A source the first call named that is gone
@@ -996,7 +1007,7 @@ async def _listed_on(asked: SearchInput, answer: PageAnswer, note: RecentNote) -
         return _ListedOn(note)
     room = asked.top_k - len(answer.served.get("knowledge", ()))
     leg = asked.model_copy(update={"top_k": max(room, 1), "sections": ["knowledge"], "live": False})
-    plan = await build_plan(leg, cursor=note.cursor, continued=True)
+    plan = await build_plan(leg, cursor=note.cursor, continued=True, named=named)
     section: dict[str, Any] | None = None
     coverage: Coverage | None = None
     applied: tuple[Applied, ...] = ()

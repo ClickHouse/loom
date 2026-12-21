@@ -131,7 +131,8 @@ class SearchPlan:
     agent: str
     query: str
     top_k: int
-    # `all_mine` unless the request or a failed namespace read narrowed it to `this`.
+    # The scope the fan-out was read under: the request's, else `all_mine`, or `this` at
+    # another time; `all_mine` for a named set, and `this` when the namespace read failed.
     namespace_scope: Literal["this", "all_mine"]
     # The readable namespaces the fan-out reads.
     namespaces: tuple[str, ...]
@@ -198,10 +199,10 @@ def filter_skip(
     *,
     sources: bool = False,
 ) -> LegCoverage | None:
-    """The skipped leg of section `name` when the request sets a literal filter outside
-    `honours`, the ones the section applies, or a source filter the section does not
-    honour (`sources`): it serves no hit the filter leaves out. None when it honours
-    every one the request sets."""
+    """The skipped leg of section `name` when the request sets a literal or document
+    filter outside `honours`, the ones the section applies, or a source filter the
+    section does not honour (`sources`): it serves no hit the filter leaves out. None
+    when it honours every one the request sets."""
     if plan.filters - honours or (plan.selection is not None and not sources):
         return LegCoverage(leg=name, state="skipped", reason="filtered_out")
     return None
@@ -370,7 +371,7 @@ async def run_sections(plan: SearchPlan, deadline: Deadline) -> list[SectionResu
     the sections were registered."""
     results: dict[str, SectionResult] = {}
     runs: list[Section] = []
-    none_readable = plan.named is not None and not plan.named
+    none_readable = plan.named == ()
     for name, section in _SECTIONS.items():
         if name not in plan.sections:
             continue

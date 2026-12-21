@@ -77,7 +77,7 @@ Options this op takes and [`knowledge.search`](knowledge.md#knowledgesearch) doe
 | `agent` | The reading agent of the memory section. |
 | `as_of` | A memory validity time, which documents have none of. |
 | `bodies` | What each memory hit carries. |
-| `explain` | Memory ranking diagnostics, every section unwithheld. |
+| `explain` | Shows why each memory hit ranked and every section a leading answer holds back; knowledge.search has neither. |
 | `include_scoped` | A memory option: rows kept for one session, branch or person. |
 | `kinds_first` | A memory option: rows of these kinds first. |
 | `live` | Asks the connected sources; knowledge.search reads stored documents. |

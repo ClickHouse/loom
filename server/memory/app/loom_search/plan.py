@@ -203,6 +203,7 @@ async def build_plan(
     cursor: str | None = None,
     continued: bool = False,
     served: ServedOrder | None = None,
+    named: Named | None = None,
 ) -> SearchPlan:
     """The plan of `input`, addressed to the namespace the transport authorized, with the
     page its `page` names as the handler read it (`parked`), in the order `served` (the
@@ -212,9 +213,10 @@ async def build_plan(
     first page selects nothing instead of being refused. An `all_mine` search also reads
     the caller's memory-kind namespaces; when they cannot be resolved it narrows to
     `namespace`, never widens. A request that names its namespaces reads the readable
-    ones instead, the addressed namespace only when listed, no repository a code scope
-    would add (a listed one is read as any other name) and the tracker namespaces among
-    them; with none readable nothing is read and every section is skipped.
+    ones instead (`named`, when the caller checked them already), the addressed namespace
+    only when listed, no repository a code scope would add (a listed one is read as any
+    other name) and the tracker namespaces among them; with none readable nothing is read
+    and every section is skipped.
 
     The tracker search is prepared here when the request selects it, so its targets
     share the consent; its error is kept for the tracker section to report. A caller
@@ -259,10 +261,13 @@ async def build_plan(
             input, "this", order=order, exclude=seen.documents, known_as_of=input.known_as_of
         )
         knowledge_past.check_search(knowledge_at)
-    named = await named_set(input)
+    if named is None:
+        named = await named_set(input)
     names = named.readable
-    if names is not None and not names:
-        return _nothing_readable(input, sections, order, order_applied, named.unread)
+    # False for a named set the caller reads none of: no fan-out, repository, source,
+    # tracker or knowledge scope is read for it, and every section it selects is listed
+    # skipped (`run_sections`).
+    reads = names != ()
     read, skipped, namespace_scope = await _fanout(input, names, instants)
     # Under a code scope the repository's documents and decisions are read too (on a later
     # page, its documents only); at another time no section reads them, and a named set
@@ -285,24 +290,27 @@ async def build_plan(
         input, namespace_scope, order=order, cursor=cursor, exclude=seen.documents
     )
     with named_scope(input.org, names):
-        scope = await resolve_scope(know_input, refuse=not continued) if sourced else None
+        scope = await resolve_scope(know_input, refuse=not continued) if sourced and reads else None
     selection = scope.sources if scope is not None else None
     # Under a literal or source filter, an order by date or a time field, the tracker
     # section is skipped (`filter_skip`, `order_skip`, `time_skip`): no discovery.
     skips_tracker = filters or sourced or order == "recent" or instants is not None
-    prepared = "tracker" in sections and not (input.reviewed_only or narrowed or skips_tracker)
+    prepared = (
+        reads and "tracker" in sections and not (input.reviewed_only or narrowed or skips_tracker)
+    )
     tracker = await _tracker(input) if prepared else None
     if prepared and tracker is None:
         sections.discard("tracker")
     if names is not None and isinstance(tracker, TrackerSearchPlan):
         tracker = _tracker_within(tracker, input.org, names)
     # A named set's every readable name is read, each section up to its own cap.
-    await _narrow_consent(input.org, read if names is None else names, repo_namespace, tracker)
+    if reads:
+        await _narrow_consent(input.org, read if names is None else names, repo_namespace, tracker)
     # The knowledge plane records no review by another person: under `reviewed_only` its
     # section is skipped, and no scope is resolved for it. At another time it reads the
     # addressed namespace alone, as `knowledge_at` asks.
     knowledge = None
-    if "knowledge" in sections and not input.reviewed_only and instants is None:
+    if reads and "knowledge" in sections and not input.reviewed_only and instants is None:
         with named_scope(input.org, names):
             knowledge = await _prepare_knowledge(know_input, repo_namespace, scope)
     live_deadline_s, live_applied = _live_deadline(
@@ -354,6 +362,8 @@ async def _fanout(
     namespace."""
     from server.auth.fanout import namespaces_to_search
 
+    if names == ():
+        return [], [], "all_mine"  # a named set the caller reads none of reads no fan-out
     # A request that sets no scope reads `all_mine`, or `this` at another time, which
     # reads the addressed namespace alone.
     unset: Literal["this", "all_mine"] = "all_mine" if instants is None else "this"
@@ -391,42 +401,6 @@ async def _narrow_consent(
     await narrow_to(org, consent)
     if isinstance(tracker, TrackerSearchPlan) and tracker.org != org:
         await narrow_to(tracker.org, list(tracker.namespaces))
-
-
-def _nothing_readable(
-    input: SearchInput,
-    sections: set[str],
-    order: Order,
-    order_applied: Applied | None,
-    unread: int | None,
-) -> SearchPlan:
-    """The plan of a request that names only namespaces the caller cannot read or that do
-    not exist (`unread` of them): no fan-out, repository, source, tracker or knowledge
-    scope is read, and every section it selects is listed skipped (`run_sections`)."""
-    return SearchPlan(
-        input=input,
-        org=input.org,
-        namespace=input.namespace,
-        agent=input.agent,
-        query=input.query,
-        top_k=input.top_k,
-        namespace_scope="all_mine",
-        namespaces=(),
-        namespaces_skipped=(),
-        repo_namespace="",
-        tracker=None,
-        sections=frozenset(sections),
-        narrowed=request_scope().narrowed,
-        view=input.coverage,
-        knowledge=None,
-        min_similarity=0.0,
-        filters=plan_filters(input),
-        order=order,
-        order_applied=order_applied,
-        exclude=seen_refs(input.exclude),
-        named=(),
-        unread_count=unread,
-    )
 
 
 def _tracker_within(
