@@ -265,7 +265,11 @@ async def _role_password(conn: Any, role: str, limit: int, version: int) -> str:
     its SCRAM verifier, and its limit, bounds and grants in schema loom set again, in one
     transaction that commits only when it leaves nothing beyond the setup's grants. Else it
     rolls back and the role is refused, as it is before any statement when `_refusal` says
-    an admin acts first."""
+    an admin acts first. A transaction that stops waiting for a lock DDL in schema loom
+    holds, or is cancelled as a deadlock, is tried again, five tries in all
+    (`pg.retry_lock_waits`)."""
+    import asyncpg
+
     if settings.sql_surface_pg_password:
         return settings.sql_surface_pg_password
     state = await store.role_state(conn, role)
@@ -279,8 +283,14 @@ async def _role_password(conn: Any, role: str, limit: int, version: int) -> str:
         else surface_pg.create_role_sql(role, verifier, limit)
     )
     statements = [first, *surface_pg.role_spec_sql(role, limit, version)]
-    after = await store.role_after(
-        conn, role, statements, lambda found: not surface_pg.beyond(role, found)
+
+    def kept(found: surface_pg.RoleState) -> bool:
+        return not surface_pg.beyond(role, found)
+
+    after = await pg.retry_lock_waits(
+        f"the setup of the Postgres role {role}",
+        lambda: store.role_after(conn, role, statements, kept),
+        busy=(asyncpg.exceptions.DeadlockDetectedError,),
     )
     if left := surface_pg.beyond(role, after):
         raise Unprovisioned(_role_finding(role, state, limit, version, left))

@@ -99,9 +99,14 @@ _EVERY = "every entry beyond the setup's grants"
 _ORPHAN_STEP = (
     "; to remove a grant its grantor's revoke leaves, an admin takes SUPERUSER from the grantor if "
     "it has it (Postgres runs a superuser's revoke as the owner) and may give it back afterwards, "
-    "the object's owner grants the grantor the privilege on the same object WITH GRANT OPTION, the "
-    "grantor revokes its grant, and the owner revokes the privilege from the grantor"
+    "the object's owner grants the grantor the privilege on the same object WITH GRANT OPTION "
+    "unless the grantor holds that option itself, the grantor revokes its grant, and the owner "
+    "takes back what its grant added: the privilege, or only its grant option (REVOKE GRANT "
+    "OPTION FOR) when the owner had granted the grantor the privilege before"
 )
+# What the setup's and the doctor's transactions send first under Postgres's default
+# deadlock_timeout of 1 s.
+_LOCK_WAIT = "SET LOCAL lock_timeout = '100ms'"
 NO_ROW = f"WHERE user_name = '{surface_pg.NO_USER}'"
 OPEN = app.Verdict()
 ON_CLICKHOUSE = {
@@ -200,6 +205,8 @@ class _Conn:
         unreachable: tuple[str, ...] = (),
         roles: Any = None,
         refuses: str = "",
+        deadlock_ms: int = 1000,
+        waits: Any = (),
     ) -> None:
         self.deployment = deployment
         # Loom's own role, and the relations of schema loom its revokes cannot run on.
@@ -212,12 +219,17 @@ class _Conn:
         self.role: Any = None
         # Statements Postgres refuses, by their start.
         self.refuses = refuses
+        self.deadlock_ms = deadlock_ms
+        # The lock errors the setup's first revoke raises, one per transaction, in turn.
+        self.waits = list(waits)
         self.sent: list[str] = []
         self.undone: list[str] = []
         self.pending: list[str] = []
         self.open = False
 
     async def fetchval(self, sql: str, *args: Any) -> Any:
+        if sql == store._DEADLOCK_TIMEOUT_MS:
+            return self.deadlock_ms
         assert "server_version_num" in sql, sql
         return 170000
 
@@ -241,6 +253,8 @@ class _Conn:
         (self.pending if self.open else self.sent).append(sql)
         if self.refuses and sql.startswith(self.refuses):
             raise asyncpg.InsufficientPrivilegeError("permission denied for table sql_access")
+        if self.waits and sql.startswith("REVOKE ALL ON ALL TABLES"):
+            raise self.waits.pop(0)
         return "OK"
 
     def transaction(self) -> _Tx:
@@ -469,9 +483,10 @@ async def test_provisioning_makes_the_role_then_the_collection_tables_and_views(
     ch = _fresh()
     assert await app.point(ch, rotate=True) == OPEN
     sent = postgres["conn"].sent
-    assert sent[0].startswith(f"CREATE ROLE {ROLE} LOGIN NOINHERIT CONNECTION LIMIT 32 PASSWORD ")
-    assert "'SCRAM-SHA-256$4096:" in sent[0]
-    assert sent[1:] == surface_pg.role_spec_sql(ROLE, 32, 170000)
+    assert sent[0] == _LOCK_WAIT
+    assert sent[1].startswith(f"CREATE ROLE {ROLE} LOGIN NOINHERIT CONNECTION LIMIT 32 PASSWORD ")
+    assert "'SCRAM-SHA-256$4096:" in sent[1]
+    assert sent[2:] == surface_pg.role_spec_sql(ROLE, 32, 170000)
     assert not [s for s in sent if PASSWORD in s]
     executed = ch.executed()
     assert executed[0].startswith(f"CREATE NAMED COLLECTION IF NOT EXISTS `{NAME}` AS ")
@@ -502,7 +517,7 @@ async def test_provisioning_makes_the_role_then_the_collection_tables_and_views(
 async def test_a_rotation_alters_the_existing_roles_password(postgres: dict[str, Any]) -> None:
     postgres["conn"] = _Conn(roles=[GOOD_ROLE])
     assert await app.point(_fresh(tables=_pointed()), rotate=True) == OPEN
-    first = postgres["conn"].sent[0]
+    first = postgres["conn"].sent[1]
     assert first.startswith(f"ALTER ROLE {ROLE} PASSWORD 'SCRAM-SHA-256$4096:")
 
 
@@ -567,9 +582,9 @@ async def test_when_loom_may_not_alter_the_role_the_setup_names_the_admins_steps
 
 
 def _tried(first: str) -> list[str]:
-    """What the setup sends in its transaction: the password statement `first` begins with,
-    then the role's limit, bounds and grants."""
-    return [first, *surface_pg.role_spec_sql(ROLE, 32, 170000)]
+    """What the setup sends in its transaction: the bound on its lock waits, the password
+    statement `first`, then the role's limit, bounds and grants."""
+    return [_LOCK_WAIT, first, *surface_pg.role_spec_sql(ROLE, 32, 170000)]
 
 
 _ALTERED = f"ALTER ROLE {ROLE} PASSWORD 'SCRAM-SHA-256$4096:"
@@ -628,8 +643,8 @@ async def test_a_role_the_setup_leaves_entries_in_is_rolled_back_and_refused(
         "run `loom migrate`"
     )
     conn = postgres["conn"]
-    assert conn.sent == [] and conn.undone[0].startswith(_ALTERED)
-    assert conn.undone == _tried(conn.undone[0])
+    assert conn.sent == [] and conn.undone[1].startswith(_ALTERED)
+    assert conn.undone == _tried(conn.undone[1])
     assert ch.executed() == surface_pg.closed_sql("loom")
 
 
@@ -697,7 +712,7 @@ async def test_a_role_the_setup_leaves_nothing_beyond_in_is_committed(
     assert await app.point(_fresh(), rotate=True) == OPEN
     conn = postgres["conn"]
     # Committed: a transaction left open would roll back when the session closes.
-    assert conn.sent[0].startswith(_ALTERED) and conn.sent == _tried(conn.sent[0])
+    assert conn.sent[1].startswith(_ALTERED) and conn.sent == _tried(conn.sent[1])
     assert conn.undone == []
 
 
@@ -708,14 +723,63 @@ async def test_a_statement_postgres_refuses_rolls_back_and_closes_the_surface(
     ch = _fresh()
     reason = (await app.point(ch, rotate=True)).closed
     assert reason == "permission denied for table sql_access"
-    assert postgres["conn"].sent == [] and postgres["conn"].undone[0].startswith(_ALTERED)
+    assert postgres["conn"].sent == [] and postgres["conn"].undone[1].startswith(_ALTERED)
+    assert ch.executed() == surface_pg.closed_sql("loom")
+
+
+@pytest.fixture
+def naps(monkeypatch: pytest.MonkeyPatch) -> list[float]:
+    """The seconds `pg.retry_lock_waits` sleeps between tries, slept at once."""
+    slept: list[float] = []
+
+    async def nap(seconds: float) -> None:
+        slept.append(seconds)
+
+    monkeypatch.setattr(pg, "sleep", nap)
+    return slept
+
+
+@pytest.mark.parametrize(
+    "wait",
+    [
+        asyncpg.exceptions.DeadlockDetectedError("deadlock detected"),
+        asyncpg.exceptions.LockNotAvailableError("canceling statement due to lock timeout"),
+    ],
+)
+async def test_the_setup_tries_its_transaction_again_after_a_lock_wait_or_a_deadlock(
+    postgres: dict[str, Any], naps: list[float], wait: Exception
+) -> None:
+    """DDL in schema loom holds a catalog row the setup's revokes change: the setup's
+    transaction gives up its wait, or Postgres cancels it as a deadlock, and it rolls back
+    and runs again with the same password, which commits."""
+    postgres["conn"] = _Conn(roles=[GOOD_ROLE], waits=[wait])
+    assert await app.point(_fresh(), rotate=True) == OPEN
+    conn = postgres["conn"]
+    tried = _tried(conn.sent[1])
+    # Rolled back at the revoke on every table of schema loom.
+    assert conn.undone == tried[:6] and conn.sent == tried
+    assert naps == [1]
+
+
+async def test_the_setup_closes_the_surface_after_five_tries(
+    postgres: dict[str, Any], naps: list[float]
+) -> None:
+    """Each try rolls back; the last one's error closes the surface, as any failed setup
+    does."""
+    deadlocks = [asyncpg.exceptions.DeadlockDetectedError("deadlock detected") for _ in range(5)]
+    postgres["conn"] = _Conn(roles=[GOOD_ROLE], waits=deadlocks)
+    ch = _fresh()
+    assert (await app.point(ch, rotate=True)).closed == "deadlock detected"
+    conn = postgres["conn"]
+    assert conn.sent == [] and conn.undone == _tried(conn.undone[1])[:6] * 5
+    assert naps == [1, 2, 3, 4]
     assert ch.executed() == surface_pg.closed_sql("loom")
 
 
 async def test_a_superuser_sets_the_role_up_without_createrole(postgres: dict[str, Any]) -> None:
     postgres["conn"] = _Conn(superuser=True, createrole=False)
     assert await app.point(_fresh(), rotate=True) == OPEN
-    assert postgres["conn"].sent[0].startswith(f"CREATE ROLE {ROLE} LOGIN NOINHERIT")
+    assert postgres["conn"].sent[1].startswith(f"CREATE ROLE {ROLE} LOGIN NOINHERIT")
 
 
 async def test_an_admins_role_is_checked_and_never_altered(
@@ -1539,9 +1603,9 @@ def doctor(postgres: dict[str, Any]) -> dict[str, Any]:
 
 
 # The statements the doctor runs in a transaction it rolls back: the setup's, without the
-# password, each waiting for a lock no longer than Postgres's deadlock_timeout (1 s).
+# password, with the setup's bound on their lock waits.
 _SPEC = surface_pg.role_spec_sql(ROLE, 32, 170000)
-_TRIED = ["SET LOCAL lock_timeout = '100ms'", *_SPEC]
+_TRIED = [_LOCK_WAIT, *_SPEC]
 
 
 @pytest.mark.parametrize(
@@ -1648,6 +1712,24 @@ async def test_the_doctor_names_a_statement_postgres_refuses(doctor: dict[str, A
     )
     # The refused revoke is the fourth statement after the lock wait.
     assert doctor["conn"].sent == [] and doctor["conn"].undone == _TRIED[:5]
+
+
+@pytest.mark.parametrize(
+    ("deadlock_ms", "wait_ms"), [(1000, 100), (200, 100), (150, 75), (3, 1), (1, 1)]
+)
+def test_the_lock_wait_stays_under_deadlock_timeout(deadlock_ms: int, wait_ms: int) -> None:
+    """100 ms, or half of deadlock_timeout when that is less, and never 0, which would wait
+    forever."""
+    assert surface_pg.lock_wait_ms(deadlock_ms) == wait_ms
+
+
+async def test_the_doctors_lock_wait_follows_deadlock_timeout(doctor: dict[str, Any]) -> None:
+    """Postgres allows a deadlock_timeout under 100 ms: the doctor's statements then wait half
+    of it, so a migration waiting on them still goes on."""
+    role = {**GOOD_ROLE, "entries": _with(ACCESS_SELECT)}
+    doctor["conn"] = _Conn(roles=[role, GOOD_ROLE], deadlock_ms=150)
+    assert (await app.doctor_checks(_doctored()))[0][2].endswith(": run `loom migrate`")
+    assert doctor["conn"].undone == ["SET LOCAL lock_timeout = '75ms'", *_SPEC]
 
 
 async def test_a_bug_on_the_doctors_path_is_raised_not_reported(
