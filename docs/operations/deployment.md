@@ -1020,8 +1020,10 @@ conflicts and writes `memory.ask` answers. Both default to fakes that need no ne
   expects to end past it, with as few as about 25 scored, and later ones score the head
   the last inference's rate fits; either names `partly_reranked` in `degraded`. A
   candidate slower than expected can still pass the timeout, and the search then serves
-  its fused order with a partial note in `degraded`. To score every candidate, give each
-  web process more threads (fewer web workers per pod, or more CPUs) or raise
+  its fused order and names `rerank:local: input_order_kept (TimeoutError)` in
+  `degraded`: knowledge.search, whose own deadline that timeout is, counts no provider
+  failure, and memory search counts one. To score every candidate, give each web process
+  more threads (fewer web workers per pod, or more CPUs) or raise
   `LOOM_KNOWLEDGE_SEARCH_RERANK_TIMEOUT_S`.
 - **Local reranker turns.** A process runs one inference at a time over at most the first
   30 candidates, on its share of the CPUs (the CPUs divided by `LOOM_WEB_WORKERS`), and

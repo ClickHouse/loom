@@ -121,9 +121,9 @@ def _clock() -> float:
 
 
 class ScoreCount(ValueError):
-    """A run that is not stopped answered another count of scores than the passages it
-    was handed (`score`): not the pinned model's answer, where any other ValueError is the
-    libraries' own."""
+    """A run answered more scores than the passages it had read at a batch's end where it
+    could stop, or, not stopped, another count than the passages it was handed (`score`):
+    not the pinned model's answer, where any other ValueError is the libraries' own."""
 
 
 @functools.cache
@@ -146,7 +146,8 @@ def score(
     on a busier CPU, prices the batches after it, and a long pair prices only its own
     batch; `PAIR_CHARS` in each pair's size is its fixed cost. The first batch always
     runs. A model that reads passages past the batch it scores is not stopped
-    (`_warn_read_ahead`). Raises ScoreCount, a ValueError, when a run that is not stopped
+    (`_warn_read_ahead`). Raises ScoreCount, a ValueError, when a run has more scores than
+    the passages it has read at a batch's end where it could stop, or, not stopped,
     answers another count of scores than the passages it was handed."""
     heads = _head_sizes(query, passages, batch)
     scores: list[float] = []
@@ -166,6 +167,10 @@ def score(
         scores.append(float(s))
         done = len(scores)
         if until is not None and done % batch == 0 and done < len(passages):
+            if read < done:
+                # Scores for passages it never read: stopped here, a run would serve them as
+                # a head and price the rate by pairs that did not run.
+                raise ScoreCount(f"{done} scores for {read} passages")
             if read > done:
                 # A model that read past this batch may have run the later ones already:
                 # stopping would save no time and leave the rate reading the whole run's

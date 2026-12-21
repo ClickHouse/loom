@@ -2549,10 +2549,16 @@ async def test_a_score_count_that_does_not_match_keeps_the_input_order(
 ) -> None:
     """A model answering another count than the passages it was given fails the inference:
     a shorter answer is not read as a head, nor a longer one as the scores of the
-    passages."""
+    passages. The model reads a passage for each score while any are left, as the library
+    reads a batch before it scores it."""
 
-    def _counted(self: Any, query: str, documents: Any, batch_size: int = 64) -> list[float]:
-        return answer
+    def _counted(
+        self: Any, query: str, documents: Iterable[str], batch_size: int = 64
+    ) -> Iterator[float]:
+        passages = iter(documents)
+        for s in answer:
+            next(passages, None)
+            yield s
 
     await _loaded()
     monkeypatch.setattr(_StubCrossEncoder, "rerank", _counted)
@@ -2563,6 +2569,28 @@ async def test_a_score_count_that_does_not_match_keeps_the_input_order(
         f"builtin:local rerank failed (ScoreCount('{len(answer)} scores for 2 passages')); "
         "falling back to input order"
     ]
+
+
+def test_a_run_that_can_stop_refuses_more_scores_than_passages_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A run that can stop checks at each batch's end that it has no more scores than the
+    passages it has read. A model answering two scores for each pair, each a second after
+    the one before, would otherwise stop at 2 s, where a next pair priced at 1 s would end
+    past 2.5 s, and hand back two scores for the one passage it read, served as a head of
+    two whose rate counts two pairs."""
+    clock = ManualClock(t=0.0)
+    monkeypatch.setattr(local_rerank, "_clock", clock.monotonic)
+
+    class _TwoPerPair:
+        def rerank(self, query: str, documents: Iterable[str], batch_size: int) -> Iterator[float]:
+            for text in documents:
+                for _ in range(2):
+                    clock.advance(1.0)
+                    yield float(text.rsplit(" ", 1)[-1])
+
+    with pytest.raises(local_rerank.ScoreCount, match=r"^2 scores for 1 passages$"):
+        local_rerank.score(_TwoPerPair(), "q", ["a 1", "b 2", "c 3"], 1, 2.5)
 
 
 @pytest.mark.asyncio
