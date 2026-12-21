@@ -2,7 +2,8 @@
 """A live source's password, sent as the dashboard's Live tab sends it in the body of an
 add and then a rotate, against a real ClickHouse user on the test's own server through
 the real HTTP router in this process, reaches no log record, no span and no text column
-of any Loom table: the stored credential is sealed."""
+of any Loom table, the add's and the rotate's event and audit rows among them once they
+have landed: the stored credential is sealed."""
 
 from __future__ import annotations
 
@@ -13,6 +14,7 @@ from typing import Any
 import pytest
 
 from tests.fixtures.live.canary import assert_canary_absent
+from tests.integration._eventually import eventually
 from tests.integration._live_targets import (  # noqa: F401 — fixture reuse
     LiveTargets,
     head,
@@ -43,6 +45,7 @@ async def test_a_credential_reaches_no_log_line(
     from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
     from server.core.ch import own_write_reads
+    from server.observability import events
 
     exporter = InMemorySpanExporter()
     provider = TracerProvider()
@@ -66,7 +69,33 @@ async def test_a_credential_reaches_no_log_line(
 
     stored = await head(org, "analytics", "events")
     assert stored is not None and stored["credential_enc"]
+
+    # The event rows wait in this process's queue and the audit rows in the server's
+    # insert queue: the scan reads them once both calls' rows have landed.
+    await events.get_emitter().flush_now()
+    ops = {"live.source.add", "live.source.rotate"}
+    recorded = (("loom.agent_events", "operation"), ("loom.audit_log", "event_type"))
+
+    async def landed() -> bool:
+        for table, column in recorded:
+            found = await store.query_all(
+                f"SELECT DISTINCT {column} AS op FROM {table} "
+                f"WHERE org = {{org:String}} AND {column} IN {{ops:Array(String)}}",
+                {"org": org, "ops": sorted(ops)},
+            )
+            if {r["op"] for r in found} != ops:
+                return False
+        return True
+
+    await eventually(landed, description="the add's and the rotate's event and audit rows")
     for canary in (first, second):
+        for table, _ in recorded:
+            [hits] = await store.query_all(
+                f"SELECT count() AS n FROM {table} WHERE org = {{org:String}} "
+                "AND position(toJSONString(tuple(*)), {canary:String}) > 0",
+                {"org": org, "canary": canary},
+            )
+            assert hits["n"] == 0, table
         assert canary not in added.text + rotated.text
         assert canary not in str(stored["credential_enc"])
         with own_write_reads():

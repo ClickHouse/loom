@@ -112,13 +112,15 @@ class SpecCH:
         live = [r for r in _final(self.rows) if r["org"] == params["org"]]
         if "keys" in params:
             keys = {tuple(k) for k in params["keys"]}
+            # A read of the headers, of the operations, or of whole specs.
             header = "operation = ''" in sql
+            whole = not header and "operation != ''" not in sql
             found = [
                 r
                 for r in live
                 if r["namespace"] in params["nss"]
                 and (r["namespace"], r["source_name"], r["spec_digest"]) in keys
-                and (r["operation"] == "") is header
+                and (whole or (r["operation"] == "") is header)
             ]
         else:
             found = [

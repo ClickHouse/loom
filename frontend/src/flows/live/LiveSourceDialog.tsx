@@ -83,7 +83,8 @@ export function LiveSourceDialog({ id, mode, row, reload, onClose, onSaved }: Li
 
   const problems = formProblems(form);
   const hasProblem =
-    mode !== "rotate" && (problems.objects.some((p) => p !== null) || !!problems.valueColumns || !!problems.filters);
+    mode !== "rotate" &&
+    (!!problems.port || problems.objects.some((p) => p !== null) || !!problems.valueColumns || !!problems.filters);
   const changes = mode === "edit" && row ? changedFields(row, form) : null;
   const unchanged = changes !== null && Object.keys(changes).length === 0;
   const defaults = ENGINE_DEFAULTS[form.engine] ?? {};
@@ -203,6 +204,7 @@ export function LiveSourceDialog({ id, mode, row, reload, onClose, onSaved }: Li
                   onChange={(v) => set("port", v)}
                   placeholder={defaults.port != null ? String(defaults.port) : undefined}
                   inputMode="numeric"
+                  {...fieldError(`${ids}-port-error`, shown ? problems.port : null)}
                 />
                 <TextField
                   id={`${ids}-database`}

@@ -1,11 +1,13 @@
 """The dashboard's live source client (`frontend/src/api/live.ts`) names the fields the
 server's models answer, both ways: a field the server drops, or one the client invents,
 fails here before a page reads `undefined`. The client checks of the Live tab's add form
-use the server's own patterns."""
+use the server's own patterns, and the defaults it shows and sends for a blank limit are
+the server's."""
 
 from __future__ import annotations
 
 import re
+from dataclasses import asdict
 from pathlib import Path
 
 import pytest
@@ -59,6 +61,19 @@ def test_each_interface_names_its_models_fields(interface: str) -> None:
     ],
 )
 def test_the_form_checks_each_line_as_the_server_does(name: str, pattern: str) -> None:
-    found = re.search(rf"export const {name} = /(.+)/;", WORDS)
+    found = re.search(rf"export const {name} =\s*/(.+)/;", WORDS)
     assert found, f"{name} is not in frontend/src/lib/liveSources.ts"
     assert found.group(1) == pattern
+
+
+def test_the_form_takes_each_limit_default_as_the_server_does() -> None:
+    """The form sends a blank limit at `LIMIT_DEFAULTS`, and an add sends no limits while
+    they all equal it: a default the server changes would otherwise be stored at the old
+    value."""
+    found = re.search(r"export const LIMIT_DEFAULTS: LiveLimits = \{(.*?)\n\};", WORDS, re.S)
+    assert found, "LIMIT_DEFAULTS is not in frontend/src/lib/liveSources.ts"
+    client = {
+        name: float(value.replace("_", ""))
+        for name, value in re.findall(r"^\s*(\w+): ([\d_.]+),$", found.group(1), re.M)
+    }
+    assert client == asdict(model.Limits())

@@ -154,6 +154,31 @@ describe("adding a live source", () => {
     expect(add).not.toHaveBeenCalled();
   });
 
+  // Fails when a mistyped Port is sent, which the browser sends as null and the server
+  // stores as the engine default.
+  it("refuses a Port that is no port number at its field and sends nothing", async () => {
+    dialog();
+    fillAdd();
+    type("Port", "84a3");
+    submit("Add");
+    const said = await screen.findByText("Use a port number");
+    expect(screen.getByLabelText("Port")).toHaveAttribute("aria-describedby", said.id);
+    expect(add).not.toHaveBeenCalled();
+  });
+
+  // Fails when an add with no credential sends an empty one, which the server refuses as
+  // a malformed body instead of saying a first add needs one.
+  it("sends no credential when none is typed and shows the server's sentence at its field", async () => {
+    add.mockRejectedValue(refusal("credential_required", "credential: required on a first add"));
+    dialog();
+    fillAdd();
+    type("Credential", "");
+    submit("Add");
+    const said = await screen.findByText(/required on a first add/);
+    expect(screen.getByLabelText("Credential")).toHaveAttribute("aria-describedby", said.id);
+    expect(body(add)).not.toHaveProperty("credential");
+  });
+
   it("shows a checklist that timed out in the server's words", async () => {
     add.mockRejectedValue(
       refusal("check_timeout", "the checklist did not finish within 40 seconds; nothing was stored"),

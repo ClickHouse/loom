@@ -266,10 +266,11 @@ class SetSpec:
     set_at: datetime | None
 
 
-async def read_set(org: str, namespace: str, name: str, digest: str) -> SetSpec | None:
-    """The registration's spec of `digest` (`read`) with its header row's writer and
-    time, from the same read; None as `read` answers it."""
-    stored = await rows(org, namespace, name, digest)
+def set_spec_of(
+    stored: Sequence[Mapping[str, Any]], *, namespace: str, name: str
+) -> SetSpec | None:
+    """The spec its stored rows hold (`spec_of`) with its header row's writer and time;
+    None as `spec_of` answers it."""
     spec = spec_of(stored, namespace=namespace, name=name)
     if spec is None:
         return None
@@ -317,6 +318,28 @@ async def active_operations(
         if asked.get(key) == r["spec_digest"] and op is not None:
             out.setdefault(key, []).append(active_op(op, r))
     return {k: tuple(v) for k, v in out.items()}
+
+
+async def keyed_rows(
+    org: str, keys: Sequence[tuple[str, str, str]], *, ch: _CHClient | None = None
+) -> dict[tuple[str, str, str], list[dict[str, Any]]]:
+    """Every row of each (namespace, name, digest) key's spec, whole, by its key, in one
+    statement; a key with no digest reads nothing."""
+    params = _keyed(keys)
+    if not params["keys"]:
+        return {}
+    with decision_reads():
+        found = await (ch or _default_client()).query_all(
+            f"SELECT {_COLUMNS} FROM {SPECS} FINAL WHERE {_KEYS} AND deleted = 0 "
+            "ORDER BY namespace, source_name, spec_digest, operation LIMIT {lim:UInt32}",
+            params={"org": org, **params},
+        )
+    out: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
+    for r in found:
+        out.setdefault(
+            (str(r["namespace"]), str(r["source_name"]), str(r["spec_digest"])), []
+        ).append(r)
+    return out
 
 
 def active_op(op: Operation, r: Mapping[str, Any]) -> ActiveOp:

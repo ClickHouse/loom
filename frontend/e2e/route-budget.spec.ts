@@ -21,7 +21,9 @@ const LONG_TASK_BUDGET_MS = 1500;
 const CALL_BUDGET = 16;
 // An empty Documents page reads 17 times: it also reads the kinds of file the server takes
 // (`knowledge.formats`), which its text names. Its Sources panel open on the Live tab reads
-// once more, the live sources: the panel's Sources tab reads its own only when shown.
+// once more, the live sources. The worker accounts wait for the Sources tab, but the
+// panel's list does not: that read draws the header's toggle that closes the panel, with
+// its count and marks, and the toggle hides until the list is read.
 const ROUTE_CALL_BUDGET: Record<string, number> = {
   "/documents": 17,
   "/library?sources=open&sources_tab=live": 18,

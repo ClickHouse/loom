@@ -894,7 +894,7 @@ async def _health(org: str, ns: str, rows: Sequence[SourceRow]) -> list[dict[str
     """Each row's breaker, outcomes and upstream budget, from the namespace's leg states
     and the budgets the rows' legs draw on (`broker.budget_prefix`). A read that failed
     leaves its columns null; a row with no leg in the last day reads closed."""
-    # Imported here: the live plane loads no knowledge module at import time.
+    # Imported here: the live plane loads no knowledge app module at import time.
     from server.knowledge.app import sync_health
 
     prefixes = {r.source_id: broker.budget_prefix(r.registration()) for r in rows}
@@ -918,37 +918,57 @@ async def _health(org: str, ns: str, rows: Sequence[SourceRow]) -> list[dict[str
     return out
 
 
-async def _pending(row: SourceRow) -> LivePendingSpec | None:
-    """The spec `row` waits to approve and what approving it changes, its hosts the
-    outbound allowlist does not list read now; None with none. A read that failed is
-    null, noted `pending_unread`."""
+async def _pending_specs(org: str, rows: Sequence[SourceRow]) -> list[LivePendingSpec | None]:
+    """Each row's spec waiting for approval and what approving it changes (`_pending`),
+    from one read of the rows' pending and approved specs; None for a row with none. A
+    read that failed leaves every row's null, noted `pending_unread`."""
+    keys = [
+        (r.namespace, r.source_name, digest)
+        for r in rows
+        if r.pending_spec
+        for digest in (r.pending_spec, r.active_spec)
+    ]
+    if not keys:
+        return [None] * len(rows)
+    try:
+        stored = await spec_store.keyed_rows(org, keys)
+    except Exception as e:  # noqa: BLE001 — a pending spec must not fail the list; it reads null
+        log.info("live.source.list: pending specs unread: %s", type(e).__name__)
+        degradations.partial("live.source.list", "pending_unread", type(e).__name__)
+        return [None] * len(rows)
+    return [_pending(r, stored) for r in rows]
+
+
+def _pending(
+    row: SourceRow, stored: Mapping[tuple[str, str, str], Sequence[Mapping[str, Any]]]
+) -> LivePendingSpec | None:
+    """The spec `row` waits to approve, from the `stored` rows of each (namespace, name,
+    digest), with what approving it changes and its hosts the outbound allowlist does not
+    list read now; None with none, or with no whole spec stored under its digest."""
     if not row.pending_spec:
         return None
-    org, ns, name = row.org, row.namespace, row.source_name
-    # A move to another target leaves the approved spec waiting again: no change.
-    moved = row.pending_spec == row.active_spec
-    try:
-        if row.active_spec and not moved:
-            new, active = await asyncio.gather(
-                spec_store.read_set(org, ns, name, row.pending_spec),
-                spec_store.read(org, ns, name, row.active_spec),
-            )
-        else:
-            new = await spec_store.read_set(org, ns, name, row.pending_spec)
-            active = new.spec if new is not None and moved else None
-    except Exception as e:  # noqa: BLE001 — a pending spec must not fail the list; it reads null
-        log.info("live.source.list: pending spec unread: %s", type(e).__name__)
-        degradations.partial("live.source.list", "pending_unread", type(e).__name__)
-        return None
+    ns, name = row.namespace, row.source_name
+    new = spec_store.set_spec_of(
+        stored.get((ns, name, row.pending_spec), ()), namespace=ns, name=name
+    )
     if new is None:
         return None
-    diff = spec.spec_diff(active, new.spec)
+    # A move to another target leaves the approved spec waiting again: no change, and no
+    # time it was set, since the approval rewrote its rows.
+    moved = row.pending_spec == row.active_spec
+    active = (
+        new.spec
+        if moved
+        else spec_store.spec_of(
+            stored.get((ns, name, row.active_spec), ()), namespace=ns, name=name
+        )
+    )
     return LivePendingSpec(
         digest=row.pending_spec,
-        diff=LiveSpecDiff.model_validate(asdict(diff)),
+        diff=LiveSpecDiff.model_validate(asdict(spec.spec_diff(active, new.spec))),
         hosts_added=egress_hosts.pending_hosts(row),
         set_by=new.set_by,
-        set_at=new.set_at,
+        set_at=None if moved else new.set_at,
     )
 
 
@@ -980,7 +1000,7 @@ async def handle_list(input: LiveSourceListInput) -> LiveSourceListOutput:
         health = await _health(org, ns, rows)
         shown = [v.model_copy(update=h) for v, h in zip(shown, health, strict=True)]
     if admin and "pending" in asked:
-        pending = await asyncio.gather(*(_pending(r) for r in rows))
+        pending = await _pending_specs(org, rows)
         shown = [
             v.model_copy(update={"pending": p}) if p is not None else v
             for v, p in zip(shown, pending, strict=True)
@@ -1069,7 +1089,7 @@ def _lint_cards(parsed: Spec) -> None:
     parameter's description. A refusing finding answers 422 `description_lint` with every
     refusing finding, and nothing is stored. No link is allowed: a card names no origin a
     link could go to."""
-    # Imported here: the live plane loads no knowledge module at import time.
+    # Imported here: the live plane loads no knowledge app module at import time.
     from server.knowledge.app import catalog_admin
     from server.knowledge.domain import catalog_card as card
 

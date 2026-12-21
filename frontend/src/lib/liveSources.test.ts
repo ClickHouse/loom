@@ -12,6 +12,7 @@ import {
   emptyForm,
   formOf,
   formProblems,
+  portProblem,
   LIMIT_DEFAULTS,
   lineProblem,
   paramText,
@@ -183,6 +184,7 @@ describe("lineProblem", () => {
       requiredFilters: "db.events: day",
     };
     expect(formProblems(form)).toEqual({
+      port: null,
       objects: [null, null],
       valueColumns: "db.raw is not one of this source's tables",
       filters: null,
@@ -247,6 +249,16 @@ describe("addBody", () => {
       credential: "s",
       objects: ["analytics.events"],
     });
+    expect(addBody({ ...form, credential: "" })).not.toHaveProperty("credential");
+  });
+});
+
+describe("portProblem", () => {
+  // Fails when a mistyped Port passes, which the browser sends as null and the server
+  // stores as the engine default.
+  it("takes an empty Port or a port number, and nothing else", () => {
+    for (const ok of ["", " ", "1", "8443", "65535"]) expect(portProblem(ok)).toBeNull();
+    for (const bad of ["84a3", "0", "65536", "-1", "8443.5", "1e3"]) expect(portProblem(bad)).toBe("Use a port number");
   });
 });
 

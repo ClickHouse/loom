@@ -14,8 +14,7 @@ from pydantic import AfterValidator, BaseModel, Field, PrivateAttr, field_valida
 from server.core.content_tag import CONTENT
 from server.core.input_bounds import ClosedModel
 
-# A wire model alone: the module holds no handler, so the live plane still loads no
-# knowledge handler at import time.
+# A wire model alone, so the live plane still loads no knowledge app module at import time.
 from server.knowledge.api.models_catalog import KnowledgeSourceRate
 from server.live.domain.model import (
     COLUMN_PATTERN,
@@ -275,6 +274,58 @@ class LiveOperationCard(BaseModel):
     probe_reason: str = ""
 
 
+class LiveOpChange(BaseModel):
+    """One operation that approving the spec adds, changes or removes."""
+
+    id: str
+    change: Literal["added", "changed", "removed"]
+    # The keys that differ: the audience first, then the statement or view, the
+    # parameters, the columns and the rest.
+    fields: list[str] = Field(default_factory=list)
+    # Those keys' approved values; the whole operation when removed, null when added.
+    before: dict[str, Any] | None = None
+    # Those keys' new values; the whole operation when added, null when removed.
+    after: dict[str, Any] | None = None
+    # A changed operation whose new audience may admit someone the approved one did not.
+    widens_audience: bool = False
+
+
+class LiveHeaderChange(BaseModel):
+    """The card texts approving the spec changes."""
+
+    # "description", "cards"
+    fields: list[str] = Field(default_factory=list)
+    before: dict[str, Any] = Field(default_factory=dict)
+    after: dict[str, Any] = Field(default_factory=dict)
+
+
+class LiveSpecDiff(BaseModel):
+    """What approving a spec changes against the approved one."""
+
+    added: list[str] = Field(default_factory=list)
+    changed: list[str] = Field(default_factory=list)
+    removed: list[str] = Field(default_factory=list)
+    # The same, field by field.
+    changes: list[LiveOpChange] = Field(default_factory=list)
+    header: LiveHeaderChange | None = None
+
+
+class LivePendingSpec(BaseModel):
+    """A live source's spec waiting for approval, as a namespace admin's list row shows it."""
+
+    # What `live.source.approve` takes.
+    digest: str
+    diff: LiveSpecDiff
+    # The source's hosts that approving the digest lets the org's live calls reach and the
+    # outbound host allowlist does not list, sorted: read for each answer, never stored.
+    hosts_added: list[str] = Field(default_factory=list)
+    # Who set the spec, as its writer was recorded.
+    set_by: str = ""
+    # When the spec was set; null for an approved spec that a move to another target left
+    # waiting again, since its approval rewrote its rows.
+    set_at: datetime | None = None
+
+
 class LiveSourceRow(ProjectedRow):
     name: str
     source_id: str
@@ -321,20 +372,24 @@ class LiveSourceRow(ProjectedRow):
     # Why the caller cannot turn the switch on: deployment (live_sql_enabled is off) or
     # role (it needs an org admin); null when the caller can.
     ad_hoc_sql_off: Literal["deployment", "role"] | None = None
-    # The spec waiting for approval and what approving it changes; null with none.
+    # The spec waiting for approval and what approving it changes, filled only in
+    # `live.source.list` for a namespace admin; null elsewhere and with none.
     pending: LivePendingSpec | None = None
-    # The source's live legs across the deployment, in a list only: open when any live
-    # process's breaker is open, half_open when any is probing; null when unread.
+    # The source's live legs across the deployment, filled only in `live.source.list` for
+    # a namespace admin: open when any live process's breaker is open, half_open when any
+    # is probing; null elsewhere and when unread.
     breaker: Literal["closed", "open", "half_open"] | None = None
-    # When the earliest open breaker opened; null unless one is open.
+    # When the earliest open breaker opened, filled only in `live.source.list` for a
+    # namespace admin; null elsewhere and unless one is open.
     opened_at: datetime | None = None
-    # Legs over the last 24 hours by outcome, "<state>" or "<state>:<reason>"; null when
-    # unread.
+    # Legs over the last 24 hours by outcome, "<state>" or "<state>:<reason>", filled only
+    # in `live.source.list` for a namespace admin; null elsewhere and when unread.
     outcomes_24h: dict[str, int] | None = None
-    # Live legs the org may run at once across the deployment (live_legs_in_flight_per_org).
+    # Live legs the org may run at once across the deployment (live_legs_in_flight_per_org),
+    # filled only in `live.source.list` for a namespace admin; null elsewhere.
     org_cap: int | None = None
-    # The upstream budget the source's legs draw on; null when the budget store did not
-    # answer.
+    # The upstream budget the source's legs draw on, filled only in `live.source.list` for
+    # a namespace admin; null elsewhere and when the budget store did not answer.
     rate: KnowledgeSourceRate | None = None
 
 
@@ -391,57 +446,6 @@ class LiveSourceSetSpecInput(BaseModel):
         if len(json.dumps(value, separators=(",", ":")).encode()) > SPEC_MAX_BYTES:
             raise ValueError("spec: at most 256 KiB of JSON")
         return value
-
-
-class LiveOpChange(BaseModel):
-    """One operation that approving the spec adds, changes or removes."""
-
-    id: str
-    change: Literal["added", "changed", "removed"]
-    # The keys that differ: the audience first, then the statement or view, the
-    # parameters, the columns and the rest.
-    fields: list[str] = Field(default_factory=list)
-    # Those keys' approved values; the whole operation when removed, null when added.
-    before: dict[str, Any] | None = None
-    # Those keys' new values; the whole operation when added, null when removed.
-    after: dict[str, Any] | None = None
-    # A changed operation whose new audience may admit someone the approved one did not.
-    widens_audience: bool = False
-
-
-class LiveHeaderChange(BaseModel):
-    """The card texts approving the spec changes."""
-
-    # "description", "cards"
-    fields: list[str] = Field(default_factory=list)
-    before: dict[str, Any] = Field(default_factory=dict)
-    after: dict[str, Any] = Field(default_factory=dict)
-
-
-class LiveSpecDiff(BaseModel):
-    """What approving a spec changes against the approved one."""
-
-    added: list[str] = Field(default_factory=list)
-    changed: list[str] = Field(default_factory=list)
-    removed: list[str] = Field(default_factory=list)
-    # The same, field by field.
-    changes: list[LiveOpChange] = Field(default_factory=list)
-    header: LiveHeaderChange | None = None
-
-
-class LivePendingSpec(BaseModel):
-    """A live source's spec waiting for approval, as a namespace admin's list row shows it."""
-
-    # What `live.source.approve` takes.
-    digest: str
-    diff: LiveSpecDiff
-    # The source's hosts that approving the digest lets the org's live calls reach and the
-    # outbound host allowlist does not list, sorted: read for each answer, never stored.
-    hosts_added: list[str] = Field(default_factory=list)
-    # Who set the spec, as its writer was recorded.
-    set_by: str = ""
-    # When the spec was set; null when its row is unread.
-    set_at: datetime | None = None
 
 
 class LiveSourceSetSpecOutput(BaseModel):

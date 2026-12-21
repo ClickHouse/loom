@@ -6,6 +6,7 @@
  */
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
+import { Icon } from "@clickhouse/click-ui/Icon";
 import { Link } from "@clickhouse/click-ui/Link";
 import { listLiveSources, type LiveSourceRow } from "../../api/live";
 import { ColumnValue } from "../../components/ColumnValue";
@@ -102,6 +103,12 @@ function NamespaceLive({ org, namespace }: { org: string; namespace: string }) {
     else setDialog({ kind: action, row });
   };
   const close = () => setDialog(null);
+  // A dialog that may have stored something reads the list again as it closes: a spec set
+  // and left to approve later, or a remove.
+  const closeAndReload = () => {
+    setDialog(null);
+    void reload();
+  };
   const saved = (name: string) => {
     setDialog(null);
     setOpen(name);
@@ -188,20 +195,12 @@ function NamespaceLive({ org, namespace }: { org: string; namespace: string }) {
           row={dialog.row}
           approve={dialog.approve}
           reload={reload}
-          onClose={close}
+          onClose={closeAndReload}
           onApproved={saved}
         />
       )}
       {dialog?.kind === "remove" && (
-        <LiveRemoveDialog
-          id={id}
-          row={dialog.row}
-          reload={reload}
-          onClose={() => {
-            setDialog(null);
-            void reload();
-          }}
-        />
+        <LiveRemoveDialog id={id} row={dialog.row} reload={reload} onClose={closeAndReload} />
       )}
     </div>
   );
@@ -228,11 +227,17 @@ function Row({
         <td>
           <button
             type="button"
-            className="font-mono text-left underline-offset-2 hover:underline"
+            className="inline-flex items-start gap-1 font-mono text-left underline-offset-2 hover:underline"
             aria-expanded={open}
             aria-controls={open ? detailId(row.name) : undefined}
             onClick={onToggle}
           >
+            <Icon
+              name="chevron-right"
+              size="sm"
+              aria-hidden="true"
+              className={`mt-0.5 shrink-0 ${open ? "rotate-90" : ""}`}
+            />
             {row.name}
           </button>
         </td>

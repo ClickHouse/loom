@@ -1,6 +1,6 @@
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { listLiveSources, type LiveSourceRow } from "../../api/live";
+import { listLiveSources, setLiveSpec, type LiveSourceRow } from "../../api/live";
 import { ApiError } from "../../lib/errors";
 import { EMPTY, NOT_SERVED, outcomeTitle } from "../../lib/liveSources";
 import { resetNamespaceRoleCache } from "../../lib/namespaceRole";
@@ -8,15 +8,17 @@ import { orgCapLine, outcomeSummary } from "../../lib/sourceHealthWords";
 import { useStore } from "../../lib/state";
 import { liveRow } from "../../test/liveRows";
 import { ROLE_NAMESPACE, roleState, type TestRole } from "../../test/renderAsRoles";
-import { act, cleanup, render, screen, waitFor, within } from "../../test/rtl";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "../../test/rtl";
 import { detailId, LiveTab, POLL_MS } from "./LiveTab";
 
 vi.mock("../../api/live", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../api/live")>()),
   listLiveSources: vi.fn(),
+  setLiveSpec: vi.fn(),
 }));
 
 const list = vi.mocked(listLiveSources);
+const setSpec = vi.mocked(setLiveSpec);
 const answer = (...rows: LiveSourceRow[]) => list.mockResolvedValue({ sources: rows });
 
 function as(role: TestRole) {
@@ -39,6 +41,7 @@ const tick = () =>
 
 beforeEach(() => {
   list.mockReset();
+  setSpec.mockReset();
   as("admin");
 });
 
@@ -100,8 +103,12 @@ describe("the Live tab", () => {
     tab();
     const button = within(await rowOf("events")).getByRole("button", { name: "events" });
     expect(button).toHaveAttribute("aria-expanded", "false");
+    // The toggle shows which way it is with Click UI's chevron, turned while open.
+    expect(button.querySelector("svg")).not.toBeNull();
+    expect(button.querySelector(".rotate-90")).toBeNull();
     await userEvent.click(button);
     expect(button).toHaveAttribute("aria-expanded", "true");
+    expect(button.querySelector(".rotate-90")).not.toBeNull();
     expect(button).toHaveAttribute("aria-controls", detailId("events"));
     expect(document.getElementById(detailId("events"))).toHaveTextContent("Checklist");
     await userEvent.click(button);
@@ -189,6 +196,33 @@ describe("the Live tab", () => {
       expect(screen.queryByRole("button", { name })).toBeNull();
     expect(screen.queryByText("Checklist")).toBeNull();
     expect(screen.getByText("Operations")).toBeInTheDocument();
+  });
+
+  // Fails when a spec set to approve later shows no Approve until the next poll.
+  it("reads the list again when the spec dialog closes", async () => {
+    const digest = "ab".repeat(32);
+    answer(liveRow());
+    setSpec.mockResolvedValue({
+      name: "events",
+      digest,
+      state: "pending",
+      added: ["errors_by_service"],
+      changed: [],
+      removed: [],
+      changes: [],
+      header: null,
+      hosts_added: [],
+    });
+    tab();
+    await userEvent.click(within(await rowOf("events")).getByRole("button", { name: "events" }));
+    await userEvent.click(screen.getByRole("button", { name: "Set spec" }));
+    const dialog = screen.getByRole("dialog");
+    fireEvent.change(within(dialog).getByLabelText("Spec (JSON)"), { target: { value: '{"operations": []}' } });
+    await userEvent.click(within(dialog).getByRole("button", { name: "Set spec" }));
+    await within(dialog).findByRole("button", { name: `Approve spec ${digest.slice(0, 12)}` });
+    expect(list).toHaveBeenCalledTimes(1);
+    await userEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(list).toHaveBeenCalledTimes(2));
   });
 
   it("offers an admin Add, even with no source yet", async () => {

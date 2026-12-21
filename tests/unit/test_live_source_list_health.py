@@ -24,6 +24,7 @@ from server.live.app import sources as handlers
 from server.live.domain.model import SourceRow
 from server.observability import degradations
 from server.settings import settings
+from tests.unit.clock_fake import ManualClock
 from tests.unit.test_live_sources import Store
 from tests.unit.test_live_spec_ops import (  # noqa: F401 — fixture reuse
     _OPS,
@@ -138,19 +139,19 @@ async def test_a_failed_leg_read_leaves_the_health_null_with_a_note(
 async def test_leg_states_are_kept_15_s_and_a_failure_is_not(
     store: Store, legs: Legs, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    now = [1000.0]
-    clock = SimpleNamespace(monotonic=lambda: now[0], time=time.time)
-    monkeypatch.setattr(ttl_cache, "time", clock)
-    monkeypatch.setattr(handlers, "time", clock)
+    clock = ManualClock(t=1000.0)
+    seam = SimpleNamespace(monotonic=clock.monotonic, time=time.time)
+    monkeypatch.setattr(ttl_cache, "time", seam)
+    monkeypatch.setattr(handlers, "time", seam)
     store.seed()
     await _list()
-    now[0] += 10
+    clock.advance(10)
     await _list()
     assert len(legs.reads) == 1
-    now[0] += 6
+    clock.advance(6)
     await _list()
     assert len(legs.reads) == 2
-    now[0] += 16
+    clock.advance(16)
     legs.error = TimeoutError("audit")
     await _list()
     await _list()
@@ -206,6 +207,24 @@ async def test_an_admin_reads_the_pending_spec_with_its_diff_and_hosts(
     assert row.pending is None and row.pending_spec == DIGEST
 
 
+async def test_the_pending_specs_of_a_list_are_read_in_one_statement(
+    store: Store, ch: SpecCH, legs: Legs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(egress_hosts, "pending_hosts", lambda row: [])
+    store.seed(check_items=_PASSED)
+    store.seed(source_name="metrics", source_id="src-2", check_items=_PASSED)
+    await handlers.handle_set_spec(_set())
+    await handlers.handle_set_spec(_set(name="metrics"))
+    ch.statements.clear()
+    events, metrics = await _list(fields=["pending"])
+    assert events.pending is not None and metrics.pending is not None
+    [(_, params)] = ch.statements
+    assert sorted(params["keys"]) == [
+        ("team", "events", events.pending.digest),
+        ("team", "metrics", metrics.pending.digest),
+    ]
+
+
 async def test_a_moved_source_waits_on_its_approved_spec_with_no_change(
     store: Store, ch: SpecCH, golden: Any, legs: Legs
 ) -> None:
@@ -218,6 +237,8 @@ async def test_a_moved_source_waits_on_its_approved_spec_with_no_change(
     assert row.active_spec == row.pending_spec == DIGEST
     assert row.pending is not None and row.pending.digest == DIGEST
     assert row.pending.diff.changes == [] and row.pending.diff.header is None
+    # Its rows were last written by the approval, so no time of setting is claimed.
+    assert row.pending.set_by == "explicit" and row.pending.set_at is None
 
 
 async def test_a_failed_spec_read_leaves_pending_null_with_a_note(
@@ -228,7 +249,7 @@ async def test_a_failed_spec_read_leaves_pending_null_with_a_note(
     async def fails(*_: Any, **__: Any) -> Any:
         raise TimeoutError("specs")
 
-    monkeypatch.setattr(handlers.spec_store, "read_set", fails)
+    monkeypatch.setattr(handlers.spec_store, "keyed_rows", fails)
     degradations.begin()
     [row] = await _list()
     assert row.pending is None and row.pending_spec == DIGEST

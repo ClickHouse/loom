@@ -501,7 +501,8 @@ export function changedFields(row: LiveSourceRow, form: LiveSourceForm): Partial
 }
 
 /** The body of a first add: every field typed, none left empty, so each empty one takes
- *  the server's default. */
+ *  the server's default, and an add with no credential reads the server's sentence that
+ *  asks for one. */
 export function addBody(form: LiveSourceForm): Omit<LiveSourceAddBody, "org" | "namespace"> {
   const f = formFields(form);
   const body: Omit<LiveSourceAddBody, "org" | "namespace"> = {
@@ -510,9 +511,9 @@ export function addBody(form: LiveSourceForm): Omit<LiveSourceAddBody, "org" | "
     host: f.host,
     secure: f.secure,
     login: f.login,
-    credential: form.credential,
     objects: f.objects,
   };
+  if (form.credential) body.credential = form.credential;
   if (f.port != null) body.port = f.port;
   if (f.database != null) body.database = f.database;
   if (choosesMode(form.engine)) body.credential_mode = f.credential_mode;
@@ -525,9 +526,18 @@ export function addBody(form: LiveSourceForm): Omit<LiveSourceAddBody, "org" | "
   return body;
 }
 
-/** Each bad line of the form, by the field it belongs to: a table, a value column or a
- *  required filter whose shape is wrong or whose table is not one of the source's. */
+/** What is wrong with a typed Port, or null: an empty one takes the engine's default, and
+ *  any other must be a port number, which the browser would otherwise send as null. */
+export function portProblem(text: string): string | null {
+  const port = text.trim();
+  return !port || (/^\d{1,5}$/.test(port) && Number(port) >= 1 && Number(port) <= 65_535) ? null : "Use a port number";
+}
+
+/** Each bad field or line of the form, by the field it belongs to: a Port that is no port
+ *  number, and a table, a value column or a required filter whose shape is wrong or whose
+ *  table is not one of the source's. */
 export function formProblems(form: LiveSourceForm): {
+  port: string | null;
   objects: (string | null)[];
   valueColumns: string | null;
   filters: string | null;
@@ -539,6 +549,7 @@ export function formProblems(form: LiveSourceForm): {
       .map((l) => lineProblem(kind, l, read))
       .find((p) => p !== null) ?? null;
   return {
+    port: portProblem(form.port),
     objects: tables.map((t) => (t ? lineProblem("object", t, []) : null)),
     valueColumns: first("value_column", form.valueColumns),
     filters: first("filter", form.requiredFilters),
