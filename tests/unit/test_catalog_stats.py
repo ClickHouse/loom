@@ -117,6 +117,32 @@ def test_a_mirrored_source_keeps_every_row_in_its_mirror_per_access_list(
     assert stores.count_reads[0]["tags"] == ["source-id:src-chat"]
 
 
+def test_a_refresh_with_no_time_stamps_its_rows_once_it_has_counted_the_copies(
+    stores: Stores, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With no `now`, the rows carry the time the refresh's own count of the copies ended,
+    not the time it began: a row stamped before a long count lands after a catalogue's
+    first page read the stats, yet a later page of that chain, which reads the rows
+    stamped by its first page's time, would read it. The count is still judged due, and
+    read, as of the refresh's start."""
+    clock = [NOW]
+    monkeypatch.setattr(catalog_stats, "utc_now", lambda: clock[0])
+    count_rows = catalog_stats.catalog_store.count_rows  # the fake `stores` installed
+
+    async def slow_count(org: str, namespace: str, **kw: Any) -> Any:
+        clock[0] = NOW + timedelta(seconds=20)  # a count statement that ran 20 s
+        return await count_rows(org, namespace, **kw)
+
+    monkeypatch.setattr(catalog_stats.catalog_store, "count_rows", slow_count)
+    stores.groups = [_group("channel:C1", 3)]
+    asyncio.run(catalog_stats.refresh(source()))
+    counted = NOW + timedelta(seconds=20)
+    assert {r["computed_at"] for r in stores.written} == {counted}
+    clocks = stores.clocks()
+    assert clocks["items"]["at"] == clocks["counts"]["at"] == counted.isoformat()
+    assert clocks["counts"]["read_at"] == NOW.isoformat()
+
+
 def test_an_unchanged_generation_writes_only_its_clocks_row(stores: Stores) -> None:
     stores.groups = [_group("channel:C1", 3)]
     _refresh(source())

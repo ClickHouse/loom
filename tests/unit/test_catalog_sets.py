@@ -411,34 +411,69 @@ def test_a_count_whose_marker_read_failed_says_so_too(
     assert world.noted == ["sets_unread"]
 
 
-def test_a_replica_runs_its_counts_a_few_at_a_time(
-    monkeypatch: pytest.MonkeyPatch, now: datetime
+def test_a_count_stamps_its_rows_once_its_statements_are_read(
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Refreshes of more namespaces than SETS_AT_ONCE, started together, count
-    SETS_AT_ONCE at a time, and each takes its lease only once it has a slot."""
+    """The rows of a count, its marker and the generation the marker names carry the time
+    the counts were read, not the time the count began: a row stamped before a long count
+    lands after a catalogue's first page read the stats, yet a later page of that chain,
+    which reads the rows stamped by its first page's time, would read it."""
     world = _Refresh(monkeypatch)
-    running, most, done, leased = 0, 0, 0, []
-
-    async def take(name: str, *, ttl_s: float) -> object:
-        leased.append(done)  # the counts ended before this lease
-        return object()
+    clock = [NOW]
+    monkeypatch.setattr(catalog_sets, "utc_now", lambda: clock[0])
 
     async def pushed_sets(org: str, ns: str, **kw: Any) -> Any:
-        nonlocal running, most, done
+        clock[0] = NOW + timedelta(seconds=25)  # a count statement that ran 25 s
+        return world.pushed
+
+    monkeypatch.setattr(catalog_store, "pushed_sets", pushed_sets)
+    world.run()
+    counted = NOW + timedelta(seconds=25)
+    assert {r["computed_at"] for r in world.written} == {counted}
+    marker = next(r for r in world.written if r["kind"] == "sets")
+    assert json.loads(marker["body"])["sets"]["at"] == counted.isoformat()
+
+
+def test_a_refresh_with_no_free_slot_counts_nothing_and_leaves_its_namespace_to_the_next_read(
+    monkeypatch: pytest.MonkeyPatch, now: datetime
+) -> None:
+    """Of refreshes started together, SETS_AT_ONCE count. The others wait for no slot:
+    they take no lease, write nothing and end their namespace's hold, so a later read
+    starts them again, and refreshes started faster than counts end never queue up."""
+    world = _Refresh(monkeypatch)
+    running, most = 0, 0
+    tasks: list[Coroutine[Any, Any, Any]] = []
+
+    async def pushed_sets(org: str, ns: str, **kw: Any) -> Any:
+        nonlocal running, most
         running += 1
         most = max(most, running)
         await asyncio.sleep(0.01)
-        running, done = running - 1, done + 1
+        running -= 1
         return []
 
-    monkeypatch.setattr(catalog_sets.leases, "take", take)
+    def create_deferred_task(coro: Coroutine[Any, Any, Any], *, name: str) -> None:
+        tasks.append(coro)
+
     monkeypatch.setattr(catalog_store, "pushed_sets", pushed_sets)
+    monkeypatch.setattr(catalog_sets, "create_deferred_task", create_deferred_task)
+    namespaces = [f"ns-{n}" for n in range(5)]
+    for ns in namespaces:
+        catalog_sets._start(ORG, ns)
+    assert len(tasks) == 5
 
-    async def refresh_all() -> None:
-        await asyncio.gather(*(catalog_sets.refresh(ORG, f"ns-{n}") for n in range(5)))
+    async def run_all() -> None:
+        await asyncio.gather(*tasks)
 
-    asyncio.run(refresh_all())
-    assert most == catalog_sets.SETS_AT_ONCE
-    assert leased[: catalog_sets.SETS_AT_ONCE] == [0] * catalog_sets.SETS_AT_ONCE
-    assert len(leased) == 5 and leased[catalog_sets.SETS_AT_ONCE] >= 1
-    assert sum(r["kind"] == "sets" for r in world.written) == 5 and world.noted == []
+    asyncio.run(run_all())
+    counted = [ns for ns in namespaces if any(r["namespace"] == ns for r in world.written)]
+    assert most == len(counted) == len(world.leases) == catalog_sets.SETS_AT_ONCE
+    assert {name for name, _ in world.leases} == {f"catalog-sets:{ORG}:{ns}" for ns in counted}
+    held = {ns for ns in namespaces if catalog_sets._STARTED.left((ORG, ns)) > 0}
+    assert held == set(counted) and world.noted == []
+    tasks.clear()
+    for ns in namespaces:
+        catalog_sets._start(ORG, ns)
+    assert len(tasks) == 5 - catalog_sets.SETS_AT_ONCE  # the next read starts the rest
+    for coro in tasks:
+        coro.close()

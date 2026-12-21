@@ -102,7 +102,7 @@ class _Phase:
         async def refresh(
             src: KnowledgeSource,
             *,
-            now: datetime,
+            now: datetime | None = None,
             counted: Any = None,
             read_counts: bool = True,
         ) -> Any:

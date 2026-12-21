@@ -38,7 +38,7 @@ from typing import Any, get_args
 
 from server.auth import machines
 from server.core import ch
-from server.core.datetimes import as_aware_utc, parse_iso_aware, to_whole_ms
+from server.core.datetimes import as_aware_utc, parse_iso_aware, to_whole_ms, utc_now
 from server.core.errors import BackendUnavailableError
 from server.knowledge.app import catalog_tags, slack_sources
 from server.knowledge.app.catalog_tags import Owner
@@ -640,7 +640,7 @@ def deletion_incident_at(
 async def refresh(
     src: KnowledgeSource,
     *,
-    now: datetime,
+    now: datetime | None = None,
     counted: Counted | None = None,
     read_counts: bool = True,
 ) -> int:
@@ -648,22 +648,30 @@ async def refresh(
     items, its copies counted when due, and its clocks; the rows it wrote. `counted` is a
     count the caller read for it; without one, `read_counts` counts the copies here when
     their count is due. A source whose newest clocks row is younger than REFRESH_AFTER_S,
-    or whose copies have no known namespace, writes nothing."""
+    or whose copies have no known namespace, writes nothing. `now` stamps the rows; with
+    none, they are stamped once everything they hold is read. A catalogue's later pages
+    read the rows stamped by their first page's time (`catalog`), so a row stamped before
+    a long count would land after that page yet be read by the pages after it."""
     owner = catalog_tags.source_owner(src)
     if owner is None:
         return 0
     at = owner.copies[0]
     mirrored = src.access != NAMESPACE_ACCESS
-    now = to_whole_ms(now)  # the column's precision
+    judged = to_whole_ms(now if now is not None else utc_now())  # the column's precision
     newest = (await catalog_store.newest_clocks_of(src.org, [at], [src.source_id])).get(
         (at, src.source_id)
     )
-    if not refresh_due(newest[0] if newest else None, now):
+    if not refresh_due(newest[0] if newest else None, judged):
         return 0
     before = standing(newest[1]) if newest else Standing()
     detail = await _state(src, at)
-    clocks = clocks_of(src, detail, listed_at=await _listed_at(src, at), now=now)
+    listed_at = await _listed_at(src, at)
     notice = await _notice_sha256(src, detail)
+    if counted is None and read_counts:
+        found = await count_owners(src.org, at, [(owner, before.counts)], judged)
+        counted = found.get(src.source_id)
+    now = judged if now is not None else to_whole_ms(utc_now())
+    clocks = clocks_of(src, detail, listed_at=listed_at, now=now)
 
     def row(kind: catalog_store.StatKind, **columns: Any) -> StatRow:
         return stat_row(
@@ -700,9 +708,6 @@ async def refresh(
         out += items
         shown_items = Generation(now, item_digest)
 
-    if counted is None and read_counts:
-        found = await count_owners(src.org, at, [(owner, before.counts)], now)
-        counted = found.get(src.source_id)
     last = kept(before.counts, now)
     if counted is not None and counted.groups is None:
         last = CountRead(counted.read_at, counted.mark, None)  # too many groups

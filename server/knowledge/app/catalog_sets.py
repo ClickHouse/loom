@@ -15,8 +15,9 @@ the catalogue keeps its latency. A later page of a catalogue reads the generatio
 first page read and serves of it only the sets the newest generation still holds. A
 replica starts one refresh of a namespace every SETS_FRESH_S at most, whatever the reads
 between, and the lease spaces them across replicas. A replica counts SETS_AT_ONCE
-namespaces at a time, so a read that reaches many stale namespaces queues their counts
-rather than scanning them all at once.
+namespaces at a time, so a read that reaches many stale namespaces does not scan them all
+at once: a refresh that finds every slot taken counts nothing and leaves its namespace to
+the next read, so no refresh waits behind another's count.
 """
 
 from __future__ import annotations
@@ -61,8 +62,9 @@ SET_KINDS: tuple[catalog_store.StatKind, ...] = ("pushed", "repo_set")
 RESERVED_RE = "^(" + "|".join(map(re.escape, (*RESERVED_PREFIXES, RESERVED_PREFIX_START))) + ")"
 # The writers whose documents are a source's or a repository's, never a pushed set.
 SOURCE_ACTORS = tuple(SOURCE_METADATA_OWNERS)
-# {(org, namespace)} of the refreshes this replica started, each held SETS_FRESH_S: the
-# reads between start none, so the lease is taken once a window, not once a read.
+# {(org, namespace)} of the refreshes this replica started, each held SETS_FRESH_S unless
+# it found no free slot: the reads between start none, so the lease is taken once a
+# window, not once a read.
 _STARTED: Held[tuple[str, str]] = Held()
 # The count slots of each event loop, SETS_AT_ONCE each.
 _SLOTS: LoopSemaphores = weakref.WeakKeyDictionary()
@@ -95,6 +97,22 @@ def _marker(body: str) -> tuple[Generation | None, bool]:
     return Generation(at, str(raw.get("digest") or "")), failed
 
 
+def _set_row(
+    org: str, namespace: str, kind: catalog_store.StatKind, at: datetime, **columns: Any
+) -> StatRow:
+    """A row of the namespace's sets: of no source, kept in the namespace itself."""
+    return stat_row(
+        org,
+        namespace,
+        SETS_SOURCE,
+        home_namespace=namespace,
+        source_name="",
+        kind=kind,
+        computed_at=at,
+        **columns,
+    )
+
+
 def _marker_row(
     org: str, namespace: str, standing: Generation | None, at: datetime, *, failed: bool = False
 ) -> StatRow:
@@ -103,16 +121,7 @@ def _marker_row(
         body["sets"] = {"at": standing.at.isoformat(), "digest": standing.digest}
     if failed:
         body["failed"] = True
-    return stat_row(
-        org,
-        namespace,
-        SETS_SOURCE,
-        home_namespace=namespace,
-        source_name="",
-        kind="sets",
-        computed_at=at,
-        body=json.dumps(body),
-    )
+    return _set_row(org, namespace, "sets", at, body=json.dumps(body))
 
 
 def _start(org: str, namespace: str) -> None:
@@ -195,14 +204,11 @@ def _rows(
     at: datetime,
 ) -> list[StatRow]:
     return [
-        stat_row(
+        _set_row(
             org,
             namespace,
-            SETS_SOURCE,
-            home_namespace=namespace,
-            source_name="",
-            kind=kind,
-            computed_at=at,
+            kind,
+            at,
             item_key=str(r["tag"]),
             documents=int(r["documents"]),
             newest_at=r["newest_at"],
@@ -214,16 +220,22 @@ def _rows(
 async def refresh(org: str, namespace: str) -> None:
     """Count the namespace's sets and keep them, once every replica runs the stats table's
     migration and no replica took the namespace's lease within SETS_FRESH_S, in one of
-    this replica's SETS_AT_ONCE count slots, taken before the lease so a refresh waiting
-    for a slot holds no lease another replica could count under. A failed count writes a
-    `sets` row that says it failed, naming the generation that stands (none when even
-    that read failed), so a namespace never counted reads as unread, not pending; the
-    next count waits for the lease to expire."""
+    this replica's SETS_AT_ONCE count slots. A refresh never waits for a slot: one that
+    finds them all taken counts nothing and ends its namespace's hold, so the next read
+    starts it again, and refreshes started faster than counts end do not pile up. The
+    slot is taken before the lease, so a refresh that does not count holds no lease. A
+    failed count writes a `sets` row that says it failed, naming the generation that
+    stands (none when even that read failed), so a namespace never counted reads as
+    unread, not pending; the next count waits for the lease to expire."""
     set_query_tag("catalog.sets.refresh")
     try:
         if not await catalog_stats.require_stats_fleet():
             return
-        async with loop_semaphore(_SLOTS, SETS_AT_ONCE):
+        slots = loop_semaphore(_SLOTS, SETS_AT_ONCE)
+        if slots.locked():
+            _STARTED.release([(org, namespace)])
+            return
+        async with slots:  # free: taken with no wait
             # Never released: its TTL spaces one namespace's refreshes SETS_FRESH_S apart.
             if await leases.take(f"catalog-sets:{org}:{namespace}", ttl_s=SETS_FRESH_S) is None:
                 return
@@ -233,7 +245,10 @@ async def refresh(org: str, namespace: str) -> None:
 
 
 async def _count(org: str, namespace: str) -> None:
-    now = to_whole_ms(utc_now())  # the column's precision
+    """Count the namespace's sets and keep them. The rows are stamped once the counts are
+    read, just before they are written: a row stamped when the count began could land
+    after a catalogue's first page read the stats yet sort at or before that page's time,
+    and so join the chain's later pages, which read the rows stamped by then."""
     standing: Generation | None = None
     try:
         before = (await catalog_store.newest_sets(org, [namespace])).get(namespace)
@@ -247,8 +262,10 @@ async def _count(org: str, namespace: str) -> None:
             )
     except Exception:
         # Kept so a read tells a count that failed from one not run yet; `refresh` notes it.
-        await catalog_store.write_stats([_marker_row(org, namespace, standing, now, failed=True)])
+        failed = _marker_row(org, namespace, standing, to_whole_ms(utc_now()), failed=True)
+        await catalog_store.write_stats([failed])
         raise
+    now = to_whole_ms(utc_now())  # the column's precision
     rows = [
         *_rows(org, namespace, "pushed", pushed, now),
         *_rows(org, namespace, "repo_set", repos, now),
