@@ -1,13 +1,13 @@
-"""The rewrite of an org's content key partition after an erasure deleted keys in it, and of
-the table of answer keys after an erasure deleted an org's (storage-authority.md, "Content
-keys").
+"""The rewrite of an org's content key partition after an erasure or a purge deleted keys in
+it, and of the table of answer keys after an erasure deleted an org's (storage-authority.md,
+"Content keys").
 
 A deleted key stays in its partition's dead row until the partition is rewritten, and a key
 that can still be read opens the ciphertext the erasure left in freed pages and backups.
 `rewrite` runs `pg_repack` on the partition, which copies the live rows to a new file while
 writes go on, then swaps it in and drops the old file. Only a copy that starts after the
-delete committed leaves the key behind. Every transaction that deletes keys adds one to
-their table's `deletes` (`count_delete`, `count_answer_key_delete`,
+delete committed leaves the key behind. Every erasure or purge transaction that deletes keys
+adds one to their table's `deletes` (`count_delete`, `count_answer_key_delete`,
 `loom.content_key_rewrites`), and a finished rewrite records the count it read before its
 copy began (`covered`). The increments wait on the table's row, so they commit in count
 order, and every delete counted up to `covered` committed before that copy. A caller owes
@@ -249,8 +249,8 @@ async def _pg_repack(table: str) -> str:
     binary = shutil.which("pg_repack")
     if binary is None:
         raise RuntimeError(
-            "pg_repack is not installed: an erasure that deleted content keys or answer keys "
-            "rewrites their table"
+            "pg_repack is not installed: erasures and decision and document purges rewrite a "
+            "table of content keys or answer keys that holds deleted keys"
         )
     proc = await asyncio.create_subprocess_exec(
         binary,
@@ -288,15 +288,15 @@ async def _interrupt(proc: asyncio.subprocess.Process) -> None:
 
 
 async def check_pg_repack() -> str:
-    """At boot under the Postgres authority: why an erasure's rewrite would fail here, ''
-    when it would not. pg_repack runs only where its client's version is the database's
-    library and extension version, which the role must be allowed to read."""
+    """At boot under the Postgres authority: why a rewrite by an erasure or a purge would
+    fail here, '' when it would not. pg_repack runs only where its client's version is the
+    database's library and extension version, which the role must be allowed to read."""
     global _unusable
     _unusable = await _pg_repack_problem()
     if _unusable:
         log.error(
-            "content keys: an erasure that deleted content keys or answer keys cannot rewrite "
-            "their table: %s",
+            "content keys: erasures and decision and document purges fail at the rewrite of a "
+            "table of content keys or answer keys that holds deleted keys: %s",
             _unusable,
         )
     return _unusable

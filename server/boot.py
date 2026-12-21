@@ -434,9 +434,9 @@ async def start_postgres(ch: Any) -> None:
     migrations and check its commit durability (`pg_profile.start`), then ready the memory
     journal (`pg_journal.start`) before this process's first commit and before its workers
     start, drop the scratch table of a reconcile cut off (`restore_backlog.drop_leftover`)
-    before an erasure can run, and check that its erasures can rewrite a content key
-    partition (`key_rewrite.check_pg_repack`): a problem `/v1/health` names, not a refused
-    boot, since only an erasure that deleted keys needs it. Before the ClickHouse
+    before an erasure can run, and check that its erasures and purges can rewrite a table of
+    keys (`key_rewrite.check_pg_repack`): a problem `/v1/health` names, not a refused boot,
+    since only a rewrite of a table that holds deleted keys needs it. Before the ClickHouse
     migrations: their fence, the provider configuration lock, is a `loom.leases` row, and
     Postgres's own migrations take no lease."""
     from server.core import key_rewrite, pg, pg_profile

@@ -599,12 +599,12 @@ group's deletes and before it writes a purged key's lineage edges `deleted`, so 
 that fails leaves the keys unconfirmed for its caller's next call. A page that deleted a key
 marks the saga's ledger row in its transaction (`keys_deleted`), and a saga that deleted
 none, such as a repository's removal or a user with no Postgres row, rewrites nothing; one
-whose ledger row is missing rewrites. Every transaction that deletes a key, an erasure
-page's, a purge's, a document erasure's or a batch of an org's deletion, adds one to its
-partition's `deletes` in `loom.content_key_rewrites`, last, holding the partition's row to
-its commit, so the increments commit in count order. Each finished rewrite records the count
-it read before its copy began (`covered`): every delete counted up to it committed before
-that read, and the copy leaves it out. A caller asks for a rewrite after its delete
+whose ledger row is missing rewrites. Every erasure or purge transaction that deletes a key,
+an erasure page's, a purge's, a document erasure's or a batch of an org's deletion, adds one
+to its partition's `deletes` in `loom.content_key_rewrites`, last, holding the partition's
+row to its commit, so the increments commit in count order. Each finished rewrite records
+the count it read before its copy began (`covered`): every delete counted up to it committed
+before that read, and the copy leaves it out. A caller asks for a rewrite after its delete
 committed and owes the count it reads then, and the rewrite runs nothing when `covered` has
 reached that count, checked at the ask and again after the caller takes the partition's
 advisory lock. So the callers waiting on one partition share a rewrite, a caller whose ask
@@ -676,7 +676,9 @@ the erasure step, a document's purge, a writer taking a commit back
 (`pg_documents.drop_version`) and the drop of a head ClickHouse no longer backs. The erasure
 step and a purge count the delete on the org's key partition, and a purge rewrites the
 partition after its deletes, before it reports a document done or audits it `purged`
-(`document_purge.purge_documents`), as a decision purge does before its edges; a take-back
+(`document_purge.purge_documents`), as a decision purge does before its edges. The
+`knowledge_document_purge` worker purges an org's batches of a pass first and rewrites once
+for all of them, so a pass rewrites a partition once an org, not once a batch; a take-back
 and the drop are no erasure's and rewrite nothing. That drop runs from a read, so it waits
 for the lock only as long as a commit waits for a lock (`pg_commit_lock_timeout_ms`), the
 namespace's next commits waiting behind it meanwhile; past that it leaves the head for a

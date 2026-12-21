@@ -4,11 +4,15 @@ repair of an address still live, and the delete of finished records."""
 from __future__ import annotations
 
 import json
+from collections.abc import Sequence
 from datetime import timedelta
+from typing import Any
 
 import pytest
 
 from server.core.vectors.index.domain import PURGE_DUE_BY
+from server.knowledge.domain.removals import Removal
+from server.knowledge.store.document_purge import PurgeResult
 from server.knowledge.workers import document_purge as worker
 from server.settings import settings
 from server.workers.registry import pass_deadline_seconds, worker_spec
@@ -171,6 +175,101 @@ async def test_a_pass_cut_past_a_failing_batch_runs_again_soon(
     ran = await run()
     assert len(purge.calls) == 16 and ran.failures == ["document purge batch"]
     assert ran.after[0] == "o15" and ran.wait == 30
+
+
+def _journal(
+    monkeypatch: pytest.MonkeyPatch,
+    removals: FakeRemovals,
+    purge: FakePurge,
+    *,
+    failing: frozenset[str] = frozenset(),
+) -> list[tuple[str, str]]:
+    """The pass's purges, key rewrites and record writes in order, as (step, org); the
+    rewrite of a `failing` org raises. Called before `install`, which binds the fakes."""
+    events: list[tuple[str, str]] = []
+    purge_documents, set_state = purge.purge_documents, removals.set_state
+
+    async def purged(org: str, ns: str, uris: Sequence[str], **kw: Any) -> PurgeResult:
+        events.append(("purge", org))
+        return await purge_documents(org, ns, uris, **kw)
+
+    async def written(
+        org: str, ns: str, records: Sequence[Removal], state: str, **kw: Any
+    ) -> list[Removal]:
+        events.append((state, org))
+        return await set_state(org, ns, records, state, **kw)
+
+    async def rewrite(org: str) -> None:
+        events.append(("rewrite", org))
+        if org in failing:
+            raise RuntimeError("loom.content_keys_7 was not rewritten in 3 tries")
+
+    monkeypatch.setattr(purge, "purge_documents", purged)
+    monkeypatch.setattr(removals, "set_state", written)
+    monkeypatch.setattr(worker.key_rewrite, "rewrite", rewrite)
+    return events
+
+
+async def test_under_postgres_an_orgs_batches_share_one_key_rewrite_before_their_records(
+    monkeypatch: pytest.MonkeyPatch, clock: FakeClock, removals: FakeRemovals, purge: FakePurge
+) -> None:
+    """Fails when the pass rewrites an org's content key partition once a batch: each
+    rewrite copies the whole partition and asks three times for the lock every key read in
+    the cell queues behind. The org's batches purge, one rewrite runs, then their records
+    are written."""
+    monkeypatch.setattr(worker.pg, "enabled", lambda: True)
+    removals.add_removed("acme", "team", _uris("a", 2500), clock.now())
+    removals.add_removed("beta", "team", _uris("b", 3), clock.now())
+    events = _journal(monkeypatch, removals, purge)
+    run = install(monkeypatch, removals=removals, purge=purge, clock=clock)
+    ran = await run()
+    acme = [("purge", "acme")] * 3 + [("rewrite", "acme")] + [("purged", "acme")] * 3
+    assert events == acme + [("purge", "beta"), ("rewrite", "beta"), ("purged", "beta")]
+    assert all(c["rewrite_keys"] is False for c in purge.calls)
+    assert ran.outcome["purged"] == 2503 and ran.after == ["", "", "", ""]
+
+
+async def test_under_postgres_a_failed_key_rewrite_leaves_the_orgs_batches_removed(
+    monkeypatch: pytest.MonkeyPatch, clock: FakeClock, removals: FakeRemovals, purge: FakePurge
+) -> None:
+    """Each of the org's batches is noted and left, its records `removed` for the next walk,
+    and the next org's batches go on."""
+    monkeypatch.setattr(worker.pg, "enabled", lambda: True)
+    removals.add_removed("acme", "team", _uris("a", 1500), clock.now())
+    removals.add_removed("beta", "team", _uris("b", 2), clock.now())
+    events = _journal(monkeypatch, removals, purge, failing=frozenset({"acme"}))
+    run = install(monkeypatch, removals=removals, purge=purge, clock=clock)
+    ran = await run()
+    assert ("purged", "acme") not in events and events[-1] == ("purged", "beta")
+    assert ran.outcome["purged"] == 2 and ran.outcome["left"] == 1500
+    assert ran.failures == ["document purge batch"] * 2
+    assert {r.state for o, _, r in removals.records if o == "acme"} == {"removed"}
+    assert ran.wait == worker_spec(worker.WORKER).interval_seconds
+
+
+async def test_under_postgres_a_pass_cut_within_an_org_rewrites_for_the_batches_it_purged(
+    monkeypatch: pytest.MonkeyPatch, clock: FakeClock, removals: FakeRemovals, purge: FakePurge
+) -> None:
+    monkeypatch.setattr(worker.pg, "enabled", lambda: True)
+    removals.add_removed("acme", "team", _uris("a", 3000), clock.now())
+    purge.batch_seconds = 400
+    events = _journal(monkeypatch, removals, purge)
+    run = install(monkeypatch, removals=removals, purge=purge, clock=clock)
+    ran = await run()
+    assert events == [("purge", "acme")] * 2 + [("rewrite", "acme")] + [("purged", "acme")] * 2
+    assert ran.outcome["stopped"] == "deadline" and ran.behind
+    second = removals.records[1999][2]
+    assert ran.after == ["acme", "team", second.address_sha256, second.removal_id]
+
+
+async def test_under_clickhouse_alone_each_batch_is_recorded_before_the_next_and_none_rewrites(
+    monkeypatch: pytest.MonkeyPatch, clock: FakeClock, removals: FakeRemovals, purge: FakePurge
+) -> None:
+    removals.add_removed("acme", "team", _uris("a", 1500), clock.now())
+    events = _journal(monkeypatch, removals, purge)
+    run = install(monkeypatch, removals=removals, purge=purge, clock=clock)
+    await run()
+    assert events == [("purge", "acme"), ("purged", "acme")] * 2
 
 
 @pytest.mark.parametrize("failing", ["fail_select", "fail_delete"])

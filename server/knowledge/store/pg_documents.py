@@ -1178,10 +1178,13 @@ async def delete_pg_knowledge_by_uris(
     purges only) and dataset catalog rows; every removed `doc_id` and each of `doc_ids`
     kept as deletion evidence, a live head's aside, so no write built from a purged
     revision commits. A head the lock finds that the floors did not account for
-    (`locked_floors`) keeps its revision and what is newer. Then the wait for the removed
-    deliveries' publishers. Answers the addresses of a whole purge such a head ended: a
-    write since step 0, maybe not yet in ClickHouse. A deadlock with a concurrent erasure
-    runs the transaction again, three times in all."""
+    (`locked_floors`) keeps its revision and what is newer. The key of a source left with no
+    head or owed delivery goes too (`DROP_KEYS`), its delete counted on the org's key
+    partition (`key_rewrite.count_delete`), so the caller rewrites the partition before it
+    reports an address done (`document_purge.purge_documents`). Then the wait for the
+    removed deliveries' publishers. Answers the addresses of a whole purge such a head
+    ended: a write since step 0, maybe not yet in ClickHouse. A deadlock with a concurrent
+    erasure runs the transaction again, three times in all."""
     import asyncpg
 
     if not uris:

@@ -10,13 +10,17 @@ purge window, closed no later than its oldest removal plus `PURGE_DUE_BY`. A liv
 still carrying a removed `doc_id` (a removal that stopped before its tombstone, a restore
 that raced it) is tombstoned again and purged in the same batch. Only the addresses whose
 residue reads clean are written `purged`, with their `knowledge.document.purged` audit
-rows; the rest stay `removed` for the next walk.
+rows; the rest stay `removed` for the next walk. Under the Postgres authority a pass purges
+an org's batches, rewrites the org's content key partition once for all of them
+(`key_rewrite.rewrite`), and writes their records only after it: a source key a purge
+deleted is out of the partition's file before its address reads `purged`, and a pass
+rewrites the partition once an org, not once a batch.
 
 A batch that raises (a bucket that refuses a delete, a legal hold that refuses the
-tombstone, a store error) is noted on the pass and counted `left`: its records stay
-`removed`, the cursor moves past it and the batches after it run, so one namespace never
-holds back every org after it in the walk. A walk that ends with a failed batch waits
-the interval before it reads that batch's records again.
+tombstone, a store error, its org's key rewrite) is noted on the pass and counted `left`:
+its records stay `removed`, the cursor moves past it and the batches after it run, so one
+namespace never holds back every org after it in the walk. A walk that ends with a failed
+batch waits the interval before it reads that batch's records again.
 
 **Bounds.** At most `MAX_BATCHES` batches a pass, and none started past `BUDGET_SHARE`
 of the pass deadline. Before each batch the pass reads `system.mutations` and ends while a
@@ -42,12 +46,12 @@ import time
 import uuid
 from collections import Counter
 from collections.abc import Iterator, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from itertools import groupby
 from typing import Any, Final
 
-from server.core import governance_journal
+from server.core import governance_journal, key_rewrite, pg
 from server.core.ch import set_query_tag
 from server.core.logging_config import log_value
 from server.core.vectors.index.domain import PURGE_DUE_BY
@@ -76,6 +80,7 @@ SWEEP_EVERY_S: Final = 6 * 3600
 START: Final = ("", "", "", "")
 
 Walk = tuple[str, str, str, str]  # (org, namespace, address_sha256, removal_id)
+Batch = tuple[tuple[str, str], list[Removal]]  # ((org, namespace), records)
 
 
 @dataclass(frozen=True, slots=True)
@@ -108,12 +113,10 @@ def _encode(after: Walk, swept: Swept) -> str:
     )
 
 
-def _batches(
-    records: Sequence[tuple[str, str, Removal]],
-) -> list[tuple[tuple[str, str], list[Removal]]]:
+def _batches(records: Sequence[tuple[str, str, Removal]]) -> list[Batch]:
     """The walk's records in batches: one closes at a namespace change or before its
     `BATCH_DOCUMENTS + 1`st address; an address's records stay in one batch."""
-    out: list[tuple[tuple[str, str], list[Removal]]] = []
+    out: list[Batch] = []
     for scope, rows in groupby(records, key=lambda r: (r[0], r[1])):
         batch: list[Removal] = []
         uris: set[str] = set()
@@ -201,12 +204,26 @@ async def _defer_held(
     return [r for r in group if r.source_uri not in covered], len(covered)
 
 
-async def _purge_batch(
-    org: str, namespace: str, group: list[Removal], pass_id: str
-) -> tuple[int, int, int]:
-    """One batch: defer what a legal hold covers, purge, repair what is still live,
-    check the residue, record. Answers (purged, left, deferred); a namespace whose holds
-    cannot be read purges nothing and counts its addresses deferred."""
+@dataclass(frozen=True, slots=True)
+class _Purged:
+    """A batch after its purge (`_purge_batch`), its records not yet written (`_record`):
+    `group`, the records no hold deferred before the purge; `deferred`, the addresses a hold
+    deferred, `more` of them between the purge and its repair; `left`, the addresses of a
+    batch that raised before its purge ended."""
+
+    org: str
+    namespace: str
+    group: list[Removal] = field(default_factory=list)
+    result: PurgeResult = field(default_factory=lambda: PurgeResult([], [], 0))
+    deferred: int = 0
+    more: int = 0
+    left: int = 0
+
+
+async def _purge_batch(org: str, namespace: str, group: list[Removal], pass_id: str) -> _Purged:
+    """One batch: defer what a legal hold covers, purge, repair what is still live. A
+    namespace whose holds cannot be read purges nothing and counts its addresses
+    deferred."""
     try:
         group, deferred = await _defer_held(org, namespace, group, pass_id)
     except HoldsUnreadable as e:
@@ -216,13 +233,14 @@ async def _purge_batch(
             log_value(namespace),
             e,
         )
-        return 0, 0, len({r.source_uri for r in group})
+        return _Purged(org, namespace, deferred=len({r.source_uri for r in group}))
     if not group:
-        return 0, 0, deferred
+        return _Purged(org, namespace, deferred=deferred)
     uris = sorted({r.source_uri for r in group})
     removed_ids, removed_at = _doc_ids_by_uri(group), _removed_at(group)
     stamps = [r.changed_at for r in group if r.changed_at is not None]
     due_by = min(stamps) + PURGE_DUE_BY if stamps else None
+    # `_record_run` rewrites the org's key partition once for the run's batches.
     result = await document_purge.purge_documents(
         org,
         namespace,
@@ -231,6 +249,7 @@ async def _purge_batch(
         removed_at=removed_at,
         vectors="window",
         due_by=due_by,
+        rewrite_keys=False,
     )
     more = 0  # addresses a hold placed since the batch began defers before the repair
     if result.unremoved:
@@ -251,12 +270,21 @@ async def _purge_batch(
                 removed_at=removed_at,
                 vectors="window",
                 due_by=due_by,
+                rewrite_keys=False,
             )
             result = _merged(result, second)
+    return _Purged(org, namespace, group, result, deferred=deferred + more, more=more)
+
+
+async def _record(batch: _Purged, pass_id: str) -> tuple[int, int, int]:
+    """Check a purged batch's residue and write the addresses that read clean `purged`, with
+    their audit rows. Answers (purged, left, deferred)."""
+    org, namespace, group = batch.org, batch.namespace, batch.group
+    removed_ids, removed_at = _doc_ids_by_uri(group), _removed_at(group)
     left = await document_purge.residue_by_uri(
-        org, namespace, result.done, removed_doc_ids=removed_ids, removed_at=removed_at
+        org, namespace, batch.result.done, removed_doc_ids=removed_ids, removed_at=removed_at
     )
-    clean = {u for u in result.done if not any(left.get(u, {}).values())}
+    clean = {u for u in batch.result.done if not any(left.get(u, {}).values())}
     # a record another writer moved since the walk read it (a hold's deferral) is left
     written = await document_removals.set_state(
         org, namespace, [r for r in group if r.source_uri in clean], "purged", pass_id=pass_id
@@ -268,30 +296,78 @@ async def _purge_batch(
         pass_id=pass_id,
         actor=PURGE_ACTOR,
     )
-    unpurged = len(uris) - len(purged) - more
+    unpurged = len({r.source_uri for r in group}) - len(purged) - batch.more
     metrics.record_document_purge(purged=len(purged), left=unpurged)
-    return len(purged), unpurged, deferred + more
+    return len(purged), unpurged, batch.deferred
 
 
-async def _batch_or_left(
-    org: str, namespace: str, group: list[Removal], pass_id: str
-) -> tuple[int, int, int]:
-    """`_purge_batch`; for a batch that raised, none purged and its addresses left: noted
-    on the pass, its records still `removed` for the next walk."""
+def _failed(e: Exception, org: str, namespace: str, left: int) -> int:
+    """A batch that raised, noted on the pass, with its `left` addresses, whose records stay
+    `removed` for the next walk."""
+    pass_context.note_failure(e, "document purge batch")
+    log.warning(
+        "knowledge_document_purge: a batch of %s/%s failed: %s",
+        log_value(org),
+        log_value(namespace),
+        type(e).__name__,
+    )
+    metrics.record_document_purge(purged=0, left=left)
+    return left
+
+
+async def _purge_or_left(org: str, namespace: str, group: list[Removal], pass_id: str) -> _Purged:
+    """`_purge_batch`; for a batch that raised, none purged and its addresses left."""
     try:
         return await _purge_batch(org, namespace, group, pass_id)
     # PassStopped is a BaseException and passes through.
     except Exception as e:  # noqa: BLE001 — one batch must not hold back every later org's purge
-        pass_context.note_failure(e, "document purge batch")
-        log.warning(
-            "knowledge_document_purge: a batch of %s/%s failed: %s",
-            log_value(org),
-            log_value(namespace),
-            type(e).__name__,
-        )
         left = len({r.source_uri for r in group})
-        metrics.record_document_purge(purged=0, left=left)
-        return 0, left, 0
+        return _Purged(org, namespace, left=_failed(e, org, namespace, left))
+
+
+async def _record_or_left(
+    batch: _Purged, pass_id: str, rewrite_failed: Exception | None
+) -> tuple[int, int, int]:
+    """`_record` for a batch that purged; for one that raised, or whose run's key rewrite
+    failed, none purged and its addresses no hold deferred left."""
+    if not batch.group:
+        return 0, batch.left, batch.deferred
+    failed = rewrite_failed
+    if failed is None:
+        try:
+            return await _record(batch, pass_id)
+        except Exception as e:  # noqa: BLE001 — one batch must not hold back every later org's purge
+            failed = e
+    left = len({r.source_uri for r in batch.group}) - batch.more
+    return 0, _failed(failed, batch.org, batch.namespace, left), batch.deferred
+
+
+def _runs(batches: Sequence[Batch]) -> list[list[Batch]]:
+    """The batches in runs whose records are written together: under the Postgres authority
+    an org's, which share one rewrite of its content key partition, and one batch each
+    otherwise."""
+    if not pg.enabled():
+        return [[b] for b in batches]
+    return [list(run) for _, run in groupby(batches, key=lambda b: b[0][0])]
+
+
+async def _record_run(run: Sequence[_Purged], pass_id: str) -> Counter[str]:
+    """Write the records of a run's purged batches. Under the Postgres authority the run is
+    one org's, and its content key partition is rewritten first, once for every batch
+    (`key_rewrite.rewrite`): a source key their purges deleted is out of the partition's
+    file before any address is written `purged`. A rewrite that raises fails every batch
+    that purged."""
+    failed: Exception | None = None
+    if pg.enabled() and any(b.result.done for b in run):
+        try:
+            await key_rewrite.rewrite(run[0].org)
+        except Exception as e:  # noqa: BLE001 — one org's rewrite must not hold back every later org's purge
+            failed = e
+    counts: Counter[str] = Counter()
+    for b in run:
+        purged, left, deferred = await _record_or_left(b, pass_id, failed)
+        counts.update(purged=purged, left=left, deferred=deferred)
+    return counts
 
 
 def _by_namespace(
@@ -347,23 +423,26 @@ async def run_pass() -> dict[str, Any]:
         stopped, handled = "", 0
         postings_sent = False
         pass_id = "p_" + uuid.uuid4().hex[:12]
-        for (org, namespace), group in batches[:MAX_BATCHES]:
-            pass_context.check_stop()
-            if time.monotonic() >= until:
-                stopped = "deadline"
+        for run in _runs(batches[:MAX_BATCHES]):
+            purged: list[_Purged] = []
+            for (org, namespace), group in run:
+                pass_context.check_stop()
+                if time.monotonic() >= until:
+                    stopped = "deadline"
+                    break
+                if await document_purge.unfinished_mutations(postings=not postings_sent):
+                    stopped = "mutations"
+                    break
+                postings_sent = True
+                purged.append(await _purge_or_left(org, namespace, group, pass_id))
+                last = group[-1]
+                after = (org, namespace, last.address_sha256, last.removal_id)
+            if purged:
+                counts.update(await _record_run(purged, pass_id))
+                handled += len(purged)
+                pass_context.set_cursor(_encode(after, swept))
+            if stopped:
                 break
-            if await document_purge.unfinished_mutations(postings=not postings_sent):
-                stopped = "mutations"
-                break
-            postings_sent = True
-            purged, left, deferred = await _batch_or_left(org, namespace, group, pass_id)
-            counts["purged"] += purged
-            counts["left"] += left
-            counts["deferred"] += deferred
-            handled += 1
-            last = group[-1]
-            after = (org, namespace, last.address_sha256, last.removal_id)
-            pass_context.set_cursor(_encode(after, swept))
         cleared, swept, swept_ok = await _clear_finished(swept)
         counts["records_cleared"] += cleared
         pass_context.set_cursor(_encode(after, swept))

@@ -567,6 +567,7 @@ async def purge_documents(
     removed_at: Mapping[str, datetime] | None = None,
     vectors: Literal["now", "window"],
     due_by: datetime | None = None,
+    rewrite_keys: bool = True,
     ch: _CHClient | None = None,
 ) -> PurgeResult:
     """Purge these addresses of one namespace, at most `MAX_ADDRESSES`. With
@@ -583,10 +584,12 @@ async def purge_documents(
     deletes sent before it stand. Under the Postgres authority, a call that named an address
     rewrites the org's content key partition after its deletes (`key_rewrite.rewrite`), so a
     source key it deleted is out of the partition's file before it answers; a rewrite that
-    fails raises, and the next call rewrites. Under the ClickHouse authority, every call
-    that named an address, a retry and one that then raised too, takes the namespace out of
-    a `loom authority migrate` pre-copy after its deletes; a stopped pass leaves that to its
-    next walk, which purges the batch again."""
+    fails raises, and the next call rewrites. With `rewrite_keys=False` the caller rewrites
+    it before it reports an address done, once for many calls (the `knowledge_document_purge`
+    worker, for an org's batches). Under the ClickHouse authority, every call that named an
+    address, a retry and one that then raised too, takes the namespace out of a `loom
+    authority migrate` pre-copy after its deletes; a stopped pass leaves that to its next
+    walk, which purges the batch again."""
     if vectors not in ("now", "window"):
         raise ValueError(f"vectors is 'now' or 'window', not {vectors!r}")
     wanted = _checked(uris, below_revision, removed_doc_ids, removed_at)
@@ -606,7 +609,7 @@ async def purge_documents(
                     org, namespace, plan, removed_at or {}, client, vectors=vectors, due_by=due_by
                 )
                 result.done += plan.uris
-        if named and pg.enabled():
+        if named and rewrite_keys and pg.enabled():
             # The content keys the purge deleted, in this call or one cut off before its
             # rewrite, leave their partition's file before any address is reported done.
             await key_rewrite.rewrite(org)

@@ -960,7 +960,7 @@ async def test_under_the_postgres_authority_a_purge_rewrites_the_key_partition_b
     """The Postgres transaction may delete a source's content key, whose dead row stays in
     the org's key partition until a rewrite: the call rewrites it after its last delete,
     and a rewrite that fails fails the call, so no address is answered done before it ran.
-    A call that names no address rewrites nothing."""
+    A call that names no address rewrites nothing, nor one whose caller rewrites."""
 
     async def delete_pg(org: str, ns: str, uris: list[str], **kw: Any) -> set[str]:
         world.log.append("postgres")
@@ -989,6 +989,17 @@ async def test_under_the_postgres_authority_a_purge_rewrites_the_key_partition_b
         ORG, NS, ["a.md"], **_removed({"a.md": {"A"}}), vectors="window", ch=_client(world)
     )
     assert result.done == [] and world.log == []
+    world.heads = {"a.md": _head(1, "A", live=False)}
+    result = await document_purge.purge_documents(
+        ORG,
+        NS,
+        ["a.md"],
+        **_removed({"a.md": {"A"}}),
+        vectors="window",
+        rewrite_keys=False,
+        ch=_client(world),
+    )
+    assert result.done == ["a.md"] and not any("key_rewrite" in e for e in world.log)
 
 
 async def test_a_pre_copy_that_refuses_the_removal_fails_the_purge(
