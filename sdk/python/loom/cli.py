@@ -392,14 +392,17 @@ def _take_tokens(
     mistake. Sets `args.body` for `call` and `args.token_fields` for such a command.
     `loom call` with `--help` or `--list` sends no body: no token is typed and no file or
     standard input is read. A command that reads a secret (`secret_fields`) refuses a
-    leftover that is no token of another field of its op, and prints none of them."""
+    leftover that is no token of another field of its op, and prints none of them, and
+    refuses a `name=@-` token when `--<what>-file -` reads the secret from standard input."""
     tokens_op = getattr(args, "tokens_op", None)
     # Before anything else that prints a leftover argument: one may be a secret.
     secret = getattr(args, "secret_fields", ())
     if secret and extra:
-        named = [f.field for f in cli_fields.forms(tokens_op)] if tokens_op else []
-        if cli_secrets.may_hold_secret(extra, secret, [*named, *cli_fields.ANY_OP_KEYS]):
-            parser.exit(2, cli_secrets.refusal(args.command, secret[0]) + "\n")
+        # `add_secret_options` asks its command to declare the op.
+        op: str = args.tokens_op
+        fields = [*(f.field for f in cli_fields.forms(op)), *cli_fields.ANY_OP_KEYS]
+        if refused := cli_secrets.leftover_refusal(args.command, op, extra, secret, fields):
+            parser.exit(2, refused + "\n")
     takes = args.cmd == "call" or tokens_op is not None
     if extra and (not takes or any(x.startswith("-") for x in extra)):
         parser.error(f"unrecognized arguments: {' '.join(extra)}")
@@ -409,7 +412,8 @@ def _take_tokens(
             asks = args.list or getattr(args, "help", None) is not None
             args.body = None if asks else _body(args)
         elif tokens_op is not None:
-            args.token_fields = cli_fields.build_body(tokens_op, extra)
+            secret_stdin = any(getattr(args, f"{what}_file", None) == "-" for what in secret)
+            args.token_fields = cli_fields.build_body(tokens_op, extra, stdin_taken=secret_stdin)
     except cli_fields.UnknownField as e:
         # The route sends the body as given, with no org: the server options alone.
         route = ["loom", "call", f"/v1/{e.op}"]

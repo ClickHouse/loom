@@ -6,10 +6,10 @@ shell history and in the process list, where any user of the machine reads it.
 `--<what>-env NAME`, and a `--<what>` option that refuses with exit 2 before anything is
 sent. `read_secret` reads the one given. A field token that would carry the secret
 (`credential=…`) and a leftover argument that might be it are refused before any token is
-typed (`may_hold_secret`, which `loom.cli` asks). No message names the value: the
-refusal and every `SecretError` name the option and not its argument, which may be the
-value given in place of a name, and a decoding error is raised without its cause, which
-holds the bytes.
+typed (`leftover_refusal`, which `loom.cli` asks). No message names the value: a refusal
+and every `SecretError` name the option and not its argument, which may be the value
+given in place of a name, and a decoding error is raised without its cause, which holds
+the bytes.
 """
 
 from __future__ import annotations
@@ -44,6 +44,16 @@ def refusal(command: str, what: str) -> str:
     )
 
 
+def stray_refusal(command: str, op: str, what: str) -> str:
+    """The refusal of an argument that is no option of `command` and no field of `op`, a
+    misspelt one included: it may be the secret, so it is not shown."""
+    return (
+        f"{command}: an argument is no option of this command and no field of {op}; it may "
+        f"be the {what}, so it is not shown, and nothing was sent; check the options "
+        f"({command} --help) and the fields (loom call {op} --help), and {hint(what)}"
+    )
+
+
 class _RefuseInline(argparse.Action):
     """`--<what>`, with or without a value: exit 2 with the refusal, the value unread."""
 
@@ -69,7 +79,8 @@ class _RefuseInline(argparse.Action):
 def add_secret_options(p: argparse.ArgumentParser, *, what: str) -> None:
     """`--<what>-file PATH|-` and `--<what>-env NAME`, one or the other, and `--<what>`,
     which always refuses. The parser's `secret_fields` names `what`, so a field token of
-    that name is refused too."""
+    that name is refused too; the parser declares the op its tokens belong to
+    (`tokens_op`), whose fields a leftover argument is checked against."""
     given = p.add_mutually_exclusive_group()
     given.add_argument(
         f"--{what}-file",
@@ -139,15 +150,19 @@ def read_secret(args: argparse.Namespace, *, what: str) -> str:
     return text
 
 
-def may_hold_secret(
-    tokens: Sequence[str], secret: Collection[str], fields: Collection[str]
-) -> bool:
-    """Whether a leftover argument may be a secret: any but a field token (`name=…` or
-    `name:=…`, a dotted name included) whose first segment is one of `fields` and none of
-    `secret`. A stray value, a mistyped option that took one, or a value that holds `=`
-    such as padded base64 names no field, so none reaches a refusal that would print it."""
+def leftover_refusal(
+    command: str, op: str, tokens: Sequence[str], secret: Sequence[str], fields: Collection[str]
+) -> str | None:
+    """The refusal of leftover arguments one of which may be a secret, or None when each is
+    a field token (`name=…` or `name:=…`, a dotted name included) whose first segment is
+    one of `fields` and none of `secret`. A token of a secret's field gets `refusal`. Any
+    other argument, such as a stray value, a misspelt option or field, or a value that
+    holds `=` such as padded base64, gets `stray_refusal`: none reaches a refusal that
+    would print it."""
     for token in tokens:
         named = _FIELD_TOKEN.match(token)
-        if named is None or named.group(1) in secret or named.group(1) not in fields:
-            return True
-    return False
+        if named is not None and named.group(1) in secret:
+            return refusal(command, named.group(1))
+        if named is None or named.group(1) not in fields:
+            return stray_refusal(command, op, secret[0])
+    return None

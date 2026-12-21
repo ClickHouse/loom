@@ -235,13 +235,53 @@ def test_a_failed_checklist_prints_each_failed_check_and_the_servers_words(
     assert _shown_nowhere(out, err, caplog)
 
 
-def test_a_leftover_argument_may_hold_a_secret_unless_it_is_another_fields_token() -> None:
+def test_a_leftover_argument_is_refused_unless_it_is_another_fields_token() -> None:
+    """A token of the secret's field gets the credential refusal; any other argument that
+    is no token of a field, a misspelt field or option included, gets the refusal that
+    says it may be the credential and names where the options and fields are listed."""
     fields = ["host", "limits", "required_filters", "credential"]
     tokens = ["host=ch.example.com", "limits.max_execution_s:=20", "required_filters.a.b=ts"]
-    assert not cli_secrets.may_hold_secret(tokens, ["credential"], fields)
-    for token in ("credential=x", "credential.x=1", "x", "--x", "=x", "-c", "1a=b", PADDED):
-        assert cli_secrets.may_hold_secret([token], ["credential"], fields), token
-    assert cli_secrets.may_hold_secret(["hots=ch.example.com"], ["credential"], fields)
+
+    def refused(*given: str) -> str | None:
+        return cli_secrets.leftover_refusal("add", ADD, given, ["credential"], fields)
+
+    assert refused(*tokens) is None
+    for token in ("credential=x", "credential:=1", "credential.x=1"):
+        assert refused(token) == cli_secrets.refusal("add", "credential"), token
+    stray = cli_secrets.stray_refusal("add", ADD, "credential")
+    for token in ("x", "--x", "=x", "-c", "1a=b", PADDED, "hots=ch.example.com", "--jsn"):
+        assert refused(*tokens, token) == stray, token
+    assert "no field of live.source.add" in stray and "loom call live.source.add --help" in stray
+
+
+@pytest.mark.parametrize(
+    ("verb", "given"),
+    [("add", "hots=db.example.com"), ("add", "--jsn"), ("rotate", "--jsn")],
+)
+def test_a_misspelt_field_or_option_exits_2_saying_it_may_be_the_credential(
+    wired: Wire, capsys: pytest.CaptureFixture[str], verb: str, given: str
+) -> None:
+    server = wired(_server(_row()))
+    code, out, err = _live(capsys, verb, "--credential-env", "LIVE_PW", given)
+    assert code == 2 and out == ""
+    op = ADD if verb == "add" else ROTATE
+    assert err == cli_secrets.stray_refusal(f"loom live source {verb}", op, "credential") + "\n"
+    assert given not in err
+    assert server.bodies == {}
+
+
+@pytest.mark.parametrize("verb", ["add", "rotate"])
+def test_a_field_read_from_the_stdin_the_credential_reads_exits_2(
+    wired: Wire, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, verb: str
+) -> None:
+    """`--credential-file -` reads standard input, so a `login=@-` token is refused before
+    it reads it, and the credential is not left empty."""
+    server = wired(_server(_row()))
+    _stdin(monkeypatch, f"{CANARY}\n".encode())
+    code, _, err = _live(capsys, verb, "--credential-file", "-", "login=@-")
+    assert code == 2
+    assert "standard input can be read once" in err
+    assert server.bodies == {}
 
 
 def test_the_body_sent_is_the_ops_input_and_the_call_ledger_keeps_no_credential(

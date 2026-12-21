@@ -90,14 +90,17 @@ checklist before it stores anything; a failing check prints `failed: <item>: <se
 what failed and the statement that fixes it, and nothing is stored. The connection is
 field tokens: host=…, login=…, port:=8443, 'objects:=["logs.events"]',
 'limits:={{"max_execution_s": 20}}'. The credential is read from --credential-file PATH
-(- reads standard input) or --credential-env NAME; --credential, a credential=… token or a
-stray value exits 2 with nothing sent, the value shown nowhere. A re-add that keeps the
-host and the login may leave the credential out. Needs a namespace admin.
+(- reads standard input) or --credential-env NAME; --credential or a credential=… token
+exits 2 with nothing sent, the value shown nowhere, and so does any argument that is no
+option of this command and no field of the op, a misspelt one included, since it may be
+the credential. A re-add that keeps the host and the login may leave the credential out.
+Needs a namespace admin.
 
   loom live source add --namespace analytics --name events host=ch.example.com \\
       login=loom_reader 'objects:=["logs.events"]' --credential-file -
 
-{_EXITS} A credential given as an argument also exits 2.
+{_EXITS} A credential given as an argument, or an argument that
+is no option and no field, also exits 2.
 """
 _SET_SPEC_HELP: Final = f"""\
 Store a live source's spec, its named operations, for approval
@@ -133,9 +136,12 @@ _ROTATE_HELP: Final = f"""\
 Replace a live source's credential (live.source.rotate). Loom runs the checklist with the
 new credential before it stores it; a failing check keeps the old one. The credential is
 read from --credential-file PATH (- reads standard input) or --credential-env NAME, never
-from an argument. Needs a namespace admin.
+from an argument: an argument that is no option of this command and no field of the op, a
+misspelt one included, exits 2 unshown, since it may be the credential. Needs a namespace
+admin.
 
-{_EXITS} A credential given as an argument, or none, also exits 2.
+{_EXITS} A credential given as an argument, an argument that is
+no option and no field, or no credential, also exits 2.
 """
 _REMOVE_HELP: Final = f"""\
 Remove a live source and its stored credential (live.source.remove). Without --confirm it
@@ -203,9 +209,9 @@ def add_parser(sub: Any) -> None:
 
 
 def _verb(verbs: Any, verb: str, help_text: str, description: str) -> argparse.ArgumentParser:
-    """One `loom live source` subcommand with the options every one takes. A command that
-    reads a credential takes no abbreviated option, whose refusal would print the
-    argument whole, and takes field tokens, as `add`, `set-spec` and `list` do."""
+    """One `loom live source` subcommand with the options every one takes. `add` and
+    `rotate`, which read a credential, take no abbreviated option, whose refusal would
+    print the argument whole; `add`, `rotate`, `set-spec` and `list` take field tokens."""
     secret = verb in ("add", "rotate")
     p: argparse.ArgumentParser = verbs.add_parser(
         verb, help=help_text, description=description, formatter_class=_RAW, allow_abbrev=not secret

@@ -18,13 +18,12 @@ cards printed with their lint findings.
 
 Signs in with the `loom login` session (pip install clickhouse-loom). `show` prints what the
 caller may read of the source, and `catalog` the cards of the sources the caller reads;
-every other command needs a namespace admin. A change that
-deletes stored documents is previewed first and confirmed with the source's name and the
-preview's hash; turning recording links on and setting an opt-out reaction are confirmed
-with the source's name. Adding a
-source, its items or channels, and letting an excluded document back in are the server
-CLI's `loom knowledge source` (in the server package and image; it reaches a remote server
-with --server-url and a minted token).
+every other command needs a namespace admin. A change that deletes stored documents is
+previewed first and confirmed with the source's name and the preview's hash; turning
+recording links on and setting an opt-out reaction are confirmed with the source's name.
+Adding a source, its items or channels, and letting an excluded document back in are the
+server CLI's `loom knowledge source` (in the server package and image; it reaches a remote
+server with --server-url and a minted token).
 """
 
 from __future__ import annotations

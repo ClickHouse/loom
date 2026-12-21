@@ -93,11 +93,12 @@ loom live source add --namespace analytics --name events host=db.example.com \
 ```
 
 `--credential-file <path>` reads the password from a file, and `--credential-file -` from
-standard input. The command takes the password from nowhere else: `--credential`, a
-`credential=` field or a stray value exits 2 and sends nothing, and no output or log line
-holds the password. Every other field of `live.source.add` is a `name=text` or
-`name:=json` field after the flags. Through the API or an SDK the password is the
-`credential` field.
+standard input. The command takes the password from nowhere else: `--credential` or a
+`credential=` field exits 2 and sends nothing. So does any argument that is no option of
+the command and no field of `live.source.add`, a misspelt one included, since it may be
+the password; the refusal does not show it. No output or log line holds the password.
+Every other field of `live.source.add` is a `name=text` or `name:=json` field after the
+flags. Through the API or an SDK the password is the `credential` field.
 
 Loom then runs the checklist. Each failing item reads one fixed sentence and, where one
 exists, the statement that fixes it; the database's own error text is never shown or
