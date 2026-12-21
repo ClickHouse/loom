@@ -306,7 +306,7 @@ class _Extractor:
         from dotenv import dotenv_values
 
         # Its own settings from Lite's settings file, the shell's over them.
-        read = dotenv_values(self.env_file) if self.env_file else {}
+        read = dotenv_values(Path(self.env_file).expanduser()) if self.env_file else {}
         env = {k: v for k, v in read.items() if k.startswith("LOOM_EXTRACTOR_") and v is not None}
         env |= {k: v for k, v in os.environ.items() if k.startswith("LOOM_EXTRACTOR_")}
         env |= {

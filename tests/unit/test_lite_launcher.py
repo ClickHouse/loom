@@ -957,23 +957,31 @@ def test_lite_says_whether_ask_ai_has_its_local_model(monkeypatch: pytest.Monkey
     assert "install Ollama" in lite._ask_ai(base, "qwen3:8b")
 
 
+@pytest.mark.parametrize("tilde", [False, True])
 def test_the_extractor_takes_its_own_settings_from_lite_s_settings_file(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, tilde: bool
 ) -> None:
     """`LOOM_EXTRACTOR_*` lines in `<data>/loom.env` reach the extractor, under the
     shell's; nothing else of the file does."""
     data = tmp_path / "lite"
     data.mkdir()
     (data / lite.SETTINGS_FILE).write_text(
-        "LOOM_EXTRACTOR_OCR_LANGUAGES=deu\nLOOM_EXTRACTOR_MEMORY_MB=256\nOPENAI_API_KEY=sk-file\n"
+        "LOOM_EXTRACTOR_OCR_LANGUAGES=deu\nLOOM_EXTRACTOR_MEMORY_MB=256\n"
+        "LOOM_EXTRACTOR_CONCURRENCY=2\nOPENAI_API_KEY=sk-file\n"
     )
     monkeypatch.delenv("LOOM_ENV_FILE", raising=False)
+    if tilde:
+        monkeypatch.setenv("HOME", str(tmp_path))
+        monkeypatch.setenv("USERPROFILE", str(tmp_path))
+        monkeypatch.setenv("LOOM_ENV_FILE", "~/lite/loom.env")
     monkeypatch.delenv("LOOM_EXTRACTOR_OCR_LANGUAGES", raising=False)
+    monkeypatch.delenv("LOOM_EXTRACTOR_CONCURRENCY", raising=False)
     monkeypatch.setenv("LOOM_EXTRACTOR_MEMORY_MB", "512")
     (extractor, _server), _, code = _lite(monkeypatch, data, health=[None, _UP])
     assert code == 0
     assert extractor.env["LOOM_EXTRACTOR_OCR_LANGUAGES"] == "deu"
     assert extractor.env["LOOM_EXTRACTOR_MEMORY_MB"] == "512"
+    assert extractor.env["LOOM_EXTRACTOR_CONCURRENCY"] == "2"
     assert "OPENAI_API_KEY" not in extractor.env
 
 
@@ -1005,7 +1013,7 @@ def test_lite_reads_its_data_directorys_settings_not_the_start_directorys(
 def test_the_lite_command_puts_no_start_directory_env_file_in_its_environment(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    from server.cli import app
+    from server.cli import main
 
     (tmp_path / ".env").write_text("ANTHROPIC_API_KEY=sk-from-the-project\n")
     monkeypatch.chdir(tmp_path)
@@ -1015,7 +1023,7 @@ def test_the_lite_command_puts_no_start_directory_env_file_in_its_environment(
     monkeypatch.setattr(
         lite, "run", lambda args: seen.append(os.environ.get("ANTHROPIC_API_KEY")) or 0
     )
-    assert app.main(["lite", "--path", str(tmp_path / "lite")]) == 0
+    assert main(["lite", "--path", str(tmp_path / "lite")]) == 0
     assert seen == [None]
 
 
