@@ -1045,13 +1045,13 @@ conflicts and writes `memory.ask` answers. Both default to fakes that need no ne
     after it, when it has less time left than the alias's last finished inference took
     for as much text. What it has left runs to its deadline, or to its fixed cut less
     500 ms when that comes first (below). Before the wait, what is left counts from when
-    the running inference should end, so a search that would fit were the running
-    inference faster can still keep its order. Waiting on that chance, it would keep
-    other searches from the wait. A search the rate refuses starts no inference, which
-    would end past its deadline or its fixed cut less 500 ms and hold the slot from the
-    next search. A search that finds the slot free starts its inference, so the rate
-    stays current, unless its caller's cut is already due (`busy` in `degraded`) or the
-    checks before the inference left less time than the rate needs
+    the running inference should end, or from now once that has passed, so a search that
+    would fit were the running inference faster can still keep its order. Waiting on
+    that chance, it would keep other searches from the wait. A search the rate refuses
+    starts no inference, which would end past its deadline or its fixed cut less 500 ms
+    and hold the slot from the next search. A search that finds the slot free starts its
+    inference, so the rate stays current, unless its caller's cut is already due (`busy`
+    in `degraded`) or the checks before the inference left less time than the rate needs
     (`rerank:local: input_order_kept (timeout spent before inference)`). The second
     applies only when the time from the rerank's call to its deadline (below) would have
     been enough. Neither counts a provider failure. A search whose inference outlasts

@@ -193,7 +193,8 @@ class _Turns:
         - another search holds the seat and this one may not take it (`_Turns`);
         - before the wait: no time is left to wait; its end comes before `running_ends`;
           `org` is not the holder's and its wait ends before `running_ends`; or the rate
-          says the inference, started at `running_ends`, ends past its end (`_too_slow`);
+          says the inference, started at `running_ends`, or now once that has passed, ends
+          past its end (`_too_slow`);
         - during the wait: `deadline` or the caller's cut less CUT_RESERVE_S passes
           (`cut_deadline.left_s`, read again every _RECHECK_S), or another search takes the
           seat;
