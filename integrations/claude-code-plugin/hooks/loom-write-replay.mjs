@@ -8,7 +8,7 @@
 //
 // Usage: node loom-write-replay.mjs <job-file.json>
 
-import { planeEnabled, runHookMain, scheduleExit } from "../lib/loom-client.mjs";
+import { envSwitch, planeEnabled, runHookMain, scheduleExit } from "../lib/loom-client.mjs";
 import { removeFile } from "../lib/tmp-state.mjs";
 import { REPLAY_DEADLINE_MS, replayWrites } from "../lib/write-spool.mjs";
 
@@ -22,10 +22,12 @@ async function main() {
   // The job file only names the start: it holds nothing to read.
   if (process.argv[2]) removeFile(process.argv[2]);
   // A write is sent only while the plane it belongs to runs: observations are
-  // memory's, usage counters the ledger's. A line of a plane that is off waits.
+  // memory's, usage counters the ledger's and LOOM_USAGE's, as in loom-usage.mjs.
+  // A line of a plane or switch that is off waits.
   await replayWrites({
     deadlineMs: REPLAY_DEADLINE_MS,
-    allowed: (op) => (op === "cost.record_turns" ? planeEnabled("ledger") : planeEnabled("memory")),
+    allowed: (op) =>
+      op === "cost.record_turns" ? planeEnabled("ledger") && envSwitch("LOOM_USAGE", true) : planeEnabled("memory"),
   });
 }
 

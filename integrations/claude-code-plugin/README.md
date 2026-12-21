@@ -521,7 +521,8 @@ append. A detached
 answer is stored once. It stops at the first answer that says to retry, which
 includes a server configuration it has not finished, and keeps the rest. A write
 the server refuses for good is dropped, as is one of a session that went off the
-record meanwhile. No hook waits for the spool and no bound above changes.
+record meanwhile. A usage write waits while `LOOM_USAGE` is off. No hook waits
+for the spool and no bound above changes.
 `loom doctor --client` shows what waits and what was dropped
 (`client:write-spool`).
 

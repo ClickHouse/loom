@@ -24,6 +24,7 @@ const root = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
 const CAPTURE = path.join(root, "hooks", "loom-capture.mjs");
 const USAGE = path.join(root, "hooks", "loom-usage.mjs");
 const SESSION_START = path.join(root, "hooks", "loom-session-start.mjs");
+const REPLAY = path.join(root, "hooks", "loom-write-replay.mjs");
 const CLIENT = path.join(root, "lib", "loom-client.mjs");
 /** A JWT-shaped token whose one claim is `jti: "t"`. */
 const TOKEN = "e30.eyJqdGkiOiJ0In0.sig";
@@ -604,7 +605,10 @@ test("session start removes a day-old spool of another token and counts it", asy
     assert.equal(spoolWrite(box, loom.url, { tid: "u", key: "00000000-0000-4000-8000-0000000000aa" }), true);
     const [other] = fs.readdirSync(box.tmp).filter((f) => SPOOL_RE.test(f));
     const old = new Date(Date.now() - 25 * 3600 * 1000);
-    fs.utimesSync(path.join(box.tmp, other), old, old);
+    // The sweep expires lines by their own ts_ms, so the line is a day old as well as its file.
+    const file = path.join(box.tmp, other);
+    fs.writeFileSync(file, fs.readFileSync(file, "utf8").replace(/"ts_ms":\d+/, `"ts_ms":${old.getTime()}`));
+    fs.utimesSync(file, old, old);
     const r = await run(
       SESSION_START,
       ["SessionStart"],
@@ -630,6 +634,47 @@ test("a line spooled by a hook carries the time its request was sent, not the ti
     const t1 = Date.now();
     const [line] = spooled(box);
     assert.ok(line.ts_ms >= t0 && line.ts_ms < t1 - 500, `sent at +${line.ts_ms - t0} ms of ${t1 - t0}`);
+  } finally {
+    await loom.close();
+    cleanup(box);
+  }
+});
+
+test("the replayer keeps a usage line while LOOM_USAGE is off and still sends the observation", async () => {
+  const box = sandbox();
+  const loom = await standIn();
+  const observeKey = "00000000-0000-4000-8000-000000000001";
+  const usageKey = "00000000-0000-4000-8000-000000000002";
+  try {
+    assert.equal(spoolWrite(box, loom.url, { op: "observe.record", key: observeKey }), true);
+    assert.equal(
+      spoolWrite(box, loom.url, {
+        op: "cost.record_turns",
+        key: usageKey,
+        headers: { "x-request-id": "loomhook-2", "x-loom-hook-name": "loom-usage" },
+        body: { org: "o", namespace: "n", session_id: SESSION, turns: [] },
+      }),
+      true,
+    );
+    const r = await run(REPLAY, [], envOf(box, loom.url, { LOOM_USAGE: "off" }), "");
+    assert.deepEqual([r.code, r.stdout], [0, ""]);
+    // Observations are still allowed: exactly one post, under its key.
+    assert.deepEqual(
+      loom.seen.map((x) => [x.op, x.key]),
+      [["observe.record", observeKey]],
+    );
+    // The usage line waits untouched, and nothing was counted as dropped for it.
+    assert.deepEqual(
+      spooled(box).map((l) => [l.op, l.key]),
+      [["cost.record_turns", usageKey]],
+    );
+    assert.deepEqual(spoolBacklog({ tmp: box.tmp }).drops, {
+      evicted: 0,
+      expired: 0,
+      refused: 0,
+      conflict: 0,
+      off_record: 0,
+    });
   } finally {
     await loom.close();
     cleanup(box);

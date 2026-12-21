@@ -312,8 +312,16 @@ test("a line older than 24 h is not counted as waiting, and a trim drops it as e
 test("sweepExpiredSpools removes a spool of another token or server a day old, and counts its lines", () =>
   inTmp(({ tmp }) => {
     const now = Date.now();
-    seed(tmp, [{ key: "mine" }]);
-    seed(tmp, [{ key: "theirs-1" }, { key: "theirs-2" }], "u");
+    // Lines are expired by their own ts_ms, not by the age of the file.
+    seed(tmp, [{ key: "mine", ts_ms: now - 25 * HOUR }]);
+    seed(
+      tmp,
+      [
+        { key: "theirs-1", ts_ms: now - 25 * HOUR },
+        { key: "theirs-2", ts_ms: now - 26 * HOUR },
+      ],
+      "u",
+    );
     appendWrite(write({ srv: "http://other.example", key: "elsewhere", ts_ms: now }), { tmp, now });
     const other = tmpStatePath("write-spool", `${URL_}|u`, { ext: ".writes.jsonl", tmp });
     const old = new Date(now - 25 * HOUR);
@@ -330,6 +338,79 @@ test("sweepExpiredSpools removes a spool of another token or server a day old, a
     assert.equal(sweepExpiredSpools({ tmp, now }), 1);
     assert.equal(sweepExpiredSpools({ tmp, now }), 0);
     assert.equal(spoolBacklog({ tmp, now }).drops.expired, 3);
+  }));
+
+test("sweepExpiredSpools keeps a line appended while it counts the expired ones, and a fresh line of an old file", (t) =>
+  inTmp(async ({ tmp }) => {
+    const now = Date.now();
+    const old = new Date(now - 25 * HOUR);
+    seed(tmp, [{ key: "stale", ts_ms: now - 25 * HOUR }]);
+    fs.utimesSync(spoolFile(tmp), old, old);
+    // A writer appends as the sweep records its drop count.
+    const real = fs.writeSync;
+    let armed = true;
+    t.mock.method(fs, "writeSync", (...args) => {
+      if (armed) {
+        armed = false;
+        assert.equal(appendWrite(write({ key: "fresh", ts_ms: now }), { tmp, now }), true);
+      }
+      return real(...args);
+    });
+    assert.equal(sweepExpiredSpools({ tmp, now }), 1);
+    assert.deepEqual(keys(tmp), ["fresh"]);
+    assert.equal(spoolBacklog({ tmp, now }).events, 1);
+    assert.equal(spoolBacklog({ tmp, now }).drops.expired, 1);
+    assert.deepEqual(named(tmp, CLAIM_RE), []);
+    // A fresh line in an old file (one appended after its age was read) stays too.
+    seed(
+      tmp,
+      [
+        { key: "stale-2", ts_ms: now - 25 * HOUR },
+        { key: "fresh-2", ts_ms: now - HOUR },
+      ],
+      "u",
+    );
+    fs.utimesSync(spoolFile(tmp, "u"), old, old);
+    assert.equal(sweepExpiredSpools({ tmp, now }), 1);
+    assert.deepEqual(
+      lines(tmp, "u").map((l) => l.key),
+      ["fresh-2"],
+    );
+    assert.equal(spoolBacklog({ tmp, now }).drops.expired, 2);
+    assert.deepEqual(named(tmp, CLAIM_RE), []);
+  }));
+
+test("a replay that claims the spool between a writer's open and its write does not lose the line", (t) =>
+  inTmp(async ({ tmp }) => {
+    const now = Date.now();
+    const a = write({ ts_ms: now - 2000 });
+    const b = write({ ts_ms: now - 1000 });
+    assert.equal(appendWrite(a, { tmp, now }), true);
+    const s = server();
+    const real = fs.writeSync;
+    let replay;
+    // The replay claims and reads the spool (A only) as B's write is about to land in it.
+    t.mock.method(fs, "writeSync", (...args) => {
+      if (!replay) replay = replayWrites({ tmp, now, post: s.post, isOff: () => false });
+      return real(...args);
+    });
+    assert.equal(appendWrite(b, { tmp, now }), true);
+    const out = await replay;
+    assert.deepEqual(
+      s.calls.map((c) => c.key),
+      [a.key],
+    );
+    assert.equal(out.sent, 1);
+    // B's line is back in the spool under its own key, for the next replay.
+    assert.deepEqual(keys(tmp), [b.key]);
+    assert.deepEqual(named(tmp, CLAIM_RE), []);
+    const next = server();
+    t.mock.restoreAll();
+    assert.equal((await replayWrites({ tmp, now, post: next.post, isOff: () => false })).sent, 1);
+    assert.deepEqual(
+      next.calls.map((c) => c.key),
+      [b.key],
+    );
   }));
 
 test("spoolBacklog counts waiting lines, their oldest and the drops, over every identity", () =>

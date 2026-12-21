@@ -127,6 +127,22 @@ function addDrops(srv, tid, counts, { tmp, now }) {
   writeJsonFile(file, next);
 }
 
+/** Append `text` to the spool at `file`, again when a claim (a replay's or a
+ *  trim's rename) moved the file between the open and the write: the claimer
+ *  may have read it before the line landed. A line it did read is posted twice
+ *  under one Idempotency-Key, which the server stores once. */
+function appendLines(file, text) {
+  for (let tries = 0; tries < 4; tries += 1) {
+    const written = writePrivateFile(file, text, { append: true });
+    try {
+      const at = fs.statSync(file);
+      if (at.dev === written.dev && at.ino === written.ino) return;
+    } catch (e) {
+      if (e?.code !== "ENOENT") throw e;
+    }
+  }
+}
+
 /** Drop what is expired, then the oldest lines past `events` or `bytes`:
  *  {keep, expired, evicted}, `keep` oldest first. */
 function settle(lines, now, { events = MAX_EVENTS, bytes: maxBytes = MAX_BYTES } = {}) {
@@ -179,7 +195,12 @@ function firstTs(file) {
  *  full spool is rewritten once in many appends. */
 function trim(srv, tid, { tmp, now }) {
   const file = spoolPath(srv, tid, tmp);
-  const size = fs.statSync(file).size;
+  let size;
+  try {
+    size = fs.statSync(file).size;
+  } catch {
+    return; // claimed since the append: its claimer settles the lines
+  }
   const full = size > MAX_BYTES || (size >= MAX_EVENTS * MIN_LINE_BYTES && countLines(file) > MAX_EVENTS);
   if (!full && now - firstTs(file) <= MAX_AGE_MS) return;
   const taken = claimOf(file, tmp);
@@ -190,7 +211,7 @@ function trim(srv, tid, { tmp, now }) {
     events: Math.floor(MAX_EVENTS * share),
     bytes: Math.floor(MAX_BYTES * share),
   });
-  if (keep.length) writePrivateFile(file, keep.map((l) => `${l.raw}\n`).join(""), { append: true });
+  if (keep.length) appendLines(file, keep.map((l) => `${l.raw}\n`).join(""));
   removeFile(taken);
   addDrops(srv, tid, { expired, evicted }, { tmp, now });
 }
@@ -202,7 +223,7 @@ function put(lines, { tmp, now }) {
   for (const l of lines) {
     const id = [l.line.srv, l.line.tid];
     ids.set(id.join("|"), id);
-    writePrivateFile(spoolPath(...id, tmp), `${l.raw}\n`, { append: true });
+    appendLines(spoolPath(...id, tmp), `${l.raw}\n`);
   }
   for (const [srv, tid] of ids.values()) trim(srv, tid, { tmp, now });
 }
@@ -485,26 +506,36 @@ export function startReplay({
 }
 
 /**
- * Remove this user's spool and claim files, of any server and token, last
- * written more than MAX_AGE_MS ago, and count their lines as `expired` drops
- * of the identity each names: the files of another token or server are never
- * replayed from here, so nothing else would end them. One directory listing and
- * a stat each, and a read only of a file that is removed. Returns how many
- * files went; never throws.
+ * Take this user's spool and claim files, of any server and token, last
+ * written more than MAX_AGE_MS ago: each is claimed by rename, its lines older
+ * than MAX_AGE_MS are counted as `expired` drops of the identity each names
+ * (the files of another token or server are never replayed from here, so
+ * nothing else would end them), the other lines go back to their spools, and
+ * only the claim is removed, so a line appended meanwhile is never lost. One
+ * directory listing and a stat each, and a read only of a file that is taken.
+ * Returns how many old files it took; never throws.
  */
 export function sweepExpiredSpools({ tmp = os.tmpdir(), now = Date.now() } = {}) {
   let removed = 0;
   try {
     for (const { file, st } of ownFiles(tmp, SPOOL_RE, CLAIM_RE)) {
       if (now - st.mtimeMs <= MAX_AGE_MS) continue;
+      const taken = claimOf(file, tmp);
+      if (!taken) continue;
+      const fresh = [];
       const ids = new Map();
-      for (const l of fileLines(file).map(parsed)) {
+      for (const l of fileLines(taken).map(parsed)) {
         if (!l) continue;
+        if (now - l.ts <= MAX_AGE_MS) {
+          fresh.push(l);
+          continue;
+        }
         const id = `${l.line.srv}|${l.line.tid}`;
         ids.set(id, { srv: l.line.srv, tid: l.line.tid, n: (ids.get(id)?.n ?? 0) + 1 });
       }
+      put(fresh, { tmp, now });
       for (const { srv, tid, n } of ids.values()) addDrops(srv, tid, { expired: n }, { tmp, now });
-      if (removeFile(file)) removed += 1;
+      if (removeFile(taken)) removed += 1;
     }
   } catch {
     /* an unreadable tmp: the next session start sweeps */

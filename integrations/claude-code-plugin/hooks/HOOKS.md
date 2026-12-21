@@ -186,10 +186,11 @@ is JSON on stdin.
   writes none. A spool keeps at most 2,000 writes or 8 MiB and drops the oldest
   first. A line is never sent once it is 24 hours old, and it leaves the disk at
   the next replay or session start after that, and usually at the next append;
-  a session start also
-  removes a spool no replay reaches. A request that can be spooled carries an
-  `Idempotency-Key`, and the replay sends the same one, so a write the server
-  kept but did not answer is stored once. A detached `loom-write-replay`
+  a session start also removes the expired lines of a spool no replay reaches.
+  A write a replay's claim of the spool would catch mid-append is written again
+  to the spool. A request that can be spooled carries an `Idempotency-Key`, and
+  the replay sends the same one, so a write the server kept but did not answer,
+  or that a claim also read, is stored once. A detached `loom-write-replay`
   process posts the spool, started at most once a minute at a session start, or
   when a later `observe.record` or `cost.record_turns` is answered 2xx. It
   stops at the first answer that says to retry (the store is down or busy, a
@@ -554,7 +555,7 @@ record: the run, the code it changes and its usage counters.
 | loom-usage             | ledger                                                                                                                                                                                                                                     |
 | loom-validate-gate     | memory                                                                                                                                                                                                                                     |
 | loom-working-memory    | memory                                                                                                                                                                                                                                     |
-| loom-write-replay      | memory (replays observe.record); ledger (replays cost.record_turns)                                                                                                                                                                        |
+| loom-write-replay      | memory (replays observe.record); ledger and `LOOM_USAGE` (replays cost.record_turns)                                                                                                                                                       |
 
 ## What a prompt gets
 

@@ -93,9 +93,11 @@ export function readJsonFile(file, fallback = {}) {
   }
 }
 
-/** Write (or append) `text` to `file` with mode 0600. Throws, changing
- *  nothing, when the path is a symlink, not a regular file, a hard link, or
- *  owned by another user: someone else may have planted it in a shared tmp dir. */
+/** Write (or append) `text` to `file` with mode 0600; the stat of the file
+ *  written, whose dev and ino tell whether it is still the one at `file`.
+ *  Throws, changing nothing, when the path is a symlink, not a regular file, a
+ *  hard link, or owned by another user: someone else may have planted it in a
+ *  shared tmp dir. */
 export function writePrivateFile(file, text, { append = false } = {}) {
   const c = fs.constants;
   // No O_TRUNC: truncate only after the checks, so a planted hard link to a
@@ -114,6 +116,7 @@ export function writePrivateFile(file, text, { append = false } = {}) {
     fs.fchmodSync(fd, 0o600);
     if (!append) fs.ftruncateSync(fd, 0);
     fs.writeSync(fd, text);
+    return st;
   } finally {
     fs.closeSync(fd);
   }
