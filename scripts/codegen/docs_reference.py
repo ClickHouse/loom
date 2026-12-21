@@ -578,7 +578,15 @@ class _ModuleCodes(NamedTuple):
 
 def _module_codes(path: Path) -> _ModuleCodes:
     tree = ast.parse(path.read_text(encoding="utf-8"))
-    found = _ModuleCodes(path.relative_to(ROOT).as_posix(), {}, {}, [], set(), set(), [])
+    found = _ModuleCodes(
+        path=path.relative_to(ROOT).as_posix(),
+        positions={},
+        constants={},
+        imports=[],
+        literals=set(),
+        named=set(),
+        calls=[],
+    )
     for stmt in tree.body:
         if isinstance(stmt, ast.FunctionDef | ast.AsyncFunctionDef):
             names = [a.arg for a in (*stmt.args.posonlyargs, *stmt.args.args)]
@@ -590,20 +598,20 @@ def _module_codes(path: Path) -> _ModuleCodes:
             if code := _code_text(stmt.value):
                 found.constants.update({t.id: code for t in targets if isinstance(t, ast.Name)})
     for node in ast.walk(tree):
-        named: list[tuple[object, ast.expr]] = []  # a dict key or keyword and its value
+        pairs: list[tuple[object, ast.expr]] = []  # a dict key or keyword and its value
         if isinstance(node, ast.ImportFrom):
             source = node.module or ""
             found.imports.extend((a.asname or a.name, source, a.name) for a in node.names)
         elif isinstance(node, ast.Dict):
             entries = zip(node.keys, node.values, strict=True)
-            named = [(k.value, v) for k, v in entries if isinstance(k, ast.Constant)]
+            pairs = [(k.value, v) for k, v in entries if isinstance(k, ast.Constant)]
         elif isinstance(node, ast.Call):
-            named = [(k.arg, k.value) for k in node.keywords]
+            pairs = [(k.arg, k.value) for k in node.keywords]
             if isinstance(node.func, ast.Name):
                 args = {i: code for i, a in enumerate(node.args) if (code := _code_text(a))}
                 if args:
                     found.calls.append((node.func.id, args))
-        for name, value in named:
+        for name, value in pairs:
             if name not in _CODE_NAMES:
                 continue
             if code := _code_text(value):
@@ -633,9 +641,11 @@ def _code_literals() -> dict[str, set[str]]:
     imports (`"code": UNKNOWN_OP`), and "X" passed in the code position of a helper such
     as `_conflict("X", message)`, which the module defines or imports by name. A module
     is parsed once and only what it says about codes is kept: the helper or the
-    constant a module names may be defined in a module read later. The operator CLI
-    (server/cli) is left out: it prints the codes of its own outcomes and answers no
-    request."""
+    constant a module names may be defined in a module read later. The scan keeps no
+    scopes, so a parameter or local that shares a module constant's name reads as the
+    constant, and it does not follow a constant named through its module
+    (`gates.ROLE_REFUSAL_CODE`). The operator CLI (server/cli) is left out: it prints
+    the codes of its own outcomes and answers no request."""
     scans = {
         _module_name(path): _module_codes(path)
         for path in sorted((ROOT / "server").rglob("*.py"))
@@ -646,8 +656,8 @@ def _code_literals() -> dict[str, set[str]]:
         known = _in_scope(codes, scans, lambda m: m.positions)
         constants = _in_scope(codes, scans, lambda m: m.constants)
         passed = {args[known[f]] for f, args in codes.calls if known.get(f) in args}
-        named = {constants[name] for name in codes.named if name in constants}
-        for code in codes.literals | passed | named:
+        by_name = {constants[name] for name in codes.named if name in constants}
+        for code in codes.literals | passed | by_name:
             found[code].add(codes.path)
     return found
 

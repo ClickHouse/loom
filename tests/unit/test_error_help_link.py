@@ -135,15 +135,15 @@ def test_a_code_named_by_a_module_constant_is_collected(
 ) -> None:
     """A module that answers `"code": UNKNOWN_ROW` names its code through a constant: its
     own or one it imports, under another name too, in a dict entry or a keyword, and
-    although the constant's module is read after it. A name bound to no code, bound
-    inside a function, or a parameter names none, and neither does the operator CLI,
-    whose codes are printed and not answered."""
+    although the constant's module is read after it. A name bound to a number or to a
+    string that is no code, a name bound only inside a function and a parameter name
+    none, and neither does the operator CLI, whose codes are printed and not answered."""
     from scripts.codegen import docs_reference as gen
 
     plane = tmp_path / "server" / "plane"
     plane.mkdir(parents=True)
     (plane / "answers.py").write_text(
-        "from server.plane.words import LIMIT, UNKNOWN_ROW\n"
+        "from server.plane.words import LIMIT, RETRYING, UNKNOWN_ROW\n"
         "from server.plane.words import ROW_SHUT as SHUT\n"
         "\n"
         "ROW_OWN = 'ROW_OWN'\n"
@@ -156,7 +156,11 @@ def test_a_code_named_by_a_module_constant_is_collected(
         "\n"
         "def own(row, code):\n"
         "    ROW_INNER = 'ROW_INNER'\n"
-        "    return [{'code': ROW_OWN}, {'code': ROW_INNER}, {'code': code}, {'code': LIMIT}]\n",
+        "    return [{'code': ROW_OWN}, {'code': ROW_INNER}, {'code': code}, {'code': LIMIT}]\n"
+        "\n"
+        "\n"
+        "def state(row):\n"
+        "    return {'code': RETRYING}\n",
         encoding="utf-8",
     )
     (plane / "words.py").write_text(
@@ -165,6 +169,7 @@ def test_a_code_named_by_a_module_constant_is_collected(
         "UNKNOWN_ROW = 'UNKNOWN_ROW'\n"
         "ROW_SHUT: Final = 'ROW_SHUT'\n"
         "ROW_UNUSED = 'ROW_UNUSED'\n"
+        "RETRYING = 'retrying'\n"
         "LIMIT = 30\n",
         encoding="utf-8",
     )
