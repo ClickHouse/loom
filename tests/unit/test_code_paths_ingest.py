@@ -73,18 +73,33 @@ class _Repo:
             k[2] for k in sorted(self.batches) if k[:2] == (org, ns) and self._waiting(k, **window)
         ][:limit]
 
-    async def unapplied_paths_bytes(self, org: str, **window: Any) -> tuple[int, int]:
-        waiting = left = 0
-        for key, parts in self.parts.items():
-            row = self.batches.get(key)
-            if key[0] != org or row is None or row["status"] != "pending" or row["cursor"]:
-                continue
-            size = sum(len(payload.encode()) for payload, _ in parts.values())
-            if self._waiting(key, **window):
-                waiting += size
-            else:
-                left += size
-        return waiting, left
+    async def waiting_paths_bytes(self, org: str, **window: Any) -> int:
+        return sum(
+            len(payload.encode())
+            for key, parts in self.parts.items()
+            if key[0] == org and key in self.batches and self._waiting(key, **window)
+            for payload, _ in parts.values()
+        )
+
+    async def left_paths_batches(self, org: str, ns: str, **window: Any) -> list[dict[str, Any]]:
+        left = [
+            b
+            for k, b in self.batches.items()
+            if k[:2] == (org, ns)
+            and b.get("status") == "pending"
+            and not b.get("cursor")
+            and len(self.parts.get(k, {})) < b["total_parts"]
+            and not self._waiting(k, **window)
+        ]
+        return sorted(left, key=lambda b: b["created_at"])
+
+    async def drop_paths_batches(
+        self, org: str, ns: str, batches: list[dict[str, Any]], error: str
+    ) -> None:
+        for batch in batches:
+            key = (org, ns, batch["batch_id"])
+            self.batches[key] = {**batch, "status": "failed", "error": error}
+            self.parts.pop(key, None)
 
     async def newest_paths_batch_at(self, org: str, ns: str) -> datetime | None:
         made = [b["created_at"] for (o, n, _), b in self.batches.items() if (o, n) == (org, ns)]
@@ -631,16 +646,15 @@ def test_a_namespace_holds_at_most_two_batches_that_wait(
         )
 
 
-def test_a_batch_its_sender_left_gives_its_room_back_and_counts_as_left(
+def test_a_batch_its_sender_left_gives_its_room_back(
     repo: _Repo, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A batch that lacks a part and took none for `UPLOAD_IDLE` was left by its sender (one
     that lost the parts it cut cannot finish it): it holds neither the namespace's room nor
-    the org's waiting bytes, and its parts count as left ones. A complete batch waits for the
-    apply however long ago its last part landed, and a left batch its sender comes back to
-    waits again."""
+    the org's waiting bytes. A complete batch waits for the apply however long ago its last
+    part landed, and a left batch its sender comes back to waits again."""
     first, last = _payloads()
-    left, done, third, fourth = (str(uuid.UUID(int=n)) for n in (1, 2, 3, 4))
+    left, done, third = (str(uuid.UUID(int=n)) for n in (1, 2, 3))
     monkeypatch.setattr(h, "naive_utc_now", lambda: NOW)
     _ingest(0, first, batch_id=left)
     _ingest(0, first, batch_id=done)
@@ -656,17 +670,61 @@ def test_a_batch_its_sender_left_gives_its_room_back_and_counts_as_left(
         _ingest(0, first, namespace="code-y", header=other)
 
     monkeypatch.setattr(h, "naive_utc_now", lambda: NOW + h.UPLOAD_IDLE + timedelta(seconds=1))
-    assert asyncio.run(repo.unapplied_paths_bytes(ORG, **h._waiting_window())) == (
-        len(first) + len(last),
-        len(first),
-    )
+    waiting = asyncio.run(repo.waiting_paths_bytes(ORG, **h._waiting_window()))
+    assert waiting == len(first) + len(last)
     assert _ingest(0, first, namespace="code-y", header=other).parts_received == 1
-    monkeypatch.setattr(settings, "code_paths_org_waiting_max_bytes", 10 * cap)
-    assert _ingest(0, first, batch_id=third).parts_received == 1
-    # the sender comes back to the left batch: it is finished, and waits again
+    # the sender comes back to the left batch before its namespace starts another: it is
+    # finished, and waits again
     assert _ingest(1, last, batch_id=left).complete
+    monkeypatch.setattr(settings, "code_paths_org_waiting_max_bytes", 10 * cap)
     with pytest.raises(OverloadedError, match=f"holds 2 shipments not applied yet \\({left}"):
-        _ingest(0, first, batch_id=fourth)
+        _ingest(0, first, batch_id=third)
+
+
+def test_a_start_ends_its_namespace_s_left_batches(
+    repo: _Repo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The parts of a left batch hold no namespace back, whatever the org's setting. The
+    next batch that starts in its namespace marks it failed and deletes its parts, so a
+    sender that lost the parts it cut frees their room by starting over. A refused start
+    ends nothing, and a batch that waits, complete or still uploaded, is not ended."""
+    first, last = _payloads()
+    left, new, uploading, next_y, fifth = (str(uuid.UUID(int=n)) for n in (1, 2, 3, 4, 5))
+    other = kit.header(_cfg(ORG, "code-y"), total_parts=2)
+    monkeypatch.setattr(h, "naive_utc_now", lambda: NOW)
+    _ingest(0, first, batch_id=left)
+    later = NOW + h.UPLOAD_IDLE + timedelta(seconds=1)
+    monkeypatch.setattr(h, "naive_utc_now", lambda: later)
+    cap = len(first)  # what the left batch holds
+    monkeypatch.setattr(settings, "code_paths_org_waiting_max_bytes", cap)
+    assert _ingest(0, first, namespace="code-y", batch_id=uploading, header=other).parts_received
+    with pytest.raises(OverloadedError, match="would take them past"):
+        _ingest(0, first, batch_id=new)
+    assert repo.batches[(ORG, NS, left)]["status"] == "pending"
+    assert sorted(repo.parts[(ORG, NS, left)]) == [0]
+
+    monkeypatch.setattr(settings, "code_paths_org_waiting_max_bytes", 10 * cap)
+    assert _ingest(0, first, batch_id=new).parts_received == 1
+    assert (ORG, NS, left) not in repo.parts
+    out = _status(batch_id=left)
+    assert (out.status, out.parts_received, out.missing_parts) == ("failed", 0, [0, 1])
+    assert out.error == (
+        "VALIDATION_FAILED: the batch lacked a part and took none for an hour, and batch "
+        f"{new} started after it; its parts are deleted"
+    )
+    refused = _refused("BATCH_CONFLICT", seq=1, payload=last, batch_id=left)
+    assert refused.message == f"batch {left} is already failed"
+
+    # one still uploaded waits for its sender, and a complete one for the apply
+    assert _ingest(1, last, batch_id=new).complete
+    monkeypatch.setattr(h, "naive_utc_now", lambda: later + h.UPLOAD_IDLE / 2)
+    assert _ingest(0, first, namespace="code-y", batch_id=next_y, header=other).parts_received
+    assert repo.batches[(ORG, "code-y", uploading)]["status"] == "pending"
+    assert sorted(repo.parts[(ORG, "code-y", uploading)]) == [0]
+    monkeypatch.setattr(h, "naive_utc_now", lambda: later + 2 * h.UPLOAD_IDLE)
+    assert _ingest(0, first, batch_id=fifth).parts_received == 1
+    assert repo.batches[(ORG, NS, new)]["status"] == "pending"
+    assert sorted(repo.parts[(ORG, NS, new)]) == [0, 1]
 
 
 def test_a_batch_starts_under_the_org_s_bound_and_can_then_be_finished(
@@ -710,39 +768,6 @@ def test_a_batch_starts_under_the_org_s_bound_and_can_then_be_finished(
         _ingest(0, first, batch_id=third)
     monkeypatch.setattr(settings, "code_paths_org_waiting_max_bytes", cap)
     assert _ingest(0, first, batch_id=third).parts_received == 1
-
-
-def test_the_parts_an_org_s_left_batches_hold_are_bounded(
-    repo: _Repo, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A sender that keeps losing its uploads leaves their parts stored until they expire.
-    While the parts of the org's batches left before they were applied hold
-    `code_paths_org_waiting_max_bytes`, no batch starts in any namespace of it; a left
-    batch its sender comes back to still takes its parts, and waits again."""
-    first, last = _payloads()
-    left, third = (str(uuid.UUID(int=n)) for n in (1, 3))
-    other = kit.header(_cfg(ORG, "code-y"), total_parts=2)
-    monkeypatch.setattr(h, "naive_utc_now", lambda: NOW)
-    _ingest(0, first, batch_id=left)
-    monkeypatch.setattr(h, "naive_utc_now", lambda: NOW + h.UPLOAD_IDLE + timedelta(seconds=1))
-    cap = len(first)
-    monkeypatch.setattr(settings, "code_paths_org_waiting_max_bytes", cap)
-    for kw in ({}, {"namespace": "code-y", "header": other}):
-        with pytest.raises(OverloadedError) as full:
-            _ingest(0, first, batch_id=third, **kw)
-    assert full.value.status_code == 503 and full.value.extra == {"retry_after_s": 60}
-    assert full.value.message == (
-        f"this org's shipments that were left before they were applied hold {len(first)} "
-        f"bytes of parts, at least {cap} (LOOM_CODE_PATHS_ORG_WAITING_MAX_BYTES); start this "
-        "one once those parts expire, seven days after their upload"
-    )
-    assert repo.batch_inserts == 1
-
-    assert _ingest(1, last, batch_id=left).complete
-    assert asyncio.run(repo.unapplied_paths_bytes(ORG, **h._waiting_window())) == (
-        len(first) + len(last),
-        0,
-    )
 
 
 def test_a_part_over_the_cap_or_not_gzip_is_refused(

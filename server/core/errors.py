@@ -1510,9 +1510,8 @@ class OverloadedError(LoomServerError):
     "reach_unverified"`, `retry_after_s` 5); a `code.paths_ingest` part 0 while its
     namespace holds `WAITING_BATCHES_MAX` batches that wait to be applied, or that would
     take the stored parts of its org's waiting batches past
-    `code_paths_org_waiting_max_bytes`, or while those of its org's shipments left unapplied
-    hold that much (`retry_after_s` 60; nothing was stored), or a part whose start or part
-    lease another upload holds (`retry_after_s` 1).
+    `code_paths_org_waiting_max_bytes` (`retry_after_s` 60; nothing was stored), or a part
+    whose start or part lease another upload holds (`retry_after_s` 1).
     Safe to resend on an idempotent op, or when it came before the handler ran;
     `retry_after_s` is the wait."""
 

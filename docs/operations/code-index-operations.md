@@ -358,17 +358,20 @@ for an entry this deployment indexes answers 422 `INDEXED_HERE`.
   and writes nothing; other content under the same batch id or part number answers 422
   `BATCH_CONFLICT`. A part before its batch's part 0 answers 422 `BATCH_NOT_STARTED`. A
   batch takes parts for six days after its part 0.
-- **What an org stages is bounded where a batch starts.** A namespace holds at most two
+- **What an org stages is gated where a batch starts.** A namespace holds at most two
   batches that wait to be applied; a third part 0 answers 503 with `retry_after_s: 60`. A
   batch waits while every part of it is stored, or while its uploader still sends parts: one
   that lacks a part and has taken none for an hour was left, until its uploader sends the
   next. A part 0 answers the same 503 when it would take the stored parts of the org's
-  waiting batches past `LOOM_CODE_PATHS_ORG_WAITING_MAX_BYTES` (4 GiB, read at each call),
-  or while the parts of the org's batches left before they were applied hold as much; a
-  left part counts until it expires. A started batch is refused no part for room, so it can
-  always be finished. The parts an org holds for batches not applied yet stay near twice
-  the setting: each start finds both counts under it, and only the batches started since
-  add to them.
+  waiting batches past `LOOM_CODE_PATHS_ORG_WAITING_MAX_BYTES` (4 GiB, read at each call).
+  The setting gates starts and bounds no batch: a started batch is refused no part for room,
+  so it can always be finished, and holds up to 64 GiB (16,384 parts of 4 MiB). Starts in
+  several namespaces at the same moment each pass on what is stored.
+- **A new batch ends its namespace's left batches.** When part 0 starts a batch, each batch
+  of the namespace that was left is marked `failed`, with an `error` that names the new
+  batch, and its parts are deleted. An uploader that lost its parts frees their room by
+  starting over, and left parts never count against a start. A left batch that no later
+  batch ends keeps its parts until they expire.
 - **Staging is transient.** A batch row lasts 30 days in `code_paths_batches` and a part 7
   days in `code_paths_parts`, by their TTLs. A namespace's erasure purges both, and refuses
   a part while it runs (`ERASURE_RUNNING`).

@@ -1847,7 +1847,7 @@
           "default": 4294967296,
           "minimum": 1,
           "type": "integer",
-          "description": "Max bytes the stored parts of one org's shipments that wait to be applied may hold, and those of its shipments left unapplied: a new shipment is refused with a retry past it."
+          "description": "A new shipment of an org starts only while the stored parts of its shipments that wait to be applied, with the new one's first part, hold at most this many bytes; past it the start is refused with a retry. A started shipment takes all its parts whatever this is, up to 64 GiB."
         },
         "code_pr_backfill_months": {
           "default": 12,

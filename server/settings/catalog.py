@@ -1672,8 +1672,10 @@ class CodeSettings(BaseModel):
     # Take the index another Loom instance ships for an entry whose `indexer` is `external`
     # (code.paths_ingest). Off: the operation refuses every part.
     code_paths_apply_enabled: bool = False
-    # Max bytes the stored parts of one org's shipments that wait to be applied may hold, and
-    # those of its shipments left unapplied: a new shipment is refused with a retry past it.
+    # A new shipment of an org starts only while the stored parts of its shipments that wait
+    # to be applied, with the new one's first part, hold at most this many bytes; past it
+    # the start is refused with a retry. A started shipment takes all its parts whatever
+    # this is, up to 64 GiB.
     code_paths_org_waiting_max_bytes: Annotated[int, LIVE] = Field(
         default=4 * 1024 * 1024 * 1024, ge=1
     )

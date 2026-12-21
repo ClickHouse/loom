@@ -1,9 +1,9 @@
 """The staging store of a shipped index (`loom.code_paths_batches`,
 `loom.code_paths_parts`), run on clickhouse-local against the tables of schema.sql: a batch
 row reads back as written, a namespace's newest batch and the batches that wait to be
-applied are found, a batch its sender left waits no longer, the parts of an org's batches
-not applied yet are counted in bytes, waiting or left, and a part is found by number with
-its hash."""
+applied are found, a batch its sender left waits no longer and is ended with its parts,
+the parts of an org's waiting batches are counted in bytes, and a part is found by number
+with its hash."""
 
 from __future__ import annotations
 
@@ -165,10 +165,8 @@ async def test_a_batch_waits_while_it_is_complete_or_its_sender_still_uploads_it
     )
     window = _window(T0 - timedelta(seconds=1), hour)
     assert await repo.waiting_paths_batches(ORG, NS, 9, **window) == [complete, given, started]
-    assert await repo.unapplied_paths_bytes(ORG, **window) == (
-        len("payload-0") + 5,
-        len("payload-0"),  # the left batch's part
-    )
+    assert await repo.waiting_paths_bytes(ORG, **window) == len("payload-0") + 5
+    assert [str(b["batch_id"]) for b in await repo.left_paths_batches(ORG, NS, **window)] == [left]
     # asked before the hour has passed, the left batch still waits
     window = _window(T0 - timedelta(seconds=1))
     assert await repo.waiting_paths_batches(ORG, NS, 9, **window) == [
@@ -177,14 +175,15 @@ async def test_a_batch_waits_while_it_is_complete_or_its_sender_still_uploads_it
         given,
         started,
     ]
-    assert await repo.unapplied_paths_bytes(ORG, **window) == (2 * len("payload-0") + 5, 0)
+    assert await repo.waiting_paths_bytes(ORG, **window) == 2 * len("payload-0") + 5
+    assert await repo.left_paths_batches(ORG, NS, **window) == []
 
 
-async def test_an_org_s_unapplied_parts_are_counted_in_bytes(repo: CodeRepo) -> None:
-    """The bytes of every stored part of the org's batches the apply has not taken, across
-    its namespaces: a part of a batch the apply took, or of another org, does not count."""
+async def test_an_org_s_waiting_parts_are_counted_in_bytes(repo: CodeRepo) -> None:
+    """The bytes of every stored part of the org's waiting batches, across its namespaces:
+    a part of a batch the apply took, or of another org, does not count."""
     before = _window(T0 - timedelta(seconds=1))
-    assert await repo.unapplied_paths_bytes(ORG, **before) == (0, 0)
+    assert await repo.waiting_paths_bytes(ORG, **before) == 0
     mine = await _batch(repo, 1, parts=2)
     elsewhere = await _batch(repo, 2, ns="code-y")
     taken = await _batch(repo, 3, ns="code-w")
@@ -193,13 +192,44 @@ async def test_an_org_s_unapplied_parts_are_counted_in_bytes(repo: CodeRepo) -> 
     await _part(repo, taken, 0, ns="code-w")
     await _settle(repo, "code-w", taken, cursor="0:0:" + "0" * 64)
     await repo.insert_paths_part("other", NS, mine, 0, "payload-x" * 9, "0" * 64)
-    assert await repo.unapplied_paths_bytes(ORG, **before) == (3 * len("payload-0"), 0)
-    assert await repo.unapplied_paths_bytes("other", **before) == (0, 0)  # no batch row there
+    assert await repo.waiting_paths_bytes(ORG, **before) == 3 * len("payload-0")
+    assert await repo.waiting_paths_bytes("other", **before) == 0  # no batch row there
     await _settle(repo, NS, mine, status="applied")
-    assert await repo.unapplied_paths_bytes(ORG, **before) == (len("payload-0"), 0)
-    # the parts of a batch started before the window wait no longer: they count as left
+    assert await repo.waiting_paths_bytes(ORG, **before) == len("payload-0")
+    # the parts of a batch started before the window wait no longer
     after = _window(T0 + timedelta(seconds=1))
-    assert await repo.unapplied_paths_bytes(ORG, **after) == (0, len("payload-0"))
+    assert await repo.waiting_paths_bytes(ORG, **after) == 0
+
+
+async def test_a_left_batch_is_marked_failed_and_its_parts_deleted(repo: CodeRepo) -> None:
+    """A namespace's left batches are read whole: short of a part, past the window, and
+    without any part. Ended, each reads back failed with its error and every other column
+    as it was, and its parts are gone. A complete batch and another namespace's parts stay,
+    and the next read finds none."""
+    left = await _batch(repo, 1, parts=2)
+    bare = await _batch(repo, 2, parts=2, at=1)  # its part 0 never landed
+    complete = await _batch(repo, 3, at=2)
+    elsewhere = await _batch(repo, 4, ns="code-y", parts=2)
+    for batch_id, ns in ((left, NS), (complete, NS), (elsewhere, "code-y")):
+        await _part(repo, batch_id, 0, ns=ns)
+    after = _window(T0 + timedelta(seconds=5))
+    found = await repo.left_paths_batches(ORG, NS, **after)
+    assert [str(b["batch_id"]) for b in found] == [left, bare]
+    assert set(found[0]) == set(paths_staging.BATCH_COLS)
+    before: Any = await repo.get_paths_batch(ORG, NS, left)
+
+    await repo.drop_paths_batches(ORG, NS, found, "VALIDATION_FAILED: left")
+    ended: Any = await repo.get_paths_batch(ORG, NS, left)
+    assert (ended["status"], ended["error"]) == ("failed", "VALIDATION_FAILED: left")
+    assert ended["version"] > before["version"]
+    keep = set(paths_staging.BATCH_COLS) - {"status", "error", "version"}
+    assert {c: ended[c] for c in keep} == {c: before[c] for c in keep}
+    assert (await repo.get_paths_batch(ORG, NS, bare) or {})["status"] == "failed"
+    assert await repo.paths_parts_received(ORG, NS, left) == []
+    assert await repo.paths_parts_received(ORG, NS, complete) == [0]
+    assert await repo.paths_parts_received(ORG, "code-y", elsewhere) == [0]
+    assert await repo.left_paths_batches(ORG, NS, **after) == []
+    assert (await repo.get_paths_batch(ORG, NS, complete) or {})["status"] == "pending"
 
 
 async def test_a_purge_reads_which_namespaces_hold_a_state_row_or_a_batch(

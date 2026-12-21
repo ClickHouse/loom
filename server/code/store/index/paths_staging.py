@@ -4,14 +4,14 @@ the parts of each, until a batch is merged into the index tables or expires.
 A batch row's first version is written when part 0 arrives, with the shipment's header.
 The header and a stored part never change. Every statement binds its values and filters
 on the sort-key prefix (org, namespace, batch_id), or on the org alone for the bytes an
-org's unapplied batches hold.
+org's waiting batches hold.
 """
 
 from __future__ import annotations
 
 import uuid
 from datetime import datetime
-from typing import TypedDict, cast
+from typing import Any, TypedDict, cast
 
 from server.code.domain.index.blame_range import sha_text
 from server.code.store.index.base import CodeRepoBase
@@ -49,6 +49,28 @@ _WAITING = """
         OR greatest(b.created_at, p.touched) > {touched_after:DateTime}
     )
 """
+# A batch its sender left: pending, not taken, short of a part, and started before
+# `started_after` or neither started nor given a part since `touched_after`. The apply takes
+# a batch only once every part of it is stored, so it never takes one of these.
+_LEFT = """
+    b.status = 'pending' AND b.cursor = '' AND p.received < b.total_parts
+    AND (
+        b.created_at <= {started_after:DateTime}
+        OR greatest(b.created_at, p.touched) <= {touched_after:DateTime}
+    )
+"""
+# The stored parts of a namespace's batches: how many distinct ones, and when the newest
+# landed. A batch with none reads 0 and 1970 (`join_use_nulls = 0`).
+_NAMESPACE_PARTS = """
+    LEFT JOIN (
+        SELECT batch_id, toUInt32(countDistinct(seq)) AS received, max(created_at) AS touched
+        FROM loom.code_paths_parts
+        WHERE org = {org:String} AND namespace = {ns:String}
+        GROUP BY batch_id
+    ) AS p ON p.batch_id = b.batch_id
+"""
+# How many left batches one start reads and ends.
+_LEFT_PER_START = 100  # not a setting: each start ends them all, so a namespace holds few
 
 
 class PathsBatch(TypedDict):
@@ -156,13 +178,7 @@ class PathsStagingMixin(CodeRepoBase):
             f"""
             SELECT b.batch_id AS batch_id
             FROM loom.code_paths_batches AS b FINAL
-            LEFT JOIN (
-                SELECT batch_id, toUInt32(countDistinct(seq)) AS received,
-                       max(created_at) AS touched
-                FROM loom.code_paths_parts
-                WHERE org = {{org:String}} AND namespace = {{ns:String}}
-                GROUP BY batch_id
-            ) AS p ON p.batch_id = b.batch_id
+            {_NAMESPACE_PARTS}
             WHERE b.org = {{org:String}} AND b.namespace = {{ns:String}} AND {_WAITING}
             ORDER BY b.created_at
             LIMIT {{limit:UInt32}}
@@ -178,16 +194,66 @@ class PathsStagingMixin(CodeRepoBase):
         )
         return [str(r["batch_id"]) for r in rows]
 
-    async def unapplied_paths_bytes(
+    async def left_paths_batches(
+        self, org: str, ns: str, *, started_after: datetime, touched_after: datetime
+    ) -> list[PathsBatch]:
+        """The namespace's batches their senders left (`_LEFT`), every column of each, the
+        oldest first."""
+        rows = await self._ch.query_all(
+            f"""
+            SELECT b.* FROM loom.code_paths_batches AS b FINAL
+            {_NAMESPACE_PARTS}
+            WHERE b.org = {{org:String}} AND b.namespace = {{ns:String}} AND {_LEFT}
+            ORDER BY b.created_at
+            LIMIT {{limit:UInt32}}
+            SETTINGS join_use_nulls = 0
+            """,
+            {
+                "org": org,
+                "ns": ns,
+                "limit": _LEFT_PER_START,
+                "started_after": started_after,
+                "touched_after": touched_after,
+            },
+        )
+        return [cast(PathsBatch, r) for r in rows]
+
+    async def drop_paths_batches(
+        self, org: str, ns: str, batches: list[PathsBatch], error: str
+    ) -> None:
+        """Mark the batches failed with `error`, then delete their parts, without waiting
+        for the delete. The mark comes first: a part upload that reads its batch after it is
+        refused."""
+        if not batches:
+            return
+        rows = []
+        for batch in batches:
+            stored: dict[str, Any] = dict(batch)
+            row = {col: stored[col] for col in BATCH_COLS}
+            row.update(
+                commit_sha=sha_text(batch["commit_sha"]),
+                base_sha=sha_text(batch["base_sha"]),
+                status="failed",
+                error=error,
+                version=max(version_now(), batch["version"] + 1),
+            )
+            rows.append(row)
+        await self._ch.insert("loom.code_paths_batches", rows)
+        await self._ch.execute(
+            "DELETE FROM loom.code_paths_parts WHERE org = {org:String}"
+            " AND namespace = {ns:String} AND batch_id IN {ids:Array(UUID)}"
+            " SETTINGS lightweight_deletes_sync = 0",
+            {"org": org, "ns": ns, "ids": [str(b["batch_id"]) for b in batches]},
+        )
+
+    async def waiting_paths_bytes(
         self, org: str, *, started_after: datetime, touched_after: datetime
-    ) -> tuple[int, int]:
-        """(waiting, left): the payload bytes of the stored parts of the org's batches the
-        apply has not taken, split between the batches that wait (`_WAITING`) and the ones
-        that wait no longer, which their senders left or which passed the parts window."""
+    ) -> int:
+        """The payload bytes of the stored parts of the org's batches that wait
+        (`_WAITING`), across its namespaces."""
         row = await self._ch.query_one(
             f"""
-            SELECT sumIf(p.bytes, {_WAITING}) AS waiting,
-                   sumIf(p.bytes, NOT ({_WAITING})) AS left_bytes
+            SELECT sum(p.bytes) AS waiting
             FROM loom.code_paths_batches AS b FINAL
             INNER JOIN (
                 SELECT namespace, batch_id, sum(payload_bytes) AS bytes,
@@ -196,11 +262,11 @@ class PathsStagingMixin(CodeRepoBase):
                 WHERE org = {{org:String}}
                 GROUP BY namespace, batch_id
             ) AS p ON p.namespace = b.namespace AND p.batch_id = b.batch_id
-            WHERE b.org = {{org:String}} AND b.status = 'pending' AND b.cursor = ''
+            WHERE b.org = {{org:String}} AND {_WAITING}
             """,
             {"org": org, "started_after": started_after, "touched_after": touched_after},
         )
-        return (int(row["waiting"] or 0), int(row["left_bytes"] or 0)) if row else (0, 0)
+        return int(row["waiting"] or 0) if row else 0
 
     async def insert_paths_part(
         self, org: str, ns: str, batch_id: str, seq: int, payload: str, payload_hash: str
