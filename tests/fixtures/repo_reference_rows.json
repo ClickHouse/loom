@@ -187,6 +187,7 @@
     ["ssh://git@git.example:2222", ""],
     ["git.example:acme:1234/api", "git.example/acme:1234/api"],
     ["https://:git.example:8443/acme/api", ""],
-    ["https://:8443/git.example:acme/api/team", ""]
+    ["https://:8443/git.example:acme/api/team", ""],
+    ["https://:acme:[team]/api/team", ""]
   ]
 }

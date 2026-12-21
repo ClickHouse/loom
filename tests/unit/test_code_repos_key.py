@@ -215,6 +215,8 @@ KEYS: dict[str, tuple[str, str]] = {
     # No host stands before the `:` that ends the host part.
     "https://:git.example:8443/acme/api": ("acme/api", NO_IDENTITY),
     "https://:8443/git.example:acme/api/team": ("api/team", NO_IDENTITY),
+    # The first part holds a `:` before text in brackets it does not start with.
+    "https://:acme:[team]/api/team": ("api/team", NO_IDENTITY),
 }
 SWEPT = list(dict.fromkeys([*SHARED, *KEYS]))
 _PATHS = [value for value, (_, why) in KEYS.items() if why == PATH]
