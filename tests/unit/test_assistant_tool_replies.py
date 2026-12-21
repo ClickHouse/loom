@@ -81,12 +81,13 @@ def test_a_long_document_comes_back_cut_within_the_result_bound(
     assert len(json.dumps(result, ensure_ascii=False)) <= settings.assistant_max_tool_result_chars
 
 
-def _answering(monkeypatch: pytest.MonkeyPatch, result: dict[str, Any]) -> None:
-    """`tools/call` answered with `result`."""
+def _answering(monkeypatch: pytest.MonkeyPatch, *results: dict[str, Any]) -> None:
+    """Each `tools/call` answered with the next of `results`, in order."""
+    left = iter(results)
 
     def client(**kw: Any) -> httpx.AsyncClient:
         async def answer(request: httpx.Request) -> httpx.Response:
-            return httpx.Response(200, json={"jsonrpc": "2.0", "id": 1, "result": result})
+            return httpx.Response(200, json={"jsonrpc": "2.0", "id": 1, "result": next(left)})
 
         return httpx.AsyncClient(transport=httpx.MockTransport(answer), base_url=kw["base_url"])
 
@@ -129,19 +130,6 @@ def test_an_expired_page_is_the_tools_answer(monkeypatch: pytest.MonkeyPatch) ->
     }
 
 
-def _answering_each(monkeypatch: pytest.MonkeyPatch, results: list[dict[str, Any]]) -> None:
-    """Each `tools/call` answered with the next of `results`, in order."""
-    left = iter(results)
-
-    def client(**kw: Any) -> httpx.AsyncClient:
-        async def answer(request: httpx.Request) -> httpx.Response:
-            return httpx.Response(200, json={"jsonrpc": "2.0", "id": 1, "result": next(left)})
-
-        return httpx.AsyncClient(transport=httpx.MockTransport(answer), base_url=kw["base_url"])
-
-    monkeypatch.setattr(tools, "new_client", client)
-
-
 def _structured(payload: dict[str, Any]) -> dict[str, Any]:
     return {"content": [], "isError": False, "structuredContent": payload}
 
@@ -150,7 +138,8 @@ def test_after_an_expired_page_the_search_runs_again_and_its_page_is_read(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when the search an expired page names, or the page that search parks under the
-    same handle while its hits have not changed, is refused as a repeated request."""
+    same handle while its hits have not changed, is refused as a repeated request, or when
+    the expiry also frees another search of the answer."""
     follow = {
         "page": "page/0123456789abcdef0123@0",
         "org": "acme",
@@ -160,9 +149,14 @@ def test_after_an_expired_page_the_search_runs_again_and_its_page_is_read(
     }
     cut = {"results": [{"source_uri": "doc/runbook"}], "cut": {"next": {"arguments": follow}}}
     rest = {"results": [{"source_uri": "doc/deploy"}]}
-    _answering_each(
+    other = {"results": [{"source_uri": "doc/rollback"}]}
+    _answering(
         monkeypatch,
-        [_structured(cut), page_expired_result(), _structured(cut), _structured(rest)],
+        _structured(cut),
+        _structured(other),
+        page_expired_result(),
+        _structured(cut),
+        _structured(rest),
     )
     tool = tools.Tools("acme", "team", "token", "run")
 
@@ -171,12 +165,34 @@ def test_after_an_expired_page_the_search_runs_again_and_its_page_is_read(
         return receipt.result
 
     assert call({"query": "deploy runbook"}) == cut
+    assert call({"query": "rollback plan"}) == other
     assert call(follow)["reason"] == "page_expired"
+    # The expiry frees only the search it continues.
+    with pytest.raises(AssistantUpstreamError, match="repeated"):
+        call({"query": "rollback plan"})
     assert call({"query": "Deploy  runbook"}) == cut
     assert call(follow) == rest
     # A page that was read is a completed request again.
     with pytest.raises(AssistantUpstreamError, match="repeated"):
         call(follow)
+
+
+def test_each_cursor_of_a_search_is_another_request(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when a search's `cursor` is left out of its repeat key, which refuses the page
+    a code search's cursor reads as a repeat of the search."""
+    sent = _sent(monkeypatch)
+    tool = tools.Tools("acme", "team", "token", "run")
+
+    def call(arguments: dict[str, Any]) -> None:
+        asyncio.run(tool.call("loom_code_search", arguments, origin="model"))
+
+    call({"query": "token refresh"})
+    call({"query": "token refresh", "cursor": "c1"})
+    call({"query": "token refresh", "cursor": "c2"})
+    assert [a.get("cursor") for a in sent] == [None, "c1", "c2"]
+    with pytest.raises(AssistantUpstreamError, match="repeated"):
+        call({"query": "Token  refresh", "cursor": "c1"})
+    assert len(sent) == 3
 
 
 @pytest.mark.parametrize("name", ["loom_help_search", "loom_code_search", "loom_memory_get"])
