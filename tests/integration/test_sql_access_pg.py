@@ -43,10 +43,10 @@ _EVERY = "every entry beyond the setup's grants"
 # admin and the object's owner remove such a grant (`_owners_step`).
 _GRANTOR_LEAVES = ", which a revoke by its grantor leaves"
 _ORPHAN_STEP = (
-    "; for a grant a revoke by its grantor leaves, an admin removes SUPERUSER from a grantor "
-    "that is a superuser, whose revoke Postgres runs as the owner's, then the owner of the "
-    "object grants the grantor the privilege on the same object WITH GRANT OPTION, the grantor "
-    "revokes its grant, and the owner revokes the privilege from the grantor"
+    "; to remove a grant its grantor's revoke leaves, an admin takes SUPERUSER from the grantor if "
+    "it has it (Postgres runs a superuser's revoke as the owner) and may give it back afterwards, "
+    "the object's owner grants the grantor the privilege on the same object WITH GRANT OPTION, the "
+    "grantor revokes its grant, and the owner revokes the privilege from the grantor"
 )
 # The grants a role made on schema loom, its relations and their columns.
 _GRANTS_BY = """
@@ -304,7 +304,7 @@ def _found(role: str, lines: list[str], left: list[str]) -> str:
 async def _owners_step(privilege: str, grantor: str, grantee: str) -> None:
     """The refusal's step for a grant of `privilege` (`SELECT ON <relation>`) that `grantor`
     made to `grantee` and a revoke by `grantor` leaves. Postgres runs a superuser's GRANT
-    and REVOKE as the owner's."""
+    and REVOKE as the owner."""
     async with pg.dedicated() as conn:
         await conn.execute(f"ALTER ROLE {grantor} NOSUPERUSER")
         await conn.execute(f"GRANT {privilege} TO {grantor} WITH GRANT OPTION")
@@ -681,6 +681,7 @@ async def test_a_grant_to_public_on_a_surface_view_is_left_to_an_admin(ch: Any, 
         lines, left, grantor = [public], [public], me
         revoke = f"REVOKE SELECT ON {scope} FROM PUBLIC"
         async with pg.dedicated() as conn:
+            # Unused here: `_drop_chain` revokes from these two roles and drops them.
             await conn.execute(f"CREATE ROLE {other} NOLOGIN")
             await conn.execute(f"CREATE ROLE {via} NOLOGIN")
             await conn.execute(f"GRANT SELECT ON {scope} TO PUBLIC")

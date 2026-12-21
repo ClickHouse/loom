@@ -97,10 +97,10 @@ _BEYOND = "beyond the setup's grants: "
 # The admin's step when the setup's revokes take back none of those entries.
 _EVERY = "every entry beyond the setup's grants"
 _ORPHAN_STEP = (
-    "; for a grant a revoke by its grantor leaves, an admin removes SUPERUSER from a grantor "
-    "that is a superuser, whose revoke Postgres runs as the owner's, then the owner of the "
-    "object grants the grantor the privilege on the same object WITH GRANT OPTION, the grantor "
-    "revokes its grant, and the owner revokes the privilege from the grantor"
+    "; to remove a grant its grantor's revoke leaves, an admin takes SUPERUSER from the grantor if "
+    "it has it (Postgres runs a superuser's revoke as the owner) and may give it back afterwards, "
+    "the object's owner grants the grantor the privilege on the same object WITH GRANT OPTION, the "
+    "grantor revokes its grant, and the owner revokes the privilege from the grantor"
 )
 NO_ROW = f"WHERE user_name = '{surface_pg.NO_USER}'"
 OPEN = app.Verdict()

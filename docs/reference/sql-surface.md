@@ -480,10 +480,11 @@ pointed at Postgres or a table they read is missing; `loom migrate` always sets 
   owner counts) or as the grantor with no option, which revokes nothing; either way the
   grant stays. Such a grant, for example a column grant made through an option on its table
   that a revoke of that option leaves, is named with `which a revoke by its grantor leaves`.
-  An admin then removes `SUPERUSER` from a grantor that is a superuser, the object's owner
-  grants the grantor the privilege on the same object `WITH GRANT OPTION`, the grantor
-  revokes its grant, and the owner revokes the privilege from the grantor. An admin fixes
-  every difference in an admin's role, which Loom never alters.
+  To remove such a grant, an admin takes `SUPERUSER` from the grantor if it has it and may
+  give it back afterwards, the object's owner grants the grantor the privilege on the same
+  object `WITH GRANT OPTION`, the grantor revokes its grant, and the owner revokes the
+  privilege from the grantor. An admin fixes every difference in an admin's role, which Loom
+  never alters.
 - `LOOM_CH_USER` needs `NAMED COLLECTION ADMIN` on the collection,
   `TABLE ENGINE ON PostgreSQL` and `SELECT ON system.server_settings` (`loom ch-setup`
   prints them). A replicated ClickHouse stores named collections in Keeper

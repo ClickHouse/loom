@@ -60,10 +60,10 @@ _WANTED = frozenset({("schema loom", "USAGE"), *((f"view loom.{v}", "SELECT") fo
 _OPTION = " WITH GRANT OPTION"
 # How an admin and the object's owner remove a grant its grantor's revoke leaves.
 _ORPHAN_STEP = (
-    "; for a grant a revoke by its grantor leaves, an admin removes SUPERUSER from a grantor "
-    "that is a superuser, whose revoke Postgres runs as the owner's, then the owner of the "
-    "object grants the grantor the privilege on the same object WITH GRANT OPTION, the grantor "
-    "revokes its grant, and the owner revokes the privilege from the grantor"
+    "; to remove a grant its grantor's revoke leaves, an admin takes SUPERUSER from the grantor if "
+    "it has it (Postgres runs a superuser's revoke as the owner) and may give it back afterwards, "
+    "the object's owner grants the grantor the privilege on the same object WITH GRANT OPTION, the "
+    "grantor revokes its grant, and the owner revokes the privilege from the grantor"
 )
 # What the source views say when the surface cannot read Postgres: no row for anyone, and no
 # table read, so a query opens no Postgres session.
@@ -141,7 +141,7 @@ def role_access_sql(role: str, version_num: int) -> list[str]:
     """The role's bounds, its USAGE on schema loom and its SELECT on the three views. The
     revokes take back only what the owner of schema loom and of its relations granted, grant
     options and a relation's columns too: Postgres runs a revoke by the owner, a member of it
-    or a superuser as the owner's, and leaves every other grantor's grant. CASCADE also takes
+    or a superuser as the owner, and leaves every other grantor's grant. CASCADE also takes
     each grant made through an option the owner gave the role: without it Postgres refuses
     the revoke."""
     bound, bound_s = transaction_bound(version_num)
