@@ -133,6 +133,16 @@ def test_required_read_ops_return_content() -> None:
         assert not lost, f"{name} no longer answers {sorted(lost)} as content"
 
 
+def test_a_tune_draft_answers_code_symbols_and_setting_text_as_content() -> None:
+    paths = set(content_fields(OPERATIONS_BY_NAME["namespace.tune"].output_model))
+    assert {
+        "proposals[].current",
+        "proposals[].proposed",
+        "proposals[].evidence.code_symbols[].path",
+        "proposals[].evidence.code_symbols[].qualified_name",
+    } <= paths
+
+
 def test_every_code_op_returns_content_or_says_why() -> None:
     code_ops = {op.name: op for op in ALL_OPERATIONS if op.name.startswith("code.")}
     silent = sorted(

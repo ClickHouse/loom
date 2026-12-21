@@ -222,11 +222,11 @@ class TuneProposal(BaseModel):
     # Why, from the evidence, and the expected effect.
     rationale: Annotated[str, CONTENT]
     # The setting's current value ("" when none is set or the caller may not read it).
-    current: str
+    current: Annotated[str, CONTENT]
     # The revision `current` is at, when the setting is revisioned (the guide); else None.
     current_revision: int | None = None
     # The value the proposal would set.
-    proposed: str
+    proposed: Annotated[str, CONTENT]
     evidence: TuneEvidence
     # The writers whose future memories the change shapes, most rows first, at most 20
     # (`affected_agents_total` counts all): for extraction instructions and an ontology

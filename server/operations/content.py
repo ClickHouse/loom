@@ -88,8 +88,8 @@ __all__ = [
 # A field of one of these names is content wherever it appears, unless the census says
 # otherwise for the model that declares it.
 CONTENT_NAMES: Final = frozenset({
-    "answer", "body", "chunk", "code", "content", "excerpt", "quote", "rows", "snippet",
-    "summary", "text", "title", "value", "values",
+    "answer", "body", "chunk", "code", "content", "excerpt", "qualified_name", "quote", "rows",
+    "snippet", "summary", "text", "title", "value", "values",
 })  # fmt: skip
 
 # A field of one of these names is never content, and why.
