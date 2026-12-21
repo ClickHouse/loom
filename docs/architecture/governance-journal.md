@@ -157,7 +157,9 @@ the two paths naming exactly the tables they delete, `authority_copy.SCOPE_TABLE
 org's removal from it (`authority_copy.forget_org`) on `org.delete`, whose tables are every
 content table. The whole-only deletes of a document purge (`document_purge._whole_only`)
 are held to `knowledge.document_purge`'s tables by the strict-guard cases in
-`tests/unit/test_document_purge_store.py`.
+`tests/unit/test_document_purge_store.py`, and `tests/unit/test_document_purge_coverage.py`
+holds that path to every content table of the purge's own list,
+`document_purge.PURGED_TABLES`.
 
 ## Governance field changes
 

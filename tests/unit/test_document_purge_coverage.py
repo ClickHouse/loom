@@ -116,12 +116,12 @@ def test_every_copied_table_with_an_address_is_purged_from_a_pre_copy() -> None:
 
 
 def test_the_purge_path_holds_every_content_table_the_purge_deletes_from() -> None:
-    """Inside a path the governance guard counts a delete from a content table the path's
-    tables leave out as a bypass. A pre-copy's tables leave inside `authority.copy_forget`,
-    which `authority_copy.forget` enters."""
+    """The purge worker's journal path holds every content table of the purge's own list,
+    whatever rows a case's fakes give the purge: inside a path the governance guard counts
+    a delete from a content table the path's tables leave out as a bypass. The `copy:`
+    entries are deleted inside `authority.copy_forget`, which `authority_copy._forget`
+    enters."""
     purged = {t for t in document_purge.PURGED_TABLES if not t.startswith("copy:")}
     path = governance_journal.REMOVAL_PATHS["knowledge.document_purge"].tables
     outside = sorted((purged & census.content_tables()) - path)
-    # in the path's own rule, or in the set it shares with the removals that purge below
-    # a revision when such a purge deletes from the table too
-    assert outside == [], "add each table to the path's rule or governance_journal._DOCUMENT_PURGE"
+    assert outside == [], "add each table to the tables of knowledge.document_purge"
