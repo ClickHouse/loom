@@ -11,7 +11,8 @@ from collections.abc import Sequence
 
 from server.core.errors import ValidationError
 
-LINES_PAST_TIME = (
+# The refusal of a range of the text, `lines` or `chars`, at a past time.
+RANGE_PAST_TIME = (
     "knowledge.get reads lines and chars of the document as it is now: send them without "
     "revision or known_as_of"
 )
@@ -48,6 +49,14 @@ def line_of(feeds: Sequence[int], offset: int) -> int:
     feeds are at `feeds` (`line_feeds`), as `split_lines` counts lines: a line feed
     belongs to the line it ends."""
     return bisect_left(feeds, offset) + 1
+
+
+def line_at(text: str, offset: int, start: int = 0, line: int = 1) -> int:
+    """The number, from 1, of the line that holds offset `offset` of `text`, as `line_of`
+    numbers it: line `line`, which holds offset `start`, and one more for each line feed
+    from `start` to `offset`. A text numbered at one or two offsets is counted so, without
+    finding all its line feeds."""
+    return line + text.count("\n", start, offset)
 
 
 def line_count(text: str) -> int:
@@ -113,9 +122,10 @@ def check_range(start: int, end: int) -> None:
 
 
 __all__ = [
-    "LINES_PAST_TIME",
+    "RANGE_PAST_TIME",
     "LineIndex",
     "check_range",
+    "line_at",
     "line_count",
     "line_feeds",
     "line_of",

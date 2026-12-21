@@ -364,7 +364,9 @@ async def _cat_pages(args: argparse.Namespace, agent: Agent, source_uri: str) ->
     read that stops short prints what it read, then where it stopped and why, and exits 2:
     a page cut with no `cut.next` (a server a release behind, or the transport's guard),
     a document that changed between two pages, or a continuation the server ignores."""
-    pages: list[dict[str, Any]] = []
+    pages: list[dict[str, Any]] = []  # every answer, which only --json prints
+    last: dict[str, Any] = {}
+    start: int | None = None  # where the first page's text starts
     said: list[str] = []
     served, tail, why = 0, "", ""
     total: int | None = None  # the length of the text the joined pages read
@@ -380,7 +382,11 @@ async def _cat_pages(args: argparse.Namespace, agent: Agent, source_uri: str) ->
             async for doc in answers:
                 if not doc.get("found"):
                     return _not_found(args, doc, namespace=agent.namespace, said=said)
-                pages.append(doc)
+                if start is None:
+                    start = int((doc.get("range") or {}).get("char_start") or 0)
+                if args.json:
+                    pages.append(doc)
+                last = doc
                 if doc.get("set_changed"):  # its text does not join the pages before it
                     why = CLI_TEXT["cli.files.changed"]
                     break
@@ -392,10 +398,10 @@ async def _cat_pages(args: argparse.Namespace, agent: Agent, source_uri: str) ->
                     tail = content
                 said += notes(doc)
     except NotAppliedError as e:
-        if not pages:  # nothing printed: the caller refuses it as such
+        if start is None:  # nothing printed: the caller refuses it as such
             raise
         why = CLI_TEXT["cli.files.unsupported"].format(field=", ".join(e.fields))
-    if not why and pages[-1].get("truncated"):
+    if not why and last.get("truncated"):
         why = CLI_TEXT["cli.files.cut_short"]
     if args.json:
         print(json.dumps(pages if args.reply_chars else pages[0], indent=2, default=str))
@@ -404,8 +410,7 @@ async def _cat_pages(args: argparse.Namespace, agent: Agent, source_uri: str) ->
             sys.stdout.write("\n")
         print_note_lines(said)
     if why:
-        at = int((pages[0].get("range") or {}).get("char_start") or 0) + served
-        return _stopped(args.address, at, total, why)
+        return _stopped(args.address, (start or 0) + served, total, why)
     return EXIT_OK if served else EXIT_NEGATIVE
 
 

@@ -214,8 +214,14 @@ knowledge_get = Operation(
     idempotent=True,
     required_role=Role.VIEWER,
     audit=False,
-    # The handler pages the text itself, with `cut.next` reading on.
-    reply_shape=ReplyShape(kind="self", narrow=GET_NARROW),
+    # The handler pages the text itself, with `cut.next` reading on. A cut the transport
+    # still makes of it leaves out what describes the span the page held.
+    reply_shape=ReplyShape(
+        kind="self",
+        paths=("content",),
+        narrow=GET_NARROW,
+        derived=(("content", ("range", "hidden_passages", "bidi_controls")),),
+    ),
 )
 
 

@@ -3,7 +3,9 @@
 byte for byte and only the last says it is complete; a continuation of a changed document
 says so; a budget too small for any text is refused with the least that serves a page. The
 transport's guard cuts what still does not fit, a page or a read it does not page, without
-a refusal, says the cut answer is partial and records a page's cut on the ledger row."""
+a refusal: a cut of a page's text says the answer is partial and leaves out the span and
+the continuation it no longer holds, a cut elsewhere keeps them, and a page's cut is
+recorded on the ledger row."""
 
 from __future__ import annotations
 
@@ -202,25 +204,70 @@ async def test_with_no_budget_a_read_is_never_cut(reads: dict[str, Any]) -> None
     assert (out.content, out.truncated, out.cut, out.complete) == (TEXT, False, None, True)
 
 
+# Fields the transport adds to a reply after the page was fitted, past the room it left.
+STRAY = {"ignored_args": [f"stray_{n}" for n in range(400)]}
+
+
 async def test_a_page_the_transport_still_cuts_says_it_is_partial(reads: dict[str, Any]) -> None:
     """Fails when a page that said `complete` is cut by the transport, past what the
-    page left for the fields added after it (`ignored_args`), and still says so."""
+    page left for the fields added after it (`ignored_args`), and still says so, or
+    still names the `range` and passages of the text it no longer holds."""
     reads["own"] = _row(TEXT[:3_000])
     page = await _read(BUDGET, reply_chars=BUDGET)
     assert (page.complete, page.evidence, page.cut) == (True, "complete", None)
-    payload = {**page.model_dump(mode="json"), "ignored_args": [f"stray_{n}" for n in range(400)]}
-    assert MCP.whole(payload) > BUDGET
+    payload = {**page.model_dump(mode="json"), **STRAY}
+    assert MCP.whole(payload) > BUDGET and payload["range"]["char_end"] == 3_000
     sent = await _guarded(payload, BUDGET)
     assert TEXT.startswith(sent["content"]) and len(sent["content"]) < 3_000
     assert sent["truncated"] is True and sent["cut"]["clipped"] == 1
     assert (sent["complete"], sent["evidence"]) == (False, "partial")
+    assert not {"range", "hidden_passages", "bidi_controls"} & sent.keys()
+    assert sent["ignored_args"] == STRAY["ignored_args"] and MCP.whole(sent) <= BUDGET
+
+
+async def test_a_cut_of_a_pages_text_drops_its_continuation(reads: dict[str, Any]) -> None:
+    """Fails when the transport cuts the text of a page that reads on and keeps the
+    page's `cut.next` or `cut.remaining`, which both start where the uncut text ended,
+    so following it would skip what the cut left out."""
+    page = (await _read(BUDGET, reply_chars=BUDGET)).model_dump(mode="json")
+    assert page["cut"]["next"] and page["cut"]["remaining"]
+    sent = await _guarded({**page, **STRAY}, BUDGET)
+    assert page["content"].startswith(sent["content"]) and sent["content"] != page["content"]
+    assert {k: v for k, v in sent["cut"].items() if v is not None} == {
+        "reason": "reply_budget",
+        "clipped": 1,
+    }
+    assert "range" not in sent and sent["complete"] is False
+
+
+async def test_a_cut_of_a_pages_list_keeps_its_text_whole(reads: dict[str, Any]) -> None:
+    """Fails when the transport, cutting a list of a page rather than its text, drops
+    the page's continuation or its count still to read, or a whole read's `complete`,
+    though the text they describe is whole."""
+    sections = [
+        {"heading": f"Section {n}", "note": "stale since the rota moved " * 4} for n in range(400)
+    ]
+    middle = (await _read(BUDGET, reply_chars=BUDGET)).model_dump(mode="json")
+    reads["own"] = _row(TEXT[:3_000])
+    whole = (await _read(BUDGET, reply_chars=BUDGET)).model_dump(mode="json")
+    for page in (middle, whole):
+        sent = await _guarded({**page, "stale_sections": sections}, BUDGET)
+        assert 0 < len(sent["stale_sections"]) < len(sections)
+        assert sent["content"] == page["content"] and sent["range"] == page["range"]
+        assert (sent["complete"], sent["evidence"]) == (page["complete"], page["evidence"])
+        own = page["cut"] or {}
+        assert sent["cut"] == {
+            **own,
+            "reason": own.get("reason", "reply_budget"),
+            "dropped": len(sections) - len(sent["stale_sections"]),
+        }
 
 
 async def test_a_read_at_a_past_time_held_as_passages_is_cut_not_refused() -> None:
     """A read at a past time of a document changed since answers the passages of then,
     which knowledge.get does not page. Fails when the transport, past the budget, cuts
-    a short text instead of the passages and refuses the answer with fields a past-time
-    read cannot narrow by."""
+    a short text instead of the passages, or refuses the answer naming fields to narrow
+    by that a past-time read refuses (`chars`, `lines`)."""
     passages = [
         DocumentPassage(chunk_idx=n, content=f"Passage {n}: " + "the rota. " * 300, doc_version=9)
         for n in range(30)
@@ -241,7 +288,7 @@ async def test_a_read_at_a_past_time_held_as_passages_is_cut_not_refused() -> No
     assert "next" not in sent["cut"] and MCP.whole(sent) <= 48_000
     with pytest.raises(ReplyBudgetTooSmallError) as refused:
         await _guarded(answer, 500)
-    assert refused.value.extra["narrow"] == ["chars", "lines"]
+    assert refused.value.extra["narrow"] == []
 
 
 async def test_a_paged_read_records_its_cut_on_the_ledger_row(

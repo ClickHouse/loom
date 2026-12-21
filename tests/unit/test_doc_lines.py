@@ -75,6 +75,18 @@ def test_line_of_numbers_each_character_by_the_line_split_lines_puts_it_in(text:
     assert at == len(text)
 
 
+@pytest.mark.parametrize("text", ["a", "a\n", "\n\n", "ab\r\ncd\n\ne", "доки\n中文\r\n終"])
+def test_line_at_numbers_an_offset_as_line_of_does(text: str) -> None:
+    """Fails when `line_at` numbers an offset by another line than `line_of`, counted from
+    the text's start or on from a known offset and its line."""
+    feeds = doc_lines.line_feeds(text)
+    for start in range(len(text)):
+        line = doc_lines.line_of(feeds, start)
+        assert doc_lines.line_at(text, start) == line
+        for offset in range(start, len(text)):
+            assert doc_lines.line_at(text, offset, start, line) == doc_lines.line_of(feeds, offset)
+
+
 @pytest.mark.parametrize("text", ["", "a", "a\n", "a\r\nb", "a\rb\n", "\n\n", "one\ntwo\r\n\nfour"])
 def test_line_count_and_line_span_match_split_lines(text: str) -> None:
     """Fails when `line_count` counts other lines than `split_lines`, or when the span of

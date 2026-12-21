@@ -67,7 +67,7 @@ DECLARED = {
     "knowledge.list": ("items", ("rows",), ("limit",)),
     "insights.query": ("rows", ("rows",), ("limit", "sql")),
     "context.fetch": ("ranges", ("content",), ("limit", "pattern")),
-    "knowledge.get": ("self", (), ("chars", "lines")),
+    "knowledge.get": ("self", ("content",), ("chars", "lines")),
     "code.read": ("self", (), ()),
     "code.diagram": ("self", (), ()),
     "code.rename_plan": ("self", (), ()),
@@ -128,15 +128,15 @@ def test_a_cut_names_a_continuation_unless_its_op_is_listed_with_why():
         assert argument in op.input_model.model_fields, name
 
 
-def test_a_derived_field_follows_a_list_the_shape_cuts():
-    """A field rendered from a list's items is named under one of the shape's paths, so a
-    cut that shortens the list leaves it out."""
+def test_a_derived_field_follows_a_part_the_shape_cuts():
+    """A field rendered from a list's items, or from a text, is named under one of the
+    shape's paths, so a cut that shortens the list or the text leaves it out."""
     derived = {
         op.name: op.reply_shape
         for op in ALL_OPERATIONS
         if op.reply_shape and op.reply_shape.derived
     }
-    assert set(derived) == {"search.query", "memory.search"}
+    assert set(derived) == {"search.query", "memory.search", "knowledge.get"}
     for name, shape in derived.items():
         for path, fields in shape.derived:
             assert path in shape.paths and fields, name

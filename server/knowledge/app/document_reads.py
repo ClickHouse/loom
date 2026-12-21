@@ -1179,7 +1179,7 @@ def _check_lines(input: KnowledgeGetInput, *, past: bool) -> None:
     if input.lines is None:
         return
     if past:
-        raise PastTimeUnsupportedError(doc_lines.LINES_PAST_TIME)
+        raise PastTimeUnsupportedError(doc_lines.RANGE_PAST_TIME)
     doc_lines.check_range(input.lines.start, input.lines.end)
 
 
@@ -1193,7 +1193,7 @@ def _check_chars(input: KnowledgeGetInput, *, past: bool) -> None:
     if input.lines is not None:
         raise ValidationError(CHARS_WITH_LINES, reason="chars_with_lines")
     if past:
-        raise PastTimeUnsupportedError(doc_lines.LINES_PAST_TIME)
+        raise PastTimeUnsupportedError(doc_lines.RANGE_PAST_TIME)
     if input.chars.end is not None and input.chars.end < input.chars.start:
         raise ValidationError(BAD_CHARS, reason="bad_chars")
 
@@ -1548,17 +1548,16 @@ def _page_request(input: KnowledgeGetInput, text: str) -> fetch_page.PageRequest
 
 
 def _served_range(text: str, page: fetch_page.Page) -> TextRange:
-    """Where the page lies in `text`, its lines numbered as `doc_lines.line_of` numbers
-    them (a line feed belongs to the line it ends), by counting line feeds; no lines for a
-    page of no text."""
+    """Where the page lies in `text`, its first and last lines numbered by
+    `doc_lines.line_at`; no lines for a page of no text."""
     if page.end <= page.start:
         return TextRange(char_start=page.start, char_end=page.end)
-    first = text.count("\n", 0, page.start) + 1
+    first = doc_lines.line_at(text, page.start)
     return TextRange(
         char_start=page.start,
         char_end=page.end,
         line_start=first,
-        line_end=first + text.count("\n", page.start, page.end - 1),
+        line_end=doc_lines.line_at(text, page.end - 1, page.start, first),
     )
 
 

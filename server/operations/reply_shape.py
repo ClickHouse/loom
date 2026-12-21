@@ -46,7 +46,8 @@ class ReplyShape:
 
     kind: ShapeKind
     # items: dotted list paths in serve order, the last dropped from first; rows: the row
-    # list; ranges: the text field.
+    # list; ranges: the text field; self: the text field the handler pages, where its own
+    # `cut.next` reads on from.
     paths: tuple[str, ...] = ()
     # The input fields a refusal offers to make the reply smaller, each a field of the
     # op's input model.
@@ -59,9 +60,9 @@ class ReplyShape:
     # sets to the argument of the cut's continuation, or to null when it has none, so a
     # client paging by the field reads the items the cut left out.
     resume_field: tuple[str, str] | None = None
-    # items: (list path, the dotted paths of fields rendered from its items): a reply that
-    # leaves out or clips an item of the list leaves those fields out, since they would
-    # still show what the cut left out.
+    # (path, the dotted paths of fields rendered from it): a reply that leaves out or clips
+    # an item of a list there, or cuts a text there, leaves those fields out, since they
+    # would still show what the cut left out.
     derived: tuple[tuple[str, tuple[str, ...]], ...] = ()
 
 
