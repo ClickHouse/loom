@@ -11,7 +11,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from server.auth import bot_flags, machines, revocation
+from server.auth import bot_flags, consent, machines, revocation
 from server.identity.app import account_admin
 from server.identity.store import namespaces
 
@@ -51,6 +51,7 @@ def store(monkeypatch: pytest.MonkeyPatch) -> _Store:
     monkeypatch.setattr(bot_flags, "state", enforced)
     monkeypatch.setattr(namespaces, "is_active", AsyncMock(return_value=True))
     monkeypatch.setattr(revocation, "revoked_outright", AsyncMock(return_value=False))
+    monkeypatch.setattr(consent, "unended", AsyncMock(return_value=[]))  # none to revoke
     monkeypatch.setattr(account_admin.audit, "emit", AsyncMock(return_value=""))
     return fake
 

@@ -61,7 +61,8 @@ def enforced(monkeypatch) -> None:
 
 
 class _Saved:
-    """The bot rows `create_bot` reads and writes, and the subjects whose tokens it ended."""
+    """The bot rows `create_bot` reads and writes, a row without `active` read as active,
+    and the subjects whose tokens it ended."""
 
     def __init__(self) -> None:
         self.bots: dict[str, Any] = {}
@@ -69,7 +70,8 @@ class _Saved:
         self.ended: list[tuple[str, str]] = []
 
     async def get(self, name: str, *, active_only: bool = True) -> Any:
-        return self.bots.get(name)
+        row = self.bots.get(name)
+        return None if row is None or (active_only and not row.get("active", True)) else row
 
     async def save(self, m: Any, *, by: str, active: bool = True) -> None:
         self.writes.append(m)
@@ -81,9 +83,9 @@ class _Saved:
 
 @pytest.fixture
 def saved(monkeypatch) -> _Saved:
-    from unittest.mock import AsyncMock
-
-    from server.auth import machines, revocation
+    """`_Saved`, with every namespace active and no revocation, wait or consent left in
+    the way."""
+    from server.auth import consent, machines, revocation
     from server.identity.store import namespaces
 
     fake = _Saved()
@@ -93,6 +95,7 @@ def saved(monkeypatch) -> _Saved:
     monkeypatch.setattr(revocation, "revoked_outright", AsyncMock(return_value=False))
     monkeypatch.setattr(revocation, "cut_off", fake.cut_off)
     monkeypatch.setattr(revocation, "wait_out", AsyncMock(return_value=None))
+    monkeypatch.setattr(consent, "unended", AsyncMock(return_value=[]))
     monkeypatch.setattr(account_admin.audit, "emit", AsyncMock(return_value=""))
     return fake
 
@@ -414,71 +417,43 @@ def test_a_delegating_bot_is_saved_with_its_redirect_uris(monkeypatch, tmp_path,
     assert f"delegation: consented, back to {_CALLBACK}" in capsys.readouterr().out
 
 
-def _stored_bots(monkeypatch, saved: dict[str, Any]) -> list[Any]:
-    """`machines.get` and `.save` over `saved`, with every namespace active and no
-    revocation, cutoff or consent left in the way; the saves made."""
-    from server.auth import consent, machines, revocation
-    from server.identity.store import namespaces
-
-    writes: list[Any] = []
-
-    async def get(name: str, *, active_only: bool = True) -> Any:
-        row = saved.get(name)
-        return None if row is None or (active_only and not row.get("active", True)) else row
-
-    async def save(m: machines.Machine, *, by: str, active: bool = True) -> None:
-        writes.append(m)
-        saved[m["name"]] = dict(m)
-
-    monkeypatch.setattr(machines, "get", get)
-    monkeypatch.setattr(machines, "save", save)
-    monkeypatch.setattr(namespaces, "is_active", AsyncMock(return_value=True))
-    monkeypatch.setattr(revocation, "revoked_outright", AsyncMock(return_value=False))
-    monkeypatch.setattr(revocation, "cut_off", AsyncMock(return_value=None))
-    monkeypatch.setattr(revocation, "wait_out", AsyncMock(return_value=None))
-    monkeypatch.setattr(consent, "unended", AsyncMock(return_value=[]))
-    monkeypatch.setattr(account_admin.audit, "emit", AsyncMock(return_value=""))
-    return writes
-
-
 def test_a_replace_of_a_delegating_bot_names_what_it_must_send_again(
-    monkeypatch, tmp_path, capsys
+    saved, tmp_path, capsys
 ) -> None:
     """Fails when a key rotation that leaves out --delegation turns delegation off."""
     held: dict[str, Any] = {"name": "triage", "org": "acme", "ns_roles": [("triage", "writer")]}
     held |= {"delegation": "consented", "redirect_uris": [_CALLBACK], "public_keys": "k"}
-    held |= {"active": True}
-    writes = _stored_bots(monkeypatch, {"triage": held})
+    saved.bots["triage"] = held | {"active": True}
     args = _args(tmp_path / "bot.pem")
     args.replace = True
     assert bots._cmd_create(args) == 2
     said = capsys.readouterr().err
     assert f"would drop --delegation consented, --redirect-uri {_CALLBACK};" in said
     assert "this release cannot set it" not in said and "cannot set" not in said
-    assert writes == [] and not (tmp_path / "bot.pem").exists()
+    assert saved.writes == [] and not (tmp_path / "bot.pem").exists()
     again = _consented(tmp_path / "again.pem")
     again.replace = True
     again.redirect_uri = ["https://helpdesk.example.com/other"]  # a changed list drops nothing
     assert bots._cmd_create(again) == 0
-    assert writes[0]["delegation"] == "consented"
-    assert writes[0]["redirect_uris"] == ["https://helpdesk.example.com/other"]
+    assert saved.writes[0]["delegation"] == "consented"
+    assert saved.writes[0]["redirect_uris"] == ["https://helpdesk.example.com/other"]
 
 
 def test_a_disabled_delegating_bot_is_created_again_without_delegation(
-    monkeypatch, tmp_path, capsys
+    saved, tmp_path, capsys
 ) -> None:
     """Fails when a disabled bot that read as people cannot be created again without
     delegation, or drops it unasked: --clear-flags drops it, as it drops any flag."""
     held: dict[str, Any] = {"name": "triage", "org": "acme", "ns_roles": [("triage", "writer")]}
     held |= {"delegation": "consented", "redirect_uris": [_CALLBACK], "public_keys": "k"}
-    held |= {"active": False}
-    writes = _stored_bots(monkeypatch, {"triage": held})
+    saved.bots["triage"] = held | {"active": False}
     args = _args(tmp_path / "bot.pem")
     assert bots._cmd_create(args) == 2
-    assert "would drop --delegation consented" in capsys.readouterr().err and writes == []
+    assert "would drop --delegation consented" in capsys.readouterr().err
+    assert saved.writes == []
     args.clear_flags = True
     assert bots._cmd_create(args) == 0
-    assert (writes[0]["delegation"], writes[0]["redirect_uris"]) == ("", [])
+    assert (saved.writes[0]["delegation"], saved.writes[0]["redirect_uris"]) == ("", [])
 
 
 def test_bot_list_says_a_bot_reads_as_consenting_people(monkeypatch, capsys) -> None:

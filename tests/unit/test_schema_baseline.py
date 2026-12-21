@@ -395,7 +395,7 @@ def test_the_journal_files() -> None:
         "322_egress_implicit_gate.sql",
         "323_bot_flags_gate.sql",
         "324_item_link_writers.sql",
-        "322_delegation_consents.sql",
+        "325_delegation_consents.sql",
     ]
 
 

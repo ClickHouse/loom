@@ -1028,8 +1028,8 @@ def consents(world, monkeypatch) -> dict[str, list[str]]:
     return given
 
 
-def _create(bot: machines.Machine, *, replace: bool = False) -> None:
-    asyncio.run(account_admin.create_bot(bot, by="ops", replace=replace))
+def _create(bot: machines.Machine, *, replace: bool = False, clear_flags: bool = False) -> None:
+    asyncio.run(account_admin.create_bot(bot, by="ops", replace=replace, clear_flags=clear_flags))
 
 
 def test_a_disable_revokes_the_consents_people_gave_the_bot(world, consents) -> None:
@@ -1061,10 +1061,10 @@ def test_a_bot_whose_consents_a_disable_left_is_not_created_again(
     again = _consented_bot(["support=writer"], org="globex") if moved else _bot(["triage=writer"])
     held = dict(world["bots"]["triage"])
     with pytest.raises(ValueError, match="not all revoked: disable it"):
-        _create(again, replace=True)
+        _create(again, replace=True, clear_flags=not moved)
     assert world["bots"]["triage"] == held
     consents.clear()
-    _create(again, replace=True)
+    _create(again, replace=True, clear_flags=not moved)
     assert world["bots"]["triage"]["org"] == again["org"]
 
 
@@ -1074,6 +1074,20 @@ def test_a_replace_of_the_active_bot_keeps_its_consents(world, consents) -> None
     _create(_consented_bot(["triage=viewer"]), replace=True)
     assert consents == {"acme/triage": ["c1"]}
     assert world["revoked"] == [("sa:triage", "bot replaced")]
+
+
+def test_a_replace_that_clears_delegation_waits_for_a_disable(world, consents) -> None:
+    """Fails when a replace with clear_flags turns delegation off and keeps the consents
+    people gave: set again later, delegation would read as them without asking."""
+    _create(_consented_bot(["triage=writer"]))
+    consents["acme/triage"] = ["c1"]
+    held = dict(world["bots"]["triage"])
+    with pytest.raises(ValueError, match="not all revoked: disable it"):
+        _create(_bot(["triage=writer"]), replace=True, clear_flags=True)
+    assert world["bots"]["triage"] == held and world["revoked"] == []
+    assert asyncio.run(account_admin.disable_bot("triage", by="ops"))
+    _create(_bot(["triage=writer"]), replace=True, clear_flags=True)
+    assert world["bots"]["triage"]["delegation"] == "" and consents == {}
 
 
 def test_adopting_waits_for_sso_to_be_on(world, monkeypatch) -> None:

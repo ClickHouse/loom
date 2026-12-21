@@ -126,11 +126,11 @@ burst raised with the rate cut records both.
 | `loom.collections` | `deleted` | `flag_on_restrictive` | namespace | `collection.create` | 279 |
 | `loom.collections` | `owner` | `any_restrictive` | namespace | never widens | 279 |
 | `loom.collections` | `parent` | `parent_reach` | namespace | `collection.move` | 279 |
-| `loom.delegation_consents` | the row | `presence` (set widens) | org | `delegation.grant` | 322 |
-| `loom.delegation_consents` | `audiences` | `set_diff` (an added item widens) | org | `delegation.grant` | 322 |
-| `loom.delegation_consents` | `expires_at` | `limit` (lower restricts) | org | `delegation.grant` | 322 |
-| `loom.delegation_consents` | `namespaces` | `set_diff` (an added item widens) | org | `delegation.grant` | 322 |
-| `loom.delegation_consents` | `revoked` | `flag_on_restrictive` | org | `delegation.grant` | 322 |
+| `loom.delegation_consents` | the row | `presence` (set widens) | org | `delegation.grant` | 325 |
+| `loom.delegation_consents` | `audiences` | `set_diff` (an added item widens) | org | `delegation.grant` | 325 |
+| `loom.delegation_consents` | `expires_at` | `limit` (lower restricts) | org | `delegation.grant` | 325 |
+| `loom.delegation_consents` | `namespaces` | `set_diff` (an added item widens) | org | `delegation.grant` | 325 |
+| `loom.delegation_consents` | `revoked` | `flag_on_restrictive` | org | `delegation.grant` | 325 |
 | `loom.knowledge_group_members` | `deleted` | `flag_on_restrictive` | namespace | `knowledge.source.sync_now` | 279 |
 | `loom.knowledge_group_members` | `members` | `set_diff` (an added item widens) | namespace | `knowledge.source.sync_now` | 279 |
 | `loom.knowledge_source_rules` | the row | `presence` (set restricts; while `kind` one of `title_contains`, `participant`, `meeting`, `occurrence`, `thread`, `document`, `author`, `label`, `container`, `path_prefix`, `min_length`) | namespace | `knowledge.source.set_rules` | 279 |

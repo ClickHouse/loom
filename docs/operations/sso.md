@@ -791,15 +791,17 @@ once: a second approval answers 409 and records nothing.
 
 Nothing is issued until `LOOM_AUTH_DELEGATION_ENABLED` is on: the link answers 403
 `AUTH_INSUFFICIENT` with `reason: delegation_disabled`, and the page says bots cannot read
-as people here. The link and the page also wait until every replica runs migration 322
-(503 `rollout_incomplete` until then). A replace of an active consented bot sends
-`--delegation consented` and its `--redirect-uri` values again, or it is refused, so a key
-rotation never turns delegation off by omission. To stop one bot reading as people, disable
-it (`loom bot disable`) and create it again without them. A disable revokes every consent
-people gave the bot, so a bot created again under its name, with delegation or without,
-holds none until people approve it afresh. A create over a bot that still holds one (a
-disable that stopped part way, or an approval that raced it), or one that moves a
-delegating bot to another org while it does, is refused until a disable revokes them.
+as people here. The link and the page also wait until every replica runs migration 325
+(503 `rollout_incomplete` until then). A replace of a consented bot sends
+`--delegation consented` and its `--redirect-uri` values again, or it is refused unless it
+passes `--clear-flags`, so a key rotation never turns delegation off by omission. To stop
+one bot reading as people, disable it (`loom bot disable`) and create it again with
+`--clear-flags` and without them. A disable revokes every consent people gave the bot, so a
+bot created again under its name, with delegation or without, holds none until people
+approve it afresh. A create over a bot that still holds one (a disable that stopped part
+way, or an approval that raced it), one that moves a delegating bot to another org while it
+does, and a replace that turns delegation off while it does are refused until a disable
+revokes them.
 `loom bot list` labels such a bot "reads as consenting people". A user erasure revokes and
 deletes the consents the person gave, and deletes those they revoked by disabling a bot. A
 namespace erasure revokes and deletes every consent whose newest version names the

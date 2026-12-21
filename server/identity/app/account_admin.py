@@ -724,14 +724,17 @@ def _check_flags(
 async def _refuse_unended_consents(
     existing: machines.Machine, bot: machines.Machine, *, active: bool
 ) -> None:
-    """Refuse a save over a bot that read as consenting people, disabled or in another
-    org, while a consent people gave it there is not ended. Its disable revokes them; one
-    that stopped part way, or an approval that raced it, would leave a consent that no
-    person gave the bot this save makes. A replace of the active bot in its org keeps
-    them."""
+    """Refuse a save over a bot that read as consenting people, disabled, in another org or
+    with delegation cleared (`clear_flags`), while a consent people gave it there is not
+    ended. Its disable revokes them; one that stopped part way, or an approval that raced
+    it, would leave a consent that no person gave the bot this save makes, and one kept
+    past a cleared delegation would read as its person again once delegation is set
+    again. A replace of the active bot in its org that keeps delegation keeps them."""
     from server.auth import consent
 
-    if not bot_flags.from_row(existing).delegation or (active and existing["org"] == bot["org"]):
+    if not bot_flags.from_row(existing).delegation:
+        return
+    if active and existing["org"] == bot["org"] and bot["delegation"]:
         return
     if await consent.unended(existing["org"], existing["name"], limit=1):
         raise ValueError(
