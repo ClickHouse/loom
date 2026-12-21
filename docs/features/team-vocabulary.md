@@ -68,7 +68,7 @@ A name is resolved as the list's `names` filter compares it. Where several terms
 
 ## Refusals
 
-Every refusal of `namespace.register_ontology` is 422 `VALIDATION_FAILED` with `detail.reason`, and a message that starts "Not registered: ", names the term or ref, says why and what to do. The message quotes the ref as sent, with its path, symbol and repository, so the call ledger, which keeps a refusal's message with quoted text removed, keeps none of them. A ref refusal's detail also carries its parts: `index` (1-based), `text`, `path`, `symbol`, and per reason `repo`, `head`, `names`, `readable` or `candidates`.
+Every refusal of `namespace.register_ontology` is 422 `VALIDATION_FAILED` with `detail.reason`, and a message that starts "Not registered: ", names the term or ref, says why and what to do. The message quotes the ref as sent, with its path, symbol and repository, so the call ledger, which keeps a refusal's message with quoted text removed, keeps none of them as sent; the names a refusal lists from the index or the configured repositories stay. A ref refusal's detail also carries its parts: `index` (1-based), `text`, `path`, `symbol`, and per reason `repo`, `head`, `names`, `readable` or `candidates`. `loom ontology set` sends the stored refs before the added ones, so it prints the ref the `index` names under the refusal.
 
 | Reason                     | When                                                                                                                        |
 | -------------------------- | --------------------------------------------------------------------------------------------------------------------------- |

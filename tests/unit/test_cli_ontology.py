@@ -12,7 +12,7 @@ from typing import Any
 
 import httpx
 import pytest
-from loom import cli
+from loom import cli, cli_output
 from loom.cli_apply import APPLY_HINT
 
 from server.identity.domain.vocabulary_fold import key_text
@@ -203,6 +203,11 @@ def test_show_takes_the_term_a_name_reaches_and_names_the_others(
     assert err == "also matches: customers (retired)\n"
     code, out, err = _run(capsys, "show", "invoice")
     assert (code, out, err) == (1, "", "loom ontology show: no term invoice in billing\n")
+    # What the listing ignored of a field it was not sent follows the term, on stderr.
+    server.ignored = ["kind"]
+    code, out, err = _run(capsys, "show", "customers")
+    ignored = cli_output.ignored_line({"ignored_args": ["kind"]})
+    assert (code, err) == (0, f"also matches: Customers (pending)\n{ignored}\n")
 
 
 def test_a_name_of_two_kinds_needs_kind(
@@ -447,6 +452,36 @@ def test_an_older_server_is_said_as_such(
     assert err == (
         "loom ontology: not applied by this server: usage_notes; the server stored the call "
         "without it\n"
+    )
+
+
+def test_a_refused_code_ref_is_named_as_sent(
+    wired: Callable[..., Server], capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The position counts the two stored refs sent first, and a ref too long to quote is
+    not in the message: the line under it names the ref the user typed."""
+    server = wired(CUSTOMER)
+    long = "acme/billing:" + "\u00e9" * 900 + ".py"
+    server.refusal = (
+        422,
+        {
+            "detail": {
+                "code": "VALIDATION_FAILED",
+                "message": "Not registered: code ref 3 (name not shown): not in 'acme/billing'.",
+                "reason": "ref_path_missing",
+                "index": 3,
+                "text": long,
+            }
+        },
+    )
+    code, out, err = _run(capsys, "set", "customer", "--add-code-ref", long, "--apply")
+    assert _sent(server.bodies(REGISTER)[0])["code_refs"][2] == long
+    assert (code, out) == (1, "")
+    assert err == (
+        "loom ontology: [VALIDATION_FAILED] Not registered: code ref 3 (name not shown): "
+        "not in 'acme/billing'.\n"
+        "  reason: ref_path_missing\n"
+        f"  code ref 3 is {long}\n"
     )
 
 

@@ -263,10 +263,11 @@ def refuse_unapplied(answer: object, sent: Iterable[str], *, then: str = THEN_RE
 
 def report(cmd: str, e: Exception) -> None:
     """Why `loom <cmd>` failed, on standard error: one line, then what the refusal's
-    detail adds (its reason, each error it lists and how many more it counted), then the
-    hint of an answer withheld or of a call refused for want of a declaration. A field the
-    call sent that the server did not apply is the one line of `NOT_APPLIED_LINE`; a write
-    left unguarded (`OlderReplicaError`) keeps its own words, since it means another thing."""
+    detail adds (its reason, each error it lists and how many more it counted) and the
+    notes the command added (`add_note`), then the hint of an answer withheld or of a call
+    refused for want of a declaration. A field the call sent that the server did not apply
+    is the one line of `NOT_APPLIED_LINE`; a write left unguarded (`OlderReplicaError`)
+    keeps its own words, since it means another thing."""
     if isinstance(e, NotAppliedError) and not isinstance(e, OlderReplicaError):
         then = stored_without(e.fields) if e.stored else THEN_RETRY
         print(
@@ -284,5 +285,8 @@ def report(cmd: str, e: Exception) -> None:
         print(f"  reason: {_escaped(reason)}", file=sys.stderr)
     for named in refused_lines(detail):
         print(named, file=sys.stderr)
+    # What the command adds about what it sent (`add_note`), such as a refused ref.
+    for note in getattr(e, "__notes__", ()):
+        print(f"  {_escaped(note)}", file=sys.stderr)
     if hint := refusal_hint(str(getattr(e, "code", ""))):
         print(hint, file=sys.stderr)
