@@ -2405,12 +2405,14 @@ leaves it as it is.
 - The section runs on the first page of a search that names no `sections`, or names
   `catalog` among them, and not on a later page or at another time (`known_as_of`,
   `as_of`). It runs beside the other sections, so it adds time to an answer only when it
-  is the last to finish. A question with no words, `reviewed_only`, a literal filter
-  (`contains`, `match: "all"`, `uri_prefix`), `tags`, `exclude_tags`, `since` and
-  `until` skip it (`no_query`, `filtered_out`). `mcp_loom_search_catalog_enabled` (on by
-  default, changeable at runtime) turns it off for the deployment: a search that names no
-  `sections` then answers no `catalog` section, and one that names `catalog` gets it
-  skipped (`not_configured`). When the question cannot be embedded, the section serves
+  is the last to finish. `reviewed_only`, a literal filter (`contains`, `match: "all"`,
+  `uri_prefix`), `tags`, `exclude_tags`, `since`, `until`, `sources` and `kinds` skip it
+  (`filtered_out`), then a question with no words (`no_query`), then `order: "recent"`
+  (`order_recent`): a card holds no source's documents, and cards are ranked by
+  relevance alone. `mcp_loom_search_catalog_enabled` (on by default, changeable at
+  runtime) turns it off for the deployment: a search that names no `sections` then
+  answers no `catalog` section, and one that names `catalog` gets it skipped
+  (`not_configured`). When the question cannot be embedded, the section serves
   the cards it names exactly and its leg is `partial`, with the error's code and the
   namespaces its scope left unread.
 - The lines and their vectors are refreshed when a card's text changes or a source is

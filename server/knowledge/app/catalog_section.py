@@ -23,8 +23,8 @@ whole query, or a source card's is one of its words) or whose cosine similarity 
 query reaches `mcp_loom_search_catalog_min_similarity`; the words a line shares with the
 query only order it. Exact names come first, then the reciprocal rank fusion of
 similarity and shared words. A line is served only through the card its reader is shown
-(`catalog.cards_for`, or a provider's card): a card or item the reader may not see is left
-out and counted nowhere. A query that cannot be embedded gets the cards it names exactly,
+(`catalog.cards_for`): a card or item the reader may not see is left out and counted
+nowhere. A query that cannot be embedded gets the cards it names exactly,
 and the leg is partial.
 """
 
@@ -73,7 +73,12 @@ from server.knowledge.store import sources as source_store
 from server.knowledge.store.catalog import IndexEntry
 from server.llm import customer
 from server.memory.api.models_loom_search import CatalogSearchHit
-from server.memory.app.loom_search.sections import SearchPlan, SectionResult, filter_skip
+from server.memory.app.loom_search.sections import (
+    SearchPlan,
+    SectionResult,
+    filter_skip,
+    order_skip,
+)
 from server.memory.app.search import date_window
 from server.settings import settings
 
@@ -98,8 +103,6 @@ TOMBSTONE_KEEP_DAYS = 30  # not a setting: a removed card's line is purged this 
 PURGE_KEYS_MAX = 1_000  # not a setting: keys one purge statement names
 INDEX_LEASE_TTL_S = 60  # not a setting: how long the lease of a refresher that died holds on
 REFRESH_BOUND_S = 20.0  # not a setting: one refresh's embedding time; the next one goes on
-# The cards of a source, which `catalog.cards_for` reads; a provider reads the others.
-_SOURCE_TYPES = frozenset({"source", "item"})
 # Punctuation around a query word, which a name it matches does not hold.
 _EDGE = "\"'`.,;:!?()[]{}<>"
 _TERM_RE = re.compile(r"\w[\w.-]*\w|\w")
@@ -196,20 +199,25 @@ def rank(cards: Sequence[RankedCard], *, min_similarity: float) -> list[RankedCa
 class CatalogSection:
     """The catalogue cards the query names or means, over the namespaces of the knowledge
     section's scope (`scope`). It needs words, and a request that filters by literal
-    text, tags, dates or review is left out: a card holds none of them. It runs beside the
-    other sections (`run_sections`), and `mcp_loom_search_catalog_enabled` turns it off."""
+    text, tags, dates, review or source, or orders by date, is left out: a card holds
+    none of them and is ranked by relevance alone. It runs beside the other sections
+    (`run_sections`), and `mcp_loom_search_catalog_enabled` turns it off."""
 
     name = SECTION
 
     def applies(self, plan: SearchPlan) -> LegCoverage | None:
         if not settings.mcp_loom_search_catalog_enabled:
             return LegCoverage(leg=self.name, state="skipped", reason="not_configured")
-        if not plan.query.strip():
-            return LegCoverage(leg=self.name, state="skipped", reason="no_query")
         asked = plan.input
         if asked.reviewed_only or asked.tags or asked.exclude_tags or date_window.asked(asked):
             return LegCoverage(leg=self.name, state="skipped", reason="filtered_out")
-        return filter_skip(self.name, plan)
+        # A filter first, then the words, then the order, as every section checks them; a
+        # card holds no source's documents, and cards are ranked by relevance alone.
+        if skipped := filter_skip(self.name, plan):
+            return skipped
+        if not plan.query.strip():
+            return LegCoverage(leg=self.name, state="skipped", reason="no_query")
+        return order_skip(self.name, plan)
 
     async def run(self, plan: SearchPlan) -> SectionResult:
         read = await scope(plan)
@@ -312,10 +320,6 @@ async def _source_cards(
     )
 
 
-async def _provided(org: str, namespaces: Sequence[str], wanted: bool) -> list[CatalogCard]:
-    return await catalog.provided_cards(org, namespaces) if wanted else []
-
-
 async def _served(org: str, ranked: Sequence[RankedCard], top_k: int) -> list[CatalogSearchHit]:
     """The first `top_k` of `ranked` the reader is shown, each from its card."""
     if not ranked:
@@ -323,17 +327,14 @@ async def _served(org: str, ranked: Sequence[RankedCard], top_k: int) -> list[Ca
     namespaces = sorted({r.namespace for r in ranked})
     itemed = sorted({r.card for r in ranked if r.card_type == "item"})
     alone = sorted({r.card for r in ranked if r.card_type == "source"} - set(itemed))
-    with_items, plain, provided = await asyncio.gather(
+    with_items, plain = await asyncio.gather(
         _source_cards(org, namespaces, itemed, items=True),
         _source_cards(org, namespaces, alone, items=False),
-        _provided(org, namespaces, any(r.card_type not in _SOURCE_TYPES for r in ranked)),
     )
     sources = {(c.namespace, c.name): c for c in [*plain, *with_items]}
-    others = {(c.namespace, c.name): c for c in provided}
     hits: list[CatalogSearchHit] = []
     for r in ranked:
-        held = sources if r.card_type in _SOURCE_TYPES else others
-        card = held.get((r.namespace, r.card))
+        card = sources.get((r.namespace, r.card))
         if card is not None and (hit := _hit(r, card)) is not None:
             hits.append(hit)
             if len(hits) == top_k:

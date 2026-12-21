@@ -14,6 +14,7 @@ import pytest
 
 from server.core.errors import ValidationError
 from server.knowledge.api.models_conversations import CONVERSATION_TOP_K_MAX
+from server.knowledge.app.catalog_section import CatalogSection
 from server.knowledge.app.source_filter import SourceSelection
 from server.memory.api.models_loom_search import SearchInput
 from server.memory.app.loom_search import fanout, handler, plan
@@ -29,6 +30,7 @@ SECTIONS = {
     "conversations": fanout._ConversationsSection(),
     "tracker": fanout._TrackerSection(),
     "live": fanout._LiveSection(),
+    "catalog": CatalogSection(),
 }
 SOURCED = SourceSelection((), (("home", "source:team-wiki"),), frozenset({"home"}))
 
@@ -70,6 +72,7 @@ RECENT = ("skipped", "order_recent")
                 "conversations": FILTERED,
                 "tracker": FILTERED,
                 "live": None,
+                "catalog": FILTERED,
             },
         ),
         (
@@ -81,6 +84,7 @@ RECENT = ("skipped", "order_recent")
                 "conversations": FILTERED,
                 "tracker": FILTERED,
                 "live": NO_QUERY,
+                "catalog": FILTERED,
             },
         ),
         (
@@ -92,6 +96,7 @@ RECENT = ("skipped", "order_recent")
                 "conversations": NO_QUERY,
                 "tracker": NO_QUERY,
                 "live": NO_QUERY,
+                "catalog": FILTERED,
             },
         ),
         (
@@ -103,6 +108,7 @@ RECENT = ("skipped", "order_recent")
                 "conversations": None,
                 "tracker": FILTERED,
                 "live": FILTERED,
+                "catalog": FILTERED,
             },
         ),
         (
@@ -114,6 +120,7 @@ RECENT = ("skipped", "order_recent")
                 "conversations": None,
                 "tracker": RECENT,
                 "live": RECENT,
+                "catalog": RECENT,
             },
         ),
         (

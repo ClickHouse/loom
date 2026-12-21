@@ -17,7 +17,7 @@ CREATE TABLE IF NOT EXISTS loom.knowledge_catalog_index
 (
     `org` LowCardinality(String),
     `namespace` LowCardinality(String),
-    -- source | item | registration | operation, or `refresh` for the namespace's marker:
+    -- source | item, or `refresh` for the namespace's marker:
     -- one row a namespace (key ''), written again at each refresh with no line and as
     -- removed, whose `written_at` orders the governance pass's index lane.
     `card_type` LowCardinality(String),
