@@ -284,7 +284,7 @@ async def test_a_release_is_searchable_and_a_purge_leaves_nothing_below_its_rewr
         actor=OPT_OUT,
     ):
         await speaker_documents.purge_older_versions(
-            p.org, p.ns, below, erasure_id="run-1", actor=OPT_OUT, cause="attribution_opt_out"
+            p.org, p.ns, below, pass_id="run-1", actor=OPT_OUT, cause="attribution_opt_out"
         )
     assert await document_purge.residue(p.org, p.ns, [_uri(a)], below_revision=below) == {}
     kept_a = {**released_a, "revision": head, "char_starts": [], "sealed_span": "", "preview": ""}

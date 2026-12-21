@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Sequence
-from typing import Any, Final, Literal
+from typing import Any, Final
 
 from server.auth import machines
 from server.core import ch, governance_journal
@@ -106,14 +106,24 @@ async def handle_knowledge_source_held(
     if input.confirm != input.item_id:
         raise await _confirm_required(src, row, input.action)
     actor = writer_actor()
-    out = await (_release(src, row) if input.action == "release" else _purge(src, row, actor))
-    await audit.emit(
-        AUDIT_EVENT,
-        org=src.org,
-        namespace=src.namespace,
-        actor=actor,
-        subject=held_audit_subject(input, out),
-    )
+    out = KnowledgeSourceHeldOutput(item_id=str(row["item_id"]))
+    try:
+        if input.action == "release":
+            await _release(src, row, out)
+        else:
+            await _purge(src, row, actor, out)
+    finally:
+        # Set once the decision stands, which the document's next write applies: audited
+        # even when the rewrite or the purge after it fails, since the audit row is the one
+        # record of who decided.
+        if out.state:
+            await audit.emit(
+                AUDIT_EVENT,
+                org=src.org,
+                namespace=src.namespace,
+                actor=actor,
+                subject=held_audit_subject(input, out),
+            )
     return out
 
 
@@ -297,37 +307,44 @@ async def _confirm_required(
 # ======================================================================================
 
 
-async def _release(src: KnowledgeSource, row: dict[str, Any]) -> KnowledgeSourceHeldOutput:
-    """Store `released`, then put the value back into the head of the revision the row
-    describes. A repeat answers the stored state."""
-    if row["state"] == "released":
-        return _answer(row, "released")
+async def _release(
+    src: KnowledgeSource, row: dict[str, Any], out: KnowledgeSourceHeldOutput
+) -> None:
+    """Store `released` (`out.state`), then put the value back into the head of the
+    revision the row describes. A repeat stores nothing and finishes a rewrite an
+    interrupted release left, while the row still holds the value."""
     if row["state"] == "purged":
         raise ValidationError(
             "This item was purged; nothing can be released.", reason="held_item_purged"
         )
     value = unseal(screening.HELD_SPAN_PURPOSE, str(row["sealed_span"]))
+    if row["state"] != "released":
+        if not value:
+            raise _sealing_unavailable()
+        await held_items.insert_held(
+            [held_items.decided(_stored(row), "released", at=naive_utc_now())]
+        )
+        metrics.record_secrets("released")
+    out.state = "released"
     if not value:
-        raise _sealing_unavailable()
-    await held_items.insert_held([held_items.decided(_stored(row), "released", at=naive_utc_now())])
+        return
     head = await _head(src.org, str(row["namespace"]), str(row["source_uri"]))
     edits = _edits(head, row, value)
-    rewritten, revision = False, 0
     if head is not None and edits is not None:
-        rewritten, revision = await _rewrite(head, edits, route=RELEASE_ROUTE, carry_original=True)
-    metrics.record_secrets("released")
-    return _answer(row, "released", rewritten=rewritten, revision=revision)
+        out.rewritten, out.revision = await _rewrite(
+            head, edits, route=RELEASE_ROUTE, carry_original=True
+        )
 
 
 async def _purge(
-    src: KnowledgeSource, row: dict[str, Any], actor: str
-) -> KnowledgeSourceHeldOutput:
-    """Store `purged` with no sealed value or preview, rewrite the head with the value's
-    mask, then delete the document's versions below that rewrite, which keeps every
-    decision (`speaker_documents.purge_older_versions`), and the versions of the value's row
-    older than its decision, a removal the governance journal records first. A repeat
-    finishes what an interrupted purge left. The handler has refused a document a legal
-    hold covers."""
+    src: KnowledgeSource, row: dict[str, Any], actor: str, out: KnowledgeSourceHeldOutput
+) -> None:
+    """Store `purged` (`out.state`) with no sealed value or preview, rewrite the head with
+    the value's mask, then delete the document's versions below that rewrite, which keeps
+    every decision (`speaker_documents.purge_older_versions`), and the versions of the
+    value's row older than its decision, a removal the governance journal records first. A
+    repeat finishes what an interrupted purge left. The handler has refused a document a
+    legal hold covers."""
     if row["state"] == "released":
         raise ValidationError(
             "This item was released: its value is in the document's text. Edit or delete "
@@ -342,44 +359,33 @@ async def _purge(
             _stored(row), "purged", at=naive_utc_now(), sealed_span="", preview=""
         )
         decision = await held_items.insert_held([decided])
+        metrics.record_secrets("purged")
+    out.state = "purged"
     head = await _head(org, ns, uri)
     edits = _edits(head, row, screen.mask(str(row["kind"])))
-    rewritten, revision = False, 0
     if head is not None and edits is not None:
-        rewritten, revision = await _rewrite(head, edits, route=PURGE_ROUTE, carry_original=False)
-    if not revision and head is not None:
-        revision = head.revision
+        out.rewritten, out.revision = await _rewrite(
+            head, edits, route=PURGE_ROUTE, carry_original=False
+        )
+    if not out.revision and head is not None:
+        out.revision = head.revision
     async with governance_journal.removal(
         "knowledge.source.held",
         org=org,
         namespace=ns,
-        body={"addresses": [address_sha256(uri)], "item_id": row["item_id"], "below": revision},
+        body={"addresses": [address_sha256(uri)], "item_id": row["item_id"], "below": out.revision},
         actor=actor,
     ):
-        if revision:
+        if out.revision:
             await speaker_documents.purge_older_versions(
                 org,
                 ns,
-                {uri: revision},
-                erasure_id=str(row["item_id"]),
+                {uri: out.revision},
+                pass_id=str(row["item_id"]),
                 actor=actor,
                 cause="held_purge",
             )
         await held_items.drop_superseded(org, ns, uri, str(row["match_hmac"]), decision)
-    metrics.record_secrets("purged")
-    return _answer(row, "purged", rewritten=rewritten, revision=revision)
-
-
-def _answer(
-    row: dict[str, Any],
-    state: Literal["released", "purged"],
-    *,
-    rewritten: bool = False,
-    revision: int = 0,
-) -> KnowledgeSourceHeldOutput:
-    return KnowledgeSourceHeldOutput(
-        item_id=str(row["item_id"]), state=state, rewritten=rewritten, revision=revision
-    )
 
 
 def _stored(row: dict[str, Any]) -> dict[str, Any]:
@@ -432,17 +438,20 @@ async def _rewrite(
     maps = await discussion_reads.turn_maps(org, ns, [(uri, head.revision)])
     turn_map = maps.get((uri, head.revision))
     marks = hidden_text.stored(head.content, head.hidden_json, head.hidden_checked)
-    out = await speaker_documents.store_revision(
-        head,
-        content,
-        review_route=route,
-        writer=REWRITE_ACTOR,
-        turn_map=edits.turn_map(turn_map) if turn_map is not None else None,
-        hidden=(
-            hidden_text.HiddenMarks(edits.spans(marks.spans, content), marks.checked)
-            if marks is not None
-            else None
-        ),
-        carry_original=carry_original,
-    )
+    # The write's screen reads the decision just stored, on whichever replica serves it:
+    # a read that misses it would hold the value again at a version newer than the decision.
+    with ch.sequential_reads():
+        out = await speaker_documents.store_revision(
+            head,
+            content,
+            review_route=route,
+            writer=REWRITE_ACTOR,
+            turn_map=edits.turn_map(turn_map) if turn_map is not None else None,
+            hidden=(
+                hidden_text.HiddenMarks(edits.spans(marks.spans, content), marks.checked)
+                if marks is not None
+                else None
+            ),
+            carry_original=carry_original,
+        )
     return (True, out.revision) if out.written else (False, 0)

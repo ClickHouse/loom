@@ -1505,7 +1505,7 @@ List the values a source's documents hold aside (`hold` secret policy), or relea
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `org` | `str` | required | The org. |
-| `namespace` | `str` | required | The namespace the source's documents live in. |
+| `namespace` | `str` | required | The namespace the source is registered in. |
 | `name` | `str` | required | The source name. |
 | `action` | `Literal['list', 'release', 'purge']` | `'list'` | `list` the held items, or `release` or `purge` the one `item_id` names. |
 | `item_id` | `str` | `''` | The held item to release or purge, from a list answer. |

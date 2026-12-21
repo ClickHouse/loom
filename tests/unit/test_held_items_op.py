@@ -3,16 +3,18 @@ a release stores its decision and puts the value back at each placeholder, a pur
 its decision with no sealed value, masks, purges the versions below its rewrite and
 deletes the versions of the value's row older than its decision. An
 unconfirmed call describes the item and writes nothing; only a confirmed release or purge
-writes an audit row. A purge of a document a legal hold covers is refused, and no decision
+writes an audit row, once its decision is stored, also when what follows it fails. A purge of a document a legal hold covers is refused, and no decision
 is stored while a replica runs a build whose purge would delete it."""
 
 from __future__ import annotations
 
 import base64
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
+from server.core import ch
 from server.core.cursor_envelope import pack
 from server.core.errors import (
     BackendUnavailableError,
@@ -26,9 +28,11 @@ from server.core.errors import (
 from server.knowledge.api.models_held import HELD_LIST_MAX, KnowledgeSourceHeldInput
 from server.knowledge.api.ops_held import knowledge_source_held
 from server.knowledge.app import held_items as app
-from server.knowledge.app import screening
+from server.knowledge.app import screening, writes
 from server.knowledge.domain import screen
 from server.knowledge.domain.source_controls import HELD_DECISIONS_MIGRATION
+from server.knowledge.store import document_purge
+from server.knowledge.store import held_items as store
 from server.knowledge.store.pg_documents import HeadMoved
 from server.operations.base import Role
 from tests.unit.held_items_world import PLACEHOLDER, URI, VALUE, World, head, row, source
@@ -233,6 +237,86 @@ async def test_a_release_stores_the_decision_then_restores_every_placeholder(wor
         "revision": 3,
     }
     assert world.events("metric") == ["released"]
+
+
+async def test_a_releases_rewrite_screens_with_reads_that_see_its_decision(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The rewrite's screen reads the decision the release just stored: under sequential
+    reads, or a replica that has not caught up holds the value again."""
+    seen: list[bool] = []
+
+    async def decisions_for(org: str, ns: str, uris: Any, **_: Any) -> dict[str, Any]:
+        seen.append(ch.sequential_reads_active())
+        return {}
+
+    async def upsert(body: Any, **kwargs: Any) -> Any:
+        await writes.screened_body(body)
+        return SimpleNamespace(written=True, revision=3)
+
+    async def hold_key() -> bytes:
+        return b"k" * 32
+
+    async def screen_open() -> bool:
+        return True
+
+    monkeypatch.setattr(store, "decisions_for", decisions_for)
+    monkeypatch.setattr(writes, "handle_knowledge_upsert", upsert)
+    monkeypatch.setattr(screening, "hold_key", hold_key)
+    monkeypatch.setattr(screening, "screen_open", screen_open)
+    held = row(1)
+    world.rows = {held["item_id"]: held}
+    world.heads = {URI: head(f"use {PLACEHOLDER} here")}
+    out = await call(action="release", item_id=held["item_id"], confirm=held["item_id"])
+    assert (out.rewritten, seen) == (True, [True])
+
+
+@pytest.mark.parametrize("action", ["release", "purge"])
+async def test_a_decision_whose_rewrite_fails_is_audited_and_a_repeat_finishes_it(
+    world: World, action: str
+) -> None:
+    """The decision stands once stored, and the document's next write applies it: its
+    audit row is written although the rewrite after it fails, and a repeat stores no new
+    decision and rewrites the head."""
+    held = row(1)
+    world.rows = {held["item_id"]: held}
+    world.heads = {URI: head(f"use {PLACEHOLDER} here")}
+    world.upsert_error = BackendUnavailableError("The embedder did not answer.")
+    with pytest.raises(BackendUnavailableError):
+        await call(action=action, item_id=held["item_id"], confirm=held["item_id"])
+    ((decision,),) = world.events("insert")
+    ((event, audited),) = world.events("audit")
+    assert event == "knowledge.source.held" and audited["actor"] == "user:admin"
+    subject = audited["subject"]
+    assert (subject["action"], subject["state"], subject["revision"]) == (
+        action,
+        decision["state"],
+        0,
+    )
+    assert world.events("purge") == world.events("drop") == []
+    world.rows = {held["item_id"]: {**decision, "version": 101}}
+    world.upsert_error = None
+    out = await call(action=action, item_id=held["item_id"], confirm=held["item_id"])
+    assert len(world.events("insert")) == 1 and len(world.events("upsert")) == 2
+    assert (out.state, out.rewritten, out.revision) == (decision["state"], True, 3)
+    assert world.events("audit")[-1][1]["subject"]["revision"] == 3
+    assert len(world.events("purge")) == (action == "purge")
+
+
+async def test_a_purge_whose_older_versions_fail_to_go_is_audited_at_its_rewrite(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def purge(*_: Any, **__: Any) -> Any:
+        raise BackendUnavailableError("The store did not answer.")
+
+    monkeypatch.setattr(document_purge, "purge_documents", purge)
+    held = row(1)
+    world.rows = {held["item_id"]: held}
+    world.heads = {URI: head(f"use {PLACEHOLDER} here")}
+    with pytest.raises(BackendUnavailableError):
+        await call(action="purge", item_id=held["item_id"], confirm=held["item_id"])
+    ((_, audited),) = world.events("audit")
+    assert (audited["subject"]["state"], audited["subject"]["revision"]) == ("purged", 3)
 
 
 async def test_a_release_of_a_purged_item_is_refused(world: World) -> None:

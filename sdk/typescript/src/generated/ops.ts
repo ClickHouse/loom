@@ -10071,7 +10071,7 @@ export interface KnowledgeSourceExcludeOutput {
 export interface KnowledgeSourceHeldInput {
   /** The org. */
   org: string;
-  /** The namespace the source's documents live in. */
+  /** The namespace the source is registered in. */
   namespace: string;
   /** The source name. */
   name: string;

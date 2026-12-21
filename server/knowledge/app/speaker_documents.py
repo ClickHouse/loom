@@ -792,13 +792,14 @@ async def purge_older_versions(
     ns: str,
     below: Mapping[str, int],
     *,
-    erasure_id: str,
+    pass_id: str,
     actor: str,
     cause: PurgeCause = "erasure",
 ) -> PurgeResult:
     """Every version below each address's head (`below`), clean later ones included, and
-    a `knowledge.document.purged` row naming `cause` and `older_versions` for each address
-    done: the head stays."""
+    a `knowledge.document.purged` row naming `cause`, `older_versions` and `pass_id` (the
+    id of the erasure, run or held item that purged) for each address done: the head
+    stays."""
     if not below:
         return PurgeResult(done=[], left=[], statements=0)
     res = await document_purge.purge_documents(
@@ -807,7 +808,7 @@ async def purge_older_versions(
     await removal_audit.audit_removed(
         [_removed_row(org, ns, u, cause, older_versions=True) for u in res.done],
         event_type=removal_audit.PURGED,
-        pass_id=erasure_id,
+        pass_id=pass_id,
         actor=actor,
     )
     return res

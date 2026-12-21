@@ -91,7 +91,7 @@ async def test_older_version_purge_rows_carry_the_fixture_keys(
 
     monkeypatch.setattr(speaker_documents.document_purge, "purge_documents", purge_documents)
     await speaker_documents.purge_older_versions(
-        "acme", "legal", {ADDRESS: 3}, erasure_id="p_1", actor="w", cause=cause
+        "acme", "legal", {ADDRESS: 3}, pass_id="p_1", actor="w", cause=cause
     )
     ((event_type, subject),) = emitted
     assert event_type == removal_audit.PURGED

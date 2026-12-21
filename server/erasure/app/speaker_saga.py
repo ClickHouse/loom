@@ -1320,7 +1320,7 @@ async def step_purge_versions(run: SpeakerRun) -> int:
                 run.org,
                 ns,
                 {u: heads[u] for u in part if u not in newly},
-                erasure_id=run.erasure_id,
+                pass_id=run.erasure_id,
                 actor=run.actor,
             )
             if res.left:
@@ -1817,7 +1817,7 @@ async def _erase_released(
         org, namespace, [u for u in clean if u not in left]
     )
     res = await speaker_documents.purge_older_versions(
-        org, namespace, below, erasure_id=erasure_id, actor=speaker_text.SPEAKER_ERASURE_ACTOR
+        org, namespace, below, pass_id=erasure_id, actor=speaker_text.SPEAKER_ERASURE_ACTOR
     )
     left |= set(res.left)
     left |= await document_residue(org, namespace, se, [u for u in clean if u not in left], removed)

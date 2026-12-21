@@ -4868,9 +4868,10 @@ the action; `loom sources held --release <id>` prints that, asks on a terminal, 
 otherwise prints the command that confirms. When another write took the document since
 the list, the answer has `rewritten: false` and the document's next write applies the
 decision, whichever writer stores it: a sync, a push or an upload.
-A repeated release answers the stored state; a repeated purge finishes what an
-interrupted one left. A release of a purged value, or a purge of a released one, is
-refused (422, `reason` `held_item_purged` or `held_item_released`). An unknown id, and on
+A repeated release or purge stores no new decision and finishes what an interrupted one
+left: the rewrite, and for a purge the deletion of older versions. A release of a purged
+value, or a purge of a released one, is refused (422, `reason` `held_item_purged` or
+`held_item_released`). An unknown id, and on
 a mirrored source a value of a document the admin may not read, answer 404 alike; a
 mirrored source's list leaves out such values with no count, and `held_now` is null for
 it. A value that cannot be opened, because the secret it was sealed under is not set,
@@ -4881,10 +4882,11 @@ every replica runs the build whose purge of older versions keeps a decision: an 
 build's purge deletes it.
 
 Each confirmed release and purge writes one `knowledge.source.held` audit row with the
-source, the action, the item id, the state and the revision; a purge also writes a
-`knowledge.document.purged` row (`purge_cause` `held_purge`, `older_versions: true`). A
-list writes none. The audit row's actor is the only record of who decided: the held row
-stores no person.
+source, the action, the item id, the state and the revision once its decision is stored,
+also when the rewrite or the purge after it fails, with the revision it reached; a purge
+also writes a `knowledge.document.purged` row (`purge_cause` `held_purge`,
+`older_versions: true`). A list writes none. The audit row's actor is the only record of
+who decided: the held row stores no person.
 
 ## Browsing documents like files
 

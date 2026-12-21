@@ -24,7 +24,7 @@ class KnowledgeSourceHeldInput(BaseModel):
     Namespace admin; not served on MCP."""
 
     org: str = Field(..., description="The org.")
-    namespace: str = Field(..., description="The namespace the source's documents live in.")
+    namespace: str = Field(..., description="The namespace the source is registered in.")
     name: str = Field(..., max_length=200, description="The source name.")
     action: Literal["list", "release", "purge"] = Field(
         default="list",
