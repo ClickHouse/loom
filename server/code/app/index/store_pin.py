@@ -56,7 +56,7 @@ async def pin(cfg: Any, *, ch: Any | None = None) -> int:
     # The ingest pass of the entry holds `code_refresh` where a pass is leased: a pass that
     # wrote through the old rows would not find its writes in the branch's own. A ClickHouse
     # worker pass holds no such lease and serves a shared branch under its copy claim
-    # (`ingest_pass._shared_granted`), which the pin takes, and reads the registry row under.
+    # (`ingest_pass._Claims`), which the pin takes, and reads the registry row under.
     async with contextlib.AsyncExitStack() as held:
         await held.enter_async_context(entry_lock(org, ns, wait=False))
         await held.enter_async_context(pass_lease("code_refresh", org, ns))

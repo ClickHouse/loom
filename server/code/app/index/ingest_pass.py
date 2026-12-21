@@ -203,9 +203,12 @@ async def _run(result: CodeIngestResult, org: str = "", namespace: str = "") -> 
         # A ClickHouse worker pass holds no refresh lease, so a pin copying a shared branch
         # would not meet it: the branch is served under the claim the pin takes, and the
         # registry that routes the writes is read again before they start, and read.
-        async with _shared_granted(repos, result) as serving:
-            if await _registry_read_again(serving, result):
-                await _serve(result, budget, serving, starts, None)
+        claims = _Claims(result)
+        try:
+            if await _registry_read_again(repos, result):
+                await _serve(result, budget, repos, starts, None, claims)
+        finally:
+            await claims.close()
         return
     if not pg.enabled() or (org and namespace):
         # A code.refresh holds the entry's lease: the registry that routes the writes is read
@@ -270,46 +273,61 @@ async def _refresh_leases(
         )
 
 
-@contextlib.asynccontextmanager
-async def _shared_granted(repos: list[Any], result: CodeIngestResult) -> AsyncIterator[list[Any]]:
-    """The entries a ClickHouse worker pass serves: those with rows of their own, and each
-    shared branch whose copy claim (`entry_lock.copy_lease_name`, the one a pin takes while it
-    copies the branch) the pass takes without waiting and keeps renewed until the block ends,
-    with the registry read strictly under it (`grants.granted`). A branch whose claim is held
-    waits for the next pass, as one whose refresh lease is held does; one whose registry
-    could not be read is an error of this pass and waits too."""
-    from server.code.app.index import grants
-    from server.code.app.index.entry_lock import copy_lease_name
-    from server.code.app.index.repo_registry import refresh_db_repos
-    from server.code.domain.index.repos import content_store_of
+class _Claims:
+    """The copy claims (`entry_lock.copy_lease_name`, the one a pin takes while it copies) of
+    the shared branches a ClickHouse worker pass is serving, one each: taken without waiting
+    right before the branch's commits are indexed, with the registry read strictly under it
+    (`grants.granted`), kept renewed, and given up when the branch's last unit of the pass
+    has published. A pin, a removal or a restriction of another branch is not held up."""
 
-    async def read() -> list[Any]:
-        return await refresh_db_repos(force=True, strict=True)
+    def __init__(self, result: CodeIngestResult) -> None:
+        self._result = result
+        self._held: dict[tuple[str, str], contextlib.AsyncExitStack] = {}
 
-    serving: list[Any] = []
-    async with contextlib.AsyncExitStack() as claims:
-        for cfg in repos:
-            if not content_store_of(cfg.org, cfg.namespace):
-                serving.append(cfg)
-                continue
-            try:
-                await claims.enter_async_context(
-                    grants.granted(
-                        cfg.org,
-                        cfg.namespace,
-                        copy_lease_name(cfg.org, cfg.namespace),
-                        read,
-                        renew=True,
-                    )
+    async def take(self, cfg: Any) -> bool:
+        """False when the branch must wait for the next pass: its claim is held, or its
+        registry could not be read (an error of this pass). True for a branch with rows of
+        its own, which no pin copies."""
+        from server.code.app.index import grants
+        from server.code.app.index.entry_lock import copy_lease_name
+        from server.code.app.index.repo_registry import refresh_db_repos
+        from server.code.domain.index.repos import content_store_of
+
+        if not content_store_of(cfg.org, cfg.namespace):
+            return True
+        stack = contextlib.AsyncExitStack()
+        try:
+            await stack.enter_async_context(
+                grants.granted(
+                    cfg.org,
+                    cfg.namespace,
+                    copy_lease_name(cfg.org, cfg.namespace),
+                    lambda: refresh_db_repos(force=True, strict=True),
+                    renew=True,
                 )
-            except EntryLockHeld:
-                logger.info("code_ingest: %s is being pinned or copied; skipped", cfg.label)
-                continue
-            except Exception as e:  # noqa: BLE001 - the branch waits, as for a lease that cannot be taken
-                _unread(cfg, result, e)
-                continue
-            serving.append(cfg)
-        yield serving
+            )
+        except EntryLockHeld:
+            logger.info("code_ingest: %s is being pinned or copied; skipped", cfg.label)
+            return False
+        except Exception as e:  # noqa: BLE001 - the branch waits, as for a lease that cannot be taken
+            _unread(cfg, self._result, e)
+            return False
+        self._held[(cfg.org, cfg.namespace)] = stack
+        return True
+
+    async def release(self, org: str, namespace: str) -> None:
+        stack = self._held.pop((org, namespace), None)
+        if stack is not None:
+            await stack.aclose()
+
+    async def close(self) -> None:
+        for org, namespace in list(self._held):
+            await self.release(org, namespace)
+
+
+async def _unclaim(claims: _Claims | None, cfg: Any) -> None:
+    if claims is not None:
+        await claims.release(cfg.org, cfg.namespace)
 
 
 def _unread(cfg: Any, result: CodeIngestResult, e: Exception) -> None:
@@ -352,6 +370,7 @@ async def _serve(
     entries: list[Any],
     starts: Mapping[str, str],
     leased: dict[tuple[str, str], leases.Lease] | None,
+    claims: _Claims | None = None,
 ) -> None:
     """The phases of `_run` over `entries`, given in the commit phase's order, each leg
     starting at the entry `starts` names. With `leased` (in Postgres mode, a pass that is
@@ -382,12 +401,16 @@ async def _serve(
                 )
                 break
             pass_context.set_namespace(cfg.namespace)  # Where a cut pass stopped
+            if claims is not None and not await claims.take(cfg):
+                continue  # a pin holds the branch, or its registry was unread: the next pass
             if await customer.switched_off(cfg.org):
                 # Its chunks are embedded and described: the repository waits,
                 # watermark unmoved, until the org's model calls are back on.
+                await _unclaim(claims, cfg)
                 continue
             try:
                 if await erasing.being_erased(cfg.org, cfg.namespace):
+                    await _unclaim(claims, cfg)
                     continue  # no work on it starts: its purge waits for the work on it
                 # Its model calls are the namespace's, and when code.refresh runs the pass,
                 # the caller's (its token's subject), as for any request.
@@ -397,15 +420,19 @@ async def _serve(
                 ):
                     plan = await _run_repo(cfg, result, commit_budget)
             except customer.HOLDS:
+                await _unclaim(claims, cfg)
                 continue  # a held call is no failure: the repository waits, watermark unmoved
             except Exception as e:
                 result.errors.append(f"{cfg.label}: {type(e).__name__}: {e}")
                 logger.exception("code_ingest: repo %s failed", cfg.label)
                 pass_context.note_failure(e, cfg.namespace)
                 result.tier_failed(cfg, "ingest", caller_text(e))
+                await _unclaim(claims, cfg)
                 continue
             if plan is not None:
                 plans.append(plan)
+            else:  # nothing to publish: its claim is given up now
+                await _unclaim(claims, cfg)
         planned = {(p.cfg.org, p.cfg.namespace) for p in plans}
         for org, ns in [k for k in held if k not in planned]:
             await _give_up(org, ns, result, held)
@@ -423,6 +450,8 @@ async def _serve(
 
         async def finish_leased(plan: RepoPass, leg: str) -> None:
             key = (plan.cfg.org, plan.cfg.namespace)
+            if claims is not None and last_leg[key] == leg:
+                await claims.release(*key)  # its chunk rows are published
             if key in held and last_leg[key] == leg:
                 await _finish(plan, result, held, budget)
                 finished.add(key)

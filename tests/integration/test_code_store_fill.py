@@ -865,16 +865,16 @@ async def test_a_branch_widened_since_the_freeing_chose_it_keeps_what_it_names(
     assert await _store_rows(repo, org, store) == {"alpha": 3072}
 
 
-def _worker_pass(monkeypatch: pytest.MonkeyPatch, entries: list[Any]) -> list[list[str]]:
-    """`ingest_pass._run` over `entries` with a ClickHouse worker's wiring; the namespaces its
-    `_serve` is handed, one list a pass."""
+def _worker_pass(monkeypatch: pytest.MonkeyPatch, entries: list[Any]) -> list[str]:
+    """`ingest_pass._run` over `entries` with a ClickHouse worker's wiring; the namespaces
+    whose commits it indexes (`_run_repo`), in order."""
     from server.code.app.index import ingest_pass, repo_registry
     from server.core import org_registry
 
-    served: list[list[str]] = []
+    ran: list[str] = []
 
-    async def serve(result: Any, budget: Any, repos_: list[Any], *_: Any) -> None:
-        served.append([c.namespace for c in repos_])
+    async def run_repo(cfg: Any, *_: Any) -> None:
+        ran.append(cfg.namespace)
 
     async def nothing(*_: Any, **__: Any) -> Any:
         return []
@@ -885,7 +885,13 @@ def _worker_pass(monkeypatch: pytest.MonkeyPatch, entries: list[Any]) -> list[li
     async def same(repos_: list[Any], **__: Any) -> list[Any]:
         return repos_
 
-    monkeypatch.setattr(ingest_pass, "_serve", serve)
+    async def never(*_: Any) -> bool:
+        return False
+
+    monkeypatch.setattr(ingest_pass, "_run_repo", run_repo)
+    monkeypatch.setattr(ingest_pass, "prefetch_mirrors", nothing)
+    monkeypatch.setattr(ingest_pass.customer, "switched_off", never)
+    monkeypatch.setattr(ingest_pass.erasing, "being_erased", never)
     monkeypatch.setattr(ingest_pass, "selected_repos", lambda *_: list(entries))
     monkeypatch.setattr(ingest_pass, "_inactive_namespaces", lambda: _async(set()))
     monkeypatch.setattr(ingest_pass, "_without_indexed_elsewhere", same)
@@ -896,7 +902,7 @@ def _worker_pass(monkeypatch: pytest.MonkeyPatch, entries: list[Any]) -> list[li
     monkeypatch.setattr(org_registry, "work_refused", no_refusal)
     monkeypatch.setattr(org_registry, "taken", lambda repos_, *_: repos_)
     monkeypatch.setattr("server.code.app.index.maintainers.sync_restricted_page_branches", nothing)
-    return served
+    return ran
 
 
 async def _async(value: Any) -> Any:
@@ -913,39 +919,54 @@ async def test_a_worker_pass_does_not_serve_a_shared_branch_a_pin_holds(
     from server.code.app.index.pass_budget import CodeIngestResult
 
     _repo, org, _store, own, entries = env
-    served = _worker_pass(monkeypatch, entries)
+    ran = _worker_pass(monkeypatch, entries)
 
     async with copy_claim(org, "shared"):  # the pin's hold
         await ingest_pass._run(CodeIngestResult())
+    assert ran == ["own"]
     await ingest_pass._run(CodeIngestResult())
 
-    assert served == [["own"], ["own", "shared"]]
+    assert ran == ["own", "own", "shared"]
 
 
-async def test_a_worker_pass_holds_the_claim_of_a_shared_branch_while_it_serves_it(
+async def test_a_worker_pass_holds_the_claim_of_the_branch_it_serves_and_no_other(
     env: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """While the pass indexes one shared branch, a pin, a removal or a restriction of another
+    shared branch of the pass is not refused, and the branch it serves refuses them."""
     from server.code.app.index import ingest_pass
     from server.code.app.index.entry_lock import copy_claim, copy_lease_name
     from server.code.app.index.pass_budget import CodeIngestResult
     from server.core import leases
     from server.core.errors import ValidationError
 
-    _repo, org, _store, _own_cfg, entries = env
-    _worker_pass(monkeypatch, entries)
-    during: list[bool] = []
+    _repo, org, store, own, entries = env
+    other = repo_config(org=org, namespace="shared2", repo=REPO, content_store=store)
+    monkeypatch.setitem(repos._content_stores, (org, "shared2"), store)
+    ran = _worker_pass(monkeypatch, [*entries, other])
+    during: list[tuple[str, bool]] = []
+    run_repo = ingest_pass._run_repo
 
-    async def serve(*_: Any) -> None:
-        during.append(await leases.has_live_holder(copy_lease_name(org, "shared")))
-        with pytest.raises(ValidationError):  # a pin is refused while the pass serves it
-            async with copy_claim(org, "shared"):
-                raise AssertionError("refused")
+    async def serving(cfg: Any, *args: Any) -> None:
+        mine = await leases.has_live_holder(copy_lease_name(org, cfg.namespace))
+        during.append((cfg.namespace, mine))
+        for ns in ("shared", "shared2"):
+            if ns == cfg.namespace:
+                with pytest.raises(ValidationError):  # the branch being served is held
+                    async with copy_claim(org, ns):
+                        raise AssertionError("refused")
+            else:  # another shared branch of the pass is not
+                async with copy_claim(org, ns):
+                    pass
+        await run_repo(cfg, *args)
 
-    monkeypatch.setattr(ingest_pass, "_serve", serve)
+    monkeypatch.setattr(ingest_pass, "_run_repo", serving)
     await ingest_pass._run(CodeIngestResult())
 
-    assert during == [True]
-    assert not await leases.has_live_holder(copy_lease_name(org, "shared"))
+    assert ran == ["own", "shared", "shared2"]
+    assert during == [("own", False), ("shared", True), ("shared2", True)]
+    for ns in ("shared", "shared2"):
+        assert not await leases.has_live_holder(copy_lease_name(org, ns)), "given up after"
 
 
 async def test_a_worker_pass_reads_the_registry_under_the_claim_of_a_shared_branch(
@@ -957,7 +978,7 @@ async def test_a_worker_pass_reads_the_registry_under_the_claim_of_a_shared_bran
     from server.core import leases
 
     _repo, org, _store, _own_cfg, entries = env
-    served = _worker_pass(monkeypatch, entries)
+    ran = _worker_pass(monkeypatch, entries)
     seen: list[tuple[bool, bool]] = []
 
     async def read(*_: Any, **kw: Any) -> list[Any]:
@@ -970,15 +991,14 @@ async def test_a_worker_pass_reads_the_registry_under_the_claim_of_a_shared_bran
     result = CodeIngestResult()
     await ingest_pass._run(result)
     assert (True, True) in seen, "read strictly, with the claim held"
-    assert served == [["own", "shared"]]
+    assert ran == ["own", "shared"]
 
     async def unread(*_: Any, **kw: Any) -> list[Any]:
         if kw.get("strict"):
             raise RuntimeError("registry unread")
         return []
 
-    seen.clear()
     monkeypatch.setattr(repo_registry, "refresh_db_repos", unread)
     await ingest_pass._run(result)
-    assert served == [["own", "shared"]], "a registry that cannot be read serves nothing"
-    assert any("shared" in e and "registry unread" in e for e in result.errors)
+    assert ran == ["own", "shared"], "a registry that cannot be read serves nothing"
+    assert any("registry unread" in e for e in result.errors)
