@@ -2287,7 +2287,8 @@ def _pass_context_left_as_found() -> Iterator[None]:
     with the failures noted on it, and the registry charges that test's warnings to the
     leaked worker. pytest-asyncio runs an async test in a copy of the context and puts
     back what an async fixture bound, so this sees only what sync code left; that is the
-    leak it is for. The term `begin` binds is `_election_term_left_as_found`'s.
+    leak it is for. `_election_term_left_as_found` puts back the election term `begin`
+    also binds.
     """
     from server.core.org_registry import _pass
     from server.workers.pass_context import _current

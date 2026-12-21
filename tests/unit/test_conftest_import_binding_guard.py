@@ -215,3 +215,27 @@ def test_a_provider_key_left_installed_is_gone_before_the_next_test(
         "-p", "no:randomly", "-p", "no:cacheprovider", timeout=600
     )
     result.assert_outcomes(passed=2)
+
+
+_PASS_TESTS = """
+from server.workers import pass_context
+
+
+def test_a_pass_left_bound():
+    pass_context.begin("w")
+"""
+
+
+def test_a_pass_left_bound_fails_the_test(
+    pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PYTHONPATH", str(_REPO))
+    pytester.makeconftest(
+        "from tests.unit.conftest import _pass_context_left_as_found  # noqa: F401\n"
+    )
+    pytester.makepyfile(test_inner=_PASS_TESTS)
+    result = pytester.runpytest_subprocess(
+        "-p", "no:randomly", "-p", "no:cacheprovider", timeout=600
+    )
+    result.assert_outcomes(passed=1, errors=1)
+    result.stdout.fnmatch_lines(["*test left a pass of 'w'*"])

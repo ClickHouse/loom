@@ -756,7 +756,6 @@ def test_merge_carries_namespace_and_trigger_from_the_store_row() -> None:
 
 
 def test_pass_context_namespace_hook_is_bounded_and_quiet_outside_a_pass() -> None:
-    pass_context.clear()
     pass_context.set_namespace("ignored")  # no pass bound: a debug line, never an error
     ctx = pass_context.begin("w")
     try:
@@ -768,7 +767,6 @@ def test_pass_context_namespace_hook_is_bounded_and_quiet_outside_a_pass() -> No
 
 
 def test_pass_context_cursor_hook_is_bounded_and_quiet_outside_a_pass() -> None:
-    pass_context.clear()
     assert pass_context.resume_cursor() == ""
     pass_context.set_cursor("ignored")  # no pass bound: a debug line, never an error
     ctx = pass_context.begin("w", resume_cursor="x" * 5000)
