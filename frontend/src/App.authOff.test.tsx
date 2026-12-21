@@ -65,11 +65,12 @@ describe("boot with auth off", () => {
         const sent = typeof init?.body === "string" ? JSON.parse(init.body) : {};
         asked.push({ path, body: sent, auth });
         if (path === "/v1/health") return new Response(JSON.stringify(health), { status: 200 });
-        if (path === "/v1/namespace.list_mine") await mineHeld;
-        if (path === "/v1/namespace.list_mine")
+        if (path === "/v1/namespace.list_mine") {
+          await mineHeld;
           return mine.ok
             ? new Response(JSON.stringify({ rows: mine.rows }), { status: 200 })
             : new Response(JSON.stringify({ detail: "down" }), { status: 400 });
+        }
         return new Response(JSON.stringify({ rows: [], entries: [], next_cursor: null }), { status: 200 });
       }),
     );
