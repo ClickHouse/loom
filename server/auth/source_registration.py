@@ -30,11 +30,14 @@ from server.settings import settings
 PURPOSE = "knowledge_crawl.approval"
 _now = time.time
 _CLAIMS = TypeAdapter(AuthorizationClaims)
-# The claims a sealed approval holds: every claim but a bot's flags, which no flagged
-# caller seals (`capture`). The frame is the one a build without flags seals and reads,
-# so either build loads the other's approvals.
+# The claims a sealed approval holds: every claim but a bot's flags and `ceiling_bound`
+# (a strict bot's call for a person), which no flagged caller seals (`capture`). The frame
+# is the one a build without flags seals and reads, so either build loads the other's
+# approvals.
 _CLAIM_FIELDS = frozenset(
-    field.name for field in dataclasses.fields(AuthorizationClaims) if field.name != "bot_flags"
+    field.name
+    for field in dataclasses.fields(AuthorizationClaims)
+    if field.name not in ("bot_flags", "ceiling_bound")
 )
 _SIGNING_FIELDS = frozenset(field.name for field in dataclasses.fields(SigningAuthority))
 
@@ -96,12 +99,12 @@ async def current_permit(scope: Scope, *, fresh: bool = True) -> AdminPermit:
 
 async def capture(auth: AuthInfo, scope: Scope) -> tuple[str, str]:
     """Seal the current caller's exact authorization for this one source generation. A
-    bot with flags seals none: the frame cannot hold them, and an approval without them
-    would serve the bot wider."""
+    bot with flags, or a ceiling-bound call, seals none: the frame cannot hold them, and
+    an approval without them would serve the bot wider."""
     scope.check()
     if not isinstance(auth, AuthInfo) or current_auth() is not auth:
         raise Refused()
-    if auth.bot_flags != NO_FLAGS:
+    if auth.bot_flags != NO_FLAGS or auth.ceiling_bound:
         raise Refused()
     if auth.signing_authority is None or not auth.signing_authority.current():
         raise Refused()

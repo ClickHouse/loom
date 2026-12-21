@@ -475,16 +475,51 @@ build rewrites loses the switch, which hides the copies again.
 
 Migration 274 marks the first release whose every outbound client checks the
 [outbound host allowlist](../architecture/security.md#outbound-hosts). An older replica
-sends to any host, so `loom settings set outbound_hosts_mode enforce` answers 409
-`PRECONDITION_FAILED` with reason `fleet_not_ready` until every live replica runs
-migration 274; `report` saves at any time. `enforce` set in the environment is not
-gated: Health raises `egress_pending` while an older replica serves, and
-`ops.capabilities` reports `egress: pending` until the rollout ends. Until then an older
-replica's `fleet.cost`, deploy delta and analytics export also count the refusal rows the
-newer replicas write under `report` or `enforce`
+sends to any host, so a save of `outbound_hosts_mode=enforce` is refused until every live
+replica runs migration 274: `/v1/admin/settings.set` answers 409 `PRECONDITION_FAILED`
+with reason `fleet_not_ready`, and `loom settings set outbound_hosts_mode enforce` prints
+the refusal's sentence and exits 2. `report` saves at any time. `enforce` set in the
+environment is not gated: Health raises `egress_pending` while an older replica serves,
+and `ops.capabilities` reports `egress: pending` until the rollout ends. Until then an
+older replica's `fleet.cost`, deploy delta and analytics export also count the refusal
+rows the newer replicas write under `report` or `enforce`
 ([rolling upgrades](../architecture/rolling-upgrades.md), rule 491). A rollback below
 migration 274 turns the check off on the rolled-back replicas, which ignore the stored
 setting; any replica of the newer release still running raises `egress_pending`.
+
+Migration 322 marks the first release that reads `outbound_hosts_implicit`, which set to
+false lists [the allowlist alone](../architecture/security.md#the-allowlist-alone). An
+older replica keeps listing the hosts of the endpoint settings, so a save of
+`outbound_hosts_implicit=false` is refused the same way until every live replica runs
+migration 322: the op answers that 409, and
+`loom settings set outbound_hosts_implicit false` prints the sentence and exits 2. While
+the listing is off, stored through any replica or in the startup settings (the
+environment or the settings file) of the process that takes the save, a save of
+`outbound_hosts_mode=enforce` waits for migration 322 too, and not for migration 274. So
+does any save or reset of `outbound_hosts_mode`, `outbound_hosts_allowlist` or
+`outbound_hosts_implicit` that leaves `enforce` with no allowlist entry: emptying the
+allowlist under `enforce` with the listing off is refused the same way while an older
+replica is live. The refusal's sentence ends with the change to repeat once the rollout
+ends, by the setting's name: `Set outbound_hosts_allowlist` for a save,
+`Reset outbound_hosts_allowlist` for a `loom settings reset`. False set in the startup
+settings is not gated: set it there once every replica runs the release, and on every
+replica alike, or Health raises `egress_pending` under `enforce` while an older replica
+serves. An older replica logs `outbound_hosts_implicit` in a settings file as an unknown
+key and ignores it. With an empty allowlist an older replica does not start on `enforce`
+from its own startup settings, and ignores a stored `enforce`: it runs the mode it
+started with, `off` unless its startup settings set one, so a replica rolled back below
+migration 322 beside a stored `enforce` and an empty allowlist checks no host.
+Before such a rollback, either clear the mode with
+`loom settings reset outbound_hosts_mode`, after which no replica enforces, or add an
+entry to `outbound_hosts_allowlist` and then reset a stored value with
+`loom settings reset outbound_hosts_implicit`: the rolled-back replicas then enforce with
+the endpoint hosts listed again. With `LOOM_CODE_GIT_PROXY_URL` set, the newer replicas
+also list the proxy's host and ask the check for it before a git job on a host without
+the sandbox; an older replica does neither. A replica of the newer release that leaves a
+stored `enforce` out, because its own listing and allowlist do not admit it, raises
+`egress_mode_ignored` on Health
+([a stored mode a process leaves out](../architecture/security.md#a-stored-mode-a-process-leaves-out);
+[rolling upgrades](../architecture/rolling-upgrades.md), rule 600).
 
 ## Tracker audiences
 
@@ -1905,7 +1940,7 @@ serves (rule 219). Under the Postgres authority, a rollback to a build without r
 times loses the times the newer build set: the previous build's next version of such a
 memory drops them, and its delivery worker parks a revision that holds one; once the
 newer build serves again, retry the parked deliveries and set the lost times again
-(rule 599). A namespace erasure the previous build runs leaves the
+(rule 601). A namespace erasure the previous build runs leaves the
 namespace's promoted rows live; step 14 of the upgrade procedure lists them once the newer build serves again (rule 45).
 After a rollback to a build without bot token maximums, every bot's tokens last an hour,
 and a bot that build saves keeps 3600 as its maximum; reapply a shorter or longer one
@@ -2128,6 +2163,23 @@ Remove the `required_claims` key from every entry of `LOOM_JWT_END_USER_ISSUERS_
 or the entry itself when the issuer's tokens for other applications must stay refused: a
 previous build refuses to start with the key. Set the conditions again once the newer build
 serves alone.
+
+Before rolling back to a build older than the release that added bot flags, list the
+flagged bots. Under ClickHouse:
+
+```sql
+SELECT org, name FROM loom.machine_identities FINAL
+WHERE active AND (read_only OR grants_only OR acting_for != '' OR require_audience)
+```
+
+Under the Postgres memory authority, the same query without `FINAL`. If it returns a row,
+do not roll back yet: that build serves such a bot without its flags. Disable each one
+(`loom bot disable`) or replace it with `--clear-flags`, wait for the revocation cutoff,
+then roll back. A rollback to the release that added the flags, or a later one, needs no
+check: it refuses these bots' tokens with a 503 or refuses a grants-only bot's calls itself,
+and a newer replica still serving reads every role of a read-only bot's token that build
+issues at viewer ([rolling upgrades](../architecture/rolling-upgrades.md), rules 598 and
+600).
 
 There are no down-migrations. To return to an earlier schema, restore a backup taken
 before the upgrade ([backup and recovery](./backup-and-recovery.md)).

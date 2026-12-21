@@ -785,6 +785,7 @@ SETTLED_BY_CALL = frozenset(
         "upstream_changed",
         "stale_section",
         "stale_verification",
+        "recheck_due",
         "document_draft",
         "question",
     }

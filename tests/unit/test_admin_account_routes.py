@@ -13,6 +13,7 @@ from fastapi.testclient import TestClient
 from server.auth import machines
 from server.auth.jwt import mint_token
 from server.identity.app import account_admin, admin_account_routes
+from server.operations.base import Role
 
 
 @pytest.fixture
@@ -51,6 +52,7 @@ def calls(monkeypatch) -> list[tuple[str, Any]]:
         replace: bool,
         admitted: Any = None,
         may_name: Any = None,
+        clear_flags: bool = False,
     ) -> None:
         seen.append(("create", bot["name"]))
 
@@ -143,6 +145,43 @@ def test_every_route_runs_the_shared_action(calls) -> None:
     assert [name for name, _ in calls] == ["plan", "adopt", "unlink", "create", "disable"]
 
 
+def test_a_bots_flags_are_registered_and_answered_as_the_listing_shows_them(
+    calls, monkeypatch
+) -> None:
+    """Fails when `bots.create` drops a flag, answers it in another shape or wording than
+    `bots.list` and `loom bot list`, or loses `clear_flags` on the way to the save."""
+    from server.auth import bot_flags
+
+    saved: list[tuple[machines.Machine, bool]] = []
+
+    async def create_bot(bot: machines.Machine, *, clear_flags: bool, **_: Any) -> None:
+        saved.append((bot, clear_flags))
+
+    monkeypatch.setattr(account_admin, "create_bot", create_bot)
+    c = _client()
+    body = {"name": "granter", "org": "acme", "namespace_roles": ["a=admin"], "generate_key": True}
+    made = c.post(
+        "/v1/admin/bots.create",
+        json={**body, "grants_only": True, "grants_only_max_role": "writer", "clear_flags": True},
+    ).json()
+    [(bot, cleared)] = saved
+    flags = bot_flags.from_row(bot)
+    assert flags == bot_flags.BotFlags(grants_only=True, grants_only_max_role=Role.WRITER)
+    assert cleared is True
+    assert made["label"] == "grants only (max writer)" == bot_flags.label(flags)
+    assert made["flags"] == bot_flags.flags_out(flags, row=True)
+    strict = c.post("/v1/admin/bots.create", json={**body, "acting_for": "strict"}).json()
+    assert strict["label"] == "strict acting-for" and saved[-1][1] is False
+    for wrong in (
+        {"read_only": True, "grants_only": True},
+        {"grants_only_max_role": "writer"},
+        {"grants_only": True, "grants_only_max_role": "admin"},
+        {"acting_for": "always"},
+    ):
+        assert c.post("/v1/admin/bots.create", json={**body, **wrong}).status_code == 422
+    assert len(saved) == 2
+
+
 def test_a_dry_run_adopt_writes_nothing(calls) -> None:
     body = {"domain": "acme.io", "skip": ["ci-bot@acme.io"]}
     out = _client().post("/v1/admin/sso.adopt", json=body).json()
@@ -185,6 +224,7 @@ def test_a_bots_longest_token_reaches_it_and_its_listing(calls, monkeypatch) -> 
         replace: bool,
         admitted: Any = None,
         may_name: Any = None,
+        clear_flags: bool = False,
     ) -> None:
         saved.append(bot)
 
@@ -221,7 +261,7 @@ def test_generating_a_key_and_giving_one_is_refused(calls) -> None:
 
 def test_a_late_failure_still_hands_back_the_generated_key(calls, monkeypatch) -> None:
     async def half_done(
-        bot: Any, *, by: str, replace: bool, admitted: Any = None, may_name: Any = None
+        bot: Any, *, by: str, replace: bool, admitted: Any = None, **_: Any
     ) -> None:
         raise account_admin.SaveUnfinished(
             "t", RuntimeError("Keeper away after the save"), tokens_left=False
@@ -311,9 +351,7 @@ def test_a_failure_with_no_key_to_hand_back_says_to_send_it_with_replace(
     in the log."""
     from server.core.errors import register_exception_handler
 
-    async def down(
-        bot: Any, *, by: str, replace: bool, admitted: Any = None, may_name: Any = None
-    ) -> None:
+    async def down(bot: Any, *, by: str, replace: bool, admitted: Any = None, **_: Any) -> None:
         raise account_admin.SaveUnfinished(
             "t", RuntimeError("ClickHouse at ch-7.internal away"), tokens_left=tokens_left
         )
@@ -401,6 +439,7 @@ def test_a_create_that_failed_before_its_save_hands_out_no_key(calls, monkeypatc
             replace: bool,
             admitted: Any = None,
             may_name: Any = None,
+            clear_flags: bool = False,
             refusal: Exception = refusal,
         ) -> None:
             raise refusal

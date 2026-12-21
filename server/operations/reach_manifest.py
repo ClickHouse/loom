@@ -240,6 +240,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     ),
     "code.search": (
         "sdk_method",
+        "sdk_example",
         "plugin_hook",
         "dashboard",
     ),
@@ -528,6 +529,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     ),
     "grants.create": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "grants.invite": (
@@ -1971,6 +1973,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     ),
     "webhook.register": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "webhook.remove": (

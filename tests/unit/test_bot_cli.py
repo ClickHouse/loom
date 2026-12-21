@@ -1,5 +1,7 @@
 """`loom bot create --generate-key`: a refused bot leaves no key behind, and a
-failure that may have come after the save keeps the key the bot stands on."""
+failure that may have come after the save keeps the key the bot stands on. Its flags are
+set only once every replica enforces them, a replace names each flag it would drop, and
+the command says what a replace cut off."""
 
 from __future__ import annotations
 
@@ -32,13 +34,64 @@ def _args(key: Path) -> argparse.Namespace:
         max_access_token_ttl=3600,
         agent_claim="",
         platform_admin=False,
+        read_only=False,
+        grants_only=None,
+        acting_for="attribution",
         replace=False,
+        clear_flags=False,
     )
 
 
 @pytest.fixture(autouse=True)
 def _offline(monkeypatch) -> None:
     monkeypatch.setattr(bots, "run_connected", lambda run, **_declared: asyncio.run(run(None)))
+
+
+@pytest.fixture
+def enforced(monkeypatch) -> None:
+    from server.auth import bot_flags
+
+    async def state() -> str:
+        return "enforced"
+
+    monkeypatch.setattr(bot_flags, "state", state)
+
+
+class _Saved:
+    """The bot rows `create_bot` reads and writes, and the subjects whose tokens it ended."""
+
+    def __init__(self) -> None:
+        self.bots: dict[str, Any] = {}
+        self.writes: list[Any] = []
+        self.ended: list[tuple[str, str]] = []
+
+    async def get(self, name: str, *, active_only: bool = True) -> Any:
+        return self.bots.get(name)
+
+    async def save(self, m: Any, *, by: str, active: bool = True) -> None:
+        self.writes.append(m)
+        self.bots[m["name"]] = dict(m)
+
+    async def cut_off(self, subject: str, *, reason: str, **_: Any) -> None:
+        self.ended.append((subject, reason))
+
+
+@pytest.fixture
+def saved(monkeypatch) -> _Saved:
+    from unittest.mock import AsyncMock
+
+    from server.auth import machines, revocation
+    from server.identity.store import namespaces
+
+    fake = _Saved()
+    monkeypatch.setattr(machines, "get", fake.get)
+    monkeypatch.setattr(machines, "save", fake.save)
+    monkeypatch.setattr(namespaces, "is_active", AsyncMock(return_value=True))
+    monkeypatch.setattr(revocation, "revoked_outright", AsyncMock(return_value=False))
+    monkeypatch.setattr(revocation, "cut_off", fake.cut_off)
+    monkeypatch.setattr(revocation, "wait_out", AsyncMock(return_value=None))
+    monkeypatch.setattr(account_admin.audit, "emit", AsyncMock(return_value=""))
+    return fake
 
 
 @pytest.mark.parametrize(
@@ -57,7 +110,7 @@ def test_the_key_goes_with_a_bot_never_saved(
     """`create_bot` raises an unfinished save for anything once its save began, so anything
     else came before it: the bot is not saved and its generated key is worth nothing."""
 
-    async def create_bot(bot: Any, *, by: str, replace: bool) -> None:
+    async def create_bot(bot: Any, *, by: str, replace: bool, clear_flags: bool) -> None:
         raise error
 
     monkeypatch.setattr(account_admin, "create_bot", create_bot)
@@ -74,7 +127,7 @@ def test_the_key_stays_with_a_bot_that_may_be_saved(monkeypatch, tmp_path, capsy
     """Exit 3, apart from a refusal's 2: the key file stays, and the run that finishes the
     create is named. A fresh bot had no tokens to cut off."""
 
-    async def create_bot(bot: Any, *, by: str, replace: bool) -> None:
+    async def create_bot(bot: Any, *, by: str, replace: bool, clear_flags: bool) -> None:
         raise account_admin.SaveUnfinished(
             "triage", RuntimeError("Keeper away after the save"), tokens_left=False
         )
@@ -136,7 +189,7 @@ def test_a_replace_whose_cutoff_waits_on_another_revocation_keeps_its_key(
 def test_a_bots_longest_token_is_given_on_the_command_line(monkeypatch, tmp_path) -> None:
     saved: list[Any] = []
 
-    async def create_bot(bot: Any, *, by: str, replace: bool) -> None:
+    async def create_bot(bot: Any, *, by: str, replace: bool, clear_flags: bool) -> None:
         saved.append(bot)
 
     monkeypatch.setattr(account_admin, "create_bot", create_bot)
@@ -184,34 +237,123 @@ def test_bot_list_words_a_bots_flags_after_its_proofs(monkeypatch, capsys) -> No
     assert granter.endswith(" key  grants only (max viewer)")
 
 
-def test_a_replace_over_a_flagged_bot_saves_nothing(monkeypatch, tmp_path, capsys) -> None:
-    """Fails when this build replaces a bot whose row carries a flag it cannot set: the
-    replace would write it unflagged and serve it wider."""
-    from unittest.mock import AsyncMock
+def test_the_cli_takes_the_flags_as_the_admin_route_does() -> None:
+    parser = argparse.ArgumentParser()
+    bots.register_bot_cli(parser.add_subparsers())
+    base = ["bot", "create", "--name", "triage", "--org", "acme"]
+    args = parser.parse_args([*base, "--grants-only"])
+    assert (args.grants_only, args.read_only, args.acting_for) == ("viewer", False, "attribution")
+    args = parser.parse_args([*base, "--grants-only", "writer", "--acting-for", "strict"])
+    assert (args.grants_only, args.acting_for) == ("writer", "strict")
+    assert parser.parse_args(base).grants_only is None
 
-    from server.auth import machines, revocation
-    from server.identity.store import namespaces
 
-    flagged: dict[str, Any] = {"name": "triage", "org": "acme", "ns_roles": [("triage", "viewer")]}
-    flagged |= {"grants_only": True, "reads_as": ["support"], "public_keys": "", "active": True}
-    saved: dict[str, Any] = {"triage": flagged}
-    writes: list[Any] = []
+@pytest.mark.usefixtures("enforced")
+@pytest.mark.parametrize("most", ["viewer", "writer"])
+def test_a_grants_only_bot_is_saved_with_its_label(saved, tmp_path, capsys, most: str) -> None:
+    args = _args(tmp_path / "bot.pem")
+    args.grants_only = most
+    assert bots._cmd_create(args) == 0
+    [row] = saved.writes
+    assert (row["grants_only"], row["grants_only_max_role"]) == (
+        True,
+        "" if most == "viewer" else most,
+    )
+    out = capsys.readouterr().out
+    assert f"  flags: grants only (max {most})" in out.splitlines()
+    assert "earlier tokens" not in out and saved.ended == []
 
-    async def get(name: str, *, active_only: bool = True) -> Any:
-        return saved.get(name)
 
-    async def save(m: machines.Machine, *, by: str, active: bool = True) -> None:
-        writes.append(m)
+@pytest.mark.usefixtures("enforced")
+def test_a_bot_is_read_only_or_grants_only_not_both(saved, tmp_path, capsys) -> None:
+    args = _args(tmp_path / "bot.pem")
+    args.read_only, args.grants_only = True, "viewer"
+    assert bots._cmd_create(args) == 2
+    assert saved.writes == [] and not (tmp_path / "bot.pem").exists()
+    assert "read-only or grants-only, not both" in capsys.readouterr().err
 
-    monkeypatch.setattr(machines, "get", get)
-    monkeypatch.setattr(machines, "save", save)
-    monkeypatch.setattr(namespaces, "is_active", AsyncMock(return_value=True))
-    monkeypatch.setattr(revocation, "revoked_outright", AsyncMock(return_value=False))
-    key = tmp_path / "bot.pem"
-    args = _args(key)
+
+def test_a_flag_waits_for_every_replica(monkeypatch, saved, tmp_path, capsys) -> None:
+    """Fails when a flag is set while a replica that cannot enforce it serves."""
+    from server.auth import bot_flags
+
+    async def state() -> str:
+        return "pending"
+
+    monkeypatch.setattr(bot_flags, "state", state)
+    args = _args(tmp_path / "bot.pem")
+    args.read_only = True
+    assert bots._cmd_create(args) == 2
+    assert saved.writes == [] and not (tmp_path / "bot.pem").exists()
+    said = capsys.readouterr().err
+    assert f"migration {bot_flags.BOT_FLAGS_MIGRATION} or later" in said
+    assert "bot_flags: pending" in said
+    # An unflagged bot does not wait.
+    assert bots._cmd_create(_args(tmp_path / "plain.pem")) == 0 and len(saved.writes) == 1
+
+
+@pytest.mark.usefixtures("enforced")
+def test_a_replace_that_would_drop_a_flag_saves_nothing(saved, tmp_path, capsys) -> None:
+    """Fails when a replace, a key rotation included, drops a flag the bot carries
+    without the operator saying so, or names the flag in other words than it takes."""
+    args = _args(tmp_path / "bot.pem")
+    args.grants_only = "viewer"
+    assert bots._cmd_create(args) == 0
+    capsys.readouterr()
+    args = _args(tmp_path / "again.pem")
     args.replace = True
     assert bots._cmd_create(args) == 2
-    assert writes == [] and not key.exists()
-    said = capsys.readouterr().err
-    assert "carries flags or attributes this build cannot set" in said
-    assert "grants only (max viewer), reads_as" in said
+    assert len(saved.writes) == 1 and saved.ended == [] and not (tmp_path / "again.pem").exists()
+    assert capsys.readouterr().err.strip() == (
+        "✗ replacing bot 'triage' would drop --grants-only viewer; pass them again, or "
+        "clear_flags (--clear-flags) to drop them"
+    )
+    args.clear_flags = True
+    assert bots._cmd_create(args) == 0
+    assert saved.bots["triage"]["grants_only"] is False
+    assert saved.ended == [("sa:triage", "bot replaced")]
+    out = capsys.readouterr().out.splitlines()
+    assert "  earlier tokens of sa:triage ended" in out
+    assert not any(line.startswith("  flags:") for line in out)
+
+
+@pytest.mark.usefixtures("enforced")
+def test_a_replace_of_a_name_no_bot_holds_ends_no_tokens(saved, tmp_path, capsys) -> None:
+    args = _args(tmp_path / "bot.pem")
+    args.replace = True
+    assert bots._cmd_create(args) == 0
+    assert saved.ended == [] and "earlier tokens" not in capsys.readouterr().out
+
+
+@pytest.mark.usefixtures("enforced")
+def test_a_replaced_delegating_bot_is_told_it_exchanges_again(saved, tmp_path, capsys) -> None:
+    saved.bots["triage"] = {
+        "name": "triage",
+        "org": "acme",
+        "ns_roles": [],
+        "delegation": "consented",
+    }
+    args = _args(tmp_path / "bot.pem")
+    args.replace = args.clear_flags = True
+    assert bots._cmd_create(args) == 0
+    assert (
+        "  earlier tokens of sa:triage ended, its delegation tokens included; it exchanges "
+        "each person's grant again"
+    ) in capsys.readouterr().out.splitlines()
+
+
+@pytest.mark.usefixtures("enforced")
+@pytest.mark.parametrize("trusted", [True, False])
+def test_a_strict_bot_is_told_when_it_acts_for_nobody(
+    monkeypatch, saved, tmp_path, capsys, trusted: bool
+) -> None:
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "trusted_callers", "sa:triage" if trusted else "sa:other")
+    args = _args(tmp_path / "bot.pem")
+    args.acting_for = "strict"
+    assert bots._cmd_create(args) == 0
+    out = capsys.readouterr().out.splitlines()
+    assert "  flags: strict acting-for" in out
+    warning = "  ! acting_for strict: add sa:triage to trusted_callers for it to act for people"
+    assert (warning in out) is not trusted
