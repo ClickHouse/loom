@@ -15,10 +15,9 @@ from typing import TYPE_CHECKING, Any
 
 from server.core.errors import BackendUnavailableError
 from server.observability import degradations
+from server.tracker.app.handlers import search_record
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
-
     from server.tracker.app.dupcheck import DuplicateCheckPlan
 
 logger = logging.getLogger(__name__)
@@ -39,9 +38,6 @@ _NEAREST_KEEP = (
     "fixed_in",
 )
 NEAREST_TITLE_CHARS = 72
-# The characters of a record's title and url a general tracker search lists.
-SEARCH_TITLE_CHARS = 300
-SEARCH_URL_CHARS = 2048
 
 _FRAME_RE = re.compile(r"\b[A-Za-z_][\w]*(?:::[~A-Za-z_][\w]*)+")
 _ERROR_RE = re.compile(
@@ -300,18 +296,6 @@ async def _similar_section(
         "namespaces": served,
         "namespace_limit": plan.namespace_limit,
         "results": results[:limit],
-    }
-
-
-def search_record(namespace: str, row: Mapping[str, Any]) -> dict[str, Any]:
-    """A tracker row of `namespace` as a general tracker search lists it: its kind,
-    number, state and score when it has them, and its title and url cut to
-    `SEARCH_TITLE_CHARS` and `SEARCH_URL_CHARS`."""
-    return {
-        "namespace": namespace,
-        **{field: row[field] for field in ("kind", "number", "state", "score") if field in row},
-        "title": str(row.get("title") or "")[:SEARCH_TITLE_CHARS],
-        "url": str(row.get("url") or "")[:SEARCH_URL_CHARS],
     }
 
 

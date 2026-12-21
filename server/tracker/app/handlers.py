@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Mapping
 from typing import Any
 
 from server.core.errors import ValidationError
@@ -39,6 +40,10 @@ from server.tracker.domain.errors import TrackerUnavailable
 from server.tracker.store.links import LinkCandidate, LinkStats
 
 logger = logging.getLogger(__name__)
+
+# The characters of a record's title and url a general tracker search lists.
+SEARCH_TITLE_CHARS = 300
+SEARCH_URL_CHARS = 2048
 
 
 async def handle_tracker_item(input: TrackerItemInput) -> TrackerItemOutput:
@@ -107,6 +112,18 @@ async def tracker_records(input: TrackerItemInput) -> list[dict[str, Any]]:
         for n in nums
         if (r := rows.get(n))
     ]
+
+
+def search_record(namespace: str, row: Mapping[str, Any]) -> dict[str, Any]:
+    """A tracker row of `namespace` as a general tracker search lists it: its kind,
+    number, state and score when it has them, and its title and url cut to
+    `SEARCH_TITLE_CHARS` and `SEARCH_URL_CHARS`."""
+    return {
+        "namespace": namespace,
+        **{field: row[field] for field in ("kind", "number", "state", "score") if field in row},
+        "title": str(row.get("title") or "")[:SEARCH_TITLE_CHARS],
+        "url": str(row.get("url") or "")[:SEARCH_URL_CHARS],
+    }
 
 
 async def _attach_fixed_by_files(src: Any, org: str, ns: str, items: list[dict[str, Any]]) -> None:

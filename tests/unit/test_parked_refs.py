@@ -1329,6 +1329,145 @@ async def test_a_page_serves_a_document_hit_as_the_first_answer_did(
     assert [(hit.source, hit.ranked_by) for _, hit in dated] == [(UNSCORED_SOURCE, None)]
 
 
+@pytest.mark.parametrize(
+    ("actor", "transport", "served"),
+    [("process:ci-bot", "http", False), ("human:ana", "mcp", False), ("human:ana", "http", True)],
+    ids=["agent over HTTP", "person over MCP", "person over HTTP"],
+)
+async def test_a_page_of_a_search_with_include_hidden_is_read_by_a_person_over_http_alone(
+    monkeypatch: pytest.MonkeyPatch, actor: str, transport: str, served: bool
+) -> None:
+    """The page call does not name `include_hidden`; the list it reads does. A page of
+    such a search is refused, before any document read, to an agent and over MCP, as the
+    search would be: its refs fail and no hidden chunk is served. A person over HTTP reads
+    it."""
+    from server.knowledge.app import document_rules, parked_reads
+    from server.knowledge.app.search import ChunkHit
+    from server.observability import degradations, invocation
+
+    reads: list[bool] = []
+
+    async def readable(org: str, namespace: str, namespaces: list[str]) -> set[str]:
+        return set(namespaces)
+
+    async def own(input: Any, model: str, refs: Any) -> dict[int, ChunkHit]:
+        reads.append(input.include_hidden)
+        return {
+            i: ChunkHit(
+                namespace=NS,
+                source_uri=ref["uri"],
+                chunk_idx=0,
+                doc_version=2,
+                content="the hidden plan",
+                context="",
+                tags=[],
+                distance=0.0,
+            )
+            for i, ref in refs
+        }
+
+    async def dressed(input: Any, hits: list[Any], **kw: Any) -> list[Any]:
+        return hits
+
+    monkeypatch.setattr(document_rules, "review_actor", lambda: actor)
+    monkeypatch.setattr(degradations, "partial", lambda *_a, **_k: None)
+    monkeypatch.setattr(parked, "narrow_to", _no_narrowing)
+    monkeypatch.setattr(parked_reads, "readable_subset", readable)
+    monkeypatch.setattr(parked_reads, "_own_chunks", own)
+    monkeypatch.setattr(parked_reads, "dressed_hits", dressed)
+    monkeypatch.setattr(parked_reads, "get_embedder", lambda: SimpleNamespace(model_name="m"))
+    blob = {
+        "v": 3,
+        "op": "knowledge.search",
+        "principal": principal_of(_auth()),
+        "args": {"org": ORG, "namespace": NS, "query": "plan", "include_hidden": True},
+        "refs": [
+            {"section": "knowledge", "ns": NS, "uri": uri, "chunk": 0, "doc_version": 2}
+            for uri in ("doc://a", "doc://b")
+        ],
+    }
+    call = (
+        invocation.http_call({}, "knowledge.search")
+        if transport == "http"
+        else invocation.mcp_call({}, {}, "knowledge.search")
+    )
+    with call:
+        answer = await parked.serve_page(op="knowledge.search", found=("page/k", 0, blob))
+    assert answer is not None
+    if served:
+        assert [hit.source_uri for hit in answer.hits("knowledge")] == ["doc://a", "doc://b"]
+        assert (answer.failed, reads) == (0, [True])
+    else:
+        assert (answer.hits("knowledge"), answer.failed, reads) == ([], 2, [])
+
+
+async def test_a_page_under_exclude_archived_leaves_out_a_source_archived_since_the_cut(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A search with `lifecycle: exclude_archived` serves no hit of an archived source; a
+    page does not either: one whose source was archived after the cut fails, and the page
+    labels the others from the archives it read, reading them once."""
+    from datetime import date
+
+    from server.knowledge.app import parked_reads
+    from server.knowledge.app.search import ChunkHit
+    from server.knowledge.domain import lifecycle as lifecycle_domain
+
+    archived = lifecycle_domain.Archive(date(2026, 11, 3), (), 0.1)
+    lmap = lifecycle_domain.LifecycleMap(sources={(NS, "old-wiki"): archived})
+    tags = {"doc://a": ["source:old-wiki"], "doc://b": ["source:new-wiki"]}
+
+    async def readable(org: str, namespace: str, namespaces: list[str]) -> set[str]:
+        return set(namespaces)
+
+    async def own(input: Any, model: str, refs: Any) -> dict[int, ChunkHit]:
+        return {
+            i: ChunkHit(
+                namespace=NS,
+                source_uri=ref["uri"],
+                chunk_idx=0,
+                doc_version=2,
+                content="the plan",
+                context="",
+                tags=tags[ref["uri"]],
+                distance=0.0,
+            )
+            for i, ref in refs
+        }
+
+    lifecycle_reads: list[list[str]] = []
+
+    async def read(org: str, hits: list[Any], reach: Any) -> Any:
+        lifecycle_reads.append([hit.source_uri for hit in hits])
+        return lmap
+
+    dressed_with: list[dict[str, Any]] = []
+
+    async def dressed(input: Any, hits: list[Any], **kw: Any) -> list[Any]:
+        dressed_with.append(kw)
+        return hits
+
+    monkeypatch.setattr(parked_reads, "readable_subset", readable)
+    monkeypatch.setattr(parked_reads, "_own_chunks", own)
+    monkeypatch.setattr(parked_reads.lifecycle, "read", read)
+    monkeypatch.setattr(parked_reads, "dressed_hits", dressed)
+    monkeypatch.setattr(parked_reads, "get_embedder", lambda: SimpleNamespace(model_name="m"))
+    refs: list[Any] = [(3, {"ns": NS, "uri": "doc://a"}), (4, {"ns": NS, "uri": "doc://b"})]
+    input = KnowledgeSearchInput(org=ORG, namespace=NS, query="plan", lifecycle="exclude_archived")
+    served, failed = await parked_reads.serve_parked_chunks(input, refs)
+    assert [(i, hit.source_uri) for i, hit in served] == [(4, "doc://b")] and failed == 1
+    assert lifecycle_reads == [["doc://a", "doc://b"]]
+    [kw] = dressed_with
+    assert kw["lmap"] is lmap and kw["read_lifecycles"] is False
+    # Under `include` the page reads no archive first: the dressing labels the page.
+    lifecycle_reads.clear()
+    dressed_with.clear()
+    included = input.model_copy(update={"lifecycle": "include"})
+    served, failed = await parked_reads.serve_parked_chunks(included, refs)
+    assert [i for i, _ in served] == [3, 4] and failed == 0 and lifecycle_reads == []
+    assert dressed_with[0]["lmap"] is None and dressed_with[0]["read_lifecycles"] is True
+
+
 async def test_a_page_of_a_duplicate_checks_related_records_is_served_as_related(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

@@ -2,7 +2,7 @@
 its number, in the tracker namespace of the org it was read in, while the caller still
 reads that namespace.
 
-A record is listed as a general tracker search lists one (`tracker_leg.search_record`).
+A record is listed as a general tracker search lists one (`handlers.search_record`).
 A record of a duplicate check also keeps the check's reading of it, parked with its ref,
 each linked fix's title read again with the records and cut as the check cuts it, and the
 records of a page are served under the check's verdict, or `related` when none of them is
@@ -16,11 +16,10 @@ import asyncio
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from server.memory.app.loom_search.tracker_leg import search_record
 from server.tracker.api.models import TrackerItemInput
 from server.tracker.app.dupcheck_fanout import readable_of
 from server.tracker.app.dupcheck_links import PR_TITLE_CHARS
-from server.tracker.app.handlers import tracker_records
+from server.tracker.app.handlers import search_record, tracker_records
 
 # A parked ref of a tracker record, with its index in the parked list.
 Ref = tuple[int, Mapping[str, Any]]

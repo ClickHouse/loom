@@ -113,10 +113,10 @@ Then it writes from each build and reads from the other, and checks:
   not;
 - a `knowledge.search` and a `search.query` reply N cuts to its reply budget name a page
   of the hits they left out, which N serves; a base build answers that page with
-  `page_expired` and no hits on both ops (its `knowledge.search` check skipped where N-1
-  has no reply budget and so does not know `page`: a rolling upgrade to N starts from a
-  build that has it); and N's `search.query` serves the memory page a base build's
-  `search.query` names;
+  `page_expired` and no hits on both ops; and N's `search.query` serves the memory page a
+  base build's `search.query` names (all but N's own checks skipped where N-1 has no
+  reply budget, so names `page` on `knowledge.search` in `ignored_args`: a rolling
+  upgrade to N starts from a build that has it);
 - N lists `knowledge.get` over MCP as `loom_fetch` and not as
   `loom_knowledge_get`, and answers a call to `loom_knowledge_get` as it answers
   `loom_fetch`; a base build serves `loom_knowledge_get`, and answers
@@ -2190,11 +2190,12 @@ class Scenario:
         """A `knowledge.search` and a `search.query` reply N cuts to its budget park the
         hits they left out as a version 3 list and name a page of it, which N serves. A
         base build reads no such list: it answers the page with `page_expired` and no
-        hits. A base build without the reply budget does not know `page` on
-        `knowledge.search`: it runs the search again and serves its first hits as the
-        page, so N is not rolled out beside it, and that check is skipped there. The
-        memory page a base build's `search.query` names, a version 2 list, is served by
-        N's."""
+        hits. The memory page a base build's `search.query` names, a version 2 list, is
+        served by N's. A base build without the reply budget names `page` on
+        `knowledge.search` in `ignored_args` and serves that search's first hits as the
+        page, runs its documents again on a `search.query` page, and parks a memory page
+        without the scope of its first page, which N does not serve: N is not rolled out
+        beside such a build, so every check but N's own is skipped there."""
         ns = "parked"
         token = mint(self.org, ns)
         scope = {"org": self.org, "namespace": ns}
@@ -2212,19 +2213,26 @@ class Scenario:
             ("knowledge.search", {**search, "search_mode": "lexical"}, "results"),
             ("search.query", {**search, "sections": ["knowledge"]}, "knowledge.results"),
         ]
+        answers: list[tuple[str, str, dict[str, Any]]] = []
+        budgetless = False
         for op, body, path in searches:
             try:
                 arguments = self.parked_page(op, body, path, token)
-                out = self.call("N-1", op, arguments, token) if arguments else None
+                if not arguments or budgetless:
+                    continue
+                out = self.call("N-1", op, arguments, token)
             except AssertionError as e:
                 print(f"  {e}")
                 self.check(False, f"N and N-1 answer {op} and its page")
                 continue
-            if out is None:
-                continue
-            if op == "knowledge.search" and "page" in (out.get("ignored_args") or []):
-                print("  skip  N's knowledge.search page on N-1: N-1 has no reply budget")
-                continue
+            # `knowledge.search` runs first: after a base build names its `page` in
+            # `ignored_args`, it is asked nothing more.
+            budgetless = op == "knowledge.search" and "page" in (out.get("ignored_args") or [])
+            answers.append((op, path, out))
+        if budgetless:
+            print("  skip  N's pages on N-1 and N-1's memory page on N: N-1 has no reply budget")
+            return
+        for op, path, out in answers:
             expired = "page_expired" in (
                 out.get("abstain_code"),
                 (out.get("memory") or {}).get("abstain_code"),

@@ -8,16 +8,20 @@ and the copy freshness check included, so a predicate that scope gains holds on 
 A chunk of the repository a code scope added is read under that leg's filters, and a
 passage the glossary added under its pass's `match`. A mirrored copy is admitted to the
 reader as a search admits one (`ReadPlan.check`), under the original namespace it was
-served in, and read at its key once admitted (`hydrate`). The survivors get their
-document's fields as a search serves them (`dressed_hits`), and what the first answer set
-on each beside its chunk (`_as_served`). A ref that any step leaves out fails: a document
-changed or removed since, an excluded one, a copy whose access list no longer admits the
-reader, a read that failed.
+served in, and read at its key once admitted (`hydrate`). Under `lifecycle:
+exclude_archived` a hit archived since the cut is left out, as a search leaves one out. The
+survivors get their document's fields as a search serves them (`dressed_hits`), and what
+the first answer set on each beside its chunk (`_as_served`). A ref that any step leaves
+out fails: a document changed, removed or archived since, an excluded one, a copy whose
+access list no longer admits the reader, a read that failed. A page of a search with
+`include_hidden` is refused, before any read, to whom the search would refuse it
+(`document_rules.require_person`): the page call does not name the field, its list does.
 """
 
 from __future__ import annotations
 
 import dataclasses
+import functools
 from collections.abc import Mapping, Sequence
 from contextlib import nullcontext
 from typing import Any
@@ -26,13 +30,15 @@ from server.core import request_work
 from server.core.ch import current_query_tag, get_client, query_tag
 from server.core.diagnostics import private_work
 from server.embedding import get_embedder
+from server.identity.app.namespace_lifecycle import reach_of
 from server.knowledge.api.models_knowledge import KnowledgeSearchInput, _SearchHit
-from server.knowledge.app import bm25, hit_marks, search, source_access
+from server.knowledge.app import bm25, document_rules, hit_marks, lifecycle, search, source_access
 from server.knowledge.app.knowledge_search import _as_search_hits, dressed_hits, scoped_query
 from server.knowledge.app.readable import readable_subset
 from server.knowledge.app.repo_docs import repo_input
 from server.knowledge.app.search import ChunkHit
 from server.knowledge.app.source_search import hydrate
+from server.knowledge.domain import lifecycle as lifecycle_domain
 from server.knowledge.domain import mark_notes
 from server.knowledge.domain.document_access import public_tags
 from server.knowledge.domain.search_order import UNSCORED_SOURCE
@@ -56,6 +62,8 @@ async def serve_parked_chunks(
     scores are left at zero: a page serves the order it was parked in."""
     if not refs:
         return [], 0
+    if input.include_hidden:  # before any read, as the search it continues
+        document_rules.require_person("include_hidden")
     readable = await readable_subset(
         input.org, input.namespace, sorted({str(ref.get("ns") or "") for _, ref in refs})
     )
@@ -83,13 +91,22 @@ async def serve_parked_chunks(
         for hit, (i, _) in zip(hits, order, strict=True):
             index_of[id(hit)] = i
             _as_served(hit, by_index[i], recent=input.order == "recent")
+        # As a search: an option but `include` reads the archives before the other reads,
+        # and `exclude_archived` leaves out a hit archived since the cut (it fails).
+        option = input.lifecycle
+        reach = reach_of(input.org)
+        lmap = None if option == "include" else await lifecycle.read(input.org, hits, reach)
+        if option == "exclude_archived" and lmap is not None:
+            hits, _, _ = lifecycle_domain.apply(
+                hits, option, functools.partial(lifecycle.archive_for, lmap=lmap)
+            )
         # In any order but relevance a mark keeps each hit in its place.
         hits = await dressed_hits(
             input,
             hits,
             documents=True,
-            lmap=None,
-            read_lifecycles=True,
+            lmap=lmap,
+            read_lifecycles=option == "include",
             proofs=None,
             order="recent",
         )
