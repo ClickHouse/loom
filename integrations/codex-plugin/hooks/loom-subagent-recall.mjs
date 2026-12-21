@@ -11,6 +11,11 @@
 // its own first prompt, so every start asks; `off` asks at none. A record given
 // whole is held for the subagent, so its read of the record's file does not
 // print it again (loom-file-context).
+//
+// Where the session holds a team vocabulary match file (lib/vocabulary.mjs),
+// the task's terms come first, from the server alone: the recall's pack
+// decides them, or `namespace.try_ontology` with recall off. With no answer
+// the subagent gets none; the terms it was told are its own seen set.
 
 import { holdPromptRecords } from "../lib/file-context.mjs";
 import {
@@ -25,6 +30,7 @@ import {
   resolveToken,
   runHookMain,
   scheduleExit,
+  vocabularyMode,
 } from "../lib/loom-client.mjs";
 import {
   acceptedSections,
@@ -38,32 +44,68 @@ import {
 } from "../lib/prompt-recall.mjs";
 import { noRecallNow, offView } from "../lib/session-switches.mjs";
 import { parseLines, readTail } from "../lib/transcript.mjs";
+import {
+  addSeen,
+  agentKeyOf,
+  askVocabulary,
+  forgetVocabulary,
+  hasVocabularyMatch,
+  promptVocabulary,
+  vocabularyContext,
+} from "../lib/vocabulary.mjs";
+
+/** The subagent's recall: {res, held, text}, as the prompt hook's. */
+async function packRecall(scope, payload, query, token, bound, vocabulary) {
+  const { minConf, topK, budget, maxChars } = recallSettings();
+  const res = await postBounded(
+    "context.pack",
+    recallBody(scope, payload, query, {
+      budget,
+      topK,
+      deadlineMs: bound,
+      includeVocabulary: vocabulary,
+    }),
+    { token, serverUrl: resolveServerUrl(), timeoutMs: bound, headers: repoHeader(scope) },
+  );
+  const accepted = acceptedSections(res, minConf);
+  if (!accepted.size) return { res, held: new Set(), text: "" };
+  const cwd = payload.cwd || process.cwd();
+  const held = await heldCommits(res, cwd);
+  const { text, seen, whole } = renderRecall(res, [], { maxChars, holds: (commit) => held.has(commit), accepted });
+  if (payload.agent_id && envSwitch("LOOM_FILE_CONTEXT", true))
+    holdPromptRecords(payload.session_id, whole, { agentId: payload.agent_id });
+  return { res, held: new Set(seen), text };
+}
 
 async function recall() {
-  if (!planeEnabled("memory") || promptRecallMode() === "off") return undefined;
+  const recallOn = promptRecallMode() !== "off";
+  if (!planeEnabled("memory") || (!recallOn && vocabularyMode() === "off")) return undefined;
   const token = resolveToken();
   if (!token) return undefined;
   const payload = await readStdinJson();
   // Off the record or under `loom: no-recall`: no request.
   const view = offView(payload);
   if (view.off || noRecallNow(payload, view, "SubagentStart")) return undefined;
+  // Only that the session holds terms: the server matches the task.
+  const vocabulary = vocabularyMode() !== "off" && hasVocabularyMatch(payload.session_id);
+  if (!recallOn && !vocabulary) return undefined;
   const query = subagentQuery(parseLines(readTail(payload.transcript_path)), String(payload.agent_type || ""));
   if (!query) return undefined;
-  const cwd = payload.cwd || process.cwd();
-  const scope = resolveScope(cwd);
-  const { minConf, topK, budget, maxChars } = recallSettings();
+  const scope = resolveScope(payload.cwd || process.cwd());
   const bound = recallBoundMs();
-  const res = await postBounded(
-    "context.pack",
-    recallBody(scope, payload, query, { budget, topK, deadlineMs: bound }),
-    { token, serverUrl: resolveServerUrl(), timeoutMs: bound, headers: repoHeader(scope) },
-  );
-  const accepted = acceptedSections(res, minConf);
-  if (!accepted.size) return undefined;
-  const held = await heldCommits(res, cwd);
-  const { text, whole } = renderRecall(res, [], { maxChars, holds: (commit) => held.has(commit), accepted });
-  if (payload.agent_id && envSwitch("LOOM_FILE_CONTEXT", true))
-    holdPromptRecords(payload.session_id, whole, { agentId: payload.agent_id });
+  // A new subagent holds no term: no `vocabulary_seen`.
+  const ran = recallOn ? await packRecall(scope, payload, query, token, bound, vocabulary) : null;
+  const vocab = vocabulary
+    ? await promptVocabulary({
+        res: ran?.res,
+        held: ran?.held,
+        ask: ran ? null : () => askVocabulary(scope, query, [], token, bound),
+      })
+    : null;
+  if (vocab?.forget) forgetVocabulary(payload.session_id);
+  // Without its id the subagent's terms would count as the main thread's.
+  if (vocab && payload.agent_id) addSeen(payload.session_id, agentKeyOf(payload), vocab.seenIds);
+  const text = [vocab?.block ? vocabularyContext(vocab.block.text) : "", ran?.text || ""].filter(Boolean).join("\n\n");
   return text ? recallPayload(text, "SubagentStart") : undefined;
 }
 

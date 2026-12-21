@@ -124,6 +124,17 @@ A governed definition is a memory (`definition/<term>`) that a namespace's admin
 
 Names are compared in the fold space, so a definition of `SalesOrder` meets the term "sales order".
 
+### In a coding session
+
+The Claude Code and Codex plugins tell each agent context a term once, with a server that serves the vocabulary:
+
+- The session start's primer holds the index, and its pack's manifest is kept on the machine for the session.
+- A prompt is matched to terms on the machine, with no request. Where the prompt's memory recall runs, its pack decides instead, so a term whose governed definition the session was given is not told again; a term whose definition the recall left out is told. A prompt goes to `namespace.try_ontology` (its first 2,000 characters, secrets removed) only when the manifest was cut at its bounds or the start could not read the vocabulary.
+- A subagent's task is matched by the server: in its recall's pack, or by `namespace.try_ontology` when `prompt_recall` is off.
+- A read or an edit of a file a term's code ref points at tells the agent that term, at most three a file, with no request.
+
+A compaction forgets what was told. The `vocabulary` install option and `prompt_context` turn delivery off (`LOOM_VOCABULARY=off` for one session; under Codex, `"vocabulary": false` in `~/.loom/config.json`). An admin's session start also lists, under "needs attention", the terms that may no longer match the code, with a link to Structure's possibly stale filter.
+
 ### Settings
 
 | Setting                     | Default | What it does                                                                                                                                                                                                                                                        |

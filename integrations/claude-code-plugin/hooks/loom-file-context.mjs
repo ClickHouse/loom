@@ -86,8 +86,14 @@
 // notice once per machine, where the checkout tracks Markdown the client does
 // not load: under Claude Code as the systemMessage, else as a line for the
 // agent to relay, its own instruction on the next.
+// Team vocabulary (lib/vocabulary.mjs): after a read and before an edit, the
+// terms whose code refs point at the files that this agent context was not
+// told yet, at most FILE_ENTRIES a file, from the session's paths file with
+// no request and outside the lookups' limits; git is asked only when a ref
+// may point at one of the files. PreCompact forgets the terms told.
 //
 //   LOOM_FILE_CONTEXT=off             disable
+//   LOOM_VOCABULARY=off               no team vocabulary (the install option `vocabulary`)
 //   LOOM_FILE_CONTEXT_TOKENS=300      budget for the block's rows other than decisions
 //                                     and constraints, which the server prints whole
 //   LOOM_FILE_CONTEXT_TTL_MIN=30      before an edit, re-inject for the same file after this
@@ -114,6 +120,7 @@ import {
   runHookMain,
   scheduleExit,
   envSwitch,
+  vocabularyMode,
 } from "../lib/loom-client.mjs";
 import {
   afterCompaction,
@@ -166,9 +173,20 @@ import { runLedgerEnabled } from "../lib/run-hook.mjs";
 import { firstEditIntent } from "../lib/run-intent.mjs";
 import { noRecallNow, offView } from "../lib/session-switches.mjs";
 import { readSessionState, writeSessionState } from "../lib/tmp-state.mjs";
+import {
+  addSeen,
+  agentKeyOf,
+  fileVocabularyBlock,
+  forgetSeen,
+  mayName,
+  readSeen,
+  readVocabularyPaths,
+  vocabularyContext,
+} from "../lib/vocabulary.mjs";
 
 const EVENT = process.argv[2] || "";
 const ENABLED = planeEnabled("memory") && envSwitch("LOOM_FILE_CONTEXT", true);
+const VOCABULARY = ENABLED && vocabularyMode() !== "off";
 const CODE = planeEnabled("code");
 // The first edit's run.intent is the run ledger's, not memory's.
 const INTENT = planeEnabled("ledger") && runLedgerEnabled();
@@ -399,23 +417,58 @@ function answerOf(event, files, teamNamespace, docs) {
  *  which prints once per machine, does not. */
 const printsAny = (answer) => Boolean(answer.rendered || answer.documentsRendered);
 
-/** After a read: the block of each file of the checkout the call read that
+/** The team vocabulary block of the files `files` (paths on disk) for this agent
+ *  context, or null: the terms whose refs point at them in the repositories the checkout
+ *  names (checkoutRepoIds, the ids memory.for_file receives), less the terms the context
+ *  was told. `checkout`: hookCheckout's, asked only when a ref may point at a file. */
+function fileVocabulary(payload, files, checkout) {
+  const index = readVocabularyPaths(payload.session_id);
+  const named = index ? files.filter((abs) => mayName(index, abs)) : [];
+  const root = named.length ? checkout.root() : "";
+  if (!root) return null;
+  const rels = named.map((abs) => pathUnder(root, abs)).filter(Boolean);
+  if (!rels.length) return null;
+  const repoIds = checkoutRepoIds(checkout.scope(), payload.cwd || process.cwd());
+  const block = fileVocabularyBlock(index, repoIds, rels, readSeen(payload.session_id, agentKeyOf(payload)));
+  return block.text ? block : null;
+}
+
+/** `answer` (the hook's, or undefined) with the vocabulary block after its context, the
+ *  block's terms then held as told; not when the launcher stopped waiting (`wait`). */
+function withVocabulary(answer, event, vocabulary, payload, wait) {
+  if (!vocabulary || wait?.aborted) return answer;
+  addSeen(payload.session_id, agentKeyOf(payload), vocabulary.served);
+  const block = vocabularyContext(vocabulary.text);
+  const context = answer?.hookSpecificOutput?.additionalContext;
+  const additionalContext = context ? `${context}\n${block}` : block;
+  return { ...answer, hookSpecificOutput: { hookEventName: event, additionalContext } };
+}
+
+/** After a read: the memory and documents of the files the call read, then the team
+ *  vocabulary of all of them, seen or not. */
+async function afterRead(payload, token, wait) {
+  const started = Date.now();
+  scheduleExit(0, READ_EXIT_MS);
+  const cwd = payload.cwd || process.cwd();
+  // A directory or a missing path has no memory to look up.
+  const files = [...new Set(readPaths(payload.tool_name, payload.tool_input, cwd).filter(isFile).map(diskPath))];
+  const vocabulary = VOCABULARY ? fileVocabulary(payload, files, hookCheckout(payload)) : null;
+  const memory = await memoryAfterRead(payload, token, wait, files, started);
+  return withVocabulary(memory, "PostToolUse", vocabulary, payload, wait);
+}
+
+/** After a read: the block of each file of the checkout the call read (`files`) that
  *  this agent context has not been shown, as the hook's answer, without the
  *  records the context holds. A call that read only seen files costs no git
  *  call and no request. `wait` is the launcher's signal, aborted once it no
  *  longer waits for the answer. */
-async function afterRead(payload, token, wait) {
-  const started = Date.now();
-  scheduleExit(0, READ_EXIT_MS);
+async function memoryAfterRead(payload, token, wait, files, started) {
   const cwd = payload.cwd || process.cwd();
   const sessionId = payload.session_id;
   const key = (abs) => seenKey(payload.agent_id, abs);
   const state = readSessionState(STATE, sessionId);
   const now = Date.now();
-  // A directory or a missing path has no memory to look up.
-  const fresh = [...new Set(readPaths(payload.tool_name, payload.tool_input, cwd).filter(isFile).map(diskPath))].filter(
-    (abs) => decideInject(state, key(abs), now, Infinity).inject,
-  );
+  const fresh = files.filter((abs) => decideInject(state, key(abs), now, Infinity).inject);
   const left = Math.min(READ_FILES_PER_CALL, readLookupsLeft(state));
   const root = fresh.length && left ? gitToplevel(cwd) : "";
   if (!root) return;
@@ -565,14 +618,13 @@ function editTargets(toolName, toolInput, cwd) {
   return [...byDisk.values()];
 }
 
-/** Before an edit: the block of each target file, without the lines and whole
+/** Before an edit: the block of each target file (`targets`, editTargets'), without
+ *  the lines and whole
  *  records this agent context was handed within the TTL, unless the context
  *  was shown the file within it; then the edit lines of every target, shown or
  *  not. An edit of seen files none of which may print an edit line
  *  (editMayPrint) costs no git call. `checkout`: the session's (hookCheckout). */
-async function memoryBeforeEdit(payload, token, checkout) {
-  const cwd = payload.cwd || process.cwd();
-  const targets = editTargets(payload.tool_name, payload.tool_input, cwd);
+async function memoryBeforeEdit(payload, token, checkout, targets) {
   if (!targets.length) return;
   const sessionId = payload.session_id;
   const key = (t) => seenKey(payload.agent_id, t.abs);
@@ -614,24 +666,37 @@ async function memoryBeforeEdit(payload, token, checkout) {
 /** Before an edit: the warning of other active runs on the files the edit
  *  changes (`intent`, firstEditIntent) and the files' memory and documents
  *  (`recall`, memoryBeforeEdit), asked side by side, as one context with the
- *  warning first. The two and their requests' line share one lookup of the
- *  checkout's root and scope (hookCheckout), made by the first that needs
- *  it. */
+ *  warning first and the files' team vocabulary last. The three and their
+ *  requests' line share one lookup of the checkout's root and scope
+ *  (hookCheckout), made by the first that needs it. */
 async function beforeEdit(payload, token, { intent, recall }) {
   const checkout = hookCheckout(payload);
+  const targets = recall ? editTargets(payload.tool_name, payload.tool_input, payload.cwd || process.cwd()) : [];
+  const vocabulary =
+    recall && VOCABULARY
+      ? fileVocabulary(
+          payload,
+          targets.map((t) => t.abs),
+          checkout,
+        )
+      : null;
   const [warning, files] = await Promise.all([
     intent ? firstEditIntent(payload, { token, checkout }) : "",
-    recall ? memoryBeforeEdit(payload, token, checkout) : undefined,
+    recall ? memoryBeforeEdit(payload, token, checkout, targets) : undefined,
   ]);
-  if (!warning) return files;
-  const context = files?.hookSpecificOutput?.additionalContext;
+  const both = withVocabulary(files, "PreToolUse", vocabulary, payload);
+  if (!warning) return both;
+  const context = both?.hookSpecificOutput?.additionalContext;
   const additionalContext = context ? `${warning}\n${context}` : warning;
-  return { ...files, hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext } };
+  return { ...both, hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext } };
 }
 
 async function answer(wait) {
   const firstEdit = INTENT && EVENT === "PreToolUse";
-  if (!ENABLED && !firstEdit) return undefined;
+  // The prompt hook tells team vocabulary whatever this hook's switch: a compaction
+  // forgets the terms told under it too.
+  const compact = EVENT === "PreCompact" && planeEnabled("memory");
+  if (!ENABLED && !firstEdit && !compact) return undefined;
   const token = resolveToken();
   if (!token) return undefined;
   const payload = await readStdinJson();
@@ -642,6 +707,9 @@ async function answer(wait) {
   const recall = ENABLED && (EVENT === "PreCompact" || !noRecallNow(payload, view, EVENT));
   if (EVENT === "PostToolUse") return recall ? afterRead(payload, token, wait) : undefined;
   if (EVENT !== "PreCompact") return beforeEdit(payload, token, { intent: firstEdit, recall });
+  // Every agent context is told the team vocabulary terms again.
+  forgetSeen(payload.session_id);
+  if (!ENABLED) return undefined;
   // The blocks and the prompt's records go with the compacted context: every
   // file is unseen again and no record is held, nor any section or edit line,
   // and the files' anchored symbols go too. The session's counts stay.

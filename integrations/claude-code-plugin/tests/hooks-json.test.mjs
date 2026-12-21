@@ -359,21 +359,28 @@ test("at a prompt the launcher loads a lookup's script, and loom-prompt-rows, on
   assert.deepEqual(at({ LOOM_PROMPT_PACK: "off", LOOM_MODE: "code" }), []);
   assert.deepEqual(at({ ...PACK, LOOM_PROMPT_PACK: "off" }), ["loom-prompt-rows", "loom-prompt-recall"]);
   assert.deepEqual(at({ CLAUDE_PLUGIN_OPTION_PROMPT_PACK: "sometimes" }), ["loom-prompt-rows", "loom-prompt-recall"]);
-  // The recall turned off, or set to a value that names no mode.
-  assert.deepEqual(at({ LOOM_PROMPT_RECALL: "off" }), ["loom-prompt-pack", "loom-prompt-rows"]);
-  assert.deepEqual(at({ CLAUDE_PLUGIN_OPTION_PROMPT_RECALL: "always" }), ["loom-prompt-pack", "loom-prompt-rows"]);
-  assert.deepEqual(at({ ...PACK, CLAUDE_PLUGIN_OPTION_PROMPT_RECALL: "off" }), [
+  // The recall turned off, or set to a value that names no mode: its script still tells
+  // the team vocabulary, unless that is off too.
+  assert.deepEqual(at({ LOOM_PROMPT_RECALL: "off" }), ["loom-prompt-pack", "loom-prompt-rows", "loom-prompt-recall"]);
+  const NO_VOCABULARY = { LOOM_VOCABULARY: "off" };
+  assert.deepEqual(at({ ...NO_VOCABULARY, LOOM_PROMPT_RECALL: "off" }), ["loom-prompt-pack", "loom-prompt-rows"]);
+  assert.deepEqual(at({ CLAUDE_PLUGIN_OPTION_VOCABULARY: "false", CLAUDE_PLUGIN_OPTION_PROMPT_RECALL: "always" }), [
     "loom-prompt-pack",
     "loom-prompt-rows",
   ]);
+  assert.deepEqual(at({ ...PACK, ...NO_VOCABULARY, CLAUDE_PLUGIN_OPTION_PROMPT_RECALL: "off" }), [
+    "loom-prompt-pack",
+    "loom-prompt-rows",
+  ]);
+  assert.deepEqual(at(NO_VOCABULARY), ["loom-prompt-pack", "loom-prompt-rows", "loom-prompt-recall"]);
   // The lines loom-prompt-rows prints are the test report's: its switch leaves the script unloaded, and the
   // lookups as they are.
   for (const off of [{ LOOM_TEST_REPORT: "off" }, { CLAUDE_PLUGIN_OPTION_TEST_REPORT: "false" }]) {
     assert.deepEqual(at(off), ["loom-prompt-pack", "loom-prompt-recall"]);
-    assert.deepEqual(at({ ...off, LOOM_PROMPT_PACK: "off", LOOM_PROMPT_RECALL: "off" }), []);
+    assert.deepEqual(at({ ...off, ...NO_VOCABULARY, LOOM_PROMPT_PACK: "off", LOOM_PROMPT_RECALL: "off" }), []);
   }
   // With both lookups off loom-prompt-rows is the one loaded.
-  assert.deepEqual(at({ LOOM_PROMPT_PACK: "off", LOOM_PROMPT_RECALL: "off" }), ["loom-prompt-rows"]);
+  assert.deepEqual(at({ ...NO_VOCABULARY, LOOM_PROMPT_PACK: "off", LOOM_PROMPT_RECALL: "off" }), ["loom-prompt-rows"]);
   // Everything a prompt gets turned off: no script is loaded, whatever the others say.
   for (const silenced of [{ LOOM_PROMPT_CONTEXT: "off" }, { CLAUDE_PLUGIN_OPTION_PROMPT_CONTEXT: "false" }]) {
     assert.deepEqual(at({ ...PACK, LOOM_PROMPT_RECALL: "on", ...silenced }), []);

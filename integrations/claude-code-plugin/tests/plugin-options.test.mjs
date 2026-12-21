@@ -803,6 +803,25 @@ test("the manifest declares capture review's option, off, with the switches that
   );
 });
 
+test("the manifest declares the vocabulary option beside prompt_context, naming the sends it still makes", () => {
+  const m = JSON.parse(fs.readFileSync(new URL("../.claude-plugin/plugin.json", import.meta.url), "utf8"));
+  const keys = Object.keys(m.userConfig);
+  assert.equal(keys.indexOf("vocabulary"), keys.indexOf("prompt_context") + 1);
+  const option = m.userConfig.vocabulary;
+  assert.deepEqual([option.type, option.title, option.default], ["boolean", "Team vocabulary", true]);
+  const sends =
+    "With prompt_recall off, a subagent's task, and a prompt when this session's term list is too large to hold " +
+    "locally or its start could not read it, are still sent to Loom to match terms (the first 2,000 characters, " +
+    "secrets removed).";
+  assert.ok(option.description.endsWith(`Prompts are matched to terms on this machine. ${sends}`), option.description);
+  assert.match(option.description, /LOOM_VOCABULARY=off does the same for one session/);
+  assert.match(m.userConfig.prompt_context.description, /no memory recall and no team vocabulary/);
+  // The README's row discloses the same sends.
+  const readme = fs.readFileSync(new URL("../README.md", import.meta.url), "utf8").replaceAll("\r\n", "\n");
+  const row = readme.split("\n").find((line) => /^\| `vocabulary` +\| `LOOM_VOCABULARY` +\|/.test(line));
+  assert.ok(row?.replaceAll("`", "").includes(sends), row);
+});
+
 test("captureReviewEnv: the shell's option, else the one the last session saved", () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "loom-review-env-"));
   try {
