@@ -43,7 +43,7 @@ import sys
 from collections import defaultdict
 from collections.abc import Callable
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:  # run as a file
@@ -550,73 +550,77 @@ def render_cli() -> str:
 # --- errors -------------------------------------------------------------------
 
 _CODE_LITERAL = re.compile(r"^[A-Z][A-Z0-9_]{3,}$")
-
-
 _CODE_NAMES = ("code", "error_code")
 
 
-def _code_positions(tree: ast.Module) -> dict[str, int]:
-    """The module's own functions that take the code as a positional parameter: each
-    one's name and that parameter's position."""
-    positions: dict[str, int] = {}
+def _module_name(path: Path) -> str:
+    return path.relative_to(ROOT).with_suffix("").as_posix().replace("/", ".")
+
+
+def _code_text(node: ast.expr | None) -> str | None:
+    """The code a string literal spells, None for any other expression."""
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return node.value if _CODE_LITERAL.match(node.value) else None
+    return None
+
+
+class _ModuleCodes(NamedTuple):
+    """What one module says about codes, kept once its tree is dropped."""
+
+    positions: dict[str, int]  # its own functions that take the code by position
+    imports: dict[str, tuple[str, str]]  # a local name: the module and name it comes from
+    literals: set[str]  # the codes of a `"code"` dict entry or a `code=` keyword
+    calls: list[tuple[str, dict[int, str]]]  # a called name: its code-shaped arguments
+
+
+def _module_codes(tree: ast.Module) -> _ModuleCodes:
+    found = _ModuleCodes({}, {}, set(), [])
     for stmt in tree.body:
         if isinstance(stmt, ast.FunctionDef | ast.AsyncFunctionDef):
             names = [a.arg for a in (*stmt.args.posonlyargs, *stmt.args.args)]
             for name in _CODE_NAMES:
                 if name in names:
-                    positions[stmt.name] = names.index(name)
-    return positions
-
-
-def _code_values(
-    tree: ast.Module, module: str, positions: dict[str, dict[str, int]]
-) -> list[ast.expr]:
-    """The expressions `tree` gives as a code: a `"code"` dict entry, a `code=` keyword,
-    and the argument in the code position of a function the module defines or imports
-    by name."""
-    known: dict[str, int] = {}
+                    found.positions[stmt.name] = names.index(name)
     for node in ast.walk(tree):
+        named: list[tuple[object, ast.expr]] = []  # a dict key or keyword and its value
         if isinstance(node, ast.ImportFrom):
-            source = positions.get(node.module or "", {})
-            known |= {a.asname or a.name: source[a.name] for a in node.names if a.name in source}
-    known |= positions[module]  # the module's own function wins over an import of its name
-    values: list[ast.expr] = []
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Dict):
-            values += [
-                v
-                for k, v in zip(node.keys, node.values, strict=True)
-                if isinstance(k, ast.Constant) and k.value in _CODE_NAMES
-            ]
+            source = node.module or ""
+            found.imports.update({a.asname or a.name: (source, a.name) for a in node.names})
+        elif isinstance(node, ast.Dict):
+            entries = zip(node.keys, node.values, strict=True)
+            named = [(k.value, v) for k, v in entries if isinstance(k, ast.Constant)]
         elif isinstance(node, ast.Call):
-            values += [k.value for k in node.keywords if k.arg in _CODE_NAMES]
-            position = known.get(node.func.id) if isinstance(node.func, ast.Name) else None
-            if position is not None and position < len(node.args):
-                values.append(node.args[position])
-    return values
+            named = [(k.arg, k.value) for k in node.keywords]
+            if isinstance(node.func, ast.Name):
+                args = {i: code for i, a in enumerate(node.args) if (code := _code_text(a))}
+                if args:
+                    found.calls.append((node.func.id, args))
+        for name, value in named:
+            if name in _CODE_NAMES and (code := _code_text(value)):
+                found.literals.add(code)
+    return found
 
 
 def _code_literals() -> dict[str, set[str]]:
     """Every code a module under server/ names as a literal, with the modules naming it:
     `"code": "X"`, `code="X"`, and "X" passed in the code position of a helper such as
-    `_conflict("X", message)`."""
-    trees = {
-        path: ast.parse(path.read_text(encoding="utf-8"))
-        for path in sorted((ROOT / "server").rglob("*.py"))
-    }
-    modules = {
-        path: path.relative_to(ROOT).with_suffix("").as_posix().replace("/", ".") for path in trees
-    }
-    positions = {modules[path]: _code_positions(tree) for path, tree in trees.items()}
+    `_conflict("X", message)`, which the module defines or imports by name. A module is
+    parsed once and only what it says about codes is kept: the helper a call names may
+    be defined in a module read later."""
+    scans: dict[str, tuple[str, _ModuleCodes]] = {}
+    for path in sorted((ROOT / "server").rglob("*.py")):
+        codes = _module_codes(ast.parse(path.read_text(encoding="utf-8")))
+        scans[_module_name(path)] = (path.relative_to(ROOT).as_posix(), codes)
     found: dict[str, set[str]] = defaultdict(set)
-    for path, tree in trees.items():
-        for v in _code_values(tree, modules[path], positions):
-            if (
-                isinstance(v, ast.Constant)
-                and isinstance(v.value, str)
-                and _CODE_LITERAL.match(v.value)
-            ):
-                found[v.value].add(path.relative_to(ROOT).as_posix())
+    for path, codes in scans.values():
+        known = {
+            local: scans[source][1].positions[name]
+            for local, (source, name) in codes.imports.items()
+            if source in scans and name in scans[source][1].positions
+        } | codes.positions  # the module's own function wins over an import of its name
+        passed = {args[known[f]] for f, args in codes.calls if known.get(f) in args}
+        for code in codes.literals | passed:
+            found[code].add(path)
     return found
 
 
@@ -627,7 +631,7 @@ def _typed_errors() -> dict[str, tuple[int, str, str]]:
     typed: dict[str, tuple[int, str, str]] = {}
     for path in sorted((ROOT / "server").rglob("*.py")):
         tree = ast.parse(path.read_text(encoding="utf-8"))
-        module = path.relative_to(ROOT).with_suffix("").as_posix().replace("/", ".")
+        module = _module_name(path)
         for cls in (n for n in ast.walk(tree) if isinstance(n, ast.ClassDef)):
             attrs: dict[str, object] = {}
             for stmt in cls.body:

@@ -61,8 +61,10 @@ def test_a_code_passed_to_a_helper_by_position_is_collected(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A handler that raises through `_conflict("X", message)` writes no `"code"` entry
-    of its own, and its error links to the catalogue all the same. A string in that
-    position of a call the module cannot name as such a helper is no code."""
+    of its own, and its error links to the catalogue all the same: through a helper its
+    module imports, under another name too, or defines, whether the parameter is `code`
+    or `error_code` and whatever comes before it. A string in that position of a call
+    the module cannot name as such a helper is no code."""
     from scripts.codegen import docs_reference as gen
 
     plane = tmp_path / "server" / "plane"
@@ -73,11 +75,19 @@ def test_a_code_passed_to_a_helper_by_position_is_collected(
         "\n"
         "\n"
         "async def _refuse(status, code, message):\n"
-        "    return _conflict(code, message)\n",
+        "    return _conflict(code, message)\n"
+        "\n"
+        "\n"
+        "def _late(row, /, error_code, message):\n"
+        "    return _conflict(error_code, message)\n"
+        "\n"
+        "\n"
+        "def held(row):\n"
+        "    return _conflict('ROW_HELD', 'another caller holds the row')\n",
         encoding="utf-8",
     )
     (plane / "handlers.py").write_text(
-        "from server.plane.common import _conflict\n"
+        "from server.plane.common import _conflict, _late\n"
         "from server.plane.common import _refuse as refuse\n"
         "\n"
         "\n"
@@ -86,13 +96,17 @@ def test_a_code_passed_to_a_helper_by_position_is_collected(
         "        raise _conflict('ROW_TAKEN', 'another caller holds the row')\n"
         "    if text.find('NOT_A_CODE') < 0:\n"
         "        raise await refuse(409, 'ROW_MOVED', 'the row moved')\n"
+        "    if text:\n"
+        "        raise _late(row, 'ROW_LATE', 'the row came late')\n"
         "    return _unknown('SOME_WORD', 'ROW_MOVED')\n",
         encoding="utf-8",
     )
     monkeypatch.setattr(gen, "ROOT", tmp_path)
     assert gen._code_literals() == {
+        "ROW_HELD": {"server/plane/common.py"},
         "ROW_TAKEN": {"server/plane/handlers.py"},
         "ROW_MOVED": {"server/plane/handlers.py"},
+        "ROW_LATE": {"server/plane/handlers.py"},
     }
 
 
