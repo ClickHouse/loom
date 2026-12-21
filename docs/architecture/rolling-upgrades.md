@@ -13038,7 +13038,7 @@ in ClickHouse as before.
      `vocabulary-hooks.test.mjs` check the plugin's side; the mixed-version gate does
      not check this rule.
 
-596. **Reductions of live results** (no migration, no stored form; wire change on
+597. **Reductions of live results** (no migration, no stored form; wire change on
      `live.query`): N reduces a call's result, or a stored handle, in Loom's store when
      the request sends `reduce`, storing the call's rows as a handle under rule 591's
      gate and writing `live.reduce` audit rows, which N-1 does not write. N-1 refuses a
