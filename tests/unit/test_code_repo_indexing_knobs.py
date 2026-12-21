@@ -737,6 +737,60 @@ async def test_the_settle_keeps_the_row_until_the_mirror_reads_the_blob_at_the_h
 
 
 @pytest.mark.asyncio
+async def test_the_settle_sees_the_abandoned_commit_s_rows_past_a_lagging_replica(
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """b changed x.py, deleted y.py and added new.py before the branch rewound to a. A
+    replica behind b still answers with a's rows, which are the head's, so an ordinary read
+    finds nothing wrong. Both manifests, the heal and the tombstones read sequentially."""
+    from server.code.app.index import dependents, ingest_pass, reconcile
+    from server.code.app.index.pass_budget import CodeIngestResult
+    from server.core.ch import sequential_reads_active
+
+    a = _commit(tmp_path, {"x.py": "x = 1\n", "y.py": "y = 1\n"})
+    b = _commit(tmp_path, {"x.py": "x = 2\n", "y.py": None, "new.py": "n = 1\n"})
+    _rewind(tmp_path, a)
+    state = {"git_head": a, ABANDONED: f"{a}..{b}:3"}
+    repo = AsyncMock()
+    repo.get_states.side_effect = lambda org, ns, keys: {k: state.get(k, "") for k in keys}
+    repo.set_state.side_effect = lambda org, ns, key, value, detail="": state.__setitem__(
+        key, value
+    )
+    repo.all_state.return_value = {}  # nothing owed yet
+    y = (_blob(tmp_path, f"{a}:y.py"), "")
+    behind = {"x.py": (_blob(tmp_path, f"{a}:x.py"), ""), "y.py": y}
+    live = {p: (_blob(tmp_path, f"{b}:{p}"), "") for p in ("x.py", "new.py")}
+
+    async def file_manifest(*_a: Any, deleted: bool = False, **_k: Any) -> dict[str, Any]:
+        if not sequential_reads_active():
+            return {} if deleted else behind
+        return {"y.py": y} if deleted else live
+
+    fresh: list[bool] = []
+
+    async def heal(*_a: Any, **_k: Any) -> Any:
+        fresh.append(sequential_reads_active())
+        return reconcile.HealResult(files=2, attempted=2)
+
+    async def retire(_repo: Any, _cfg: Any, _head: str, paths: list[str]) -> list[Any]:
+        fresh.append(sequential_reads_active())
+        return [object() for _ in paths]
+
+    healed, gone = AsyncMock(side_effect=heal), AsyncMock(side_effect=retire)
+    repo.file_manifest.side_effect = file_manifest
+    monkeypatch.setattr(reconcile, "symbol_keys", AsyncMock(return_value={}))
+    monkeypatch.setattr(dependents, "owe", AsyncMock())
+    monkeypatch.setattr(reconcile, "heal", healed)
+    monkeypatch.setattr(ingest_pass, "_tombstone_gone", gone)
+    cfg = _Entry(git_dir=str(tmp_path / ".git"))
+    await ingest_pass._settle_abandoned(repo, cfg, a, CodeIngestResult())
+    assert [c.args[3] for c in healed.await_args_list] == [["x.py", "y.py"]]
+    assert [c.args[3] for c in gone.await_args_list] == [["new.py"]]
+    assert fresh == [True, True]
+    assert state[ABANDONED] == ""
+
+
+@pytest.mark.asyncio
 async def test_a_tree_that_cannot_be_read_is_not_published() -> None:
     """The mirror cannot list the commit. It has landed, so the pass goes on; the row keeps
     naming the older commit, which reads as unknown."""

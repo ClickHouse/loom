@@ -718,8 +718,12 @@ async def _settle_abandoned(
                     "run a full `loom code backfill` with no failed file to settle the index"
                 )
         paths = sorted(p for p in changed if under_prefixes(cfg.path_prefixes, p))
-        if paths and not await _settle_paths(repo, cfg, head, paths, result, budget):
-            return
+        if paths:
+            # The heal and the tombstones too: each replaces only the rows it reads as live,
+            # and a replica behind the abandoned commit hides that commit's rows
+            with own_write_reads():
+                if not await _settle_paths(repo, cfg, head, paths, result, budget):
+                    return
         if left != cursors:
             await repo.set_state(org, ns, ABANDONED_KEY, ";".join(left))
     except customer.HOLDS:
@@ -740,7 +744,8 @@ async def _settle_paths(
 ) -> bool:
     """Make the rows of `paths` the head's: read again each one whose row is wrong, and
     tombstone each live one the head lacks or refuses, their dependents owed first
-    (`reconcile.owe_dependents`). False when any is left wrong."""
+    (`reconcile.owe_dependents`). False when any is left wrong. The caller holds
+    `own_write_reads` around it."""
     from server.code.app.index import gitrepo
     from server.code.app.index.dependents import read_owed
     from server.code.app.index.reconcile import heal, owe_dependents
