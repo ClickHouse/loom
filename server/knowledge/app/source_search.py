@@ -39,10 +39,13 @@ async def collect_leg(
     limit: int,
     ordinary: set[tuple[str, str]] | None = None,
     filled: dict[store.Leg, Admitted] | None = None,
+    written_after: datetime | None = None,
 ) -> list[Admitted]:
     """Close one ranked discovery stream when its admitted pool fills or it ends
     (`_first_admitted`). A pool that fills names its last copy in `filled`: the stream
-    was closed there, so copies may follow it.
+    was closed there, so copies may follow it. `written_after` keeps the recent leg's
+    copies written after that time (`recent_statement`), for whether a listing changed
+    since it was read.
 
     With a tally open, the leg also counts the copies of the sources whose listing is
     past the bound (`ReadPlan.stale_sources`) from a statement of its own, closed at
@@ -61,7 +64,14 @@ async def collect_leg(
         with sequential_reads(), private_work():
             if sources:
                 out = await _first_admitted(
-                    plan, query, leg, sources, plan.check, limit=limit, ordinary=ordinary
+                    plan,
+                    query,
+                    leg,
+                    sources,
+                    plan.check,
+                    limit=limit,
+                    ordinary=ordinary,
+                    written_after=written_after,
                 )
             if stale:
                 after = query.after if leg == "recent" else None
@@ -97,10 +107,12 @@ def _statement(
     *,
     after: tuple[datetime, str, str, int] | None,
     limit: int | None = None,
+    written_after: datetime | None = None,
 ) -> tuple[str, dict[str, Any]]:
     """The discovery statement of `leg` over the copies of `sources` in their mirrors,
-    ended at `limit` rows when one is given. The literal leg's keeps the copies holding
-    one of the query's literal terms."""
+    ended at `limit` rows when one is given, of copies written after `written_after`
+    when one is given. The literal leg's keeps the copies holding one of the query's
+    literal terms."""
     # served: hidden_text.served
     mirrors = tuple(sorted({ns for ns, _sid in sources}))
     # A mirror copy of a source assigned to a worker subject is judged by its own list's
@@ -132,6 +144,7 @@ def _statement(
         after=after,
         limit=limit,
         list_all=query.list_all,
+        written_after=written_after,
     )
 
 
@@ -144,6 +157,7 @@ async def _first_admitted(
     *,
     limit: int,
     ordinary: set[tuple[str, str]] | None,
+    written_after: datetime | None = None,
 ) -> list[Admitted]:
     """The first `limit` copies of `sources` that `leg` ranks, each chunk once, that
     `check` admits and search would show (`ReadPlan.discoverable`), read 64 chunks a
@@ -153,7 +167,7 @@ async def _first_admitted(
     ordered by date (`query.after`) a copy counts only when the date and the address it
     is served under sort after the position (`search_order.copy_position`): a copy at the
     position's own address and second is left out whatever its version, as one answered
-    or shadowed there."""
+    or shadowed there. `written_after` keeps the copies written after that time."""
     after = query.after if leg == "recent" else None
     ordinary = ordinary or set()
     out: list[Admitted] = []
@@ -177,7 +191,8 @@ async def _first_admitted(
 
     # Open and consume in this coroutine: acquiring all streams first can deadlock when
     # selected legs exceed the available stream slots.
-    async with store.candidates(*_statement(plan, query, leg, sources, after=after)) as stream:
+    statement = _statement(plan, query, leg, sources, after=after, written_after=written_after)
+    async with store.candidates(*statement) as stream:
         batch = []
         async for row in stream:
             batch.append(row)
