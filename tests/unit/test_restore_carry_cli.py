@@ -690,8 +690,10 @@ class _Copy:
             key: tuple[str, ...], memory_id: str, sha: str, **flags: Any
         ) -> tuple[bool, set[str]]:
             self.absent.append((key, memory_id, sha, flags))
-            # It takes every shared copy the record names that it is given.
-            flags["shared_used"].update(c[:2] for c in flags["shared_carried"])
+            # It takes every shared copy the record names that it is given, when it scrubs
+            # the shared copies.
+            if flags["shared"]:
+                flags["shared_used"].update(c[:2] for c in flags["shared_carried"])
             found, keys = self.texts.get(key, (False, set()))
             if flags["apply"]:
                 self.texts[key] = (False, keys)

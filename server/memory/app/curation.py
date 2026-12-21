@@ -1350,8 +1350,8 @@ async def scrub_absent_version(
     not, or the version's (`key_derivative_scrubs`), a memory.set chunk judged by the
     copy's heads (`_copy_set_chunks`); with `shared`, the shared copies promoted from the
     key that hold the version's text, and their search rows, those the store scrubbed
-    (`shared_carried`, those taken put in `shared_used`) included, each bounded as the
-    store bounds it (`shared_bounds` too) (`_scrub_shared_copies`); with `suggestions`, the
+    (`shared_carried`, those taken put in `shared_used`) included, each under the store's
+    bound (`shared_bounds`), as `_scrub_shared_copies` scrubs them; with `suggestions`, the
     link and kind suggestions bound to the version's text. The last two leave a text the
     head holds too. Without `apply`, counted and left. Returns whether any held text, and the
     keys of the shared copies matched, whose cached answers and precedents the caller
