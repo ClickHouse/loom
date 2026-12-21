@@ -1256,8 +1256,8 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
     caller did not scope, or another way in already admits the caller.
     Marking is the default, so a new call site counts an outage; this pins
     the opt-outs by file and function, and whether each is unconditional. A
-    direct `row_reach` or `restricted_verdict` call outside `authz` marks nothing
-    unless its function calls `note_answered_unverified`, on some path."""
+    direct `row_reach`, `restricted_verdict` or `readable_among` call outside `authz`
+    marks nothing unless its function calls `note_answered_unverified`, on some path."""
     import ast
 
     from server.core.paths import REPO_ROOT
@@ -1276,7 +1276,7 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
             marks = any(_name(c) == "note_answered_unverified" for c in calls)
             for call in calls:
                 name = _name(call)
-                if name in {"row_reach", "restricted_verdict"}:
+                if name in {"row_reach", "restricted_verdict", "readable_among"}:
                     if rel != "server/auth/authz.py":  # where they are defined and wrapped
                         unmarked.add((rel, fn.name, "conditional" if marks else "never"))
                     continue
@@ -1311,6 +1311,7 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         # (`identity: <gate>_unverified`, no namespace).
         ("server/code/app/search_fanout.py", "readable_subset", never),
         ("server/memory/app/code_link_reads.py", "readable_namespaces", never),
+        ("server/memory/app/entity_read.py", "_readable", never),
         # (the merge times of a run's pull requests, from its repository's code namespace:
         # `run_links: merges_unread`)
         ("server/code/app/run_links.py", "_merge_times", never),

@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import logging
+import sys
 from collections.abc import Callable, Iterator, Mapping, Sequence, Set
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -278,9 +279,9 @@ def _synthetic_tool_descriptors_core() -> list[dict[str, Any]]:
                 "use it; if empty, answer from this conversation. Coverage says what "
                 f"was searched. {EMPTY_RESULT_RULE} Re-call on a NEW question, "
                 "never the same one in a turn.\n\n"
-                "**Paging.** When `cut.next` or `memory.cut.next` is set AND the "
-                "answer is not in hand (a list, a count), make that call; stop when "
-                "none is set or the answer is complete.\n\n"
+                "**Paging.** When `cut.next`, `memory.cut.next` or `knowledge.cut.next` "
+                "is set AND the answer is not in hand (a list, a count), make that "
+                "call; stop when none is set or the answer is complete.\n\n"
                 "Namespaces and trackers are selected server-side; "
                 "no namespace argument. Under a code scope, defect reports also "
                 "get a duplicate verdict. Do NOT call for general "
@@ -306,11 +307,12 @@ def _synthetic_tool_descriptors_core() -> list[dict[str, Any]]:
                             "sections that cannot match text are skipped."
                         ),
                     },
+                    # No maximum: a value past `search_top_k_max` is clamped to it, and
+                    # the reply names the clamp in `applied`.
                     "top_k": {
                         "anyOf": [{"type": "integer"}, {"type": "string"}],
                         "default": 5,
                         "minimum": 1,
-                        "maximum": 100,
                     },
                     "tags": {
                         "type": "array",
@@ -1080,6 +1082,8 @@ READER_RULE_POINTER = (
     "\nReading rule: as given at this session's first search — the fact row or CURRENT FACTS "
     "line beats a digest, trust the most recent, cite each claim with its [memory_key]."
 )
+# Under the knowledge hits of a listing ordered by date that has more documents.
+KNOWLEDGE_CUT_LINE = "More documents follow: knowledge.cut.next lists them."
 # The callers' MCP sessions that received the reading rule in the last 12 hours.
 _INSTRUCTED: TtlCache[CallerSession, bool] = TtlCache(
     12 * 3600.0, name="transport.mcp_instructed", maxsize=5000, fresh_s=RECENT_USE_S
@@ -1344,6 +1348,22 @@ class SearchCut:
     narrow: Sequence[str] = ()
 
 
+def _applied_line(applied: Sequence[Mapping[str, Any]]) -> str:
+    """The line naming each request option the answer served otherwise than sent
+    (`applied`), with the setting that bounded it or the reason; '' for none, so a client
+    that shows the text alone still learns, say, that `top_k` was clamped."""
+    parts = []
+    for entry in applied:
+        sent = entry.get("requested")
+        part = f"{entry['field']} {'' if sent is None else f'{sent} '}as {entry['served']}"
+        if setting := entry.get("setting"):
+            part += f" (setting {setting})"
+        elif reason := entry.get("reason"):
+            part += f" ({reason})"
+        parts.append(part)
+    return f"Served otherwise than sent: {'; '.join(parts)}." if parts else ""
+
+
 def _cut_line(cut: SearchCut) -> str:
     """The line of a cut answer: what bound it, the hits it left out and clipped, and the
     call that reads the rest or the fields that narrow the call."""
@@ -1482,6 +1502,40 @@ def _knowledge_hit_lines(
     return lines
 
 
+def _knowledge_lines(
+    section: dict[str, Any],
+    hits: list[dict[str, Any]],
+    arguments: dict[str, Any],
+    *,
+    indexed_said: bool,
+) -> list[str]:
+    """The documents of the text: the shown `hits` under their header, the notes a reply
+    says once of them (the indexed note left out when the memory section printed it,
+    `indexed_said`), then a line when the section's `cut.next` lists more documents, also
+    under a page whose every hit the agent-rule filter dropped: the listing goes on."""
+    lines: list[str] = []
+    if hits:
+        lines.append("\n" + HITS_HEADER)
+        cited = [_discussion(h) for h in hits]
+        labels = [_discussion_labels(h, d) for h, d in zip(hits, cited, strict=True)]
+        # The labels a meeting's or chat's hit prints are explained once, under the header.
+        if legend := served_label.legend(labels):
+            lines.append(legend)
+        # A knowledge hit carries its whole chunk as `content`; bodies="none" keeps the
+        # line to its source, as the structured result drops the chunk.
+        show_body = arguments.get("bodies") != "none"
+        for h, d, hit_labels in zip(hits, cited, labels, strict=True):
+            lines.extend(_knowledge_hit_lines(h, d, hit_labels, show_body=show_body))
+        once = mark_notes.once_per_reply(hits)
+        if indexed_said:  # said once per reply: the memory section printed it
+            once = once.replace(code_change.INDEXED + ".", "").strip()
+        if once:
+            lines.append(once)
+    if section.get("cut"):
+        lines.append(KNOWLEDGE_CUT_LINE)
+    return lines
+
+
 def search_answer(
     payload: dict[str, Any],
     arguments: dict[str, Any],
@@ -1494,8 +1548,10 @@ def search_answer(
 ) -> dict[str, Any]:
     """The MCP result of `search.query` (the `loom_search` tool): the text
     summary clients read first — the tracker verdict, the counts, the reply budget's cut,
-    a line for each name a person marked not an entity, then each section's hits — and
-    the lean structured result. `payload` is the op's output as the handler assembled it;
+    the options served otherwise than sent, a line for each name a person marked not an
+    entity, then each section's hits, those of documents followed by a line when
+    `knowledge.cut.next` lists more — and the lean structured result. `payload` is the
+    op's output as the handler assembled it;
     `namespace` the one it addressed; `instructions` whether a reader block is preceded
     by the full reading rule rather than its pointer (`reading_rule_due`: the caller marks
     the session once the answer is sent); `reviewed_only` the validated input's flag, which
@@ -1504,8 +1560,10 @@ def search_answer(
     its address (`lean_results.lean_evidence`); `cut` what a reply budget cut from the
     answer `payload` holds the rest of (`_cut_line`). It reads and writes no state.
     The counts name only the sections that served a search, and a `reviewed_only`
-    answer names what it did not search (`_count_lines`)."""
-    top_k = int(arguments.get("top_k") or 5)
+    answer names what it did not search (`_count_lines`). A page call's text shows every
+    hit the page served: the page serves its first call's `top_k`, which the page call's
+    own arguments do not hold."""
+    top_k = sys.maxsize if arguments.get("page") else int(arguments.get("top_k") or 5)
     explain = bool(arguments.get("explain") or False)
     mem_hits = payload["memory"].get("results") or []
     know_hits = payload["knowledge"].get("results") or []
@@ -1522,6 +1580,8 @@ def search_answer(
     )
     if cut is not None:
         lines.append(_cut_line(cut))
+    if applied := _applied_line(payload.get("applied") or ()):
+        lines.append(applied)
     if not_read := _not_read(payload):
         lines.append(not_read)
     # The memory section's `identity` block prints nothing but one line for each name a
@@ -1549,24 +1609,11 @@ def search_answer(
         )
         indexed_said = any(code_change.INDEXED in line for line in memory_lines)
         lines.extend(memory_lines)
-    if know_hits:
-        lines.append("\n" + HITS_HEADER)
-        shown_hits = know_hits[:top_k]
-        cited = [_discussion(h) for h in shown_hits]
-        labels = [_discussion_labels(h, d) for h, d in zip(shown_hits, cited, strict=True)]
-        # The labels a meeting's or chat's hit prints are explained once, under the header.
-        if legend := served_label.legend(labels):
-            lines.append(legend)
-        # A knowledge hit carries its whole chunk as `content`; bodies="none" keeps the
-        # line to its source, as the structured result drops the chunk.
-        show_body = arguments.get("bodies") != "none"
-        for h, d, hit_labels in zip(shown_hits, cited, labels, strict=True):
-            lines.extend(_knowledge_hit_lines(h, d, hit_labels, show_body=show_body))
-        once = mark_notes.once_per_reply(know_hits[:top_k])
-        if indexed_said:  # said once per reply: the memory section printed it
-            once = once.replace(code_change.INDEXED + ".", "").strip()
-        if once:
-            lines.append(once)
+    lines.extend(
+        _knowledge_lines(
+            payload["knowledge"], know_hits[:top_k], arguments, indexed_said=indexed_said
+        )
+    )
     lines.extend(_conversation_lines(conv, conv_hits[:top_k], arguments, namespace))
     live_hits = (payload.get("live") or {}).get("results") or []
     if live_hits:

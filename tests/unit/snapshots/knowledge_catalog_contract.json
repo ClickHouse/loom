@@ -32,6 +32,13 @@
       "type": "boolean",
       "required": false
     },
+    "include_per_item": {
+      "type": "boolean | const | null",
+      "required": false,
+      "enum": [
+        "own"
+      ]
+    },
     "kinds": {
       "type": "array<string>",
       "required": false
@@ -85,6 +92,10 @@
     "applied[].field": {
       "type": "string",
       "required": true
+    },
+    "applied[].left_out": {
+      "type": "integer | null",
+      "required": false
     },
     "applied[].reason": {
       "type": "null | string",
@@ -794,6 +805,26 @@
     },
     "repository_sets[].continued": {
       "type": "boolean",
+      "required": false
+    },
+    "repository_sets[].cost_30d": {
+      "type": "CostView | null",
+      "required": false
+    },
+    "repository_sets[].cost_30d.embedding_usd": {
+      "type": "number",
+      "required": true
+    },
+    "repository_sets[].cost_30d.extraction_usd": {
+      "type": "number",
+      "required": true
+    },
+    "repository_sets[].cost_30d.includes_mirrors": {
+      "type": "boolean",
+      "required": true
+    },
+    "repository_sets[].cost_30d.window_days": {
+      "type": "integer",
       "required": false
     },
     "repository_sets[].data_sets": {
@@ -1516,6 +1547,26 @@
     },
     "sources[].continued": {
       "type": "boolean",
+      "required": false
+    },
+    "sources[].cost_30d": {
+      "type": "CostView | null",
+      "required": false
+    },
+    "sources[].cost_30d.embedding_usd": {
+      "type": "number",
+      "required": true
+    },
+    "sources[].cost_30d.extraction_usd": {
+      "type": "number",
+      "required": true
+    },
+    "sources[].cost_30d.includes_mirrors": {
+      "type": "boolean",
+      "required": true
+    },
+    "sources[].cost_30d.window_days": {
+      "type": "integer",
       "required": false
     },
     "sources[].data_sets": {

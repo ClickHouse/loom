@@ -387,6 +387,9 @@ SourceAuthority = Authority
 AUTHORITIES: tuple[SourceAuthority, ...] = get_args(SourceAuthority)
 AUTHORITY_DEFAULT: SourceAuthority = "unrated"
 
+# The days a namespace admin's spend line on a card sums.
+COST_WINDOW_DAYS = 30  # not a setting: the card wire contract
+
 # ---- examples: questions a card says its source answers, and the fields they rely on
 
 EXAMPLES_MAX = 5  # not a setting: the card wire contract
@@ -561,6 +564,11 @@ class Viewer:
     namespace_admin: bool  # a verified admin grant on the namespace; an unverified one is none
     platform_admin: bool
 
+    @property
+    def admin(self) -> bool:
+        """Whether the viewer administers the namespace: a platform admin does too."""
+        return self.namespace_admin or self.platform_admin
+
 
 def visible_item(
     item_private: bool, mirrored: bool, admitted: bool, viewer: Viewer, *, pending: bool = False
@@ -575,8 +583,7 @@ def visible_item(
     full to every reader, a private one full to a namespace or platform admin and hidden
     to anyone else."""
     if pending:
-        admin = viewer.namespace_admin or viewer.platform_admin
-        return "full" if not item_private or admin else "hidden"
+        return "full" if not item_private or viewer.admin else "hidden"
     if not mirrored and not item_private:
         return "full"
     if (mirrored and admitted) or viewer.platform_admin:

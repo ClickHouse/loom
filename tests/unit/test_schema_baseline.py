@@ -12,6 +12,7 @@ from pathlib import Path
 
 from server.core.schema.partition_layout import TENANT_PARTITIONED
 from server.identity.domain.vocabulary import CODE_REFS_MIGRATION, VOCABULARY_MIGRATION
+from server.memory.domain.entity_kinds import ENTITY_RECORDS_MIGRATION
 from tests.unit.schema_ddl import ddl, objects, schema_text, tables, ttl, views
 
 MIGRATIONS = Path(__file__).resolve().parents[2] / "schemas" / "migrations"
@@ -395,6 +396,7 @@ def test_the_journal_files() -> None:
         "322_egress_implicit_gate.sql",
         "323_bot_flags_gate.sql",
         "324_item_link_writers.sql",
+        "325_entity_records.sql",
         "326_delegation_consents.sql",
     ]
 
@@ -404,6 +406,7 @@ def test_the_vocabulary_constants_name_their_files() -> None:
     renumber that misses the constant would wait on another file."""
     assert (MIGRATIONS / f"{VOCABULARY_MIGRATION}_ontology_vocabulary.sql").is_file()
     assert (MIGRATIONS / f"{CODE_REFS_MIGRATION}_ontology_code_refs.sql").is_file()
+    assert (MIGRATIONS / f"{ENTITY_RECORDS_MIGRATION}_entity_records.sql").is_file()
 
 
 def test_the_baseline_covers_every_file_before_it() -> None:

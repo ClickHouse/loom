@@ -32,19 +32,23 @@ Metrics per arm and stratum: reached (the term's name and notes, or a ref the qu
 asks for, read verbatim), wrong_sense, false_trigger, vocabulary tokens and tokens per
 reached term, and the `on - off` delta of reached with its clustered bootstrap interval.
 
-Gates (exit 1, each printed with its receipts): zero overhead of the pack and of the
-plugin, the index, prompt and file budgets, reached on the ambiguous questions, no
-request under the manifest caps, the hooks' parse and match cost at the caps, and, with
-`--drift`, the drift lane's precision and recall. Exit 2 is a usage error.
+Gates (exit 1, each printed with its receipts): no arm with more failed requests than
+`--gate-failure-limit` allows, zero overhead of the pack and of the plugin, the index,
+prompt and file budgets, reached on the ambiguous questions, no request under the
+manifest caps, the hooks' parse and match cost at the caps, and, with `--drift`, the
+drift lane's precision and recall. Exit 2 is a usage error. `--agent` starts only when
+every gate passed: a run that exits 1 is not one to publish, so its paid comparison
+would buy nothing. The exit code then follows the paid arm's paired verdict: 1 on fail,
+3 when withheld or unresolved.
 
 Tiers. `--dry` needs no server and no node: synthetic results run through the scoring
 and the gates. The live run is free: it needs a loopback server you started for it with
 LOOM_LLM_PROVIDER=fake, a real local embedder (`local:bge-small`) and
 LOOM_BACKGROUND_WORKERS=off, or on with `--drift`, whose lane commits edits to the
-repository and waits for the refs worker after each. `--agent` is the paid arm
-(`agent.py`): a pinned reader answers from the `off` and `on` texts and a pinned judge
-grades them, under `--max-usd`; `--dry-run` prints its calls and worst-case spend.
-docs/benchmarks/running.md has the server environment.
+repository and waits for the refs worker after each; the first wait that times out ends
+the lane. `--agent` is the paid arm (`agent.py`): a pinned reader answers from the `off`
+and `on` texts and a pinned judge grades them, under `--max-usd`; `--dry-run` prints its
+calls and worst-case spend. docs/benchmarks/running.md has the server environment.
 """
 
 from __future__ import annotations
@@ -61,7 +65,7 @@ from urllib.parse import urlsplit
 
 import httpx
 
-from bench._gate import add_gate_arguments
+from bench._gate import GATE_EXIT, add_gate_arguments, parse_calibration
 from bench.bench_namespaces import erase_on_exit_sync
 from bench.code_shunt_tokens import tokenizer_name
 from bench.knowledge_retrieval import require_real_embedder
@@ -244,6 +248,7 @@ def report(
         cost=run["cost"],
         questions=questions,
         entries=entries,
+        failure_limit=args.gate_failure_limit,
         drift=run["drift"],
     )
     out = {
@@ -301,6 +306,14 @@ def main(argv: list[str] | None = None) -> int:
     args = p.parse_args(argv)
     if args.repeats < 1:
         p.error("--repeats must be at least 1")
+    if not 0 <= args.gate_failure_limit <= 1:
+        p.error("--gate-failure-limit must be a share between 0 and 1")
+    # The paid arm's gate parses it after every reader and judge call is paid for, so a
+    # value it cannot read is refused before the run.
+    try:
+        parse_calibration(args.judge_calibration)
+    except (ValueError, KeyError, TypeError, OSError) as e:
+        p.error(f"--judge-calibration: {type(e).__name__}: {e}")
     fixture = load_fixture()
     if args.prepare_repo:
         prepare_repo(fixture.repo, args.repo_dir)
@@ -324,15 +337,23 @@ def main(argv: list[str] | None = None) -> int:
     out, gates = report(args, fixture, run)
     print("\n".join(printed(out, gates)))
     write(args.out, out)
-    if args.agent:
-        # The free tier's report is written first: the paid arm never loses it.
-        raw = {entry_id(e): e for e in fixture.entries}
-        out["agent"], agent_lines = agent.run(
-            args, run["served"].events, fixture.by_question, raw, args.out
-        )
-        print("\n".join(agent_lines))
-        write(args.out, out)
-    return 0 if all(g.passed for g in gates) else 1
+    if not all(g.passed for g in gates):
+        if args.agent:
+            print("paid arm not started: a free gate failed", file=sys.stderr)
+        return 1
+    if not args.agent:
+        return 0
+    # The free tier's report is written first: the paid arm never loses it.
+    raw = {entry_id(e): e for e in fixture.entries}
+    out["agent"], agent_lines = agent.run(
+        args, run["served"].events, fixture.by_question, raw, args.out
+    )
+    print("\n".join(agent_lines))
+    write(args.out, out)
+    verdict = out["agent"]["gate"]["verdict"]
+    if code := GATE_EXIT[verdict]:
+        print(f"the paid arm's gate reads {verdict}", file=sys.stderr)
+    return code
 
 
 def write(path: Path, out: dict[str, Any]) -> None:

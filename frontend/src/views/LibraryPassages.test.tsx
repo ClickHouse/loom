@@ -357,10 +357,6 @@ describe("LibraryPassages", () => {
     expect(screen.getByRole("list", { name: "Passages found" })).toBeInTheDocument();
     expect(screen.queryByText(/Not accepted/)).toBeNull();
 
-    vi.mocked(searchKnowledge).mockRejectedValue(refusal("ORDER_RECENT_NEEDS_LEXICAL", "Set search_mode to lexical"));
-    await find();
-    await within(filterRow()).findByRole("radiogroup", { description: "Set search_mode to lexical." });
-
     vi.mocked(searchKnowledge).mockRejectedValue(refusal("DATE_RANGE_EMPTY", "until is earlier than since"));
     await find();
     const range = within(within(filterRow()).getByRole("group", { name: "Dates searched" }));
@@ -727,6 +723,28 @@ describe("LibraryPassages", () => {
     expect(screen.queryByRole("button", { name: "Show more" })).toBeNull();
     const rows = openButtons();
     await waitFor(() => expect(document.activeElement).toBe(rows[90]));
+  });
+
+  // Fails when Show more keeps asking past a lowered `search_top_k_max`, or shows its refusal
+  // instead of the server's most.
+  it("asks for the server's most when Show more is refused past its setting, then offers no more", async () => {
+    const limited = new ApiError({
+      status: 422,
+      code: "VALIDATION_FAILED",
+      message: "top_k: 20 sent, at most 15 (setting search_top_k_max).",
+      detail: { reason: "limit_exceeded", field: "top_k", setting: "search_top_k_max", limit: 15, sent: 20 },
+    });
+    vi.mocked(searchKnowledge)
+      .mockResolvedValueOnce({ results: page(10) })
+      .mockRejectedValueOnce(limited)
+      .mockResolvedValueOnce({ results: page(15) });
+    const { user } = await openAndFind("events");
+    await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("The best 10 passages"));
+    await user.click(screen.getByRole("button", { name: "Show more" }));
+    await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("The best 15 passages"));
+    expect(vi.mocked(searchKnowledge).mock.calls.map((call) => call[2])).toEqual([10, 20, 15]);
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Show more" })).toBeNull();
   });
 
   it("keeps the hits on screen when Show more fails", async () => {

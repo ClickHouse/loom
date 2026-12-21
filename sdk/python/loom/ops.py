@@ -8406,12 +8406,15 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "knowledge.outline": {"include_hidden": ""},
     "knowledge.search": {
         "contains_whole": "",
+        "date": "",
         "exclude_tags": "",
         "include_hidden": "",
         "include_turns": "",
+        "kinds": "",
         "lifecycle": "",
         "page": "",
         "reply_chars": "",
+        "sources": "",
     },
     "knowledge.source.worker_assign": {
         "access": "",
@@ -8453,13 +8456,17 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "search.query": {
         "contains": "",
         "contains_whole": "",
+        "date": "",
         "exclude_tags": "",
         "include_turns": "",
+        "kinds": "",
         "lifecycle": "",
         "live_deadline_ms": "",
         "match": "",
+        "order": "",
         "reply_chars": "",
         "since": "",
+        "sources": "",
         "tags_every": "",
         "until": "",
         "uri_prefix": "",
@@ -18814,6 +18821,7 @@ class CatalogCard(TypedDict, total=False):
     probe: NotRequired[Optional["ProbeView"]]
     missing_fields: NotRequired[list[str]]
     rate: NotRequired[Optional["KnowledgeSourceRate"]]
+    cost_30d: NotRequired[Optional["CostView"]]
     continued: NotRequired[bool]
 
 
@@ -18902,6 +18910,15 @@ class KnowledgeSourceRate(TypedDict, total=False):
     rate_rps: NotRequired[Optional[float]]
     paused_until: NotRequired[str]
     rate_limited_24h: NotRequired[int]
+
+
+class CostView(TypedDict, total=False):
+    "A source's spend over the window, from the ledger rows booked to it, shown to"
+
+    embedding_usd: Required[float]
+    extraction_usd: Required[float]
+    includes_mirrors: Required[bool]
+    window_days: NotRequired[int]
 
 
 class PushedSet(TypedDict, total=False):
@@ -22406,6 +22423,9 @@ class KnowledgeSearchInput(TypedDict, total=False):
     since_seconds: NotRequired[Optional[int]]
     since: NotRequired[Optional[str]]
     until: NotRequired[Optional[str]]
+    date: NotRequired[Literal["modified", "created"]]
+    sources: NotRequired[list[str]]
+    kinds: NotRequired[list[str]]
     top_k: NotRequired[int]
     namespace_scope: NotRequired[Literal["this", "all_mine"]]
     namespaces: NotRequired[list[str]]
@@ -22456,6 +22476,9 @@ class KnowledgeSearchBody(TypedDict, total=False):
     since_seconds: NotRequired[Optional[int]]
     since: NotRequired[Optional[str]]
     until: NotRequired[Optional[str]]
+    date: NotRequired[Literal["modified", "created"]]
+    sources: NotRequired[list[str]]
+    kinds: NotRequired[list[str]]
     top_k: NotRequired[int]
     namespace_scope: NotRequired[Literal["this", "all_mine"]]
     namespaces: NotRequired[list[str]]
@@ -33560,6 +33583,7 @@ class OntologyEntry(TypedDict, total=False):
     stale_hidden: NotRequired[bool]
     rejected: NotRequired[bool]
     delivered: NotRequired[bool]
+    entity: NotRequired[Optional["EntitySpec"]]
 
 
 class RelationAttribute(TypedDict, total=False):
@@ -33567,6 +33591,29 @@ class RelationAttribute(TypedDict, total=False):
     type: Required[str]
     enum: NotRequired[list[str]]
     required: NotRequired[bool]
+
+
+class EntitySpec(TypedDict, total=False):
+    "An entity kind's identity spec: what a record of the kind holds and how it"
+
+    key_pattern: Required[str]
+    names: NotRequired[list[str]]
+    match_keys: NotRequired[list["MatchKeySpec"]]
+    context: NotRequired[list[str]]
+    identity_attributes: NotRequired[list[str]]
+    tie_rule: NotRequired["TieRule"]
+    suggest_min_score: NotRequired[float]
+    person: NotRequired[bool]
+
+
+class MatchKeySpec(TypedDict, total=False):
+    name: Required[str]
+    contact: NotRequired[bool]
+
+
+class TieRule(TypedDict, total=False):
+    context: NotRequired[Optional[str]]
+    window_s: NotRequired[int]
 
 
 class VocabularyDelivery(TypedDict, total=False):
@@ -33800,6 +33847,7 @@ class NamespaceRegisterOntologyInput(TypedDict, total=False):
     to_types: NotRequired[Optional[list[str]]]
     attributes: NotRequired[Optional[list["RelationAttributeIn"]]]
     aliases: NotRequired[Optional[list[str]]]
+    entity: NotRequired[Optional["EntitySpec"]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -33830,6 +33878,7 @@ class NamespaceRegisterOntologyBody(TypedDict, total=False):
     to_types: NotRequired[Optional[list[str]]]
     attributes: NotRequired[Optional[list["RelationAttributeIn"]]]
     aliases: NotRequired[Optional[list[str]]]
+    entity: NotRequired[Optional["EntitySpec"]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -37569,6 +37618,10 @@ class SearchQueryInput(TypedDict, total=False):
     as_of: NotRequired[Optional[str]]
     since: NotRequired[Optional[str]]
     until: NotRequired[Optional[str]]
+    date: NotRequired[Literal["modified", "created"]]
+    sources: NotRequired[list[str]]
+    kinds: NotRequired[list[str]]
+    order: NotRequired[Optional[Literal["relevance", "recent"]]]
     recipe: NotRequired[
         Literal["", "fast", "balanced", "quality", "verbatim", "code", "temporal", "graph"]
     ]
@@ -37612,6 +37665,10 @@ class SearchQueryBody(TypedDict, total=False):
     as_of: NotRequired[Optional[str]]
     since: NotRequired[Optional[str]]
     until: NotRequired[Optional[str]]
+    date: NotRequired[Literal["modified", "created"]]
+    sources: NotRequired[list[str]]
+    kinds: NotRequired[list[str]]
+    order: NotRequired[Optional[Literal["relevance", "recent"]]]
     recipe: NotRequired[
         Literal["", "fast", "balanced", "quality", "verbatim", "code", "temporal", "graph"]
     ]
@@ -37639,6 +37696,7 @@ class SearchQueryOutput(TypedDict, total=False):
     live: NotRequired[Optional["LiveSearchResults"]]
     applied: NotRequired[list["Applied"]]
     abstain_code: NotRequired[Optional[str]]
+    set_changed: NotRequired[Optional[bool]]
     memory: NotRequired["SearchSection"]
     knowledge: NotRequired["SearchSection"]
     profile: NotRequired[dict[str, Any]]

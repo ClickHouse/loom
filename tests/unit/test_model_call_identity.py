@@ -288,7 +288,9 @@ def test_rerank_requests_carry_the_identity_to_the_gateway_only(directory, monke
     request_as(AGENT)
     candidates = [rerank_mod.RerankCandidate("k", AGENT_NS, "v", "fact", 1.0)]
     asyncio.run(
-        rerank_mod.rerank(endpoint="gw", prompt_template="t", query="q", candidates=candidates)
+        rerank_mod.rerank(
+            endpoint="gw", prompt_template="t", query="q", candidates=candidates, org="o"
+        )
     )
     asyncio.run(rerank_mod._rerank_with_builtin_cohere("builtin:cohere", "q", candidates))
     assert len(sent) == 2 and _carries(sent[0])

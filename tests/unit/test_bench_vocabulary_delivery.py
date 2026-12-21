@@ -222,6 +222,28 @@ def test_a_failed_session_start_marks_its_session_and_every_event_of_it() -> Non
     # Its events held no manifest, so the plugin's requests to the server are not oversized.
     assert not any(e.complete for e in failed)
     assert all(e.complete for e in served.events if not e.error)
+    # Half the `on` events failed with it: the request gate fails the run.
+    gate = scoring.gate_requests(served.events, 0.05)
+    assert not gate.passed
+    assert gate.receipts[0].startswith(f"on: {len(failed)} of {2 * len(failed)} events failed")
+
+
+def test_the_request_gate_allows_an_arms_failed_share_up_to_the_limit() -> None:
+    events = [
+        Event("on", 0, f"q{i}", error="context.pack: 503" if i < 2 else "") for i in range(40)
+    ]
+    assert scoring.gate_requests(events, 0.05).passed
+    assert not scoring.gate_requests(events[:39], 0.05).passed
+    assert scoring.gate_requests(events, 0.05).detail.startswith(
+        "failed events per arm {'on': '2/40'}"
+    )
+    # A share at the limit passes where the limit times the count falls short of it:
+    # 0.29 * 100 is 28.999999999999996.
+    hundred = [
+        Event("on", 0, f"q{i}", error="context.pack: 503" if i < 29 else "") for i in range(100)
+    ]
+    assert scoring.gate_requests(hundred, 0.29).passed
+    assert not scoring.gate_requests(hundred[:99], 0.29).passed
 
 
 # --- metrics -------------------------------------------------------------------------------
@@ -309,7 +331,7 @@ def test_dry_run_passes_every_gate(tmp_path: Path, capsys: pytest.CaptureFixture
     assert all(g["passed"] for g in report["gates"])
     assert {g["name"] for g in report["gates"]} >= {"zero overhead, pack", "drift", "hook cost"}
     assert set(report["arms"]) == set(scoring.ARMS)
-    assert "all 9 gates passed" in capsys.readouterr().out
+    assert "all 10 gates passed" in capsys.readouterr().out
 
 
 Results = tuple[Served, list[PackPair], HookCost, list[DriftStep]]
@@ -325,6 +347,20 @@ def _on_event(served: Served, stratum: str = "description") -> Event:
 
 def _add(served: Served, event: Event) -> Served:
     return Served([*served.events, event], served.sessions)
+
+
+def _fail_requests(r: Results) -> Results:
+    """Every other `on` request failed: the events that came back still pass the budget
+    and reached gates, which read only those."""
+    served, *rest = r
+    on = 0
+    events = []
+    for e in served.events:
+        if e.arm == "on":
+            on += 1
+            e = replace(e, error="context.pack: 503") if on % 2 else e
+        events.append(e)
+    return (Served(events, served.sessions), *rest)  # type: ignore[return-value]
 
 
 def _fail_pack(r: Results) -> Results:
@@ -457,6 +493,7 @@ def _fail_confirm(r: Results) -> Results:
 @pytest.mark.parametrize(
     ("break_it", "gate"),
     [
+        (_fail_requests, "request errors"),
         (_fail_pack, "zero overhead, pack"),
         (_fail_plugin, "zero overhead, plugin"),
         (_fail_index, "index budget"),
@@ -560,11 +597,24 @@ def test_the_drift_plan_scores_each_step_of_a_confirm_case() -> None:
     assert steps[-1].members_before == ("pause_billing", "renew")
 
 
-def test_usage_errors_exit_2(capsys: pytest.CaptureFixture[str]) -> None:
-    for argv in (["--base-url", "http://10.0.0.5:7777"], ["--repeats", "0", "--dry"], ["--agent"]):
+def test_usage_errors_exit_2(capsys: pytest.CaptureFixture[str], tmp_path: Path) -> None:
+    no_tpr = tmp_path / "calibration.json"
+    no_tpr.write_text('{"fpr": 0.1, "n_pos": 50, "n_neg": 50}', encoding="utf-8")
+    for argv in (
+        ["--base-url", "http://10.0.0.5:7777"],
+        ["--repeats", "0", "--dry"],
+        ["--agent"],
+        ["--dry", "--gate-failure-limit", "1.5"],
+        # A calibration the paid arm's gate could not read: not a spec, a file without
+        # `tpr`, a directory.
+        ["--dry", "--judge-calibration", "nope"],
+        ["--dry", "--judge-calibration", str(no_tpr)],
+        ["--dry", "--judge-calibration", str(tmp_path)],
+    ):
         with pytest.raises(SystemExit) as e:
             cli.main(argv)
         assert e.value.code == 2
+    assert "--judge-calibration: IsADirectoryError" in capsys.readouterr().err
 
 
 def test_the_paid_arm_plans_without_a_server(capsys: pytest.CaptureFixture[str]) -> None:
@@ -797,7 +847,6 @@ DRIFT_CASES: list[dict[str, Any]] = [
             {"edit": _edit("b.py", "return 2", "return 3"), "expect": "quiet"},
         ],
     },
-    {"id": "slow", "lane": "python", "ref": "c.py#f", "edit": _edit("c.py"), "expect": "changed"},
     {"id": "broken", "lane": "python", "ref": "d.py#f", "edit": _edit("d.py"), "expect": "missing"},
     {
         "id": "confirm-first",
@@ -818,7 +867,7 @@ DRIFT_CASES: list[dict[str, Any]] = [
 
 
 def test_the_drift_lane_registers_once_confirms_in_order_and_records_failed_steps(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    tmp_path: Path,
 ) -> None:
     source = tmp_path / "source"
     source.mkdir()
@@ -829,7 +878,7 @@ def test_the_drift_lane_registers_once_confirms_in_order_and_records_failed_step
     loom = DriftLoom(
         repo,
         states={"plain": "changed", "confirm#1": "changed", "confirm-first#2": "changed"},
-        stale={"drift slow"},
+        stale=set(),
         worklist={"plain", "confirm"},
     )
 
@@ -837,8 +886,6 @@ def test_the_drift_lane_registers_once_confirms_in_order_and_records_failed_step
         if loom.subject() == "drift broken":
             raise RuntimeError("loom code backfill exited 1: no repository")
 
-    # A worker behind the head times out at once instead of after two minutes.
-    monkeypatch.setattr(drift, "wait_checked", functools.partial(live.wait_checked, timeout_s=0))
     steps = drift.run(
         loom,  # type: ignore[arg-type]
         DRIFT_CASES,
@@ -848,8 +895,6 @@ def test_the_drift_lane_registers_once_confirms_in_order_and_records_failed_step
         code_namespace="c",
         index=index,
     )
-    slow = next(s for s in steps if s.case == "slow")
-    assert slow.error.startswith("the refs worker did not check ")
     assert steps == [
         DriftStep("plain", "python", "changed", "changed", listed=("renew",), worklisted=True),
         DriftStep(
@@ -870,7 +915,6 @@ def test_the_drift_lane_registers_once_confirms_in_order_and_records_failed_step
             after_confirm=True,
             worklisted=True,
         ),
-        DriftStep("slow", "python", "changed", "", error=slow.error),
         DriftStep(
             "broken", "python", "missing", "", error="loom code backfill exited 1: no repository"
         ),
@@ -880,6 +924,9 @@ def test_the_drift_lane_registers_once_confirms_in_order_and_records_failed_step
         DriftStep(
             "unapplied", "python", "changed", "", error="a.py: 'return 9' is not there exactly once"
         ),
+        DriftStep(
+            "after", "python", "changed", "", error="not run: the drift lane stopped at unapplied"
+        ),
     ]
     # Each case's entry is registered once, at the head before its first edit, and a
     # confirm comes after the edit before it and before the edit after it.
@@ -887,12 +934,71 @@ def test_the_drift_lane_registers_once_confirms_in_order_and_records_failed_step
         ("register", "plain", live.FIXTURE_COMMIT),
         ("register", "confirm", "drift plain"),
         ("confirm", "confirm", "drift confirm#1"),
-        ("register", "slow", "drift confirm#3"),
-        ("register", "broken", "drift slow"),
+        ("register", "broken", "drift confirm#3"),
         ("register", "confirm-first", "drift broken"),
         ("confirm", "confirm-first", "drift broken"),
         ("register", "unapplied", "drift confirm-first#2"),
     ]
+
+
+@pytest.mark.parametrize(
+    ("wait", "states", "stale", "error"),
+    [
+        # The refs worker never checks the head the case committed.
+        ("wait_checked", {}, {"drift slow"}, "the refs worker did not check "),
+        # The next case's ref stays pending, as it does with the background workers off.
+        ("settled", {"slow": "pending"}, set(), "after: its ref stayed pending for 0 s"),
+    ],
+)
+def test_a_wait_that_times_out_ends_the_drift_lane(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    wait: str,
+    states: dict[str, str],
+    stale: set[str],
+    error: str,
+) -> None:
+    source = tmp_path / "source"
+    source.mkdir()
+    for name in "abc":
+        (source / f"{name}.py").write_text("def f():\n    return 1\n", encoding="utf-8")
+    repo = tmp_path / "repo"
+    live.prepare_repo(source, repo)
+    loom = DriftLoom(repo, states=states, stale=stale, worklist=set())
+    # Each wait times out at once instead of after one or two minutes.
+    timed = live.wait_checked if wait == "wait_checked" else drift.settled
+    monkeypatch.setattr(drift, wait, functools.partial(timed, timeout_s=0))
+    cases = [
+        {"id": "slow", "lane": "go", "ref": "a.py#f", "edit": _edit("a.py"), "expect": "changed"},
+        {"id": "after", "lane": "go", "ref": "b.py#f", "edit": _edit("b.py"), "expect": "changed"},
+        {"id": "never", "lane": "go", "ref": "c.py#f", "edit": _edit("c.py"), "expect": "changed"},
+    ]
+    steps = drift.run(
+        loom,  # type: ignore[arg-type]
+        cases,
+        repo,
+        namespace="n",
+        repo_name="r",
+        code_namespace="c",
+        index=lambda: None,
+    )
+    # The lane stops at the first wait that times out: no later case waits out its own,
+    # and each is recorded as not run.
+    recorded = [s.case for s in steps]
+    assert recorded == ["slow", "after", "never"]
+    assert "never" not in {name for _op, name, _subject in loom.log}
+    stop = "slow" if wait == "wait_checked" else "after"
+    errors = scoring.drift_scores(steps)["go"]["errors"]
+    assert errors[stop].startswith(error)
+    unrun = recorded[recorded.index(stop) + 1 :]
+    assert {case: errors[case] for case in unrun} == {
+        case: f"not run: the drift lane stopped at {stop}" for case in unrun
+    }
+    gate = scoring.gate_drift(steps)
+    assert not gate.passed
+    assert gate.receipts[-1].startswith(
+        f"go: {len(errors)} step(s) not read, first {stop}: {error}"
+    )
 
 
 # --- the paid arm ---------------------------------------------------------------------------------
@@ -900,13 +1006,21 @@ def test_the_drift_lane_registers_once_confirms_in_order_and_records_failed_step
 
 class FakeComplete:
     """A provider: the reader answers "told" when its context holds a term's notes, and the
-    judge grades "told" CORRECT. `fail_at`: the call that raises a provider error."""
+    judge grades "told" CORRECT and any other answer WRONG. `fail_at`: the call that raises
+    a provider error; `garbled`: the judge prompts that get a reply that is not JSON."""
 
     calls = 0
 
-    def __init__(self, model: str, _ledger: Any, fail_at: int = 0) -> None:
+    def __init__(
+        self,
+        model: str,
+        _ledger: Any,
+        fail_at: int = 0,
+        garbled: Callable[[str], bool] = lambda _user: False,
+    ) -> None:
         self.model = model
         self.fail_at = fail_at
+        self.garbled = garbled
 
     def __call__(self, system: str, user: str, max_tokens: int) -> Reply:
         FakeComplete.calls += 1
@@ -914,7 +1028,9 @@ class FakeComplete:
             raise httpx.ConnectError("refused")
         if self.model == agent.READER:
             return Reply("told" if "Notes:" in user else "not told", 100, 10)
-        return Reply('{"label": "CORRECT"}' if "Answer: told" in user else "{}", 50, 5)
+        if self.garbled(user):
+            return Reply("The answer looks right to me.", 50, 5)
+        return Reply(f'{{"label": "{"CORRECT" if "Answer: told" in user else "WRONG"}"}}', 50, 5)
 
 
 def _paid(
@@ -923,14 +1039,20 @@ def _paid(
     max_usd: float,
     fail_at: int = 0,
     failed: Callable[[Event], bool] = lambda _e: False,
+    garbled: Callable[[str], bool] = lambda _user: False,
+    repeats: int = 1,
 ) -> tuple[dict[str, Any], list[str]]:
-    """The paid arm over one dry repeat; `failed` picks the events whose free-tier
+    """The paid arm over `repeats` dry repeats; `failed` picks the events whose free-tier
     request failed."""
     FakeComplete.calls = 0
-    monkeypatch.setattr(agent, "ProviderComplete", functools.partial(FakeComplete, fail_at=fail_at))
+    monkeypatch.setattr(
+        agent,
+        "ProviderComplete",
+        functools.partial(FakeComplete, fail_at=fail_at, garbled=garbled),
+    )
     out = tmp_path / "paid.json"
     args = cli.parser().parse_args(["--agent", "--max-usd", str(max_usd), "--out", str(out)])
-    served, *_ = arms.dry(FIXTURE, 1)
+    served, *_ = arms.dry(FIXTURE, repeats)
     events = [replace(e, error="context.pack: 503") if failed(e) else e for e in served.events]
     raw = {arms.entry_id(e): e for e in FIXTURE.entries}
     return agent.run(args, events, FIXTURE.by_question, raw, out)
@@ -952,6 +1074,41 @@ def test_the_paid_arm_reports_correctness_and_the_readers_tokens_per_arm(
         == f"reader tokens: off {100 * asked} in, {10 * asked} out; on {100 * asked} in, {10 * asked} out"
     )
     assert not any("WITHHELD" in line for line in lines)
+    # The paired verdict, its interval and run health are part of the report.
+    gate = summary["gate"]
+    assert (gate["verdict"], gate["delta_pp"], gate["lb_pp"]) == ("pass", 100.0, 100.0)
+    assert gate["health_a"]["expected"] == gate["health_b"]["expected"] == asked
+    # Fewer clusters than FEW_CLUSTERS: the pass stands because the sign-flip test confirms it.
+    small = gate["small_sample"]
+    assert small["clusters"] == len({q.gold[0] for q in FIXTURE.questions if q.gold})
+    assert (small["side"], small["confirms"]) == ("greater", True)
+    assert summary["judge_errors"] == {"off": 0, "on": 0}
+
+
+@pytest.mark.parametrize("repeats", [1, 3])
+def test_a_judge_reply_that_does_not_parse_is_a_judge_error_not_a_wrong_answer(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, repeats: int
+) -> None:
+    q = next(q for q in FIXTURE.questions if q.gold and q.stratum != "governed")
+    first = iter([True])
+
+    def garbled(user: str) -> bool:
+        # The first verdict on the question's `on` answer, the one that was told its term;
+        # every repeat sends the judge the same prompt.
+        told = user.startswith(f"Question: {q.prompt}\n") and "Answer: told" in user
+        return told and next(first, False)
+
+    summary, lines = _paid(monkeypatch, tmp_path, max_usd=5, garbled=garbled, repeats=repeats)
+    assert summary["judge_errors"] == {"off": 0, "on": 1}
+    # Left out of the share, not counted WRONG.
+    assert summary["correct"] == {"off": 0.0, "on": 1.0}
+    # The item's other repeats outvote the error and keep it paired; judged only ERROR,
+    # it is a broken run.
+    broken = int(repeats == 1)
+    health = next(line for line in lines if line.startswith("  B: "))
+    assert f"broken={broken} " in health
+    assert ("'all_repeats_errored': 1" in health) == bool(broken)
+    assert summary["gate"]["excluded"] == broken
 
 
 @pytest.mark.parametrize(("max_usd", "fail_at", "why"), [(0.005, 0, "spent "), (5, 7, "refused")])
@@ -962,6 +1119,10 @@ def test_a_paid_arm_the_cap_or_the_provider_stops_keeps_its_labels_and_is_withhe
     assert summary["stopped"].startswith(why)
     assert lines[0] == f"paid arm stopped: {summary['stopped']}"
     assert any("VERDICT WITHHELD — an arm has unfinished items" in line for line in lines)
+    # A withheld record holds run health and the reason, and no accuracy of either arm.
+    assert summary["gate"]["verdict"] == "withheld"
+    assert summary["gate"]["health_a"]["unfinished"] > 0
+    assert "delta_pp" not in summary["gate"] and summary["correct"] is None
 
 
 @pytest.mark.parametrize("failed_arms", [("off",), ("off", "on")])
@@ -987,18 +1148,56 @@ def test_the_paid_arm_runs_after_the_free_report_is_written(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     out = tmp_path / "r.json"
+    summary = {"stopped": "", "gate": {"verdict": "pass"}}
 
     def paid(*_a: Any) -> tuple[dict[str, Any], list[str]]:
         report = json.loads(out.read_text())
         assert report["gates"] and "agent" not in report
-        return {"stopped": "spent 5 USD"}, ["paid arm stopped: spent 5 USD"]
+        return summary, ["reader tokens: off 1 in, 1 out; on 1 in, 1 out"]
 
     monkeypatch.setattr(cli, "live", cli.dry)
     monkeypatch.setattr(agent, "run", paid)
     argv = ["--agent", "--max-usd", "5", "--repeats", "1", "--out", str(out)]
     assert cli.main(argv) == 0
-    assert json.loads(out.read_text())["agent"] == {"stopped": "spent 5 USD"}
-    assert "paid arm stopped: spent 5 USD" in capsys.readouterr().out
+    assert json.loads(out.read_text())["agent"] == summary
+    assert "reader tokens: off 1 in" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    ("verdict", "code"), [("pass", 0), ("fail", 1), ("unresolved", 3), ("withheld", 3)]
+)
+def test_a_paid_runs_exit_code_follows_its_paired_verdict(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    verdict: str,
+    code: int,
+) -> None:
+    out = tmp_path / "r.json"
+    monkeypatch.setattr(cli, "live", cli.dry)
+    monkeypatch.setattr(agent, "run", lambda *_a: ({"gate": {"verdict": verdict}}, []))
+    argv = ["--agent", "--max-usd", "5", "--repeats", "1", "--out", str(out)]
+    assert cli.main(argv) == code
+    assert json.loads(out.read_text())["agent"]["gate"]["verdict"] == verdict
+    said = capsys.readouterr().err
+    assert (f"the paid arm's gate reads {verdict}" in said) == bool(code)
+
+
+def test_the_paid_arm_does_not_start_after_a_free_gate_failed(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def paid(*_a: Any) -> Any:
+        raise AssertionError("the paid arm started")
+
+    # The `on` arm told no ambiguous question its term: the treatment did not run.
+    dry = arms.dry
+    monkeypatch.setattr(arms, "dry", lambda fixture, repeats: _fail_reached(dry(fixture, repeats)))
+    monkeypatch.setattr(cli, "live", cli.dry)
+    monkeypatch.setattr(agent, "run", paid)
+    out = tmp_path / "r.json"
+    assert cli.main(["--agent", "--max-usd", "5", "--repeats", "1", "--out", str(out)]) == 1
+    assert "agent" not in json.loads(out.read_text())
+    assert "paid arm not started: a free gate failed" in capsys.readouterr().err
 
 
 def test_a_paid_arm_its_cap_cannot_cover_is_refused_before_the_live_run(
