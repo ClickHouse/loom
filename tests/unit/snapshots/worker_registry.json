@@ -300,6 +300,7 @@
    },
    "max_pass_seconds": null,
    "name": "knowledge_transcribe",
+   "needs_llm": false,
    "owned_tables": [],
    "pass_callable": {
     "id": "server.knowledge.workers.transcribe:run_pass"
@@ -1991,6 +1992,7 @@
    },
    "max_pass_seconds": null,
    "name": "knowledge_transcribe",
+   "needs_llm": false,
    "owned_tables": [],
    "pass_callable": {
     "id": "server.knowledge.workers.transcribe:run_pass"
@@ -3281,6 +3283,7 @@
    },
    "max_pass_seconds": null,
    "name": "knowledge_transcribe",
+   "needs_llm": false,
    "owned_tables": [],
    "pass_callable": {
     "id": "server.knowledge.workers.transcribe:run_pass"
@@ -5276,6 +5279,7 @@
    },
    "max_pass_seconds": null,
    "name": "knowledge_transcribe",
+   "needs_llm": false,
    "owned_tables": [],
    "pass_callable": {
     "id": "server.knowledge.workers.transcribe:run_pass"
