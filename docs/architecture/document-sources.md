@@ -431,7 +431,7 @@ the audience is fixed where the source is assigned, the assignment checks it the
 | Any other `worker_subject`, and the namespace takes no shared source           | 422 `PERSONAL_NAMESPACE` or `NAMESPACE_INACTIVE`, as for `add`                 |
 | No `worker_subject`                                                            | 422 `SOURCE_WORKER_NAMESPACE`                                                  |
 | The agent has lent the namespace to another agent (`grants.share_agent`)       | 409 `SOURCE_WORKER_NAMESPACE_SHARED`                                           |
-| A live process reports a schema below the migration that adds `worker_subject` | 503 `OVERLOADED`, retry after 30 s                                             |
+| A live process reports a schema below the migration that adds `worker_subject` | 503 `OVERLOADED`, `reason: rollout_incomplete`, retry after 30 s               |
 | `access: mirrored` while a live process does not store access lists            | 503 `OVERLOADED`, `reason: rollout_incomplete`, retry after 30 s               |
 | `access: mirrored` with `changed_since`                                        | 422 `BAD_CONFIG`: a mirrored source lists every document each turn             |
 | `permission_lag_bound_s` without `access: mirrored`, or below its floor        | 422 `BAD_CONFIG` naming the field and the limit                                |
@@ -763,15 +763,15 @@ that turn. The state row keeps `absent_held` and `copies`, which `knowledge.sour
 shows in `sync` beside `last_full_at`. Each commit that carries an `absent` observation
 writes both again. The last commit of a turn that carried none sets them to zero when
 its listing is the evidence an `absent` observation needs: full, complete, without an
-error and naming at least one document, and the commit carries no `absence_cut`, which
-says that the turn's time ended inside the worker's absence check
+error and naming at least one document, and the commit carries `absence_checked`,
+which says that the worker's absence check ran to its end, and no `absence_cut`, which
+says that the turn's time ended inside it
 ([source mapping](source-mapping.md#the-engines-turn)) and leaves `sync.cut_reason`
 `absence_check`. So a listing that recovers clears the hold, and one that comes back
 empty leaves it. A full listing that reaches its end in a call that resumed it from a
-checkpoint clears it too: the engine takes such a listing as no evidence of absence and
-reports none, and its last commit meets the same conditions. No copy is retired, and the
-next full turn that reads the listing from its start holds again when the listing is
-still short.
+checkpoint leaves it too: the engine takes such a listing as no evidence of absence,
+runs no check and sends no `absence_checked`. A worker that does not send the field
+leaves it in the same way, until a worker that does ends a listing whose check ran.
 
 `knowledge.source.sync_now` with `accept_absent` accepts the loss. It is taken from the
 callers that may remove the source, the subject that assigned it and a platform admin
@@ -1542,6 +1542,34 @@ embedding budget that refuses (`over_budget`). Two legs of the test run on reque
 state no number here: `LOOM_LOAD_LEG=saturation` (50 sources of 200 documents against an
 org write bucket a hundredth of the default, beside five sources that start once the
 bucket is empty) and `LOOM_LOAD_SOURCES=5000 LOOM_LOAD_DOCUMENTS=2` on the first test.
+
+### The org-wide list
+
+`knowledge.source.list_org` answers an org or platform admin every source of the org, a
+page at a time ([every source's health](../features/knowledge.md#every-sources-health)).
+It skips the per-namespace gate, so its one guard is `authz.org_wide_admin`: a token of org
+`*` or of another org, a token with per-namespace roles and a delegated token are refused
+whatever their flat roles. The rows it may show are those of the caller's org-wide scope
+(`context.resolve_org_scope`): a restricted namespace only with a grant on it, and never a
+mirror. A synced page adds that scope's terms to the registry read, which keeps the org's
+active rows outside the reserved and inactive namespaces, after the last page's
+`(namespace, name)`, in that order. A live page keeps the org's leg states
+(`broker.leg_states`) whose namespace the scope admits and is active, one row per name: a
+registration removed and added again under its name has a leg state per source id, and its
+row sums their outcomes and shows the worse breaker. Both apply the scope on every page, so
+a cursor carries a position and no grant.
+
+The cursor is the last row's `(namespace, name)` under the server's MAC, bound to the op,
+the org and `rows` (`encode_bound_key`): one minted for another org or the other table
+answers `VALIDATION_ERROR`. A synced page reads the sync states and the budgets of its own
+rows once each, with its admin checks, and judges each row's state and bound by the rule a
+read's coverage and the catalogue card use (`sync_health.health_rows`). A row of a
+namespace the caller administers also shows its budget, as `knowledge.source.list` shows
+it to that admin: its rate (`sync_health.rate_view`, so every surface names the same pause
+instant), and a `paused` state while that pause runs, which coverage and the card do not
+read. A failed budget read answers null rates, with a `degraded` note when a row of the
+page would have shown one; a failed live read answers no live rows, with a note. A failed
+state read fails the call.
 
 ## Items and links
 

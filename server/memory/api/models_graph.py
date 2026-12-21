@@ -6,10 +6,11 @@ dedup_list, dedup_resolve, related, lineage, link, assign_category.
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, Field, SerializerFunctionWrapHandler, model_serializer
 
+from server.core.content_tag import CONTENT
 from server.memory.api.models_common import MemoryType, _Identity
 from server.memory.api.models_identity import IdentityEntry, OmitsEmptyIdentity
 from server.memory.api.models_kinds import StatusSet
@@ -54,7 +55,7 @@ class _LineageCandidate(BaseModel):
     candidate_id: str
     source_kind: str
     supporter_count: int
-    rationale: str
+    rationale: Annotated[str, CONTENT]
     decided_at: datetime
     decided_by: str
     match_confidence: Literal["exact", "inferred"]
@@ -84,7 +85,7 @@ class MemoryLineageOutput(BaseModel):
     # When it was promoted; for a memory-only row, the row's `created_at`.
     promoted_at: datetime | None = None
     # The promotion's rationale; for a memory-only import, `Imported via <source kind>`.
-    rationale: str = ""
+    rationale: Annotated[str, CONTENT] = ""
     # Direct source pointers when the row came from a conversation/document/import
     # resource rather than a shared-memory promotion.
     source_trace: str = ""
@@ -253,12 +254,12 @@ class MemoryRelatedInput(_Identity, ReplyChars):
 class _MemoryRelatedHit(DecisionTrustOptional):
     memory_key: str
     memory_type: MemoryType
-    content_excerpt: str
+    content_excerpt: Annotated[str, CONTENT]
     # The source entities the row shares, each counted once whichever name of its
     # cluster in the namespace's identity the row holds.
     overlap_count: int
     # The stored names the row shares with the source entities' clusters.
-    shared_entities: list[str]
+    shared_entities: Annotated[list[str], CONTENT]
 
 
 class MemoryRelatedOutput(OmitsEmptyIdentity):
@@ -267,7 +268,7 @@ class MemoryRelatedOutput(OmitsEmptyIdentity):
     # match's key was written again, or erased, while the read ran.
     results: list[_MemoryRelatedHit]
     # The entities on the source row; empty when it is missing or has none.
-    source_entities: list[str]
+    source_entities: Annotated[list[str], CONTENT]
     # Reason code when results=[] for a precondition (not an empty result set):
     # "source_not_found" | "source_has_no_entities".
     reason: str = ""

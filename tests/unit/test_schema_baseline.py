@@ -34,6 +34,8 @@ TRANSIENT_TABLES = {
     "code_hook_events": "a code hook's record of the local reads and searches it checked",
     "code_scip_batches": "the ledger of compiler-tier index uploads, applied into the index tables",
     "code_scip_parts": "the staged parts of an upload, applied into the index tables",
+    "code_paths_batches": "the ledger of shipped index uploads, applied into the index tables",
+    "code_paths_parts": "the uploaded parts of a shipped index, applied into the index tables",
     "code_search_memo": "memoised search results, recomputed on a miss",
     "code_commit_cache": "per-commit results kept for reuse, recomputed on a miss",
     "context_blobs": "offloaded context whose writer sets expires_at",
@@ -57,6 +59,10 @@ TRANSIENT_TABLES = {
     "memory_suggestions": (
         "advisory suggestions; every state ages out by retain_until, and a refusal stays in"
         " memory_suggestion_rejections"
+    ),
+    "live_handles": (
+        "pages of a cut live result, unread past expires_at and dropped by TTL within 90"
+        " minutes of it; the upstream remains the record"
     ),
 }
 
@@ -378,7 +384,10 @@ def test_the_journal_files() -> None:
         "314_person_aliases.sql",
         "315_ontology_vocabulary.sql",
         "316_ontology_code_refs.sql",
-        "317_code_chunk_members.sql",
+        "317_item_links.sql",
+        "318_live_handles.sql",
+        "319_code_paths_staging.sql",
+        "320_code_chunk_members.sql",
     ]
 
 

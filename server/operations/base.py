@@ -266,6 +266,15 @@ class Operation:
         return op_reach(self.name)
 
     @property
+    def returns_content(self) -> bool:
+        """Whether the answer holds a content field (``server.operations.content``): text
+        or rows a document, memory, record, code file or upstream wrote. Derived from the
+        output model's tags and names, never declared."""
+        from server.operations.content import returns_content
+
+        return returns_content(self)
+
+    @property
     def budget_p99_ms(self) -> int:
         """The design-target p99 latency in Loom time, from the budgets table in
         `server/settings/catalog.py`. A successful request whose Loom time (its time less

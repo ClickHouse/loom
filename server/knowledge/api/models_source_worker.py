@@ -292,6 +292,13 @@ class KnowledgeSourceWorkerCounts(BaseModel):
     over_cap: int = Field(
         default=0, ge=0, description="Documents not imported: the source is at its limit."
     )
+    over_cap_moved: int = Field(
+        default=0,
+        ge=0,
+        description="Documents among `over_cap` that moved and hold a copy the limit left as "
+        "it was made: at the id listed, when the limit kept out the id they moved to, or at "
+        "the id they moved to, when the id listed holds none.",
+    )
     over_budget: int = Field(
         default=0,
         ge=0,
@@ -315,6 +322,28 @@ class KnowledgeSourceWorkerCounts(BaseModel):
         ge=0,
         description="Documents the worker kept back: they carry an access list and the "
         "server stores none.",
+    )
+    fields_dropped: int = Field(
+        default=0,
+        ge=0,
+        description="Fields the reader's field profile left out of the records it read.",
+    )
+    redactions_domain: int = Field(
+        default=0,
+        ge=0,
+        description="Values the field profile replaced with an email address's domain.",
+    )
+    redactions_mask: int = Field(
+        default=0, ge=0, description="Values the field profile replaced with `masked`."
+    )
+    redactions_drop: int = Field(
+        default=0, ge=0, description="Values the field profile deleted from a kept field."
+    )
+    profile_refused: int = Field(
+        default=0,
+        ge=0,
+        description="Documents not sent: their record does not have the shape the reader's "
+        "field profile needs.",
     )
 
 
@@ -479,6 +508,22 @@ class KnowledgeSourceWorkerCommitInput(BaseModel):
         description="With `done`, where an `absent` observation is accepted, from a turn "
         "that reported none: the turn's time cut its absence check, so a held retirement "
         "stays held; any other commit is refused.",
+    )
+    absence_checked: bool = Field(
+        False,
+        description="With `done`, where an `absent` observation is accepted: the turn's "
+        "absence check ran to its end over a listing its reader read whole, so every copy "
+        "the listing did not name was reported `absent`. Without it, as after a listing "
+        "resumed from a checkpoint, the listing clears neither a held retirement nor "
+        "`profile_changed`. Read on no other commit, nor with `absence_cut`.",
+    )
+    fields_digest: str | None = Field(
+        None,
+        pattern=r"^([0-9a-f]{64})?$",
+        description="The digest of the field profile the turn's reader reads through, '' "
+        "for a reader without one; a digest other than the one the source's last commit "
+        "named marks it `profile_changed`. None, from a turn that bound no reader, changes "
+        "nothing.",
     )
     reader_options: Annotated[dict[_ReaderKey, _ReaderOptionValue], _ReaderKeys] | None = Field(
         default=None,

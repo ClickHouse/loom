@@ -20,6 +20,7 @@ from urllib.parse import urlsplit
 from pydantic import AfterValidator, Field, StringConstraints
 from pydantic import ValidationError as ModelError
 
+from server.core.content_tag import CONTENT
 from server.core.evidence import Authority
 from server.core.input_bounds import ClosedModel
 from server.core.invisible_chars import HIDDEN, INVISIBLE, strip_invisible
@@ -412,7 +413,7 @@ ExampleField = Annotated[
 
 
 class CardExample(ClosedModel):
-    query: str = Field(
+    query: Annotated[str, CONTENT] = Field(
         min_length=1,
         max_length=EXAMPLE_QUERY_MAX,
         description="A question the source answers, at most 200 characters.",

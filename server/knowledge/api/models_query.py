@@ -7,6 +7,7 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, Field, StrictBool, StrictFloat, StrictInt, model_validator
 
+from server.core.content_tag import CONTENT
 from server.knowledge.domain.extract.artifact import MAX_COLUMN_CHARS
 from server.operations.reply_shape import ReplyChars
 
@@ -214,11 +215,11 @@ class QueryReceipt(BaseModel):
     # The snapshots read, one per dataset of the plan.
     snapshots: list[QuerySnapshot]
     # The plan as validated, without org and namespace.
-    plan: dict[str, Any]
+    plan: Annotated[dict[str, Any], CONTENT]
     # The read-only statement the plan compiled to; every value in it is a parameter.
-    sql: str
+    sql: Annotated[str, CONTENT]
     # The statement's parameters, as text.
-    params: dict[str, str]
+    params: Annotated[dict[str, str], CONTENT]
 
 
 class KnowledgeQueryOutput(BaseModel):

@@ -16,6 +16,7 @@ from typing import Any, get_args
 import httpx
 import pytest
 from loom_source_worker import mapping_budget, spec_check, sync_main
+from loom_source_worker.host import load_mappings
 from loom_source_worker.mapping import digest, load
 from loom_source_worker.mapping_budget import Rule
 from loom_source_worker.service_backend import parse_profile
@@ -376,6 +377,114 @@ def test_a_profile_is_checked_by_its_format_and_its_reader() -> None:
         "$.max_pages: Field required (missing)",
         "$.sitemap_paths: Extra inputs are not permitted (invalid)",
     ]
+
+
+def test_a_field_profile_is_checked_as_the_worker_loads_it(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a mapping's or a table profile's field profile that the worker refuses
+    passes, when a refusal names a path by its text, or when a redaction of a record's
+    field named like a credential, or an entry that starts like one, is refused as a
+    credential."""
+    kept = ["id", "title", "body", "url", "updated_at", "user"]
+    fields = {"keep": kept, "redact": {"user.api_key": "drop", "user.email": "domain"}}
+    path = _file(tmp_path, "mapping.json", _mapping(fields=fields))
+    assert _spec_check(monkeypatch, str(path)) == 0
+    assert capsys.readouterr().out == f"ok {digest(load(path.read_bytes()))}  {path}\n"
+
+    fields["redact"][_CANARY] = "hash"
+    path.write_text(json.dumps(_mapping(fields=fields)))
+    assert _spec_check(monkeypatch, str(path)) == 1
+    out, err = capsys.readouterr()
+    assert out == (
+        f"{path}: $.fields: fields: redact[2] names no form: domain, mask or drop (invalid)\n"
+    )
+    assert _CANARY not in out + err
+    outside = _mapping(fields={"keep": kept[:1] + kept[2:]})
+    assert [f.line() for f in _mapping_findings(outside)] == [
+        "$: fields: fetch.title_path reads outside keep (invalid)"
+    ]
+
+    table = json.loads((_FIXTURES / "conformance_table" / "meets" / "spec.json").read_text())
+    profile = table["profile"]
+    profile["fields"] = {"keep": ["item_id", "title", "body"], "redact": {"title": "mask"}}
+    assert _profile_findings(profile) == []
+    profile["fields"]["redact"] = {"title": "mask", _CANARY: 7}
+    (finding,) = _profile_findings(profile)
+    assert finding == Finding(
+        "$.fields", "fields: redact[1] names no form: domain, mask or drop", "invalid"
+    )
+    # A reader key no request carries: only the profile's own check reads its entries.
+    profile["fields"] = {"keep": ["item_id", "title", f"Bearer {_CANARY}"]}
+    assert [finding.path for finding in _profile_findings(profile)] == ["$.fields"]
+
+
+def test_a_key_written_twice_in_a_field_profile_is_named_by_its_object(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a key a field profile writes twice is named by its text, in
+    `spec-check`'s finding for a mapping or a table profile or in the refusal a host's
+    load raises: a key under `fields` is a path of the upstream record, which may hold a
+    token pasted by mistake."""
+    kept = ["id", "title", "body", "url", "updated_at", "user"]
+    pasted = json.dumps(f"user.{_CANARY}")
+    fields = {"keep": kept, "redact": {f"user.{_CANARY}": "mask", "user.email": "drop"}}
+    path = _file(tmp_path, "mapping.json", _mapping(fields=fields))
+    path.write_text(path.read_text().replace('"user.email"', pasted))
+    assert _spec_check(monkeypatch, str(path)) == 1
+    out, err = capsys.readouterr()
+    assert out == f"{path}: $.fields.redact: a key written twice (invalid)\n"
+    assert _CANARY not in out + err
+    with pytest.raises(ValueError) as refused:
+        load_mappings(tmp_path)
+    assert str(refused.value) == (
+        "mapping mapping.json is refused: a key written twice at fields.redact"
+    )
+
+    # A key the profile's own object writes twice is named by that object alone.
+    text = json.dumps(_mapping(fields={"keep": kept, "x": 1, "y": 2}))
+    path.write_text(text.replace('"x"', pasted).replace('"y"', pasted))
+    assert _spec_check(monkeypatch, str(path)) == 1
+    out, err = capsys.readouterr()
+    assert out == f"{path}: $.fields: a key written twice (invalid)\n"
+    assert _CANARY not in out + err
+
+    table = json.loads((_FIXTURES / "conformance_table" / "meets" / "spec.json").read_text())
+    profile = {**table["profile"], "fields": {"keep": ["item_id", "title", "body"]}}
+    redact = f'"redact": {{{pasted}: "mask", {pasted}: "drop"}}, "keep"'
+    path = _file(tmp_path, "profile.json", profile)
+    path.write_text(path.read_text().replace('"keep"', redact))
+    assert _spec_check(monkeypatch, "--profile", str(path)) == 1
+    out, err = capsys.readouterr()
+    assert out == f"{path}: $.fields.redact: a key written twice (invalid)\n"
+    assert _CANARY not in out + err
+
+
+def test_a_key_a_field_profile_does_not_have_is_named_by_its_object(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a key written once beside `keep` and `redact` is named by its text, in
+    `spec-check`'s finding for a mapping or a table profile or in the refusal a host's
+    load raises: it may be a path of the upstream record, pasted with a token in it."""
+    kept = ["id", "title", "body", "url", "updated_at", "user"]
+    refused = "fields: a field profile holds only keep and redact"
+    path = _file(tmp_path, "mapping.json", _mapping(fields={"keep": kept, f"user.{_CANARY}": 1}))
+    assert _spec_check(monkeypatch, str(path)) == 1
+    out, err = capsys.readouterr()
+    assert out == f"{path}: $.fields: {refused} (invalid)\n"
+    assert _CANARY not in out + err
+    with pytest.raises(ValueError) as refused_load:
+        load_mappings(tmp_path)
+    assert _CANARY not in str(refused_load.value)
+    assert f"\nfields\n  Value error, {refused} " in str(refused_load.value)
+
+    table = json.loads((_FIXTURES / "conformance_table" / "meets" / "spec.json").read_text())
+    profile = {**table["profile"], "fields": {"keep": ["item_id"], f"user.{_CANARY}": "drop"}}
+    path = _file(tmp_path, "profile.json", profile)
+    assert _spec_check(monkeypatch, "--profile", str(path)) == 1
+    out, err = capsys.readouterr()
+    assert out == f"{path}: $.fields: {refused} (invalid)\n"
+    assert _CANARY not in out + err
 
 
 def test_a_profiles_conformance_block_is_checked_by_its_keys() -> None:

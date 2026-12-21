@@ -1,9 +1,11 @@
 """Auth-disabled default-namespace bootstrap.
 
 With auth off there is no JWT and no grant to derive a namespace from, so
-on a single-user server every call without a token that names no namespace
-shares one configured namespace (`LOOM_DEFAULT_NAMESPACE`, default `local`),
-and the dashboard opens it under any identity provider. This module provisions
+on a single-user server a call without a token that names no namespace lands
+in one configured namespace (`LOOM_DEFAULT_NAMESPACE`, default `local`) where
+its transport fills one: every MCP tool call but `code.*` and `tracker.*`, and
+over HTTP the everyday memory and search ops (`gates.SINGLE_USER_FILLED_OPS`).
+The dashboard opens it under any identity provider. This module provisions
 that namespace the same way self-signup would — a `loom.namespaces` row plus an
 admin grant for the single-user subject `"you"` (via `provision_account`, so the
 row shape can't drift from the real creation paths). The grant is what makes

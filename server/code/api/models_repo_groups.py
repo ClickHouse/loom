@@ -22,6 +22,7 @@ from server.code.domain.repo_groups import (
     MAX_MEMBER_CHARS,
     MIN_GROUP_MEMBERS,
 )
+from server.core.content_tag import CONTENT
 from server.operations.reply_shape import ReplyChars
 
 
@@ -67,7 +68,7 @@ class RepoGroup(BaseModel):
     # Members the caller can read or request, in stored order; hidden ones are counted only.
     members: list[str]
     # What the group is for; '' when it has no description.
-    description: str = ""
+    description: Annotated[str, CONTENT] = ""
     # The caller reads every indexed member.
     readable: bool
     # Admin on every member, those no longer indexed included: code.repo_group.set and
@@ -116,10 +117,10 @@ class CrossRepoRow(BaseModel):
     # That member's repository.
     repo: str
     # `path:line` of the call site in that member.
-    site: str
+    site: Annotated[str, CONTENT]
     # The site's line as the index holds it, at most 200 characters; '' when no chunk
     # covers it.
-    line_text: str
+    line_text: Annotated[str, CONTENT]
     # The contract the site matched: an HTTP route, an IDL type or method, or a symbol of
     # a published package.
     match: Match
@@ -129,7 +130,7 @@ class CrossRepoRow(BaseModel):
     # a package suffix), or `<npm|pypi|go>:<package>#<Name>`.
     key: str
     # The code.read call that shows the site.
-    hint: str
+    hint: Annotated[str, CONTENT]
 
 
 class CrossRepoBlock(BaseModel):

@@ -5,11 +5,12 @@ stored."""
 from __future__ import annotations
 
 from datetime import date, datetime
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field
 
 from server.code.domain.index.remote import RepoReference
+from server.core.content_tag import CONTENT
 from server.identity.api.models_findings import FindingContract, ReportCoverage
 from server.knowledge.api.models_anchors import (
     AnchorOut,
@@ -331,7 +332,7 @@ class DocumentRevision(BaseModel):
     # What the revision's write changes and why, as sent, and the person who published
     # it from an agent's draft ('' for a direct write): the live revision's, and an
     # earlier one's while its published draft is kept (30 days).
-    change_note: str = ""
+    change_note: Annotated[str, CONTENT] = ""
     published_by: str = ""
 
 
@@ -489,10 +490,10 @@ class FindingSection(BaseModel):
     # The section's address: its heading text when no other heading has it, else its
     # heading path joined with " > ", with " [n]" for the n-th of duplicate siblings;
     # "(preamble)" for the text above the first heading; "" for the whole document.
-    section: str
+    section: Annotated[str, CONTENT]
     # What is wrong there, in one line: the anchor as declared and its state, the warning,
     # the link as written, or the source's state.
-    detail: str = ""
+    detail: Annotated[str, CONTENT] = ""
     # The link's 1-based line in the stored text; 0 when the finding has none.
     line: int = 0
     # near_duplicate_sections: the group of near-identical sections the place is in,
@@ -538,8 +539,8 @@ class DocumentFinding(FindingContract):
     # Of `count`, the documents knowledge.ingest published, whose remedy is
     # knowledge.ingest, and their source_uri (at most `sample_limit`).
     ingested: int = 0
-    ingested_samples: list[str] = Field(default_factory=list)
-    detail: str
+    ingested_samples: Annotated[list[str], CONTENT] = Field(default_factory=list)
+    detail: Annotated[str, CONTENT]
     remedy: str
     # Each exact name the text above says in words (an op, setting, command, code or field).
     refs: list[str] = Field(default_factory=list)
@@ -577,7 +578,7 @@ class IngestFinding(FindingContract):
     # Of `count`, sources with a job and no live document (a first ingest, or one after a
     # delete, queued or failed).
     without_document: int = 0
-    detail: str
+    detail: Annotated[str, CONTENT]
     remedy: str
     # Each exact name the text above says in words (an op, setting, command, code or field).
     refs: list[str] = Field(default_factory=list)
@@ -681,7 +682,7 @@ class MemoryFindingRef(BaseModel):
     # Rows that match.
     count: int
     share: float
-    detail: str
+    detail: Annotated[str, CONTENT]
     remedy: str
 
 
@@ -775,15 +776,15 @@ class CheckTextAnchor(BaseModel):
     """One anchor of a checked text, as resolved at the trunk's indexed head."""
 
     # The section's address; '' for the document level.
-    section: str
+    section: Annotated[str, CONTENT]
     # The anchor with its code details: you read the repository.
     anchor: AnchorOut
     # A glob anchor's pattern as code.search matches a path (RE2, search semantics); ''
     # for another kind.
-    glob_re2: str = ""
+    glob_re2: Annotated[str, CONTENT] = ""
     # The path the declaration names: a file anchor's file, or the file of a path#Name
     # symbol; '' for a glob or a #Name symbol.
-    declared_path: str = ""
+    declared_path: Annotated[str, CONTENT] = ""
     # anchor_broken when the anchor resolves to nothing at the trunk's indexed head; ''
     # otherwise, a name written as code that is still pending included.
     finding: Literal["", "anchor_broken"] = ""
@@ -794,30 +795,30 @@ class CheckTextWarning(BaseModel):
 
     # bad_syntax, no_repository_scope, limit_exceeded or repository_unknown.
     code: str
-    declared: str
+    declared: Annotated[str, CONTENT]
     channel: str
-    section: str
+    section: Annotated[str, CONTENT]
     text: str
 
 
 class CheckTextLink(BaseModel):
     """A Markdown link of a checked text to a Loom document that does not exist for you."""
 
-    section: str
+    section: Annotated[str, CONTENT]
     # The link's 1-based line in the text.
     line: int
     # The target as written.
     link: str
     # For a relative link, the repository path it resolves to: a file the checkout holds
     # there is not broken. '' for a knowledge: link.
-    target_path: str = ""
+    target_path: Annotated[str, CONTENT] = ""
 
 
 class CheckTextResult(BaseModel):
     """What one checked text holds, in the order `check_texts` sent it."""
 
     repo: str  # as read
-    repo_path: str
+    repo_path: Annotated[str, CONTENT]
     # False when the repository is unknown to this server or you cannot read it, which
     # answer alike: the text was not checked.
     known: bool

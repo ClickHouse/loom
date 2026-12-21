@@ -528,7 +528,7 @@ async def handle_code_scip_status(input: CodeScipStatusInput) -> CodeScipStatusO
         parts_received=received,
         total_parts=int(batch["total_parts"]),
         # A stored error can carry the driver's text (a statement, an address): the kind.
-        error=_shown_batch_error(str(batch.get("error") or "")),
+        error=shown_batch_error(str(batch.get("error") or "")),
         commit_sha=sha_text(batch.get("commit_sha")),
         applied_at=str(batch.get("applied_at") or ""),
     )
@@ -553,15 +553,15 @@ async def _status_job(org: str, ns: str, batch_id: str) -> CodeScipStatusOutput:
         status=status,
         parts_received=received,
         total_parts=int(found.payload["total_parts"]),
-        error=_shown_batch_error(found.error if status == "failed" else ""),
+        error=shown_batch_error(found.error if status == "failed" else ""),
         commit_sha=sha_text(found.payload.get("commit_sha")),
         applied_at=applied_at,
     )
 
 
-def _shown_batch_error(stored: str) -> str:
-    """A failed batch's `error` as `code.scip_status` returns it: `caller_text`'s shape,
-    or a fixed sentence for text in no such shape."""
+def shown_batch_error(stored: str) -> str:
+    """A failed batch's `error` as `code.scip_status` and `code.paths_status` return it:
+    `caller_text`'s shape, or a fixed sentence for text in no such shape."""
     return stored_caller_text(stored) or (
         "the apply failed; the error is in the server log" if stored else ""
     )
