@@ -10,6 +10,9 @@ const t = docsText;
 
 /** How long the form stays unchanged before its line is rendered again. */
 const PREVIEW_WAIT_MS = 600;
+/** The longest line an agent opening one of a term's files gets; a longer one is left out
+ *  (`LINE_TOKENS_MAX`, server/identity/domain/vocabulary_render.py). */
+const FILE_LINE_TOKENS_MAX = 200;
 
 /** How a prompt writes `word` as code, which the common-word guard lets match: in backticks,
  *  capitalised mid-sentence, before a `.`. */
@@ -24,9 +27,16 @@ const WHY: Readonly<Record<string, DocsTextKey>> = {
   no_notes_or_refs: "ui.structure.why.no_notes_or_refs",
   delivery_off: "ui.structure.why.delivery_off",
   over_cap: "ui.structure.why.over_cap",
-  over_budget: "ui.structure.why.over_budget",
 };
 export const whyWords = (why: string) => (WHY[why] ? t(WHY[why]) : why);
+
+/** Why agents would not be told the term `p` renders. A line longer than a prompt's block
+ *  is the prompt's alone: an agent opening one of its files still gets the file line when
+ *  that fits (`fileGets`), so it is not said as "Not delivered to agents". */
+function notDeliveredWords(p: TryPreview, fileGets: boolean): string {
+  if (p.why !== "over_budget") return t("ui.structure.preview.not_delivered", { why: whyWords(p.why) });
+  return t(fileGets ? "ui.structure.preview.over_budget_file" : "ui.structure.preview.over_budget");
+}
 
 /** The common-word sentence of a term only code names: without the file clause when it has
  *  no code refs, and for an attribute, which takes no aliases, with the remedy of a name of
@@ -57,7 +67,7 @@ interface Rendered {
 }
 
 export interface PreviewState<R> {
-  /** No name yet: there is nothing to render. */
+  /** Nothing to ask: no name yet, or a name the dialog refuses itself. */
   idle: boolean;
   /** A server without the try op (a release behind, during an upgrade): no section. */
   gone: boolean;
@@ -138,7 +148,7 @@ export function useLinePreview<R>(
  * gets, the common-word sentence when only code names it, and why agents would not be told
  * it. It changes as the person types, so no live region announces it. `fix` names the field
  * a refusal is on, as a sentence names it ("code ref 2"); before any line, it takes the place
- * of "Rendering…".
+ * of "Rendering…", and of "Write a name…" for a name the dialog refuses itself.
  */
 export function LinePreview({
   state,
@@ -157,13 +167,14 @@ export function LinePreview({
   const shown = state.good;
   const fixNote = fix !== null && <p className={note}>{t("ui.structure.preview.fix", { field: fix })}</p>;
   let body: ReactNode;
-  if (state.idle) body = <p className={note}>{t("ui.structure.preview.no_name")}</p>;
+  if (state.idle) body = fixNote || <p className={note}>{t("ui.structure.preview.no_name")}</p>;
   else if (state.failed)
     body = <p className="m-0 text-xs text-danger">{t("ui.structure.preview.failed", { error: state.failed })}</p>;
   else if (!shown) body = fixNote || <p className={note}>{t("ui.structure.preview.rendering")}</p>;
   else {
     const { preview: p, budget } = shown;
     const tokens = fmtInt(p.tokens);
+    const fileGets = p.code !== "none" && p.file_tokens <= FILE_LINE_TOKENS_MAX;
     body = (
       <>
         {state.updating && <p className={note}>{t("ui.structure.preview.updating")}</p>}
@@ -183,12 +194,15 @@ export function LinePreview({
             <pre className="m-0 mt-1 whitespace-pre-wrap break-words rounded bg-surface-2 p-2 font-mono text-xs">
               {p.file_line}
             </pre>
+            {!fileGets && (
+              <p className={`${note} mt-1`}>
+                {t("ui.structure.preview.file_long", { max: fmtInt(FILE_LINE_TOKENS_MAX) })}
+              </p>
+            )}
           </figure>
         )}
         {p.code_only && <p className="m-0 text-xs">{codeOnlyWords(name, kind, p.code_refs.length > 0)}</p>}
-        {!p.delivered && (
-          <p className="m-0 text-xs">{t("ui.structure.preview.not_delivered", { why: whyWords(p.why) })}</p>
-        )}
+        {!p.delivered && <p className="m-0 text-xs">{notDeliveredWords(p, fileGets)}</p>}
       </>
     );
   }

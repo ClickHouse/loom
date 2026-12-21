@@ -17,6 +17,7 @@ import {
   type OntologyEntry,
   type OntologyRef,
   type TryPreview,
+  type VocabularyDelivery,
 } from "../api/structure";
 import { confirmAction } from "../components/ConfirmDialog";
 import { toast } from "../components/Toast";
@@ -87,9 +88,9 @@ async function choose(label: string, option: string) {
   await userEvent.click(within(list).getByText(option));
 }
 
-function open(entry: OntologyEntry | null, entries: OntologyEntry[] = []) {
+function open(entry: OntologyEntry | null, entries: OntologyEntry[] = [], delivery: VocabularyDelivery | null = null) {
   const props = { onClose: vi.fn(), onSaved: vi.fn(), onOpenOther: vi.fn() };
-  render(<TermDialog scope={scope} entry={entry} entries={entries} {...props} />);
+  render(<TermDialog scope={scope} entry={entry} entries={entries} delivery={delivery} {...props} />);
   return props;
 }
 
@@ -1011,19 +1012,79 @@ describe("TermDialog", () => {
       expect(shown()).toBeInTheDocument();
     });
 
-    it("leaves a name the dialog already says is taken to the Name field", async () => {
-      const held = term("entity_type", "customer");
+    // Fails if a taken name renders the line of the term that holds it, which the server
+    // merges the form over.
+    it.each([
+      ["the exact name of a listed term", "Customer"],
+      ["a name the server folds as another's", "Customers"],
+    ])("asks no line of %s, and says to fix the name", async (_what, typed) => {
+      const held = term("entity_type", "Customer", { usage_notes: "Revenue is in cents." });
       vi.mocked(listOntologyNames).mockResolvedValue([held]);
+      open(null, [held]);
+      fireEvent.change(screen.getByLabelText("Name"), { target: { value: typed } });
+      expect(await screen.findByText("Fix name to update this.")).toBeInTheDocument();
+      await pause(700);
+      expect(previewOntologyEntry).not.toHaveBeenCalled();
+      expect(screen.queryByText("Write a name to see the line.")).toBeNull();
+    });
+
+    it("puts the server's refusal of a name the dialog could not check on the Name field", async () => {
+      vi.mocked(listOntologyNames).mockRejectedValue(new Error("down"));
       vi.mocked(previewOntologyEntry).mockRejectedValue(
         refused({ reason: "name_taken", field: "name", other: "customer", other_kind: "entity_type" }),
       );
-      open(null, [held]);
+      open(null);
       fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Customers" } });
       await waitFor(() => expect(previewOntologyEntry).toHaveBeenCalledTimes(1), PAST_WAIT);
       expect(await screen.findByText("Fix name to update this.")).toBeInTheDocument();
       expect(screen.getByLabelText("Name")).toHaveAccessibleDescription(
         "Customers matches the same words as entity type customer (Accepted).",
       );
+      expect(screen.queryByText(/^Couldn't render the preview/)).toBeNull();
+    });
+
+    // In an edit the name is fixed: the server checks it only as Status accepts the term.
+    it("puts a refusal of the name on Status in an edit, for the line and for a save", async () => {
+      const name = refused({ reason: "name_taken", field: "name", other: "client", other_kind: "entity_type" });
+      vi.mocked(previewOntologyEntry).mockImplementation(async (_scope, entry) => {
+        if (entry.status === "accepted") throw name;
+        return line();
+      });
+      vi.mocked(registerOntologyTerm).mockRejectedValueOnce(name);
+      open({ ...customer, status: "pending" });
+      await waitFor(() => expect(shown()).toBeInTheDocument(), PAST_WAIT);
+      await choose("Status", "Accepted");
+      const status = screen.getByLabelText("Status");
+      const words = "Customer matches the same words as entity type client (Accepted).";
+      await waitFor(() => expect(status).toHaveAccessibleDescription(words), PAST_WAIT);
+      expect(screen.getByText("Fix status to update this.")).toBeInTheDocument();
+      expect(screen.getByText(`Status: ${words}`)).toHaveAttribute("aria-live", "polite");
+      expect(screen.queryByText(/^Couldn't render the preview/)).toBeNull();
+      await save();
+      await waitFor(() => expect(status).toHaveFocus());
+      expect(status).toHaveAccessibleDescription(words);
+      expect(screen.queryByRole("alert")).toBeNull();
+    });
+
+    // The wire bounds the aliases with no reason: the line's refusal is the save's own words.
+    it("says on Aliases that the line's request holds too many, as a save does", async () => {
+      vi.mocked(previewOntologyEntry).mockImplementation(async (_scope, entry) => {
+        if ((entry.aliases ?? []).length <= 16) return line();
+        throw new ApiError({
+          status: 422,
+          code: "VALIDATION_ERROR",
+          message: "entry.aliases: List should have at most 16 items after validation, not 17",
+        });
+      });
+      open(customer);
+      await waitFor(() => expect(shown()).toBeInTheDocument(), PAST_WAIT);
+      const aliases = screen.getByLabelText("Aliases");
+      fireEvent.change(aliases, { target: { value: Array.from({ length: 17 }, (_, i) => `a${i}`).join(", ") } });
+      await waitFor(
+        () => expect(aliases).toHaveAccessibleDescription(expect.stringContaining("At most 16 aliases.")),
+        PAST_WAIT,
+      );
+      expect(screen.getByText("Fix aliases to update this.")).toBeInTheDocument();
       expect(screen.queryByText(/^Couldn't render the preview/)).toBeNull();
     });
 
@@ -1147,6 +1208,53 @@ describe("TermDialog", () => {
       expect(file).toHaveTextContent("- Customer (entity type): A paying account. Code: 3 refs");
     });
 
+    // Fails if a line too long for a prompt's block reads as a term no agent is told, against
+    // the row and the save's toast, while a file of the term still delivers its file line.
+    it.each<[string, Partial<TryPreview>, string, boolean]>([
+      [
+        "no code refs",
+        {},
+        "A prompt that names it does not deliver it: its line is longer than a prompt's block holds.",
+        false,
+      ],
+      [
+        "code refs",
+        { file_tokens: 40 },
+        "A prompt that names it does not deliver it: its line is longer than a prompt's block holds. An agent opening one of its files still gets the line above.",
+        false,
+      ],
+      [
+        "code refs and a file line over a file's limit",
+        { file_tokens: 201 },
+        "A prompt that names it does not deliver it: its line is longer than a prompt's block holds.",
+        true,
+      ],
+    ])(
+      "says a prompt does not deliver a line too long for its block, for a term with %s",
+      async (what, extra, words, long) => {
+        const refs = what === "no code refs" ? {} : { code: "full" as const, code_refs: ["acme/app:src/a.py"] };
+        vi.mocked(previewOntologyEntry).mockResolvedValue(
+          line({
+            delivered: false,
+            why: "over_budget",
+            file_line: "- Customer (entity type): A paying account.",
+            ...refs,
+            ...extra,
+          }),
+        );
+        open(customer);
+        expect(await screen.findByText(words, {}, PAST_WAIT)).toBeVisible();
+        expect(screen.queryByText(/^Not delivered to agents/)).toBeNull();
+        const fileLong =
+          "An agent opening one of its files is not told it: this line is over the 200-token limit of a file's line.";
+        if (long)
+          expect(screen.getByRole("figure", { name: "When an agent opens one of its files" })).toHaveTextContent(
+            fileLong,
+          );
+        else expect(screen.queryByText(fileLong)).toBeNull();
+      },
+    );
+
     // A save's answer checks no delivery limit: an accepted term with notes or refs that it
     // says is not delivered is so because delivery is off.
     it.each<[string, Partial<OntologyEntry>, string]>([
@@ -1171,6 +1279,26 @@ describe("TermDialog", () => {
     ])("says on save whether agents are told the term (%s)", async (_what, stored, words) => {
       vi.mocked(registerOntologyTerm).mockResolvedValueOnce({ registered: true, entry: { ...customer, ...stored } });
       open(customer);
+      await userEvent.type(screen.getByLabelText("Usage notes"), "x");
+      await save();
+      await waitFor(() => expect(toast).toHaveBeenCalledWith(words, "ok"));
+    });
+
+    // The list's delivered rows tell a term past the delivery limit, which the answer does not.
+    const told = (kind: OntologyEntry["kind"], name: string) => term(kind, name, { usage_notes: "x", delivered: true });
+    const past = "Saved Customer. Not delivered to agents: it is past the delivery limit.";
+    const reaches = "Saved Customer. Reaches new sessions within a minute.";
+    it.each<[string, OntologyEntry[], number, string]>([
+      ["after the last delivered term", [told("entity_type", "Account")], 1, past],
+      ["before the last delivered term", [told("entity_type", "Dealer"), told("entity_type", "Account")], 1, reaches],
+      ["of a kind before the last delivered term's", [told("relation_verb", "acts")], 1, reaches],
+      ["with no term past the limit", [told("entity_type", "Account")], 0, reaches],
+    ])("says on save a term %s is past the limit only while some are", async (_what, listed, capped, words) => {
+      vi.mocked(registerOntologyTerm).mockResolvedValueOnce({
+        registered: true,
+        entry: { ...customer, usage_notes: "x", delivered: true },
+      });
+      open(customer, listed, { enabled: true, deliverable: listed.length + capped, capped });
       await userEvent.type(screen.getByLabelText("Usage notes"), "x");
       await save();
       await waitFor(() => expect(toast).toHaveBeenCalledWith(words, "ok"));

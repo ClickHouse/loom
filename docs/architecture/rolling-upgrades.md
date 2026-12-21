@@ -12881,7 +12881,8 @@ in ClickHouse as before.
      hides Try a prompt and the term dialog's line, and on answers without `delivery`
      and `delivered` it shows no delivery note, marks no row delivered and says a save
      as "Saved {name}." (`frontend/src/views/structure/TryPrompt.test.tsx`,
-     `frontend/src/flows/TermDialog.test.tsx`). Each replica compiles a
+     `frontend/src/flows/TermDialog.test.tsx`,
+     `frontend/src/views/StructureTab.test.tsx`). Each replica compiles a
      namespace's vocabulary in its own process memory, keyed by a generation only its
      own register or confirm of the namespace moves, so after a register on one replica
      another serves the terms it compiled before for up to

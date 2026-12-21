@@ -799,6 +799,15 @@ describe("StructureTab team vocabulary", () => {
     expect(screen.queryByText(/delivery limit|Delivery to agents is off/)).toBeNull();
   });
 
+  // Fails if a list from a server before delivery reads as one where no term is delivered.
+  it("says nothing of delivery on a list from a server that does not deliver terms", async () => {
+    listed(term("entity_type", "Customer", { usage_notes: "Revenue is in cents." }));
+    signIn("viewer");
+    render(<StructureTab />);
+    expect(within(await rowOf("Customer")).queryByText("Delivered to agents")).toBeNull();
+    expect(screen.queryByText(/delivery limit|Delivery to agents is off/)).toBeNull();
+  });
+
   it("says an accepted term reaches agents", async () => {
     const accepted = term("relation_verb", "works_at", { usage_notes: "x", delivered: true });
     vi.mocked(api.registerOntologyTerm).mockResolvedValueOnce({ registered: true, entry: accepted });
@@ -807,6 +816,33 @@ describe("StructureTab team vocabulary", () => {
     await userEvent.click(await screen.findByRole("button", { name: "Accept works_at" }));
     await waitFor(() =>
       expect(toast).toHaveBeenCalledWith("Accepted works_at. Agents are told it when it comes up.", "ok"),
+    );
+  });
+
+  // A register's answer does not check the delivery limit: the list's delivered rows do.
+  it("says a term that sorts after the last delivered one, while some are past the limit, is not delivered", async () => {
+    vi.mocked(api.listOntology).mockResolvedValue({
+      entries: [
+        term("entity_type", "Customer", { usage_notes: "x", delivered: true }),
+        term("relation_verb", "works_at", { status: "pending", usage_notes: "x" }),
+        term("relation_verb", "owns", { usage_notes: "x", delivered: false }),
+      ],
+      delivery: { enabled: true, deliverable: 2, capped: 1 },
+    });
+    const told = (e: OntologyEntry) => ({ registered: true, entry: { ...e, delivered: true } });
+    vi.mocked(api.registerOntologyTerm)
+      .mockResolvedValueOnce(told(term("relation_verb", "works_at", { usage_notes: "x" })))
+      .mockResolvedValueOnce(told(term("relation_verb", "owns", { usage_notes: "y" })));
+    signIn("admin");
+    render(<StructureTab />);
+    await userEvent.click(await screen.findByRole("button", { name: "Accept works_at" }));
+    await waitFor(() => expect(toast).toHaveBeenCalledWith("Accepted works_at.", "ok"));
+    await userEvent.click(await openButton("owns"));
+    const dialog = await screen.findByRole("dialog", { name: "Relation owns" });
+    fireEvent.change(within(dialog).getByLabelText("Usage notes"), { target: { value: "y" } });
+    await userEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+    await waitFor(() =>
+      expect(toast).toHaveBeenCalledWith("Saved owns. Not delivered to agents: it is past the delivery limit.", "ok"),
     );
   });
 

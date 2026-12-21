@@ -772,7 +772,6 @@ export const DOCS_TEXT = {
   "ui.structure.why.no_notes_or_refs": "it has no usage notes or code refs",
   "ui.structure.why.delivery_off": "delivery is off on this server",
   "ui.structure.why.over_cap": "it is past the delivery limit",
-  "ui.structure.why.over_budget": "its line is longer than a prompt's block holds",
   // How a prompt writes a common word as code, which the common-word guard lets match.
   "ui.structure.code_forms": "`{key}`, {Key} mid-sentence, {key}.id",
   // The term dialog's line: what an agent reads for the term as the form leaves it.
@@ -788,7 +787,14 @@ export const DOCS_TEXT = {
   "ui.structure.preview.count": "Its code refs do not fit; agents read 'Code: {n} refs' and look them up.",
   "ui.structure.preview.count_one": "Its code ref does not fit; agents read 'Code: 1 ref' and look it up.",
   "ui.structure.preview.file_line": "When an agent opens one of its files",
+  "ui.structure.preview.file_long":
+    "An agent opening one of its files is not told it: this line is over the {max}-token limit of a file's line.",
   "ui.structure.preview.not_delivered": "Not delivered to agents: {why}.",
+  // A line too long for a prompt's block: the file line still reaches an agent when it fits.
+  "ui.structure.preview.over_budget":
+    "A prompt that names it does not deliver it: its line is longer than a prompt's block holds.",
+  "ui.structure.preview.over_budget_file":
+    "A prompt that names it does not deliver it: its line is longer than a prompt's block holds. An agent opening one of its files still gets the line above.",
   // Said once as the line's refusal of a field lands on it: the field's label and its words.
   "ui.structure.preview.checked": "{field}: {words}",
   "ui.structure.code_only":

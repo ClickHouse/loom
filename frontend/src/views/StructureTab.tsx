@@ -73,7 +73,7 @@ import {
 import { BusyButton } from "../components/ui/BusyButton";
 import { RowMenu } from "../components/ui/RowMenu";
 import { EntityIdentityPanel } from "./EntityIdentityPanel";
-import { TermDialog, kindLabel, statusWord, termKey } from "../flows/TermDialog";
+import { TermDialog, kindLabel, pastCap, statusWord, termKey } from "../flows/TermDialog";
 import { docsCount, docsText, shortCommit, type DocsTextKey } from "../lib/docsText";
 import { fmtInt } from "../lib/format";
 import { openButtonRows, useRowNav } from "../lib/useRowNav";
@@ -824,7 +824,8 @@ function Vocabulary({ registerReason, confirmReason }: { registerReason: Reason;
   const [settled, setSettled] = useState<Settled | null>(null);
   const headingId = useId();
   const filterBox = useRef<HTMLDivElement>(null);
-  const { entries, delivery } = data ?? NO_LIST;
+  const vocab = data ?? NO_LIST;
+  const { entries, delivery } = vocab;
   const namesakes = useMemo(() => namesakeRepos(entries), [entries]);
   const staleCount = useMemo(() => entries.filter(isStale).length, [entries]);
   const rows = useMemo(() => termsUnder(entries, filter, query, settled?.key), [entries, filter, query, settled]);
@@ -840,11 +841,13 @@ function Vocabulary({ registerReason, confirmReason }: { registerReason: Reason;
   const nav = useRowNav({ enabled: editing === undefined && shown.length > 0 });
   // The list as last read. An Undo writes the status back over the term as it stands then:
   // the register replaces the description and cardinality with what it is sent, and a toast
-  // with an action stays until it is used, so the term may have been edited meanwhile.
-  const latest = useRef(entries);
+  // with an action stays until it is used, so the term may have been edited meanwhile. An
+  // Accept reads from it whether the term is past the delivery limit, which its answer does
+  // not check.
+  const latest = useRef(vocab);
   useEffect(() => {
-    latest.current = entries;
-  }, [entries]);
+    latest.current = vocab;
+  }, [vocab]);
 
   // After a confirmation the list is read again at the person's next action in the page (a
   // filter, Find, a row's button, Show more), never by a timer, so neither the sentence nor
@@ -951,18 +954,16 @@ function Vocabulary({ registerReason, confirmReason }: { registerReason: Reason;
       const name = e.name;
       try {
         const answer = await registerOntologyTerm(identity, e, { status: ACTION_STATUS[action] });
-        if (action === "accept")
-          toast(
-            docsText(answer.entry?.delivered ? "ui.structure.accepted_delivered" : "ui.structure.accepted", { name }),
-            "ok",
-          );
-        else if (action === "restore") toast(docsText("ui.structure.restored", { name }), "ok");
+        if (action === "accept") {
+          const told = answer.entry?.delivered && !pastCap(e, latest.current.entries, latest.current.delivery);
+          toast(docsText(told ? "ui.structure.accepted_delivered" : "ui.structure.accepted", { name }), "ok");
+        } else if (action === "restore") toast(docsText("ui.structure.restored", { name }), "ok");
         else if (action === "restore_pending") toast(docsText("ui.structure.restored_pending", { name }), "ok");
         else {
           // The answer says which it was: a term never accepted is rejected, any other retired.
           const said = answer.entry?.rejected ? "ui.structure.rejected" : "ui.structure.retired";
           const undo = () =>
-            void registerOntologyTerm(identity, latest.current.find((x) => termKey(x) === key) ?? e, {
+            void registerOntologyTerm(identity, latest.current.entries.find((x) => termKey(x) === key) ?? e, {
               status: e.status,
             })
               .then(() => {
@@ -1131,6 +1132,7 @@ function Vocabulary({ registerReason, confirmReason }: { registerReason: Reason;
           scope={identity}
           entry={editing}
           entries={entries}
+          delivery={delivery}
           onClose={() => setEditing(undefined)}
           onSaved={saved}
           onOpenOther={openOther}
