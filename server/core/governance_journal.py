@@ -343,7 +343,7 @@ _PATHS: dict[str, PathRule] = {
     ),
     "code.reindex": PathRule(
         "replace",
-        frozenset({"loom.code_index_state", "loom.code_files", "loom.code_chunks"}),
+        frozenset({"loom.code_files", "loom.code_chunks"}),
         "worker",
         reason="re-derived from the repository at its indexed commit; a restore re-indexes",
     ),
@@ -663,9 +663,9 @@ _PATHS: dict[str, PathRule] = {
         ),
         "worker",
         reason=(
-            "drops queue, outbox, delivery, staging, claim and challenge rows and a worker's "
-            "cursors once their work is done, and an account link nothing activated, or a row "
-            "the authority holds a copy of; no reader is served them"
+            "drops queue, outbox, delivery, staging, claim and challenge rows once their work "
+            "is done, a worker's cursors and owed items, and an account link nothing "
+            "activated, or a row the authority holds a copy of; no reader is served them"
         ),
     ),
     "knowledge.gaps_off": PathRule(
