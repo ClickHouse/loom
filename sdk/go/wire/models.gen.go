@@ -1021,6 +1021,7 @@ type CatalogCard struct {
 	Clocks        Optional[ClocksView]          `json:"clocks,omitempty"`
 	DataSets      *[]DataSetView                `json:"data_sets,omitempty"`
 	Items         *[]CatalogItem                `json:"items,omitempty"`
+	PendingNotice *[]PendingItem                `json:"pending_notice,omitempty"`
 	TagsPending   Optional[bool]                `json:"tags_pending,omitempty"`
 	Lifecycle     Optional[CardLifecycle]       `json:"lifecycle,omitempty"`
 	CardLint      Optional[[]CardLintFinding]   `json:"card_lint,omitempty"`
@@ -1028,6 +1029,7 @@ type CatalogCard struct {
 	Probe         Optional[ProbeView]           `json:"probe,omitempty"`
 	MissingFields *[]string                     `json:"missing_fields,omitempty"`
 	Rate          Optional[KnowledgeSourceRate] `json:"rate,omitempty"`
+	Continued     *bool                         `json:"continued,omitempty"`
 }
 
 // CatalogColumn is a model used by Loom operations.
@@ -3055,12 +3057,13 @@ type CodePathsIngestOutput struct {
 
 // CodePathsStatusInput is the request to code.paths_status.
 type CodePathsStatusInput struct {
-	Org       *string `json:"org,omitempty"`
-	Namespace *string `json:"namespace,omitempty"`
-	Agent     *string `json:"agent,omitempty"`
-	UserID    *string `json:"user_id,omitempty"`
-	Consumer  *string `json:"consumer,omitempty"`
-	BatchID   *string `json:"batch_id,omitempty"`
+	ReplyChars Optional[int64] `json:"reply_chars,omitempty"`
+	Org        *string         `json:"org,omitempty"`
+	Namespace  *string         `json:"namespace,omitempty"`
+	Agent      *string         `json:"agent,omitempty"`
+	UserID     *string         `json:"user_id,omitempty"`
+	Consumer   *string         `json:"consumer,omitempty"`
+	BatchID    *string         `json:"batch_id,omitempty"`
 }
 
 // CodePathsStatusOutput is the response from code.paths_status.
@@ -9493,15 +9496,16 @@ type KnowledgeBulkEntryResult struct {
 
 // KnowledgeCatalogInput is the request to knowledge.catalog.
 type KnowledgeCatalogInput struct {
-	ReplyChars   Optional[int64] `json:"reply_chars,omitempty"`
-	Org          string          `json:"org"`
-	Namespace    string          `json:"namespace"`
-	Namespaces   *[]string       `json:"namespaces,omitempty"`
-	Sources      *[]string       `json:"sources,omitempty"`
-	Kinds        *[]string       `json:"kinds,omitempty"`
-	Fields       *[]string       `json:"fields,omitempty"`
-	IncludeItems *bool           `json:"include_items,omitempty"`
-	Lint         *bool           `json:"lint,omitempty"`
+	ReplyChars   Optional[int64]  `json:"reply_chars,omitempty"`
+	Org          string           `json:"org"`
+	Namespace    string           `json:"namespace"`
+	Namespaces   *[]string        `json:"namespaces,omitempty"`
+	Sources      *[]string        `json:"sources,omitempty"`
+	Kinds        *[]string        `json:"kinds,omitempty"`
+	Fields       *[]string        `json:"fields,omitempty"`
+	IncludeItems *bool            `json:"include_items,omitempty"`
+	Lint         *bool            `json:"lint,omitempty"`
+	Cursor       Optional[string] `json:"cursor,omitempty"`
 }
 
 // KnowledgeCatalogOutput is the response from knowledge.catalog.
@@ -9517,6 +9521,10 @@ type KnowledgeCatalogOutput struct {
 	NamespacesUnreadCount Optional[int64]    `json:"namespaces_unread_count,omitempty"`
 	SetChanged            Optional[bool]     `json:"set_changed,omitempty"`
 	Sources               *[]CatalogCard     `json:"sources,omitempty"`
+	RepositorySets        *[]CatalogCard     `json:"repository_sets,omitempty"`
+	PushedSets            *[]PushedSet       `json:"pushed_sets,omitempty"`
+	Summary               *[]string          `json:"summary,omitempty"`
+	Next                  Optional[NextCall] `json:"next,omitempty"`
 }
 
 // KnowledgeChunkCluster is a model used by Loom operations.
@@ -19141,6 +19149,17 @@ type PendingForMeEntry struct {
 	HasAdmin      *bool            `json:"has_admin,omitempty"`
 }
 
+// PendingItem is a model used by Loom operations.
+type PendingItem struct {
+	Namespace    string           `json:"namespace"`
+	Source       string           `json:"source"`
+	ItemKey      string           `json:"item_key"`
+	Name         string           `json:"name"`
+	Private      *bool            `json:"private,omitempty"`
+	PendingSince Optional[string] `json:"pending_since,omitempty"`
+	AgeS         Optional[int64]  `json:"age_s,omitempty"`
+}
+
 // PersonAlias is a model used by Loom operations.
 type PersonAlias struct {
 	AliasID  string           `json:"alias_id"`
@@ -20092,6 +20111,14 @@ type PushStatusOutput struct {
 	Channels             *int64             `json:"channels,omitempty"`
 	ExpiresAt            *float64           `json:"expires_at,omitempty"`
 	LastDeliveryAt       *string            `json:"last_delivery_at,omitempty"`
+}
+
+// PushedSet is a model used by Loom operations.
+type PushedSet struct {
+	Namespace string `json:"namespace"`
+	Tag       string `json:"tag"`
+	Documents int64  `json:"documents"`
+	NewestAt  string `json:"newest_at"`
 }
 
 // QueryAggregate is a model used by Loom operations.

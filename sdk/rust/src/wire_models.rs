@@ -3039,6 +3039,7 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
             ("turns_cursor", ""),
         ],
     ),
+    ("knowledge.catalog", &[("cursor", "")]),
     ("knowledge.citations.check", &[("include_turns", "")]),
     ("knowledge.grep", &[("include_hidden", "")]),
     (
@@ -21474,6 +21475,12 @@ pub struct CodePathsStatusInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub reply_chars: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
     pub org: Option<String>,
@@ -21516,6 +21523,7 @@ impl Default for CodePathsStatusInput {
 impl CodePathsStatusInput {
     pub fn new() -> Self {
         Self {
+            reply_chars: None,
             org: None,
             namespace: None,
             agent: None,
@@ -21523,6 +21531,14 @@ impl CodePathsStatusInput {
             consumer: None,
             batch_id: None,
         }
+    }
+    pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
+        self.reply_chars = Some(Some(reply_chars.into()));
+        self
+    }
+    pub fn reply_chars_null(mut self) -> Self {
+        self.reply_chars = Some(None);
+        self
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
         self.org = Some(org.into());
@@ -42534,6 +42550,21 @@ pub struct CatalogItem {
     pub content_state: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct PendingItem {
+    pub namespace: String,
+    pub source: String,
+    pub item_key: String,
+    pub name: String,
+    #[serde(default = "default_pending_item_private")]
+    pub private: bool,
+    #[serde(default = "default_pending_item_pending_since")]
+    pub pending_since: Option<String>,
+    #[serde(default = "default_pending_item_age_s")]
+    pub age_s: Option<Integer>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub enum ExampleResultOutcome {
@@ -42629,6 +42660,8 @@ pub struct CatalogCard {
     pub data_sets: Vec<DataSetView>,
     #[serde(default = "default_catalog_card_items")]
     pub items: Vec<CatalogItem>,
+    #[serde(default = "default_catalog_card_pending_notice")]
+    pub pending_notice: Vec<PendingItem>,
     #[serde(default = "default_catalog_card_tags_pending")]
     pub tags_pending: Option<bool>,
     #[serde(default = "default_catalog_card_lifecycle")]
@@ -42643,6 +42676,17 @@ pub struct CatalogCard {
     pub missing_fields: Vec<String>,
     #[serde(default = "default_catalog_card_rate")]
     pub rate: Option<KnowledgeSourceRate>,
+    #[serde(default = "default_catalog_card_continued")]
+    pub continued: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct PushedSet {
+    pub namespace: String,
+    pub tag: String,
+    pub documents: Integer,
+    pub newest_at: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -42664,6 +42708,14 @@ pub struct KnowledgeCatalogOutput {
     pub set_changed: Option<bool>,
     #[serde(default = "default_knowledge_catalog_output_sources")]
     pub sources: Vec<CatalogCard>,
+    #[serde(default = "default_knowledge_catalog_output_repository_sets")]
+    pub repository_sets: Vec<CatalogCard>,
+    #[serde(default = "default_knowledge_catalog_output_pushed_sets")]
+    pub pushed_sets: Vec<PushedSet>,
+    #[serde(default = "default_knowledge_catalog_output_summary")]
+    pub summary: Vec<String>,
+    #[serde(default = "default_knowledge_catalog_output_next")]
+    pub next: Option<NextCall>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -42756,6 +42808,12 @@ pub struct KnowledgeCatalogInput {
         deserialize_with = "present_value"
     )]
     pub lint: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub cursor: Option<Option<String>>,
 }
 impl Default for KnowledgeCatalogInput {
     fn default() -> Self {
@@ -42774,6 +42832,7 @@ impl KnowledgeCatalogInput {
             fields: None,
             include_items: None,
             lint: None,
+            cursor: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -42814,6 +42873,14 @@ impl KnowledgeCatalogInput {
     }
     pub fn lint(mut self, lint: bool) -> Self {
         self.lint = Some(lint);
+        self
+    }
+    pub fn cursor(mut self, cursor: impl Into<String>) -> Self {
+        self.cursor = Some(Some(cursor.into()));
+        self
+    }
+    pub fn cursor_null(mut self) -> Self {
+        self.cursor = Some(None);
         self
     }
     pub async fn send(
@@ -121742,6 +121809,18 @@ fn default_catalog_item_content_state() -> Option<String> {
 fn default_catalog_card_items() -> Vec<CatalogItem> {
     serde_json::from_str("[]").expect("schema default")
 }
+fn default_pending_item_private() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_pending_item_pending_since() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_pending_item_age_s() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_catalog_card_pending_notice() -> Vec<PendingItem> {
+    serde_json::from_str("[]").expect("schema default")
+}
 fn default_catalog_card_tags_pending() -> Option<bool> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -121787,8 +121866,23 @@ fn default_knowledge_source_rate_rate_limited_24h() -> Integer {
 fn default_catalog_card_rate() -> Option<KnowledgeSourceRate> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_catalog_card_continued() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
 fn default_knowledge_catalog_output_sources() -> Vec<CatalogCard> {
     serde_json::from_str("[]").expect("schema default")
+}
+fn default_knowledge_catalog_output_repository_sets() -> Vec<CatalogCard> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_knowledge_catalog_output_pushed_sets() -> Vec<PushedSet> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_knowledge_catalog_output_summary() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_knowledge_catalog_output_next() -> Option<NextCall> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_citation_answer_reason() -> String {
     serde_json::from_str("\"\"").expect("schema default")

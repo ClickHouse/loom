@@ -48,11 +48,12 @@ async def document(
     actor: str = "",
     metadata: dict[str, Any] | None = None,
     source_class: str = "",
+    user_id: str = "-",
 ) -> dict[str, Any]:
     """Write a document's row and its one chunk, the whole text with its place in it,
-    published, as `actor`, with `metadata` and `source_class`, and answer the row. The
-    chunk is embedded as `embed`, or as its own text, so a search for that text finds
-    it."""
+    published, as `actor`, with `metadata` and `source_class`, for `user_id` alone when
+    it names one, and answer the row. The chunk is embedded as `embed`, or as its own
+    text, so a search for that text finds it."""
     from server.core import pg
     from server.core.ch import get_client
     from server.embedding import get_embedder
@@ -77,6 +78,7 @@ async def document(
         "access_json": access_json,
         "actor": actor,
         "source_class": source_class,
+        "user_id": user_id,
     }
     ch = get_client()
     vector = await embedder.embed(embed or content)

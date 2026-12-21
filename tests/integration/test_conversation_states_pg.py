@@ -14,6 +14,7 @@ tombstone's publication is pending, and an undo of an import that pages to its e
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import os
 import time
@@ -75,6 +76,20 @@ async def stores(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[str]:
         finally:
             await client.disconnect()
             await pg.close_pool()
+
+
+@contextlib.asynccontextmanager
+async def _on_the_deployments_database() -> AsyncIterator[None]:
+    """This process's Postgres calls in the block go to the deployment's database, where
+    the SQL surface reads its grants (`sql_surface_pg`), not to the test's own."""
+    own = settings.pg_dsn
+    await pg.close_pool()
+    settings.pg_dsn = os.environ["LOOM_PG_DSN"]
+    try:
+        yield
+    finally:
+        await pg.close_pool()
+        settings.pg_dsn = own
 
 
 def _now() -> datetime:
@@ -1007,17 +1022,19 @@ async def test_compacted_turns_leave_the_thread_the_search_and_the_sql_view(
     assert mode_views.stale(ch_client) == []  # the run that migrated it put the variant in
     user = "it_states_sql_" + uuid.uuid4().hex[:12]
     client = ch.get_client()
-    granted = await sql_access.grant(user, Scope(org, (NS,)), login_check=_login_check, ch=client)
-    try:
-        reader = ch_client_from_env(username=user, password=granted.password)
+    async with _on_the_deployments_database():
+        scope = Scope(org, (NS,))
+        granted = await sql_access.grant(user, scope, login_check=_login_check, ch=client)
         try:
-            seen = reader.query(
-                "SELECT agent, msg_id FROM loom.sql_v1_conversations ORDER BY msg_id, agent"
-            ).result_rows
+            reader = ch_client_from_env(username=user, password=granted.password)
+            try:
+                seen = reader.query(
+                    "SELECT agent, msg_id FROM loom.sql_v1_conversations ORDER BY msg_id, agent"
+                ).result_rows
+            finally:
+                reader.close()
         finally:
-            reader.close()
-    finally:
-        await sql_access.revoke(user, ch=client)
+            await sql_access.revoke(user, ch=client)
     assert seen == [("b", "m0"), ("a", "m2"), ("a", "m3")]
 
 

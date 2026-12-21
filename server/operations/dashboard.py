@@ -336,10 +336,6 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
         "knowledge.source.import_archive": (
             f"{NOT_YET_IN_DASHBOARD}: Library → Sources, the source's Jobs section"
         ),
-        "namespace.try_ontology": (
-            f"{NOT_YET_IN_DASHBOARD}: Settings → Structure, Try a prompt and the term "
-            "dialog's preview"
-        ),
         "knowledge.source.live": (
             "Requires a protected live result view; the dashboard reads stored copies"
         ),

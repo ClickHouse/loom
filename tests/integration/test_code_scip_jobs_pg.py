@@ -506,7 +506,7 @@ async def test_an_upload_to_a_namespace_being_erased_is_refused_and_leaves_its_l
 
     monkeypatch.setattr(erasing, "reaching", reached)
     batch = _batch()
-    with pytest.raises(ErasureRunningError):
+    with pytest.raises(ErasureRunningError, match="erasure e1"):
         await _upload(batch, 0)
     assert ch.parts == [] and await _hashes(batch) == {}
     # The job stays, under the refused upload's lease, which the fence waits out.

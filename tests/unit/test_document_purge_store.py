@@ -1,23 +1,25 @@
 """`purge_documents`, `residue` and `unfinished_mutations` on a recording client: the
 order of the purge's statements, the floors each address gets, the slices a long list of
-addresses is bound in, and what a purge leaves an address written again."""
+addresses is bound in, what a purge leaves an address written again, and that each of its
+deletes runs inside the governance journal path of the caller that purges."""
 
 from __future__ import annotations
 
 import logging
 import re
 import uuid
-from collections.abc import Callable, Mapping
-from contextlib import AbstractContextManager
+from collections.abc import AsyncIterator, Callable, Mapping
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, Final
 
 import pytest
 
 from server.core import authority_copy, ch_params, governance_journal
 from server.core.ch import sequential_reads_active
-from server.erasure.store import census
+from server.core.governance_journal import GovernanceBypass
+from server.knowledge.app.removal_audit import address_sha256
 from server.knowledge.store import document_purge
 from server.knowledge.store.document_purge import FULL
 from server.workers.pass_context import PassStopped
@@ -1551,54 +1553,100 @@ async def test_the_record_counts_while_its_derive_is_behind(world: _World, tmp_p
     }
 
 
-_BELOW_Y: dict[str, Any] = {"below_revision": {"y.md": 2}}
+# -- the governance guard -----------------------------------------------------------------
+
+# The tables a purge below a floor takes the link, alias and facet keys their owner no
+# longer asserts from.
+_RETRACTED_TABLES: Final = frozenset(
+    {
+        "loom.item_links",
+        "loom.item_link_ends",
+        "loom.address_aliases",
+        "loom.address_alias_owners",
+        "loom.document_facets",
+        "loom.document_facet_items",
+    }
+)
+
+
+def _retracted_of(owner: str) -> Callable[[str, dict[str, Any]], list[dict[str, Any]]]:
+    """The reads of retracted keys, finding one key of `owner` in each owner-keyed table
+    of RETRACTED_BELOW."""
+    keys = {
+        "loom.item_links": [NS, owner, "stated:text", "mentions", 1, 2],
+        "loom.address_alias_owners": [3, NS, f"kb://old-{owner}", owner],
+        "loom.document_facet_items": [NS, "priority", "high", owner],
+    }
+
+    def read(sql: str, _params: dict[str, Any]) -> list[dict[str, Any]]:
+        return [
+            {"owner": owner, "k": key, "top": "1"}
+            for table, key in keys.items()
+            if f"FROM {table} " in sql
+        ]
+
+    return read
+
+
+def _deleted_from(ch: RecordingCH) -> set[str]:
+    return {s.sql.split()[2] for s in _deletes(ch)}
+
+
+def _retracted_from(ch: RecordingCH) -> set[str]:
+    """The tables of the deletes of retracted keys, each bound by its key's newest version."""
+    return {s.sql.split()[2] for s in _deletes(ch) if "{tops:Array(UInt64)}" in s.sql}
+
+
+async def test_a_whole_purge_deletes_inside_the_workers_path(
+    world: _World, census_guard: Callable[[Any], None]
+) -> None:
+    """The purge worker's path holds every table a whole purge deletes from, and those of
+    the purge below the head of an address written again since its removal: b.md's
+    retracted keys too."""
+    world.heads = {"a.md": _head(3, "A", live=False), "b.md": _head(5, "B2", live=True)}
+    ch = _client(world, retracted=_retracted_of("b.md"))
+    census_guard(ch)
+    removed = _removed({"a.md": {"A"}, "b.md": {"B"}})
+    with governance_journal.not_journalled("knowledge.document_purge"):
+        result = await document_purge.purge_documents(
+            ORG, NS, ["a.md", "b.md"], **removed, vectors="window", ch=ch
+        )
+    assert result.done == ["a.md", "b.md"]
+    assert set(document_purge.WHOLE_ONLY) | {"loom.link_audit_labels"} <= _deleted_from(ch)
+    assert _retracted_from(ch) == _RETRACTED_TABLES
+
+
+@asynccontextmanager
+async def _inside(path: str) -> AsyncIterator[None]:
+    """Inside the journal path `path`: a removal records a.md first, a replace nothing."""
+    if governance_journal.REMOVAL_PATHS[path].cls != "removal":
+        with governance_journal.not_journalled(path):
+            yield
+        return
+    body = {"addresses": [address_sha256("a.md")]}
+    async with governance_journal.removal(path, org=ORG, namespace=NS, body=body):
+        yield
 
 
 @pytest.mark.parametrize(
-    ("enter", "path", "uris", "asked"),
-    [
-        (
-            governance_journal.not_journalled,
-            "knowledge.document_purge",
-            ["x.md", "y.md"],
-            _removed({"x.md": {"X"}, "y.md": {"A"}}),
-        ),
-        (governance_journal.journalled_by, "knowledge.source.held", ["y.md"], _BELOW_Y),
-        (governance_journal.journalled_by, "namespace.attribution_opt_out", ["y.md"], _BELOW_Y),
-    ],
-    ids=["worker", "held", "opt_out"],
+    "path", ["knowledge.source.held", "namespace.attribution_opt_out", "knowledge.rewrite_purge"]
 )
-async def test_no_delete_of_a_purge_is_a_bypass_inside_the_path_that_runs_it(
-    world: _World,
-    strict_guard: None,
-    monkeypatch: pytest.MonkeyPatch,
-    enter: Callable[[str], AbstractContextManager[None]],
-    path: str,
-    uris: list[str],
-    asked: dict[str, Any],
+async def test_a_purge_below_a_floor_deletes_retracted_keys_inside_its_path(
+    world: _World, census_guard: Callable[[Any], None], path: str
 ) -> None:
-    """Under the strict guard no delete of a purge raises inside the path that runs it: the
-    worker's housekeeping path, of one address whole and one below the head written since,
-    and a recording removal's, below a revision, each with a retracted key of every owned
-    pair. `enter` refuses a path of the other class."""
-    monkeypatch.setattr(governance_journal, "_census", census.content_tables())
-
-    def retracted(sql: str, _params: dict[str, Any]) -> list[dict[str, Any]]:
-        owned = next(o for o in document_purge.RETRACTED_BELOW if f" FROM {o.table} " in sql)
-        key = [1 if t.startswith("UInt") else "k" for t in owned.key.types]
-        return [{"owner": "y.md", "k": key, "top": 1}]
-
-    world.heads = {"x.md": _head(1, "X", live=False), "y.md": _head(2, "Y", live=True)}
-    ch = _client(world, retracted=retracted)
-    await document_purge.purge_documents(ORG, NS, uris, **asked, vectors="window", ch=ch)
-    deletes = _deletes(ch)
-    with enter(path):
-        for s in deletes:  # as the client reports each statement it sends
-            governance_journal.observe_statement(s.sql)
-    tables = {s.sql.split()[2] for s in deletes}
-    pairs = {t for o in document_purge.RETRACTED_BELOW for t in (o.table, *dict(o.partners))}
-    assert document_purge.AUDIT_TABLE in tables
-    # a whole purge deletes from every table of WHOLE_ONLY, one below a revision from the
-    # owned pairs alone
-    whole_only = set(document_purge.WHOLE_ONLY)
-    assert tables & whole_only == (whole_only if "removed_at" in asked else pairs)
+    """The paths that purge below a floor hold every table the purge takes there: the
+    retracted link, alias and facet keys too."""
+    world.heads = {"a.md": _head(3, "A", live=True)}
+    ch = _client(world, retracted=_retracted_of("a.md"))
+    census_guard(ch)
+    async with _inside(path):
+        await document_purge.purge_documents(
+            ORG, NS, ["a.md"], below_revision={"a.md": 3}, vectors="window", ch=ch
+        )
+    assert _retracted_from(ch) == _RETRACTED_TABLES
+    assert "loom.link_audit_labels" in _deleted_from(ch)
+    # Outside a path the guard refuses the purge's first delete from a content table.
+    with pytest.raises(GovernanceBypass):
+        await document_purge.purge_documents(
+            ORG, NS, ["a.md"], below_revision={"a.md": 3}, vectors="window", ch=ch
+        )

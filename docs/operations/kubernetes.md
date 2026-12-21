@@ -655,7 +655,11 @@ the nodes are prepared:
 
 `procMount: Unmasked` needs a user namespace (`sandbox.hostUsers: false`, Kubernetes 1.33
 or later, where `ProcMountType` and `UserNamespacesSupport` are on), and the namespace's
-Pod Security level must allow it (`baseline` and `restricted` do not). Run
+Pod Security level must allow it (`baseline` and `restricted` do not). With
+`sandbox.hostUsers: false` the chart also sets `shareProcessNamespace: true`: the pause
+container is then PID 1 and reaps the process each job leaves, which would otherwise keep a
+user namespace until the node's `user.max_user_namespaces` is used up. A container added to
+the pod, such as a mesh sidecar, can see Loom's processes. Run
 `dev/sandbox_probe.sh` in a pod to check the result before setting `sandbox.required: true`.
 
 ## Instance metadata service

@@ -1422,9 +1422,10 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     "knowledge.catalog": (
         "Each active document source of the namespace, and of up to 20 more `namespaces` "
         "you read, as one card: what it holds and how far to rely on it, its items, how it "
-        "is read and how current it is. Read it to choose which source to search; a "
-        "namespace you cannot read is left out. `fields` fills only the card parts it "
-        "names, and `include_items: false` lists no items."
+        "is read and how current it is, then the repository and pushed document sets. Read "
+        "it to choose which source to search; a namespace you cannot read is left out. "
+        "`fields` fills only the card parts it names, and `include_items: false` lists no "
+        "items. When the answer has `next`, call it to read on."
     ),
     "knowledge.covering": (
         "Which document sections describe a file or a symbol of a repository, nearest first "

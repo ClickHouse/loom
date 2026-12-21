@@ -2,13 +2,14 @@
 `loom.code_paths_parts`), run on clickhouse-local against the tables of schema.sql: a batch
 row reads back as written, a namespace's newest batch and the batches that wait to be
 applied are found, a batch its sender left waits no longer and is ended with its parts,
-the parts of an org's waiting batches are counted in bytes, and a part is found by number
-with its hash."""
+the parts of an org's waiting batches are counted in bytes, a part is found by number
+with its hash, and the parts' delete runs inside its governance journal path."""
 
 from __future__ import annotations
 
 import hashlib
 import uuid
+from collections.abc import Callable
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -230,6 +231,19 @@ async def test_a_left_batch_is_marked_failed_and_its_parts_deleted(repo: CodeRep
     assert await repo.paths_parts_received(ORG, "code-y", elsewhere) == [0]
     assert await repo.left_paths_batches(ORG, NS, **after) == []
     assert (await repo.get_paths_batch(ORG, NS, complete) or {})["status"] == "pending"
+
+
+async def test_the_parts_of_a_left_batch_are_deleted_inside_a_journal_path(
+    repo: CodeRepo, census_guard: Callable[[Any], None]
+) -> None:
+    """The guard, which refuses a delete from a content table outside its path, lets the
+    parts' delete through."""
+    census_guard(repo._ch)
+    left = await _batch(repo, 1, parts=2)
+    await _part(repo, left, 0)
+    found = await repo.left_paths_batches(ORG, NS, **_window(T0 + timedelta(seconds=5)))
+    await repo.drop_paths_batches(ORG, NS, found, "VALIDATION_FAILED: left")
+    assert await repo.paths_parts_received(ORG, NS, left) == []
 
 
 async def test_a_purge_reads_which_namespaces_hold_a_state_row_or_a_batch(
