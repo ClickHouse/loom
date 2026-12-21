@@ -681,7 +681,7 @@
     "sdk/typescript/src/integrations/openai-agents.ts": "e029913f6b7b573b5999afa0b32dcf3e616929b00c06648249e2134dc355695e",
     "sdk/typescript/src/session.ts": "c58b06f8f1b42132c870c04bc8a0472c72b6767d17422cdda2ff9b8d223e8a8e",
     "server/cli/_ingest_extract.py": "c6ba988033532a1040f29dfb2292d41eb315a3b5f2cb91706ad9b747fea38832",
-    "integrations/claude-code-plugin/lib/write-spool.mjs": "8118ea54b84525c82d09c56c0d7ea8c2ff05e1aefb5ba8919159e986b96210ea",
-    "integrations/codex-plugin/lib/write-spool.mjs": "8118ea54b84525c82d09c56c0d7ea8c2ff05e1aefb5ba8919159e986b96210ea"
+    "integrations/claude-code-plugin/lib/write-spool.mjs": "e21130bccb48ac0d5982272554f93961ecdbad9c0b8c8f8579dcd8c7f91cbdd1",
+    "integrations/codex-plugin/lib/write-spool.mjs": "e21130bccb48ac0d5982272554f93961ecdbad9c0b8c8f8579dcd8c7f91cbdd1"
   }
 }

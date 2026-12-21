@@ -328,17 +328,17 @@ function postOp(srv) {
  * over after CLAIM_STALE_MS. Per line: older than MAX_AGE_MS less a minute is
  * dropped (`expired`); an op that is not in SPOOLED_OPS is dropped
  * (`refused`); another server's or token's line, or one whose op
- * `allowed(op)` refuses, is kept untouched; a session that is off the record
- * (`isOff(session_id)`, by default the session record, fail closed) is
- * dropped (`off_record`); a 2xx ends it; a 409 IDEMPOTENT_CONFLICT drops it
- * (`conflict`); an unreachable server, a 503 IDEMPOTENT_IN_PROGRESS, a
- * retryable answer, a 5xx, a 401, a 429 or a configuration refusal keeps it
- * and stops the pass (`verdict`); any other refusal, a 403 or 404 too, drops
- * it (`refused`) and the pass goes on. Whatever is not done goes back to its
- * spool in order, at the end of the pass or when the process exits first.
- * `post(op, body, {headers, token, timeoutMs})` is requestJson's answer,
- * replaceable for a test. Resolves to the count of each outcome; never
- * throws.
+ * `allowed(op)` refuses, is kept untouched; a line of a session that is off the
+ * record (`isOff(session_id)`, by default the session record, fail closed, read
+ * again before each post) is dropped (`off_record`); a 2xx ends it; a 409
+ * IDEMPOTENT_CONFLICT drops it (`conflict`); an unreachable server, a 503
+ * IDEMPOTENT_IN_PROGRESS, a retryable answer, a 5xx, a 401, a 429 or a
+ * configuration refusal keeps it and stops the pass (`verdict`); any other
+ * refusal, a 403 or 404 too, drops it (`refused`) and the pass goes on.
+ * Whatever is not done goes back to its spool in order, at the end of the pass
+ * or when the process exits first. `post(op, body, {headers, token,
+ * timeoutMs})` is requestJson's answer, replaceable for a test. Resolves to the
+ * count of each outcome; never throws.
  */
 export async function replayWrites({
   tmp = os.tmpdir(),
@@ -387,7 +387,6 @@ export async function replayWrites({
     }
     entries = claims.flatMap((c) => fileLines(c).map(parsed).filter(Boolean)).sort((a, b) => a.ts - b.ts);
     const started = Date.now();
-    const off = new Map();
     const tally = (l, reason) => {
       const id = `${l.line.srv}|${l.line.tid}`;
       const counts = drops.get(id) ?? { srv: l.line.srv, tid: l.line.tid };
@@ -412,8 +411,9 @@ export async function replayWrites({
         kept.push(e);
         continue;
       }
-      if (!off.has(line.session_id)) off.set(line.session_id, isOff(line.session_id) !== false);
-      if (off.get(line.session_id)) {
+      // Asked again before every post: a pass lasts up to a minute, and a session
+      // switched off the record during an earlier post must stop the later lines.
+      if (isOff(line.session_id) !== false) {
         tally(e, "off_record");
         continue;
       }

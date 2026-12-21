@@ -1570,7 +1570,7 @@ def test_stranded_flush_jobs_are_a_warning_with_the_cause(tmp_path: Path) -> Non
 
 # ---- the write spool ----------------------------------------------------------------
 
-SPOOL_SECRET = "sk-ant-api03-DONOTSHOWTHIS-1234567890"
+SPOOL_SECRET = "test-spool-private-text"
 SPOOL_KEY = "6f1c2d3e-0000-4000-8000-00000000abcd"
 
 

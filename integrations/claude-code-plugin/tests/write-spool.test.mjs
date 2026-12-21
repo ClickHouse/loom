@@ -564,6 +564,29 @@ test("replay drops a line of a session that is off the record, and counts it", (
     assert.equal(spoolBacklog({ tmp, now }).drops.off_record, 1);
   }));
 
+test("replay asks again before each post: a session switched off during the pass stops its later lines", () =>
+  inTmp(async ({ tmp }) => {
+    const now = Date.now();
+    appendWrite(write({ key: "first", session_id: "s-1", ts_ms: now - 2000 }), { tmp, now });
+    appendWrite(write({ key: "second", session_id: "s-1", ts_ms: now - 1000 }), { tmp, now });
+    let answered = false;
+    const s = server();
+    const post = async (...args) => {
+      const res = await s.post(...args);
+      answered = true;
+      return res;
+    };
+    const out = await replayWrites({ tmp, now, post, isOff: () => answered });
+    assert.deepEqual(
+      s.calls.map((c) => c.key),
+      ["first"],
+    );
+    assert.equal(out.sent, 1);
+    assert.equal(out.off_record, 1);
+    assert.equal(out.kept, 0);
+    assert.deepEqual(lines(tmp), []);
+  }));
+
 test("replay reads the session record itself, and an unreadable one or no session reads as off", () =>
   inTmp(async ({ tmp }) => {
     const now = Date.now();
