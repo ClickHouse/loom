@@ -32851,10 +32851,12 @@ class NamespaceEntry(TypedDict, total=False):
 
 
 class NamespaceListAccessibleInput(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
 
 
 class NamespaceListAccessibleBody(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
 
 
@@ -33577,6 +33579,7 @@ class TaxonomyCommunity(TypedDict, total=False):
 class NamespaceTryOntologyInput(TypedDict, total=False):
     "Show which team vocabulary terms a prompt, or a read of a file, would give an"
 
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     namespace: Required[str]
     prompt: NotRequired[str]
@@ -33600,6 +33603,7 @@ class TryEntry(TypedDict, total=False):
 class NamespaceTryOntologyBody(TypedDict, total=False):
     "Show which team vocabulary terms a prompt, or a read of a file, would give an"
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     prompt: NotRequired[str]

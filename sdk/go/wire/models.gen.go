@@ -17532,7 +17532,8 @@ type NamespaceLeaveOutput struct {
 
 // NamespaceListAccessibleInput is the request to namespace.list_accessible.
 type NamespaceListAccessibleInput struct {
-	Org string `json:"org"`
+	ReplyChars Optional[int64] `json:"reply_chars,omitempty"`
+	Org        string          `json:"org"`
 }
 
 // NamespaceListAccessibleOutput is the response from namespace.list_accessible.
@@ -17949,13 +17950,14 @@ type NamespaceTopEntity struct {
 
 // NamespaceTryOntologyInput is the request to namespace.try_ontology.
 type NamespaceTryOntologyInput struct {
-	Org       string             `json:"org"`
-	Namespace string             `json:"namespace"`
-	Prompt    *string            `json:"prompt,omitempty"`
-	FilePath  *string            `json:"file_path,omitempty"`
-	Repo      *string            `json:"repo,omitempty"`
-	Seen      *[]string          `json:"seen,omitempty"`
-	Entry     Optional[TryEntry] `json:"entry,omitempty"`
+	ReplyChars Optional[int64]    `json:"reply_chars,omitempty"`
+	Org        string             `json:"org"`
+	Namespace  string             `json:"namespace"`
+	Prompt     *string            `json:"prompt,omitempty"`
+	FilePath   *string            `json:"file_path,omitempty"`
+	Repo       *string            `json:"repo,omitempty"`
+	Seen       *[]string          `json:"seen,omitempty"`
+	Entry      Optional[TryEntry] `json:"entry,omitempty"`
 }
 
 // NamespaceTryOntologyOutput is the response from namespace.try_ontology.
