@@ -106,7 +106,7 @@ describe("StaleTermPanel", () => {
   it("shows each stale ref's change: its words, its place now, its signature or members before and now", () => {
     const current = ref("billing/plan.py#Plan");
     open(stale([signature, current, members, renamed]));
-    const list = screen.getByRole("list", { name: "Changed code refs" });
+    const list = screen.getByRole("list", { name: "Code refs to check" });
     const items = within(list).getAllByRole("listitem");
     // A current ref is not a change.
     expect(items).toHaveLength(3);
@@ -121,6 +121,17 @@ describe("StaleTermPanel", () => {
     expect(list).not.toHaveTextContent("body change");
     expect(items[2]).toHaveTextContent(/^Renamed acme\/app:billing\/invoice\.py#Invoice → now at/);
     expect(within(items[2]).getByText("acme/app:billing/invoice.py#Bill")).toBeInTheDocument();
+  });
+
+  // Fails if a members change is drawn as its heads alone when a rename made them differ:
+  // the change kind compares heads blind to the name, so the members are what changed.
+  it("shows a renamed class's member change, and its head, which differs by the name", () => {
+    open(stale([{ ...members, now: "acme/app:billing/customer.py#Client", signature_now: "class Client(Base):" }]));
+    const item = screen.getByRole("listitem");
+    expect(item).toHaveTextContent("Changed · member change");
+    expect(within(item).getAllByText("− Before")).toHaveLength(2);
+    for (const line of ["class Customer(Base):", "class Client(Base):", "email: str", "email_address: str"])
+      expect(within(item).getByText(line)).toBeInTheDocument();
   });
 
   // Fails if the commit is a tab stop with no action, or a screen reader is handed 40 hex
@@ -242,6 +253,25 @@ describe("StaleTermPanel", () => {
     expect(onChanged).toHaveBeenCalledExactlyOnceWith();
   });
 
+  // Fails if a replica a release behind, during an upgrade, reads as a missing term.
+  it("says a server that does not serve the confirmation yet", async () => {
+    post.mockRejectedValueOnce(
+      new ApiError({
+        status: 404,
+        code: "UNKNOWN_OP",
+        message: "no operation namespace.confirm_ontology; GET /v1/operations lists them",
+        detail: {},
+      }),
+    );
+    open(stale([signature]));
+    await userEvent.click(still());
+    await userEvent.click(screen.getByRole("button", { name: "Confirm Customer" }));
+    expect(
+      await screen.findByText("This server does not support Still accurate yet; try again after its upgrade."),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/GET \/v1\/operations/)).toBeNull();
+  });
+
   it("says another refusal on the form's line", async () => {
     post.mockRejectedValueOnce(
       new ApiError({ status: 403, code: "AUTH_INSUFFICIENT", message: "Needs admin on team.", detail: {} }),
@@ -252,8 +282,9 @@ describe("StaleTermPanel", () => {
     expect(await screen.findByText(/Needs admin on team\./)).toBeInTheDocument();
   });
 
-  // Fails if a confirmation that waits on a check looks stuck, or a check that holds the
-  // repository past one retry is shown as a failure of the term.
+  // Fails if a confirmation that waits on a check looks stuck, the wait's line is covered
+  // or outlives the wait, or a check that holds the repository past one retry is shown as a
+  // failure of the term.
   it("says a confirmation waits for a check after 2 s, tries once more after a busy answer, then says to try again", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
@@ -265,7 +296,8 @@ describe("StaleTermPanel", () => {
         detail: { reason: "repository_busy", retry_after_s: 10, repo: "acme/app" },
       });
     let refuse: (e: unknown) => void = () => {};
-    post.mockImplementationOnce(() => new Promise((_, reject) => (refuse = reject))).mockRejectedValueOnce(busy());
+    const held = () => new Promise((_, reject) => (refuse = reject));
+    post.mockImplementationOnce(held).mockImplementationOnce(held);
     open(stale([signature]));
     await user.click(still());
     await user.click(screen.getByRole("button", { name: "Confirm Customer" }));
@@ -278,12 +310,27 @@ describe("StaleTermPanel", () => {
     await act(async () => {
       refuse(busy());
     });
-    await waitFor(() => expect(status).toHaveTextContent("A check of acme/app is running; trying again in 10 s."));
-    expect(post).toHaveBeenCalledTimes(1);
+    const retrying = "A check of acme/app is running; trying again in 10 s.";
+    await waitFor(() => expect(status).toHaveTextContent(retrying));
+    // The wait's line stays through the wait: no 2 s timer covers it.
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(10_000);
+      await vi.advanceTimersByTimeAsync(9_000);
+    });
+    expect(status).toHaveTextContent(retrying);
+    expect(post).toHaveBeenCalledTimes(1);
+    // The retry is sent: its line goes, and the retry waits 2 s of its own before it says so.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1_000);
     });
     expect(post).toHaveBeenCalledTimes(2);
+    expect(status).toHaveTextContent("");
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2_000);
+    });
+    expect(status).toHaveTextContent("Waiting for a check of acme/app to finish…");
+    await act(async () => {
+      refuse(busy());
+    });
     expect(await screen.findByText("A check of acme/app is running; try again in a few seconds.")).toBeInTheDocument();
     expect(status).toHaveTextContent("");
   });

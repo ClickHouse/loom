@@ -1,10 +1,11 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from "../test/rtl";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "../api/structure";
 import type { MyNamespaceEntry, WhoAmI } from "../api";
 import type { OntologyEntry, OntologyRef } from "../api/structure";
-import { useStore } from "../lib/state";
+import { urlParam, useStore } from "../lib/state";
+import { arriveAt } from "../lib/place";
 import { resetNamespaceRoleCache } from "../lib/namespaceRole";
 import { NO_STATED_DATE, RECORDED } from "../lib/pastTimeWords";
 import { must } from "../test/must";
@@ -1246,7 +1247,7 @@ describe("StructureTab team vocabulary", () => {
         expect.objectContaining({ name: "Customer" }),
         [SHA],
         "",
-        expect.any(Function),
+        { onBusy: expect.any(Function), onRetry: expect.any(Function) },
       ]);
       const row = await rowOf("Customer");
       const sentence = within(row).getByText("Confirmed Customer (2 refs).");
@@ -1307,6 +1308,40 @@ describe("StructureTab team vocabulary", () => {
       expect(document.activeElement).toBe(document.body);
       // Two renders of 50 open panels.
     }, 15_000);
+
+    // Fails if a worklist link that arrives on an open tab decides on the list read before it,
+    // where a term flagged since reads as no longer stale, or if the arrival the shell runs on
+    // a navigation stops waiting for the row and focuses the page heading.
+    it("reads the list again for a worklist link that arrives on an open tab, and the arrival focuses the term's row", async () => {
+      window.history.replaceState(null, "", "/?tab=structure&filter=stale");
+      listed(term("entity_type", "Customer"), stale("Order"));
+      signIn("admin");
+      render(
+        <main id="main">
+          <h1>Settings</h1>
+          <StructureTab />
+        </main>,
+      );
+      expect(await openButton("Order")).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Edit Customer" })).toBeNull();
+      const reads = vi.mocked(api.listOntology).mock.calls.length;
+      // Customer is flagged after the tab read the list; the worklist card links to it.
+      listed(stale("Customer"), stale("Order"));
+      act(() =>
+        useStore.getState().navigate("setup", {
+          query: { tab: "structure", term: "entity_type/Customer", filter: "stale" },
+          arriveFocus: "term:entity_type/Customer",
+        }),
+      );
+      // What the shell does on a navigation: the arrival waits for the row it names.
+      act(() => arriveAt(null, useStore.getState().arriveFocus));
+      await waitFor(() => expect(screen.getByRole("button", { name: "Edit Customer" })).toHaveFocus());
+      expect(api.listOntology).toHaveBeenCalledTimes(reads + 1);
+      expect(whatChanged("Customer")).toHaveAttribute("aria-expanded", "true");
+      expect(screen.getByRole("radio", { name: "Possibly stale (2)" })).toBeChecked();
+      expect(says("Customer is no longer possibly stale.")).toBe(false);
+      expect([urlParam("term"), urlParam("filter")]).toEqual([null, "stale"]);
+    });
 
     it("says a linked term is no longer possibly stale, and keeps the filter", async () => {
       listed(term("entity_type", "Customer"), stale("Order"));

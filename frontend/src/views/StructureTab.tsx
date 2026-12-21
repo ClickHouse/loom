@@ -725,10 +725,10 @@ function DraftFromCode() {
  * at once, a retire or a reject with an Undo. A possibly stale row shows what changed behind
  * a disclosure, open under its filter, where Still accurate confirms it; the confirmation is
  * said in the list's status line and in the row, and the list is read again only at the
- * person's next action. A worklist link (`?term=<kind>/<name>`) opens at its row, with the
- * focus on it, and the address then drops the term. When a row leaves the list under the
- * focus, the focus goes to the row after it, else the one before, else the heading (the
- * filter, under Possibly stale).
+ * person's next action. A worklist link (`?term=<kind>/<name>`) opens at its row in a list
+ * read after the link, with the focus on it, and the address then drops the term. When a
+ * row leaves the list under the focus, the focus goes to the row after it, else the one
+ * before, else the heading (the filter, under Possibly stale).
  */
 function Vocabulary({ registerReason, confirmReason }: { registerReason: Reason; confirmReason: Reason }) {
   const identity = useIdentity();
@@ -830,10 +830,18 @@ function Vocabulary({ registerReason, confirmReason }: { registerReason: Reason;
     (open[was.index]?.[1] ?? open[was.index - 1]?.[1] ?? filterChoice ?? heading())?.focus();
   }, [shown]);
 
+  // The list a worklist link arrived over. On a tab already open it was read before the link,
+  // maybe before the term was flagged, so the link waits for a read of its own.
+  const linkedOver = useRef<OntologyEntry[] | null>(null);
+  useEffect(() => {
+    if (!linked) return;
+    linkedOver.current = data;
+    if (data !== null) refresh();
+  }, [linked]);
   // A worklist link: its filter, its row drawn past Show more with "What changed" open, and
   // the focus on its open button (below); a term no longer under the filter is said so.
   useEffect(() => {
-    if (!linked || data === null) return;
+    if (!linked || data === null || data === linkedOver.current) return;
     const next = filterOf(urlParam("filter"));
     setFilter(next);
     setFind("");
@@ -1122,7 +1130,7 @@ const TermRow = memo(function TermRow({
   const name = e.name;
   const key = termKey(e);
   const panelId = useId();
-  const states = new Map((e.refs ?? []).map((r) => [r.declared, r]));
+  const followedRefs = new Map((e.refs ?? []).map((r) => [r.declared, r]));
   const confirmation = lastConfirmation(e.refs);
   // A relation from a server that serves the relation fields.
   const relation = e.kind === "relation_verb" && e.origin !== undefined;
@@ -1236,7 +1244,7 @@ const TermRow = memo(function TermRow({
                       shown={shown}
                       declared={e.code_refs_declared[i] ?? ""}
                       namesake={namesakes.has(refParts(shown).repo)}
-                      state={states.get(e.code_refs_declared[i] ?? "")}
+                      followed={followedRefs.get(e.code_refs_declared[i] ?? "")}
                     />
                   </li>
                 ))}

@@ -37,22 +37,23 @@ export function namesakeRepos(entries: readonly OntologyEntry[]): ReadonlySet<st
  * `repo · path · Symbol`; the separators are hidden from screen readers. A repository whose
  * owner/name another readable repository shares carries its id, in the visible text and so
  * in the accessible name (a `title` reaches a mouse only). Drawn as the outlined Chip. With
- * the ref's `state`, a chip adds its state in words unless it is current, so a row of current
- * refs carries no badges, and the place its code is now when it moved.
+ * the ref as the last check `followed` it, a chip adds its state in words unless it is
+ * current, so a row of current refs carries no badges, and the place its code is now when it
+ * moved.
  */
 export function CodeRefChip({
   shown,
   declared,
   namesake,
-  state,
+  followed,
 }: {
   shown: string;
   declared: string;
   namesake: boolean;
-  state?: OntologyRef;
+  followed?: OntologyRef;
 }) {
   const { repo, path, symbol } = refParts(shown);
-  const now = state?.now ? refParts(state.now) : null;
+  const now = followed?.now ? refParts(followed.now) : null;
   return (
     <span className="chip chip-outline inline-flex min-h-6 max-w-full flex-wrap items-center border text-left font-mono break-all">
       <span>{namesake ? `${repo} (repo:${refParts(declared).repo})` : repo}</span>
@@ -65,10 +66,10 @@ export function CodeRefChip({
           <PathParts path={now.path} symbol={now.symbol} />
         </>
       )}
-      {state && state.state !== "current" && (
+      {followed && followed.state !== "current" && (
         <>
           <span aria-hidden="true">·</span>
-          <span className="font-sans">{refStateLine(state)}</span>
+          <span className="font-sans">{refStateLine(followed)}</span>
         </>
       )}
     </span>

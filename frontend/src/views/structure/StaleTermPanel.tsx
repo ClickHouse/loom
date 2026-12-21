@@ -21,6 +21,7 @@ import { humanizeError } from "../../lib/errorWords";
 import { listTime } from "../../lib/format";
 import { isRecord } from "../../lib/guards";
 import { useMounted } from "../../lib/hooks";
+import { isOpAbsent } from "../../lib/opAbsent";
 import { refParts, refStateLine } from "./CodeRefChip";
 import { NOTE_MAX, NoteCount } from "./NoteCount";
 
@@ -49,14 +50,15 @@ function unseenOf(e: ApiError): { ref: string; commit: string }[] {
 
 /**
  * What changed in a possibly stale term's code, inside its row behind "What changed": each
- * stale ref's state, its old and new place, its signature or its members before and now, and
+ * stale ref's state, its old and new place, its signature and its members before and now, and
  * the commit of the change, as plain text with a copy button (a focusable sha would be a tab
  * stop with no action, read as 40 characters). Still accurate opens a form under it, whose
  * Confirm sends every commit the panel shows as read; it is unavailable, with why, when the
  * server would refuse it: a removed ref, a changed ref the caller cannot read, or a role
  * below admin. A confirmation that waits for a check says so after 2 s, and one a check
  * holds is sent once more. A refusal for a change the person did not read lists the
- * changes, takes the focus and reads the list again, so the panel shows the new change.
+ * changes, takes the focus and reads the list again, so the panel shows the new change. A
+ * server that does not serve the op yet is said so.
  */
 export function StaleTermPanel({
   id,
@@ -99,7 +101,9 @@ export function StaleTermPanel({
 
   const [open, setOpen] = useState(false);
   const [note, setNote] = useState("");
-  const [busy, setBusy] = useState(false);
+  // Idle, a request in flight, or the wait before the one retry a busy answer gets.
+  const [phase, setPhase] = useState<"idle" | "sending" | "retrying">("idle");
+  const busy = phase !== "idle";
   const [status, setStatus] = useState("");
   const [failed, setFailed] = useState<{ text: string; unseen: { ref: string; commit: string }[] } | null>(null);
   const ids = { still: `${uid}still`, note: `${uid}note`, count: `${uid}count`, failed: `${uid}failed` };
@@ -109,14 +113,15 @@ export function StaleTermPanel({
     if (focusNext.current) document.getElementById(focusNext.current)?.focus();
     focusNext.current = null;
   });
+  // Armed at each send, the retry's too, and off during the wait, whose line it would cover.
   useEffect(() => {
-    if (!busy) return;
+    if (phase !== "sending") return;
     const wait = window.setTimeout(
       () => setStatus(t("ui.structure.confirm_waiting", { repo: repos })),
       WAITING_AFTER_MS,
     );
     return () => window.clearTimeout(wait);
-  }, [busy, repos]);
+  }, [phase, repos]);
 
   const openForm = () => {
     focusNext.current = ids.note;
@@ -135,13 +140,21 @@ export function StaleTermPanel({
   const busyRepo = (e: ApiError) =>
     (typeof e.detail.repo === "string" && e.detail.repo) || repos || t("ui.structure.confirm_busy_repo");
   const confirm = async () => {
-    setBusy(true);
+    setPhase("sending");
     setFailed(null);
     setStatus("");
     try {
-      const answer = await confirmOntology(scope, entry, seen, note, (e) => {
-        if (mounted.current)
+      const answer = await confirmOntology(scope, entry, seen, note, {
+        onBusy: (e) => {
+          if (!mounted.current) return;
+          setPhase("retrying");
           setStatus(t("ui.structure.confirm_busy_retry", { repo: busyRepo(e), s: String(busyWaitS(e)) }));
+        },
+        onRetry: () => {
+          if (!mounted.current) return;
+          setPhase("sending");
+          setStatus("");
+        },
       });
       if (!mounted.current) return;
       if (answer.confirmed) onConfirmed(entry, answer);
@@ -154,10 +167,12 @@ export function StaleTermPanel({
         onChanged();
       } else if (isRepositoryBusy(e))
         setFailed({ text: t("ui.structure.confirm_busy", { repo: busyRepo(e) }), unseen: [] });
+      // The op has no 404 of its own: a replica a release behind, during an upgrade.
+      else if (isOpAbsent(e)) setFailed({ text: t("ui.structure.confirm_unsupported"), unseen: [] });
       else setFailed({ text: humanizeError(e), unseen: [] });
     } finally {
       if (mounted.current) {
-        setBusy(false);
+        setPhase("idle");
         setStatus("");
       }
     }
@@ -233,11 +248,15 @@ export function StaleTermPanel({
   );
 }
 
-/** One stale ref: its state and change, its old and new place, its signature or (when the
- *  signature stayed) its members or columns before and now, and the commit of the change. */
+/** One stale ref: its state and change, its old and new place, its signature before and now
+ *  when its text differs, its members or columns before and now for a change of them, and
+ *  the commit of the change. The change kind picks the members diff, not the signature
+ *  text: the kind compares heads blind to the name, so a renamed class whose members
+ *  changed is a members change whose heads differ by the name alone. */
 function StaleRef({ r }: { r: OntologyRef }) {
   const signature = r.signature_before !== r.signature_now;
-  const members = !signature && (r.members_before.length > 0 || r.members_now.length > 0);
+  const members =
+    (r.change === "members" || r.change === "columns") && (r.members_before.length > 0 || r.members_now.length > 0);
   const sha = shortCommit(r.commit);
   return (
     <li className="space-y-1.5">
@@ -251,10 +270,18 @@ function StaleRef({ r }: { r: OntologyRef }) {
           </>
         )}
       </p>
-      {(signature || members) && (
+      {signature && (
         <DiffView
-          prev={signature ? r.signature_before : r.members_before.join("\n")}
-          next={signature ? r.signature_now : r.members_now.join("\n")}
+          prev={r.signature_before}
+          next={r.signature_now}
+          prevLabel={t("ui.structure.diff_before")}
+          nextLabel={t("ui.structure.diff_now")}
+        />
+      )}
+      {members && (
+        <DiffView
+          prev={r.members_before.join("\n")}
+          next={r.members_now.join("\n")}
           prevLabel={t("ui.structure.diff_before")}
           nextLabel={t("ui.structure.diff_now")}
         />

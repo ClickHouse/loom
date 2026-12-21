@@ -215,18 +215,22 @@ describe("structure client", () => {
   });
 
   // Fails if a busy answer is shown at once (a check holds a repository for a few seconds
-  // at a time), sent again before its wait, or sent again more than once.
+  // at a time), sent again before its wait, or sent again more than once, or if the caller
+  // is not told when the wait starts and when the second request goes.
   it("sends a confirmation a check held once more after the wait it names, and throws a second busy answer", async () => {
     vi.useFakeTimers();
     const onBusy = vi.fn();
+    const onRetry = vi.fn(() => expect(post).toHaveBeenCalledTimes(1));
     const term = { kind: "entity_type", name: "Customer" } as const;
     post.mockRejectedValueOnce(busy()).mockResolvedValueOnce({ confirmed: true, commits: [], cleared: 1, refs: [] });
-    const once = confirmOntology(id, term, ["3f2a9c1e0b7d"], "", onBusy);
+    const once = confirmOntology(id, term, ["3f2a9c1e0b7d"], "", { onBusy, onRetry });
     await vi.advanceTimersByTimeAsync(9_000);
     expect(onBusy).toHaveBeenCalledOnce();
+    expect(onRetry).not.toHaveBeenCalled();
     expect(post).toHaveBeenCalledTimes(1);
     await vi.advanceTimersByTimeAsync(1_000);
     await expect(once).resolves.toMatchObject({ confirmed: true });
+    expect(onRetry).toHaveBeenCalledOnce();
     expect(post).toHaveBeenCalledTimes(2);
 
     post.mockReset();

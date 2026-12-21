@@ -294,11 +294,12 @@ export function TermDialog({
   const [refused, setRefused] = useState<Refused>({});
   const [busy, setBusy] = useState(false);
   const hidden = entry?.code_refs_hidden ?? 0;
-  // The stored refs' states, by id form: a ref left as stored shows its own.
-  const [states] = useState(() => new Map((entry?.refs ?? []).map((r) => [r.declared, r])));
-  const stateOf = (r: FormRef) => (r.stored && r.text === r.stored.shown ? states.get(r.stored.declared) : undefined);
+  // The stored refs as the last check followed them, by id form: a ref left as stored shows its own.
+  const [followedRefs] = useState(() => new Map((entry?.refs ?? []).map((r) => [r.declared, r])));
+  const followedOf = (r: FormRef) =>
+    r.stored && r.text === r.stored.shown ? followedRefs.get(r.stored.declared) : undefined;
   // A ref whose code was removed is removed or replaced before a save, where the refs show.
-  const missing = entry?.code_refs_unread ? -1 : refs.findIndex((r) => stateOf(r)?.state === "missing");
+  const missing = entry?.code_refs_unread ? -1 : refs.findIndex((r) => followedOf(r)?.state === "missing");
   const missingWords = (i: number) => t("ui.structure.ref_missing", { n: String(i + 1) });
   const kind = form.kind;
   const seed = entry?.origin === "seed";
@@ -672,23 +673,23 @@ export function TermDialog({
               ) : (
                 <>
                   {refs.map((r, i) => {
-                    const state = stateOf(r);
+                    const followed = followedOf(r);
                     return (
                       <CodeRefField
                         key={r.key}
                         id={refId(r)}
                         n={i + 1}
                         value={r.text}
-                        error={refused.ref?.[r.key] ?? (state?.state === "missing" ? missingWords(i) : undefined)}
-                        note={state && refNote(state)}
+                        error={refused.ref?.[r.key] ?? (followed?.state === "missing" ? missingWords(i) : undefined)}
+                        note={followed && refNote(followed)}
                         action={
-                          state?.state === "renamed" &&
-                          state.now && (
+                          followed?.state === "renamed" &&
+                          followed.now && (
                             <Button
                               type="secondary"
                               htmlType="button"
                               aria-label={t("ui.structure.ref_use_now_named", { n: String(i + 1) })}
-                              onClick={() => moveRef(r, state.now)}
+                              onClick={() => moveRef(r, followed.now)}
                             >
                               {t("ui.structure.ref_use_now")}
                             </Button>

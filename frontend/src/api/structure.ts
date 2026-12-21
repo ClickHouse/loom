@@ -397,16 +397,23 @@ export const isRepositoryBusy = (e: unknown): e is ApiError =>
 /** How many seconds a busy answer asks to wait. */
 export const busyWaitS = (e: ApiError) => Number(e.detail.retry_after_s) || e.retryAfter || 10;
 
+/** What the one retry of a busy confirmation tells its caller: `onBusy` when the wait
+ *  starts, `onRetry` when it is over and the confirmation is sent again. */
+export interface ConfirmWaits {
+  onBusy?: (e: ApiError) => void;
+  onRetry?: () => void;
+}
+
 /** POST /v1/namespace.confirm_ontology: records that a possibly stale term still matches its
  *  code, at `seenCommits`, the change commits the person read. A check holds a repository for
- *  one short slice at a time, so a busy answer is sent once more after the wait it names,
- *  `onBusy` told first; a second busy answer throws. */
+ *  one short slice at a time, so a busy answer is sent once more after the wait it names; a
+ *  second busy answer throws. */
 export async function confirmOntology(
   id: Scope,
   term: Pick<OntologyEntry, "kind" | "name">,
   seenCommits: string[],
   note: string,
-  onBusy: (e: ApiError) => void = () => {},
+  { onBusy, onRetry }: ConfirmWaits = {},
 ): Promise<ConfirmAnswer> {
   const send = () =>
     post<ConfirmAnswer>("/v1/namespace.confirm_ontology", {
@@ -420,8 +427,9 @@ export async function confirmOntology(
     return await send();
   } catch (e) {
     if (!isRepositoryBusy(e)) throw e;
-    onBusy(e);
+    onBusy?.(e);
     await new Promise((resolve) => setTimeout(resolve, busyWaitS(e) * 1000));
+    onRetry?.();
     return send();
   }
 }
