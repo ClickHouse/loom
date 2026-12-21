@@ -25,7 +25,7 @@ from typing import Annotated, Any, Final, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError
 
-from ..mapping import canonical
+from .._syntax import canonical
 from ..sync_types import ToolDefinition, ToolResult
 from .fake_upstream import HttpAnswer, HttpKey, Recorded, http_key
 

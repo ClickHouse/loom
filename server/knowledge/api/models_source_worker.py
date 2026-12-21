@@ -33,6 +33,7 @@ from server.knowledge.api.models_access import AccessListIn
 from server.knowledge.domain.assigned_source import MAX_ITEM_ID_BYTES
 from server.knowledge.domain.source_contract import WORDS, Word
 from server.knowledge.domain.source_exclusions import MAX_ENTRIES
+from server.knowledge.domain.source_fields import MAX_AUTHOR_CHARS
 from server.knowledge.domain.source_worker_observations import (
     MAX_PAYLOAD_CHARS,
     MAX_TAG_CHARS,
@@ -271,7 +272,8 @@ class KnowledgeSourceWorkerClaimOutput(BaseModel):
     # `budget`, and `knowledge.source.worker.renew` is served. `access_lists`: a put takes
     # `access` and stores it, and a mirrored source's turn is offered. `discoverability`:
     # a put's `access` takes `discoverability` and stores it. `contract_v2`: a turn may
-    # name `qualify`, and the last commit's `qualification` is stored.
+    # name `qualify`, and the last commit's `qualification` is stored. `put_dates`: a put
+    # takes `created_at` and `source_author` and stores them.
     server_features: list[str] = Field(default_factory=list, max_length=32)
     # With `claimed` and `budget_want_rps`: the turn's share of its source's upstream budget.
     budget: KnowledgeSourceWorkerBudget | None = _share()
@@ -649,6 +651,19 @@ class KnowledgeSourceWorkerPutInput(BaseModel):
         max_length=40,
         description="When the host last changed the document, ISO 8601 with an offset; "
         "'' for unknown, and not stored when before 1970 or from 2100 on.",
+    )
+    created_at: str = Field(
+        "",
+        max_length=40,
+        description="When the host created the document, ISO 8601 with an offset; '' for "
+        "unknown, and not stored at the epoch instant, before 1970 or from 2100 on.",
+    )
+    source_author: str = Field(
+        "",
+        max_length=512,
+        description="Who created the document at the host, as a display name; stored on one "
+        f"line cut at {MAX_AUTHOR_CHARS} characters, and not stored when it holds an email "
+        "address.",
     )
     tags: list[Annotated[str, StringConstraints(min_length=1, max_length=MAX_TAG_CHARS)]] = Field(
         default_factory=list,

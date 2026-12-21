@@ -16,7 +16,9 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from conformance_fakes import outcome, qualified
 from loom_source_worker import sync
+from loom_source_worker.conformance.fixtures import fixtures_digest
 from loom_source_worker.host import (
     LOOM_OP_TOOL,
     LOOM_REF,
@@ -28,7 +30,8 @@ from loom_source_worker.host import (
     run_once,
 )
 from loom_source_worker.host_backend import HostBackend
-from loom_source_worker.mapping import digest
+from loom_source_worker.mapping import digest, load
+from loom_source_worker.mapping_budget import MappingRefused
 from loom_source_worker.sync_binding import SyncBinding
 from loom_source_worker.sync_types import ReaderError, ToolDefinition, ToolResult
 from test_reader_contract import _mapping, _raw, _Upstream
@@ -568,3 +571,90 @@ async def test_what_a_host_function_raises_when_called_is_upstream_unavailable(
             ("done", "upstream_unavailable")
         ]
         assert server.commits[-1]["done"] and server.observed() == [] and server.copies == {}
+
+
+def _follow_up(raw: dict[str, Any]) -> dict[str, Any]:
+    """`raw` as version 2, with a follow-up this build does not run."""
+    call = {"tool": "get", "definition_sha256": raw["fetch"]["definition_sha256"]}
+    return {
+        **raw,
+        "version": 2,
+        "fetch": {**raw["fetch"], "follow_ups": [{"name": "comments", "call": call}]},
+    }
+
+
+def test_a_mapping_with_a_feature_this_build_does_not_run_is_left_out(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Fails when a mapping with a follow-up is held, which would read its documents in
+    part, when the warning does not name its file, or when the version 1 mapping beside
+    it is left out too."""
+    directory = _mappings(tmp_path)
+    (directory / "comments.json").write_text(json.dumps(_follow_up(_raw())))
+    with caplog.at_level(logging.WARNING, logger="loom_source_worker.host"):
+        assert list(load_mappings(directory)) == [_DIGEST]
+    (line,) = [r.getMessage() for r in caplog.records if r.name == "loom_source_worker.host"]
+    assert line == "mapping comments.json is left out: this worker does not run follow_ups"
+
+
+async def test_a_bound_mapping_this_build_does_not_run_is_mapping_changed() -> None:
+    host = _Host(_Assigned())
+    raw = _follow_up(_raw())
+    mapping = load(json.dumps(raw).encode())
+    backend = HostBackend(
+        host.call_tool,
+        host.list_tools,
+        mappings={digest(mapping): mapping},
+        allowed_refs=frozenset({"docs"}),
+        home_namespace="team",
+    )
+    binding = _binding(raw)
+    assert await _code(backend.bind(binding)) == "mapping_changed"
+    assert host.received == []
+
+
+def test_a_mapping_over_the_budget_stops_the_run(tmp_path: Path) -> None:
+    directory = _mappings(tmp_path)
+    over = {**_raw(), "version": 2}
+    over["list"] = {**over["list"], "id_path": "$..id"}
+    (directory / "over.json").write_text(json.dumps(over))
+    with pytest.raises(MappingRefused) as refused:
+        load_mappings(directory)
+    assert (refused.value.rule, refused.value.where) == ("expressions", "list.id_path")
+
+
+async def test_a_mapping_that_claims_words_is_qualified_on_its_recording(tmp_path: Path) -> None:
+    """Fails when a mapping's `conformance` block yields no plan, or the plan's reader
+    does not read the recording the block pins through the mapping."""
+    example = Path(__file__).parent / "fixtures" / "mapped" / "example"
+    fixtures = tmp_path / "fixtures"
+    (fixtures / "e0").mkdir(parents=True)
+    for recorded in example.glob("*.json"):
+        if recorded.name != "mapping.json":
+            (fixtures / "e0" / recorded.name).write_bytes(recorded.read_bytes())
+    ids = [f"doc-000{n}" for n in range(1, 5)]
+    manifest = {"version": 1, "transport": "mcp", "scope": "scope-0001", "epochs": ["e0"]}
+    (fixtures / "manifest.json").write_text(json.dumps({**manifest, "expect": {"ids": ids}}))
+    raw = json.loads((example / "mapping.json").read_text())
+    raw["version"] = 2
+    raw["conformance"] = {
+        "words": ["listing"],
+        "fixtures": str(fixtures),
+        "fixtures_sha256": fixtures_digest(fixtures),
+    }
+    mapping = load(json.dumps(raw).encode())
+    host = _Host(_Assigned())
+    backend = HostBackend(
+        host.call_tool,
+        host.list_tools,
+        mappings={digest(mapping): mapping},
+        allowed_refs=frozenset({"docs"}),
+        home_namespace="team",
+    )
+    binding = _binding(raw, items=("scope-0001",))
+    plan = backend.qualification_plan(binding)
+    assert plan is not None
+    assert (plan.spec_digest, plan.credential_mode) == (digest(mapping), "connected")
+    assert outcome(await qualified(plan), "listing") == ("proven", "")
+    # A mapping without the block claims nothing.
+    assert _backend(host).qualification_plan(_binding()) is None

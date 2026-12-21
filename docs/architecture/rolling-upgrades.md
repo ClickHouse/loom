@@ -12439,6 +12439,24 @@ in ClickHouse as before.
      with the alias's address. `tests/unit/test_person_aliases_ops.py` checks the gate;
      the mixed-version gate does not check this rule.
 
+580. **A put's creation time and author, and read mapping version 2** (`put_dates` in
+     the `server_features` of every `knowledge.source.worker.claim` answer; `created_at`
+     and `source_author` on `knowledge.source.worker.put`; the metadata keys
+     `source_created_at` and `source_author`; no migration). A worker of N sends the two
+     fields only after a claim answer that lists `put_dates`, so it sends neither to
+     N-1. A put an N claim led to that an N-1 replica serves is stored without them, and
+     N-1 names both in `ignored_args`; the worker puts nothing for an unchanged document,
+     so the copy gets them at its next revision. The loss is bounded to the documents
+     put while both builds serve, and so is a row-only rewrite N-1 makes, which takes
+     N-1's metadata. A worker of N-1 reads no `put_dates` and sends the put it sent
+     before. A read mapping of version 2 needs a worker of N: N-1's `load` refuses
+     `version: 2`, and a host's run stops naming the file. Every version 1 mapping keeps
+     its digest, so no approval changes, and its turn sends the puts it sent before.
+     `source_worker/tests/test_mapping_golden.py` replays two recordings with and without
+     `put_dates` against the puts captured before version 2,
+     `source_worker/tests/test_sync_engine.py` checks that a worker sends the fields only
+     with the word, and `tests/unit/test_source_worker_put_fields.py` what N stores.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

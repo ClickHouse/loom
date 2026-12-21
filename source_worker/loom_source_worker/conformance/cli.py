@@ -12,8 +12,8 @@ lists checks (the `table` reader). A recording whose manifest names its own `sco
 read as that item. It reads no settings file, calls no Loom op and prints no fixture or
 upstream text: a reason is a code. Exit 0 when every claimed word is proven, 1 when one
 failed, 2 for a usage error, a profile that cannot be read or one with no `conformance`
-block. A read mapping holds no `conformance` block, so only a service profile is
-qualified.
+block. The command reads a service profile; a read mapping's `conformance` block is
+qualified by the worker that holds the mapping, in its turn.
 """
 
 from __future__ import annotations

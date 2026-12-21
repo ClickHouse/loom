@@ -26,11 +26,10 @@ import httpx
 from pydantic import ValidationError
 
 from ._startup import read_file, read_token, unique_pairs
-from ._syntax import https_origin, loopback_http_origin
+from ._syntax import canonical, https_origin, loopback_http_origin
 from .conformance.fake_upstream import Faults, Recorded
 from .conformance.harness import Subject
 from .conformance.spec import Conformance
-from .mapping import canonical
 from .readers.sitemap import Resolver, SitemapSite
 from .readers.table import TableSource
 from .sync_binding import SyncBinding

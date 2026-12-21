@@ -17,9 +17,21 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, ClassVar, Literal
 from urllib.parse import quote
 
-from .._syntax import MAX_METADATA_BYTES
+from .._syntax import MAX_METADATA_BYTES, canonical
 from ..direct_backend import _link_origin
-from ..mapping import Fetch, Mapping, Matcher, TextFrame, canonical, definition_digest, fill
+from ..mapping import Fetch, Listing, Mapping, Matcher, TextFrame, definition_digest, fill
+from ..mapping_read import (
+    at,
+    date_at,
+    effective_revision,
+    every,
+    next_cursor,
+    optional,
+    size,
+    strings,
+    unsupported,
+    utc,
+)
 from ..sync_types import (
     Listed,
     Page,
@@ -32,68 +44,7 @@ from ..sync_types import (
 )
 
 MAX_CHECKPOINT_BYTES = 4096
-# The next listing by time starts this far before the newest time the last one saw:
-# an upstream may list a change a little after the time it stamps on it. It starts no
-# later than this far before the last one began, so it names a change made while that
-# one ran, and a time stamped in the future never moves it past the clock.
-_SINCE_MARGIN = timedelta(seconds=60)
 _TITLE_BYTES = 4096
-
-
-def _at(value: Any, path: tuple[str, ...]) -> Any:
-    for key in path:
-        if not isinstance(value, dict) or key not in value:
-            raise ReaderError("protocol")
-        value = value[key]
-    return value
-
-
-def _optional(value: Any, path: tuple[str, ...] | None) -> str:
-    """The string at an optional path: empty when the path is unmapped or its last key
-    is absent, null or empty."""
-    if path is None:
-        return ""
-    parent = _at(value, path[:-1])
-    if not isinstance(parent, dict):
-        raise ReaderError("protocol")
-    found = parent.get(path[-1])
-    if found is None:
-        return ""
-    if not isinstance(found, str):
-        raise ReaderError("protocol")
-    _size(found)
-    return found
-
-
-def _tags(value: Any, path: tuple[str, ...] | None) -> tuple[str, ...]:
-    """The tags at an optional path: none when the path is unmapped or absent, or its
-    value is not a list of strings that are UTF-8 text. No value there refuses the
-    document."""
-    for key in path or ():
-        value = value.get(key) if isinstance(value, dict) else None
-    if path is None or not isinstance(value, list):
-        return ()
-    try:
-        for tag in value:
-            if not isinstance(tag, str):
-                return ()
-            _size(tag)
-    except ReaderError:
-        return ()
-    return tuple(value)
-
-
-def _strings(value: Any, path: tuple[str, ...] | None) -> tuple[str, ...]:
-    """The list of strings at an access path; none when the path is unmapped. A value
-    missing there, or one that is not a list of UTF-8 strings, refuses the document."""
-    if path is None:
-        return ()
-    found = _at(value, path)
-    if not isinstance(found, list) or not all(isinstance(one, str) for one in found):
-        raise ReaderError("protocol")
-    for one in found:
-        _size(one)
-    return tuple(found)
 
 
 def _access(value: Any, fetch: Fetch, checked_at: datetime) -> SyncAccess | None:
@@ -104,54 +55,29 @@ def _access(value: Any, fetch: Fetch, checked_at: datetime) -> SyncAccess | None
     if all(path is None for path in paths):
         return None
     emails, groups, domains, anyone = paths
-    everyone = False if anyone is None else _at(value, anyone)
+    everyone = False if anyone is None else at(value, anyone)
     if not isinstance(everyone, bool):
         raise ReaderError("protocol")
     return SyncAccess(
-        emails=_strings(value, emails),
-        groups=_strings(value, groups),
-        domains=_strings(value, domains),
+        emails=strings(value, emails),
+        groups=strings(value, groups),
+        domains=strings(value, domains),
         anyone=everyone,
         checked_at=checked_at.astimezone(UTC).isoformat(),
     )
 
 
-def _cursor(value: Any, path: tuple[str, ...] | None) -> str:
-    """The next page's cursor: as `_optional`, and empty too when a member above the
-    last key is absent or null. A server may leave out the whole member that holds
-    its cursor on a listing's last page."""
-    for key in (path or ())[:-1]:
-        if not isinstance(value, dict):
-            raise ReaderError("protocol")
-        value = value.get(key)
-        if value is None:
-            return ""
-    return _optional(value, path and path[-1:])
-
-
-def _size(text: str) -> int:
-    """The text's bytes; a string that is not UTF-8 text is refused."""
-    try:
-        return len(text.encode())
-    except UnicodeError:
-        raise ReaderError("protocol") from None
-
-
 def _identity(value: Any) -> str:
-    if not isinstance(value, str) or not 0 < _size(value) <= MAX_METADATA_BYTES:
+    if not isinstance(value, str) or not 0 < size(value) <= MAX_METADATA_BYTES:
         raise ReaderError("protocol")
     return value
 
 
-def _time(value: str) -> datetime:
-    """A time written with its offset, in UTC."""
-    try:
-        parsed = datetime.fromisoformat(value)
-        if parsed.tzinfo is None:
-            raise ValueError
-        return parsed.astimezone(UTC)
-    except (ValueError, OverflowError):
-        raise ReaderError("protocol") from None
+def _tool(call: Fetch | Listing) -> str:
+    """The tool a fetch or a listing calls: every mapping this reader runs names one."""
+    if call.tool is None:
+        raise ReaderError("mapping_changed")
+    return call.tool
 
 
 def _stamp(when: datetime) -> str:
@@ -204,7 +130,7 @@ def _decode(checkpoint: str | None) -> tuple[str | None, str | None, str | None,
         raise ReaderError("protocol") from None
     for time in (since, newest, started):
         if time is not None:
-            _time(time)
+            utc(time)
     return since, cursor, newest, started
 
 
@@ -217,7 +143,7 @@ def _encode(since: str | None, cursor: str | None, newest: str | None, started: 
         separators=(",", ":"),
     )
     # A cursor that does not fit is refused: a shortened one would resume elsewhere.
-    if _size(checkpoint) > MAX_CHECKPOINT_BYTES:
+    if size(checkpoint) > MAX_CHECKPOINT_BYTES:
         raise ReaderError("protocol")
     return checkpoint
 
@@ -226,7 +152,9 @@ class MappedReader:
     """One source read through one mapping. `items` are the registration's selected
     ids, listed when the mapping has no listing; `scope` is the container a listing
     names; `now` is the wall clock. A reader lives for one turn: what it listed and
-    read is its evidence."""
+    read is its evidence. A mapping that holds a feature this reader does not run
+    (`mapping_read.unsupported`) is refused: a half-run feature would read a partial
+    document."""
 
     budgeted: ClassVar[bool] = True
 
@@ -239,7 +167,14 @@ class MappedReader:
         scope: str,
         now: Callable[[], datetime] = _now,
     ) -> None:
+        if missing := unsupported(mapping):
+            raise ValueError(f"the mapped reader does not run {', '.join(missing)}")
         self._mapping = mapping
+        # A version 2 mapping reads its dates in their declared format, and when its
+        # listing maps a link a moved link is a new revision of the document.
+        self._v2 = mapping.version == 2
+        listing = mapping.listing
+        self._moves = self._v2 and listing is not None and listing.link_path is not None
         self._caller = caller
         self._items = list(items)
         self._scope = scope
@@ -264,11 +199,11 @@ class MappedReader:
         for mapped in (self._mapping.fetch, self._mapping.listing):
             if mapped is None:
                 continue
-            found = advertised.get(mapped.tool)
+            pinned = advertised.get(_tool(mapped))
             if (
-                found is None
-                or found.read_only is not True
-                or definition_digest(found) != mapped.definition_sha256
+                pinned is None
+                or pinned.read_only is not True
+                or definition_digest(pinned) != mapped.definition_sha256
             ):
                 raise ReaderError("mapping_changed")
         self._verified = True
@@ -281,12 +216,12 @@ class MappedReader:
         except TimeoutError:
             raise ReaderError("timeout") from None
         try:
-            size = sum(map(_size, result.texts))
+            total = sum(map(size, result.texts))
             if result.structured is not None:
-                size += len(canonical(result.structured))
+                total += len(canonical(result.structured))
         except (TypeError, ValueError):
             raise ReaderError("protocol") from None
-        if size > self._mapping.limits.max_result_bytes:
+        if total > self._mapping.limits.max_result_bytes:
             raise ReaderError("too_large")
         return result
 
@@ -337,34 +272,25 @@ class MappedReader:
         resumed = cursor is not None
         # A listing that resumes keeps the time it began at.
         if cursor is not None and started is not None:
-            began = _time(started)
+            began = utc(started)
         else:
             began = self._now().astimezone(UTC)
         for _ in range(limits.max_pages_per_turn):
             values = {"scope": self._scope, "since": since, "cursor": cursor}
-            result = await self._call(listing.tool, fill(listing.arguments, values), deadline)
+            arguments = fill(listing.arguments, values)
+            result = await self._call(_tool(listing), arguments, deadline)
             self._refuse_error(result)
             value = self._value(result, listing.result)
-            found = _at(value, listing.items_path)
-            if not isinstance(found, list):
+            listed = at(value, listing.items_path)
+            if not isinstance(listed, list):
                 raise ReaderError("protocol")
-            items = []
-            for item in found:
-                modified = _optional(item, listing.modified_path)
-                if modified:
-                    when = _time(modified)
-                    if newest is None or when > _time(newest):
-                        newest = modified
-                items.append(
-                    Listed(
-                        id=_identity(_at(item, listing.id_path)),
-                        revision=_optional(item, listing.revision_path),
-                        modified_at=modified,
-                        title=_optional(item, listing.title_path),
-                        link=self._link(_optional(item, listing.link_path)),
-                    )
-                )
-            following = _cursor(value, listing.next_cursor_path) or None
+            items = [self._item(item, listing) for item in listed]
+            for item in items:
+                if item.modified_at:
+                    when = utc(item.modified_at)
+                    if newest is None or when > utc(newest):
+                        newest = item.modified_at
+            following = next_cursor(value, listing.next_cursor_path) or None
             if following is not None and following == cursor:
                 raise ReaderError("protocol")
             self._listed.update((item.id, item) for item in items)
@@ -378,12 +304,43 @@ class MappedReader:
             complete = listing.complete and since is None and not resumed
             if listing.changed_since and newest is not None:
                 try:
-                    since = _stamp(min(_time(newest), began) - _SINCE_MARGIN)
+                    margin = timedelta(seconds=listing.lag_s)
+                    since = _stamp(min(utc(newest), began) - margin)
                 except OverflowError:
                     # A newest time with no margin before it is no modified time.
                     raise ReaderError("protocol") from None
             yield Page(items, [], _encode(since, None, None, None), complete)
             return
+
+    def _item(self, item: Any, listing: Listing) -> Listed:
+        """One listed item. Under version 2 its times are read in the listing's
+        `date_format`, and its revision carries its link when the listing maps one."""
+        if self._v2:
+            modified = date_at(item, listing.modified_path, listing.date_format)
+        else:
+            modified = optional(item, listing.modified_path)
+        revision = optional(item, listing.revision_path)
+        link = self._link(optional(item, listing.link_path))
+        return Listed(
+            id=_identity(at(item, listing.id_path)),
+            revision=effective_revision(revision, link) if self._moves else revision,
+            modified_at=modified,
+            title=optional(item, listing.title_path),
+            link=link,
+            created_at=date_at(item, listing.created_path, listing.date_format),
+            author=optional(item, listing.author_path),
+        )
+
+    def _revision(self, revision: str, listed: Listed | None, text: str) -> str:
+        """The fetched document's revision: its own, the listed one, or its text's
+        SHA-256, in that order. When the listing's link moves revisions, the listed
+        link is folded in, so the listing and the fetch name one revision a state."""
+        link = listed.link if self._moves and listed is not None else ""
+        if revision:
+            return effective_revision(revision, link)
+        if listed is not None and listed.revision:
+            return listed.revision
+        return effective_revision(hashlib.sha256(text.encode()).hexdigest(), link)
 
     def _document(self, document_id: str, result: ToolResult) -> SyncDocument:
         fetch, listed = self._mapping.fetch, self._listed.get(document_id)
@@ -399,7 +356,7 @@ class MappedReader:
             if any(marker in text for text in read):
                 raise ReaderError("too_large")
         value = self._value(result, fetch.result)
-        title = link = revision = ""
+        title = link = revision = modified = created = author = ""
         tags: tuple[str, ...] = ()
         access: SyncAccess | None = None
         if fetch.result == "text":
@@ -410,17 +367,20 @@ class MappedReader:
                 title = match.group(1) if match else ""
         else:
             assert fetch.id_path is not None and fetch.text_path is not None  # checked by load
-            if _identity(_at(value, fetch.id_path)) != document_id:
+            if _identity(at(value, fetch.id_path)) != document_id:
                 raise ReaderError("protocol")
-            text = _at(value, fetch.text_path)
+            text = at(value, fetch.text_path)
             if not isinstance(text, str):
                 raise ReaderError("protocol")
-            title = _optional(value, fetch.title_path)
-            link = self._link(_optional(value, fetch.link_path))
-            revision = _optional(value, fetch.revision_path)
-            tags = _tags(value, fetch.tags_path)
+            title = optional(value, fetch.title_path)
+            link = self._link(optional(value, fetch.link_path))
+            revision = optional(value, fetch.revision_path)
+            tags = every(value, fetch.tags_path)
             access = _access(value, fetch, self._now())
-        if _size(text) > self._mapping.limits.max_text_bytes:
+            modified = date_at(value, fetch.modified_path, fetch.date_format)
+            created = date_at(value, fetch.created_path, fetch.date_format)
+            author = optional(value, fetch.author_path)
+        if size(text) > self._mapping.limits.max_text_bytes:
             raise ReaderError("too_large")
         if not link and listed is not None:
             link = listed.link
@@ -431,18 +391,19 @@ class MappedReader:
             title=title or (listed.title if listed else "") or document_id,
             text=text,
             link=link,
-            revision=revision
-            or (listed.revision if listed else "")
-            or hashlib.sha256(text.encode()).hexdigest(),
-            modified_at=listed.modified_at if listed else "",
+            revision=self._revision(revision, listed, text),
+            modified_at=modified or (listed.modified_at if listed else ""),
             tags=tags,
+            mime_type=fetch.media_type,
             access=access,
+            created_at=created or (listed.created_at if listed else ""),
+            author=author or (listed.author if listed else ""),
         )
 
     async def _fetch(self, document_id: str, deadline: float) -> ToolResult:
         fetch = self._mapping.fetch
         values = {"document_id": _identity(document_id), "scope": self._scope}
-        return await self._call(fetch.tool, fill(fetch.arguments, values), deadline)
+        return await self._call(_tool(fetch), fill(fetch.arguments, values), deadline)
 
     async def fetch(self, document_id: str, *, deadline: float) -> SyncDocument:
         document = self._document(document_id, await self._fetch(document_id, deadline))
@@ -458,11 +419,11 @@ class MappedReader:
         if listing is not None and self._listed:
             try:
                 arguments = fill(listing.arguments, {"scope": self._scope})
-                result = await self._call(listing.tool, arguments, deadline)
+                result = await self._call(_tool(listing), arguments, deadline)
                 self._refuse_error(result)
-                found = _at(self._value(result, listing.result), listing.items_path)
-                if isinstance(found, list) and found:
-                    _identity(_at(found[0], listing.id_path))
+                listed = at(self._value(result, listing.result), listing.items_path)
+                if isinstance(listed, list) and listed:
+                    _identity(at(listed[0], listing.id_path))
                     return True
             except ReaderError:
                 pass

@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import ipaddress
+import json
 import re
+from typing import Any
 
 import httpx
 
@@ -57,3 +59,10 @@ def loopback_http_origin(value: str) -> bool:
         return url is not None and ipaddress.ip_address(url.host).is_loopback
     except ValueError:
         return False
+
+
+def canonical(value: Any) -> bytes:
+    """The one JSON spelling of a value: sorted keys, no spaces, UTF-8."""
+    return json.dumps(
+        value, allow_nan=False, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+    ).encode()

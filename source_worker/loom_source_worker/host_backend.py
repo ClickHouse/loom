@@ -11,15 +11,15 @@ from __future__ import annotations
 import logging
 import re
 from collections.abc import Awaitable, Callable
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
+from .conformance.fake_upstream import Faults, Recorded
+from .conformance.harness import Subject
 from .mapping import Mapping
+from .mapping_read import unsupported
 from .readers.mcp_mapped import MappedReader
 from .sync_binding import SyncBinding
 from .sync_types import ReaderError, SourceReader, ToolDefinition, ToolResult
-
-if TYPE_CHECKING:
-    from .conformance.harness import Subject
 
 log = logging.getLogger(__name__)
 
@@ -103,7 +103,8 @@ class HostBackend:
             raise ReaderError("tool_not_allowed")
         mapping = self._mappings.get(binding.profile_digest)
         listed = {"listed": True, "selected": False}.get(binding.selection)
-        if mapping is None or listed is None:
+        # A mapping that holds a feature this build does not run is never read in part.
+        if mapping is None or listed is None or unsupported(mapping):
             raise ReaderError("mapping_changed")
         listing = mapping.listing
         # A listed source needs the mapping's listing, and a selected one a mapping
@@ -125,5 +126,30 @@ class HostBackend:
         return self._allowed(binding.ref)
 
     def qualification_plan(self, binding: SyncBinding) -> Subject | None:
-        """None: a read mapping claims no capability word."""
-        return None
+        """The bound mapping as the conformance harness qualifies it: over a recorded
+        epoch, a reader of the mapping that calls the recording's tools, bound to the
+        container item the recording lists; live, the reader `bind` answers. A host's
+        turn runs on a person's connection, so its credential mode is `connected`. None
+        for a mapping with no `conformance` block."""
+        mapping = self._mappings.get(binding.profile_digest)
+        if mapping is None or mapping.conformance is None:
+            return None
+        listed = mapping.listing is not None
+
+        async def make_reader(upstream: Recorded | None, faults: Faults) -> SourceReader:
+            if upstream is None:
+                return await self.bind(binding)
+            items = (upstream.scope,) if upstream.scope else binding.items
+            return MappedReader(
+                mapping,
+                upstream.caller(faults),
+                items=[] if listed else list(items),
+                scope=items[0] if listed and items else "",
+            )
+
+        return Subject(
+            spec_digest=binding.profile_digest,
+            conformance=mapping.conformance,
+            make_reader=make_reader,
+            credential_mode="connected",
+        )
