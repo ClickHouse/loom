@@ -291,8 +291,9 @@ async def _refusal(
     conn: Any, role: str, state: surface_pg.RoleState, limit: int, version: int
 ) -> str:
     """Why the setup refuses a role Loom owns before it sends a statement, with the admin's
-    steps, or '': Loom's Postgres role may not set the role up, or the role is a superuser.
-    The setup and `loom doctor` both say it."""
+    steps, or '': Loom's Postgres role may not set the role up, the role is a superuser, or
+    it does not exist while the surface's relations hold an entry, which statements naming
+    the role cannot take. The setup and `loom doctor` both say it."""
     why, steps = await _setup_problem(conn, role, state, limit, version)
     if why:
         problem = surface_pg.role_problem(role, state, limit, version)
@@ -303,6 +304,8 @@ async def _refusal(
         )
     if superuser := surface_pg.superuser_attribute(state):
         return _role_finding(role, state, limit, version, superuser)
+    if not state.exists and (left := surface_pg.beyond(role, state)):
+        return _role_finding(role, state, limit, version, left)
     return ""
 
 
@@ -533,8 +536,7 @@ async def _role_now(conn: Any, deployment: str, limit: int) -> str:
     if refusal := await _refusal(conn, role, state, limit, version):
         return refusal
     left = surface_pg.beyond(role, state)
-    # A role that does not exist holds no grant the statements could take.
-    if left and state.exists:
+    if left:
         spec = surface_pg.role_spec_sql(role, limit, version)
         try:
             left = surface_pg.beyond(role, await store.role_tried(conn, role, spec))

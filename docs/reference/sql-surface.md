@@ -472,13 +472,15 @@ pointed at Postgres or a table they read is missing; `loom migrate` always sets 
   the setup sends a superuser role no statement and names `SUPERUSER` for an admin to remove
   first. Postgres refuses these revokes on a relation of schema `loom` that Loom's role
   neither owns nor holds a privilege on, so the setup names such a relation and the
-  `GRANT SELECT` that lets them run. A grant is revoked by its grantor. A grant whose
-  grantor no longer holds its grant option, such as a column grant made through an option on
-  its table that a revoke of that option leaves, is named with
-  `who holds no grant option for it`, and the object's owner takes it by granting the
-  grantor the privilege on the same object `WITH GRANT OPTION`, then revoking it from the
-  grantor with `CASCADE`. An admin fixes every difference in an admin's role, which Loom
-  never alters.
+  `GRANT SELECT` that lets them run. A grant is revoked by its grantor. Postgres runs that
+  revoke as the grantor only when the object's ACL, or for a column its table's, holds an
+  item granting the option to the grantor itself; otherwise it runs it as the owner or as a
+  role the grantor inherits the option from, and the grant stays. Such a grant, for example
+  a column grant made through an option on its table that a revoke of that option leaves, is
+  named with `who holds no grant option of its own for it`. The object's owner then grants
+  the grantor the privilege on the same object `WITH GRANT OPTION`, the grantor revokes its
+  grant, and the owner revokes the privilege from the grantor. An admin fixes every
+  difference in an admin's role, which Loom never alters.
 - `LOOM_CH_USER` needs `NAMED COLLECTION ADMIN` on the collection,
   `TABLE ENGINE ON PostgreSQL` and `SELECT ON system.server_settings` (`loom ch-setup`
   prints them). A replicated ClickHouse stores named collections in Keeper

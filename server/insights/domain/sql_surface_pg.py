@@ -60,9 +60,9 @@ _WANTED = frozenset({("schema loom", "USAGE"), *((f"view loom.{v}", "SELECT") fo
 _OPTION = " WITH GRANT OPTION"
 # How an object's owner removes a grant its grantor cannot revoke.
 _ORPHAN_STEP = (
-    "; the owner of the object removes a grant whose grantor holds no grant option for it by "
-    "granting that grantor the privilege on the same object WITH GRANT OPTION, then revoking "
-    "it from the grantor with CASCADE"
+    "; the owner of the object removes a grant whose grantor holds no grant option of its own "
+    "for it: the owner grants that grantor the privilege on the same object WITH GRANT OPTION, "
+    "the grantor revokes its grant, then the owner revokes the privilege from the grantor"
 )
 # What the source views say when the surface cannot read Postgres: no row for anyone, and no
 # table read, so a query opens no Postgres session.
@@ -195,15 +195,16 @@ class Entry(NamedTuple):
     privilege: str
     grantee: str = ""
     grantor: str = ""
-    # A grant whose grantor, not the object's owner, holds no grant option for it: the
-    # grantor's own revoke of it takes nothing.
+    # A grant whose grantor, not the object's owner, holds no grant option of its own for
+    # it, for a column in the table's ACL either: the grantor's revoke takes nothing of it,
+    # as Postgres runs that revoke as a role the grantor inherits the option from, if any.
     orphan: bool = False
 
     def line(self) -> str:
         if not self.grantor:
             return f"{self.object}: {self.privilege}"
         line = f"{self.object}: {self.privilege} to {self.grantee} granted by {self.grantor}"
-        return f"{line}, who holds no grant option for it" if self.orphan else line
+        return f"{line}, who holds no grant option of its own for it" if self.orphan else line
 
 
 @dataclass(frozen=True)

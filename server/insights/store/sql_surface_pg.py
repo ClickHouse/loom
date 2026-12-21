@@ -28,7 +28,9 @@ FROM pg_roles WHERE rolname = $1
 # `RoleState.entries` for the role $1, the surface's relations named in $2: the entries
 # `Entry` describes, those of the surface's relations too when the role does not exist. An
 # object is named by pg_identify_object's identity, which qualifies a name whatever the
-# search_path.
+# search_path. `orphan` counts a grantor's option as Postgres does when it picks the role a
+# revoke runs as: an item that grants the grantor itself the option, in the object's ACL or
+# a column's table's.
 _ENTRIES = """
 WITH me AS (
   SELECT oid, rolname, rolsuper, rolcreaterole, rolcreatedb, rolreplication, rolbypassrls
@@ -36,20 +38,20 @@ WITH me AS (
 ), here AS (
   SELECT oid FROM pg_database WHERE datname = current_database()
 ), objects AS (
-  SELECT 'pg_class'::regclass AS classid, c.oid AS objid, 0 AS objsubid, c.relkind::text AS kind,
-         c.relowner AS owner, c.relacl AS acl,
+  SELECT 'pg_class'::regclass AS classid, c.oid AS objid, 0 AS objsubid, c.relowner AS owner,
+         c.relacl AS acl, NULL::aclitem[] AS table_acl,
          n.nspname = 'loom' AND c.relname = ANY($2::text[]) AS surface
   FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
   UNION ALL
-  SELECT 'pg_class'::regclass, c.oid, t.attnum, c.relkind::text, c.relowner, t.attacl,
+  SELECT 'pg_class'::regclass, c.oid, t.attnum, c.relowner, t.attacl, c.relacl,
          n.nspname = 'loom' AND c.relname = ANY($2::text[])
   FROM pg_attribute t JOIN pg_class c ON c.oid = t.attrelid
        JOIN pg_namespace n ON n.oid = c.relnamespace
   WHERE t.attacl IS NOT NULL AND NOT t.attisdropped
   UNION ALL
-  SELECT 'pg_namespace'::regclass, oid, 0, '', nspowner, nspacl, false FROM pg_namespace
+  SELECT 'pg_namespace'::regclass, oid, 0, nspowner, nspacl, NULL, false FROM pg_namespace
   UNION ALL
-  SELECT 'pg_database'::regclass, oid, 0, '', datdba, datacl, false FROM pg_database
+  SELECT 'pg_database'::regclass, oid, 0, datdba, datacl, NULL, false FROM pg_database
 ), acl AS (
   SELECT o.*, a.privilege_type, a.is_grantable, a.grantee, a.grantor
   FROM objects o, aclexplode(o.acl) a WHERE a.grantee <> o.owner
@@ -61,18 +63,11 @@ SELECT (SELECT type || ' ' || identity FROM pg_identify_object(classid, objid, o
        CASE grantee WHEN 0 THEN 'PUBLIC' ELSE quote_ident(pg_get_userbyid(grantee)) END
          AS grantee,
        quote_ident(pg_get_userbyid(grantor)) AS grantor,
-       CASE WHEN grantor = owner THEN false
-            WHEN classid = 'pg_namespace'::regclass THEN NOT has_schema_privilege(
-              grantor, objid, privilege_type || ' WITH GRANT OPTION')
-            WHEN classid = 'pg_database'::regclass THEN NOT has_database_privilege(
-              grantor, objid, privilege_type || ' WITH GRANT OPTION')
-            WHEN objsubid > 0 THEN NOT has_column_privilege(
-              grantor, objid, objsubid::int2, privilege_type || ' WITH GRANT OPTION')
-            WHEN kind = 'S' THEN NOT has_sequence_privilege(
-              grantor, objid, privilege_type || ' WITH GRANT OPTION')
-            ELSE NOT has_table_privilege(grantor, objid, privilege_type || ' WITH GRANT OPTION')
-       END AS orphan
-FROM acl CROSS JOIN here LEFT JOIN me ON true
+       e.grantor <> e.owner AND NOT EXISTS (
+         SELECT FROM aclexplode(e.acl || e.table_acl) held
+         WHERE held.grantee = e.grantor AND held.privilege_type = e.privilege_type
+           AND held.is_grantable) AS orphan
+FROM acl e CROSS JOIN here LEFT JOIN me ON true
 WHERE (me.oid IN (grantee, grantor) OR (surface AND (grantee = 0 OR grantor <> owner)))
   AND NOT (classid = 'pg_database'::regclass AND objid = here.oid
            AND grantee = me.oid AND privilege_type = 'CONNECT' AND NOT is_grantable)
