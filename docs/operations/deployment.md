@@ -1062,26 +1062,26 @@ conflicts and writes `memory.ask` answers. Both default to fakes that need no ne
     an assistant answer. So is the share of a `context.pack`'s `deadline_ms` its
     sections get, whose memory search has no `partial` to name it in. No answer with a
     short head is cached. A search that finds the slot free scores at least its first
-    candidate, so the rate stays current. An alias slower than the rerank timeout fails
-    as such. A search whose earlier stages or fixed cut left it less time than its first
-    candidate takes at the rate starts all the same. When its caller cuts it first (a
-    `code.search` stage or fan-out, a `context.pack` section, memory search's re-read
-    and retry, an assistant tool call), the caller stops waiting with no provider
-    failure, and the inference runs on and holds the slot until it ends. Only the checks
-    the search makes before the inference stop it. When its caller's cut is already due,
-    it starts none and names `busy`. When the rate fits its first candidate in the time
-    from the rerank's call to its end less 50 ms but none in the time left, it starts no
-    inference and names what the checks spent in `degraded`. That is
+    candidate, so the rate stays current, unless its caller's cut is already due
+    (`busy`) or the checks before the inference left none fitting where the time from
+    the rerank's call to its end less 50 ms would fit it. That refusal names what the
+    checks spent in `degraded`:
     `rerank:local: input_order_kept (timeout spent before inference)` when its rerank
     timeout set the end, and `cut spent before inference` when its caller's cut did. In
     `code.search`, when its `deadline_ms` set the end, `partial_reason` names
     `rerank scored no candidate in the time left` instead. None of these counts a
-    provider failure. One that finds the slot taken and fits none, before its wait or
-    after it, keeps its order as `busy`. It starts no inference, which would run past
-    its end and hold the slot from the next search. Before the wait, what is left counts
-    from when the running inference should end, so a search that would fit were the
-    running inference faster can still keep its order. Waiting on that chance, it would
-    keep other searches from the wait.
+    provider failure. An alias slower than the rerank timeout fails as such. A search
+    whose earlier stages or fixed cut left it less time than its first candidate takes
+    at the rate starts all the same. When its caller cuts the search before the
+    inference ends (a `code.search` stage or fan-out, a `context.pack` section, memory
+    search's re-read and retry, an assistant tool call), the caller stops waiting with
+    no provider failure, and the inference runs on and holds the slot until it ends. A
+    search that finds the slot taken and fits none, before its wait or after it, keeps
+    its order as `busy`. It starts no inference, which would run past its end and hold
+    the slot from the next search. Before the wait, what is left counts from when the
+    running inference should end, so a search that would fit were the running inference
+    faster can still keep its order. Waiting on that chance, it would keep other
+    searches from the wait.
   - **The stop.** An inference can run slower than the last rate, as on denser text or a
     busier CPU, or have no rate, as the first after a load does. It stops between
     batches before one that would end later than 50 ms before its end, priced at the
