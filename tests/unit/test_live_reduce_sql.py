@@ -2,8 +2,9 @@
 only placeholders whose parameters are the 1-based positions; the plan's order comes
 first and every group key after it; and, run on clickhouse-local over pages the handle
 store wrote, it counts every stored row once, a page an insert retry stored twice
-included, adds 64-bit integers without wrapping, sorts numbers as numbers and says how
-many rows it read across every group, past its limit too."""
+included, adds 64-bit integers without wrapping, sorts numbers as numbers, says how
+many rows it read across every group, past its limit too, and holds the groups it answers
+to the byte bound, never the rows they reduce."""
 
 from __future__ import annotations
 
@@ -16,8 +17,10 @@ from typing import Any
 
 import pytest
 
+from server.core.ch_errors import error_code
 from server.live.app import handles
 from server.live.app.handles import HandleOrigin, HandleRows
+from server.live.domain import outcomes
 from server.live.domain.reduce import Aggregate, Order, Plan, Resolved, resolve, row_of
 from server.live.store import handles as handles_store
 from tests.fixtures.live.handles import MemoryHandles
@@ -193,7 +196,7 @@ async def _stored(
 
 
 async def _reduce_counted(
-    kept: KeptCH, handle_id: str, got: Resolved
+    kept: KeptCH, handle_id: str, got: Resolved, max_bytes: int = 64 << 20
 ) -> tuple[list[tuple[Any, ...]], int]:
     """The reduced rows, parsed, and the rows read."""
     raw, rows_in = await handles_store.reduce_rows(
@@ -203,7 +206,7 @@ async def _reduce_counted(
         handle_id=handle_id,
         principal=_WHO.principal,
         max_execution_s=30,
-        max_bytes=64 << 20,
+        max_bytes=max_bytes,
         ch=kept,  # type: ignore[arg-type]
     )
     return [row_of(got, r) for r in raw], rows_in
@@ -313,3 +316,26 @@ async def test_with_no_group_column_one_row_aggregates_every_row(
         kept, handle_id, _resolved((), (("count", None), ("max", "n")))
     )
     assert ([(int(a), int(b)) for a, b in reduced], rows_in) == ([(1000, 999)], 1000)
+
+
+@needs_clickhouse
+async def test_the_byte_bound_holds_the_groups_not_the_rows_they_reduce(
+    kept: KeptCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rows = [[i, f"s{i % 3}", 0, None, "2026-01-01T00:00:00.000Z", "x" * 100] for i in range(2000)]
+    columns = (*_COLUMNS, ("pad", "String"))
+    handle_id = await _stored(kept, monkeypatch, rows, columns)
+    by_status = resolve(Plan(("status",), (Aggregate("count", None),), (), 1000), columns)
+    by_n = resolve(Plan(("n",), (Aggregate("count", None),), (), 1000), columns)
+    assert isinstance(by_status, Resolved) and isinstance(by_n, Resolved)
+    bound = 4096
+    # The stored rows pass the bound many times over; three groups do not.
+    reduced, rows_in = await _reduce_counted(kept, handle_id, by_status, bound)
+    assert ([(key, int(n)) for key, n in reduced], rows_in) == (
+        [("s0", 667), ("s1", 667), ("s2", 666)],
+        2000,
+    )
+    # A thousand groups pass it.
+    with pytest.raises(AssertionError) as stopped:
+        await _reduce_counted(kept, handle_id, by_n, bound)
+    assert error_code(stopped.value) == outcomes.TOO_MANY_ROWS_OR_BYTES

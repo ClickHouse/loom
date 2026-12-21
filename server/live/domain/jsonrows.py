@@ -76,11 +76,32 @@ def row_text(row: Sequence[JsonValue]) -> str:
 
 def rows_sha256(rows: Iterable[Sequence[JsonValue]]) -> str:
     """The sha256 hex of each row's text and a newline, in order."""
+    return _texts_sha256(row_text(row) for row in rows)
+
+
+def _texts_sha256(texts: Iterable[str]) -> str:
     h = hashlib.sha256()
-    for row in rows:
-        h.update(row_text(row).encode())
+    for text in texts:
+        h.update(text.encode())
         h.update(b"\n")
     return h.hexdigest()
+
+
+def table_of(
+    columns: Sequence[tuple[str, str]], rows: Sequence[tuple[JsonValue, ...]], *, exact: bool
+) -> ResultTable:
+    """The table of rows already held as JSON values, each row's text written once for
+    its size and the digest. `exact`: these are every row; else one more proves more
+    exist, as `TableBuilder.build` counts."""
+    texts = [row_text(r) for r in rows]
+    return ResultTable(
+        columns=tuple(columns),
+        rows=tuple(rows),
+        total=len(rows) if exact else len(rows) + 1,
+        total_exact=exact,
+        sizes=tuple(len(t) for t in texts),
+        rows_sha256=_texts_sha256(texts),
+    )
 
 
 def _normalised(raw: Sequence[Any]) -> tuple[JsonValue, ...]:

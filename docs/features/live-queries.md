@@ -222,7 +222,7 @@ again. A call with `reduce` sends no `max_rows`, `fields` or `estimate_only`. A 
 names are not columns of the operation, or that asks a function its column's type does
 not serve, answers `param_invalid` before anything is sent, with `param` the field at
 fault (such as `reduce.group_by` or `reduce.aggregates[0].fn`) and `schema.columns` the
-columns to use.
+columns to use: the reduced answer's own for an `order` item.
 
 A reduction of a stored handle sends `handle` and `reduce`, and may send `format`. It
 reads Loom's copy, never the source, and answers one call with `id: reduce`, its
@@ -239,7 +239,10 @@ are also more groups than `limit`, that handle's pages answer `rows_total_at_lea
 a reduction of the answer's `handle` with the receipt's `params` and a larger `limit`
 asks for more. A call that read no row answers the reduction of nothing, with no handle:
 no rows when it groups, or one row whose counts are 0 and whose other aggregates are
-`null`. A reduction that runs past the request's deadline or past
+`null`. Its receipt names the operation's address as `op`, and its `params` are
+`{"params": <the call's parameters as bound>, "reduce": <the plan with its defaults>}`,
+whose digest is `params_digest`, so two calls with different parameters that read nothing
+have different receipts. A reduction that runs past the request's deadline or past
 `live_result_max_bytes` of groups answers `cut_off` with `reason` `deadline` or `bytes`,
 and one whose groups the server cannot hold beside its other live rows answers
 `skipped: budget`. When Loom cannot store the call's rows, while the fleet is still

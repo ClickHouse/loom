@@ -37,7 +37,7 @@ from server.live.api.models import HANDLE_ID_PATTERN
 from server.live.app import registrations
 from server.live.app.reach import LiveReach
 from server.live.domain import digests, outcomes, receipts
-from server.live.domain.jsonrows import normalise, row_text, rows_sha256
+from server.live.domain.jsonrows import normalise, row_text, table_of
 from server.live.domain.model import SYSTEM_ACTOR, JsonValue, ResultTable
 from server.live.domain.reduce import Plan, ReduceRefusal, Resolved, as_json, resolve, row_of
 from server.live.store import handles as handles_store
@@ -620,7 +620,7 @@ async def reduce(
         len(table.rows),
         elapsed_ms,
     )
-    await asyncio.shield(_TASKS.spawn(_audited(org, m, answer), name="live.reduce.audit"))
+    await asyncio.shield(_TASKS.spawn(_audited(org, m, answer, rows_in), name="live.reduce.audit"))
     return answer
 
 
@@ -628,21 +628,14 @@ def _groups(resolved: Resolved, raw: Sequence[Sequence[Any]]) -> ResultTable:
     """The statement's rows as the group table, at most the plan's limit: a row past it
     makes the total a lower bound, so a handle of the groups says more exist."""
     rows = tuple(row_of(resolved, r) for r in raw[: resolved.limit])
-    truncated = len(raw) > resolved.limit
-    return ResultTable(
-        columns=resolved.columns,
-        rows=rows,
-        total=len(rows) + truncated,
-        total_exact=not truncated,
-        sizes=tuple(len(row_text(r)) for r in rows),
-        rows_sha256=rows_sha256(rows),
-    )
+    return table_of(resolved.columns, rows, exact=len(raw) <= resolved.limit)
 
 
-async def _audited(org: str, m: HandleMeta, answer: ReduceAnswer) -> None:
+async def _audited(org: str, m: HandleMeta, answer: ReduceAnswer, rows_in: int) -> None:
     """The reduction's `live.reduce` row in each namespace its pages are filed under: ids,
-    digests and counts. Under private work only the fields that name what was reduced:
-    the counts say what a person's own account answered."""
+    digests and counts, `rows_in` the stored rows the statement reduced. Under private
+    work only the fields that name what was reduced: the counts say what a person's own
+    account answered."""
     subject: dict[str, Any] = {
         "handle_id": m.handle_id,
         "op_address": m.origin.op_address,
@@ -653,7 +646,7 @@ async def _audited(org: str, m: HandleMeta, answer: ReduceAnswer) -> None:
     else:
         subject.update(
             receipt_digest=answer.receipt_digest,
-            rows_in=m.rows_total,
+            rows_in=rows_in,
             groups=len(answer.table.rows),
             truncated=answer.truncated,
         )

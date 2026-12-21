@@ -70,8 +70,8 @@ class ReduceAggregate(ClosedModel):
     """One aggregate of a reduction, named in its result `count` for count() and
     `<fn>_<column>` otherwise."""
 
-    # count, sum, min, max, avg or uniq (distinct values). sum and avg read numbers; min
-    # and max numbers or text; count and uniq any column.
+    # count, sum, min, max, avg or uniq (distinct values): sum and avg read numbers, min
+    # and max numbers or text, count and uniq any column.
     fn: Literal["count", "sum", "min", "max", "avg", "uniq"]
     # The column it reads; count without one counts rows, with one its non-null values.
     column: _ColumnName | None = None

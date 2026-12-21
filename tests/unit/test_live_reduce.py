@@ -1,6 +1,7 @@
 """Reduction plans: each rule a plan is checked by, in order, with the sentence, the field
-it names and the result's columns; the kind of every column type and the aggregates it
-serves; the output types; and the wire bounds, which refuse the whole request."""
+it names and the column names that field may take; the kind of every column type and the
+aggregates it serves; the output types; and the wire bounds, which refuse the whole
+request."""
 
 from __future__ import annotations
 
@@ -134,6 +135,8 @@ def test_an_order_item_names_an_output_column() -> None:
     got = _refused(_plan(("status",), (("count", None),), (("n", False),)))
     assert (got.field, got.value) == ("order[0].column", "n")
     assert got.sentence == "order names n, which is not a group_by column or an aggregate."
+    # The names an order item may take are the reduced result's, not the input's.
+    assert got.available == ("status", "count")
 
 
 def test_a_refusal_lists_the_first_columns_and_cuts_long_names() -> None:

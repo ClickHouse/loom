@@ -8,9 +8,11 @@ here instead."""
 from __future__ import annotations
 
 import json
+import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import timedelta
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -31,6 +33,7 @@ from server.settings import settings
 from tests.fixtures.live.clickhouse import ch_operation
 from tests.fixtures.live.handles import MemoryHandles, RowsEngine, serve
 from tests.fixtures.live.registrations import ScriptedReach, reach
+from tests.unit.clock_fake import ManualClock
 
 _COLUMNS = (("id", "UInt64"), ("status", "String"))
 _PLAN = {"group_by": ["status"], "aggregates": [{"fn": "count"}]}
@@ -116,9 +119,11 @@ def _serve(
     return serve(monkeypatch, engine, [op], who=who or _reach())
 
 
-async def _call(chars: int | None = None, **call: Any) -> LiveQueryOutput:
+async def _call(
+    chars: int | None = None, params: dict[str, Any] | None = None, **call: Any
+) -> LiveQueryOutput:
     request = LiveQueryInput(
-        org="acme", calls=[LiveCallIn(op="team/events/daily", params={}, **call)]
+        org="acme", calls=[LiveCallIn(op="team/events/daily", params=params or {}, **call)]
     )
     if chars is None:
         return await query.handle_live_query(request)
@@ -262,6 +267,31 @@ async def test_a_call_that_read_no_row_reduces_to_none_with_no_handle(
     assert held.rows == [] and reducer.reads == []
 
 
+async def test_the_receipt_of_a_call_that_read_no_row_names_its_parameters(
+    held: MemoryHandles, reducer: Reducer, engine: RowsEngine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    engine.results["daily"] = []
+    serve(monkeypatch, engine, [ch_operation(columns=_COLUMNS)], who=_reach())
+    plan = {
+        "group_by": [],
+        "aggregates": [{"fn": "count", "column": None}],
+        "order": [],
+        "limit": 1000,
+    }
+    got = []
+    for service in ("api", "web"):
+        c = _one(await _call(params={"service": service}, reduce={"aggregates": [{"fn": "count"}]}))
+        assert c.receipt is not None and c.receipt.op == "team/events/daily"
+        assert c.receipt.params == {"params": {"service": service}, "reduce": plan}
+        assert c.receipt.params_digest == digests.params_digest(c.receipt.params)
+        assert c.receipt.digest == receipts.result_digest(
+            "team/events/daily", c.receipt.params_digest, c.columns or [], [[0]]
+        )
+        got.append(c.receipt.digest)
+    # The same rows from two windows of the operation are two results.
+    assert got[0] != got[1]
+
+
 async def test_more_groups_than_the_limit_are_cut_with_a_next_that_asks_for_more(
     held: MemoryHandles, reducer: Reducer, engine: RowsEngine, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -347,7 +377,11 @@ async def test_a_cut_group_table_past_the_limit_says_more_groups_exist(
 
 
 async def test_an_inexact_input_reduces_to_partial(
-    held: MemoryHandles, reducer: Reducer, engine: RowsEngine, monkeypatch: pytest.MonkeyPatch
+    held: MemoryHandles,
+    reducer: Reducer,
+    audited: list[dict[str, Any]],
+    engine: RowsEngine,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     engine.max_bytes = 20  # the read stops at the third row's bytes
     _serve(monkeypatch, engine)
@@ -356,6 +390,9 @@ async def test_an_inexact_input_reduces_to_partial(
     assert c.handle is not None
     assert c.rows_total is None and c.rows_total_at_least == c.handle.rows_total_at_least == 3
     assert sum(p["row_count"] for p in held.of(c.handle.id)) == 2
+    # The audit row counts the stored rows reduced, not the input's lower bound.
+    [row] = audited
+    assert row["subjects"][0]["rows_in"] == 2
 
 
 @pytest.mark.parametrize(("code", "reason"), [(159, "deadline"), (396, "bytes")])
@@ -387,9 +424,13 @@ async def test_the_statement_has_the_request_time_left_within_the_source_limit(
     held: MemoryHandles, reducer: Reducer, engine: RowsEngine, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _serve(monkeypatch, engine)
+    # The request's clock stands still, from the instant the broker's deadlines start at.
+    clock = SimpleNamespace(monotonic=ManualClock(t=time.monotonic()).monotonic)
+    monkeypatch.setattr(query, "time", clock)
+    monkeypatch.setattr(handles, "time", clock)
     c = _one(await _call(reduce=_PLAN))
-    # The whole seconds of the request's 30, less its publication reserve, that are left;
-    # the source allows 60 s.
+    # The whole seconds of the request's 30, less its publication reserve; the source
+    # allows 60 s.
     assert reducer.reads[-1]["max_execution_s"] == 29
     assert reducer.reads[-1]["max_bytes"] == settings.live_result_max_bytes
     # A request with no time left still gives the statement a second.
@@ -409,14 +450,17 @@ async def _stored(
     ttl_s: float = 900,
     audience: tuple[str, ...] = (),
     call: dict[str, Any] | None = None,
+    namespaces: tuple[str, ...] = ("team",),
 ) -> str:
-    """The handle of `rows` rows of the operation, as a cut call stores it, made by
-    `call`."""
+    """The handle of `rows` rows of the operation in each of `namespaces`, as a cut call
+    stores it, made by `call`."""
     [ref] = await handles.store(
         "acme",
         [
             HandleRows(
-                rows_by_namespace={"team": [[i, "a" if i % 3 else "b"] for i in range(rows)]},
+                rows_by_namespace={
+                    ns: [[i, "a" if i % 3 else "b"] for i in range(rows)] for ns in namespaces
+                },
                 columns=_COLUMNS,
                 origin=HandleOrigin(
                     source_id="src-team-events",
@@ -496,6 +540,36 @@ async def test_a_handle_out_of_reach_answers_as_missing(
         await _reduce(handle_id)
 
 
+async def test_a_handle_filed_under_two_namespaces_is_checked_and_audited_in_each(
+    held: MemoryHandles,
+    reducer: Reducer,
+    audited: list[dict[str, Any]],
+    engine: RowsEngine,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    alice = _reach()
+    _serve(monkeypatch, engine, who=alice)
+    handle_id = await _stored(alice, namespaces=("team", "ops"))
+    reducer.rows = [(f'"group-{i:04d}"', i) for i in range(400)]
+    c = _one(await _reduce(handle_id, {**_PLAN, "limit": 10_000}, chars=4_000))
+    [read] = reducer.reads
+    assert list(read["namespaces"]) == ["team", "ops"]
+    assert {ns for ns, _ in alice.reads} == {"team", "ops"}
+    assert sorted(row["namespace"] for row in audited) == ["ops", "team"]
+    assert [row["subjects"][0]["rows_in"] for row in audited] == [120, 120]
+    # A group mixes the rows of both namespaces, so no one namespace may file the groups
+    # as a handle: the cut names no next.
+    assert c.truncated and c.cut is not None and c.cut.reason == "reply_budget"
+    assert c.cut.next is None
+    assert c.handle is not None and c.handle.id == handle_id
+    assert {r["handle_id"] for r in held.rows} == {handle_id}
+    # A grant lost on the second namespace answers as an unknown handle.
+    alice.verdicts["ops"] = False
+    gone = _one(await _reduce(handle_id))
+    assert (gone.status, gone.reason) == ("not_found", "handle_not_found")
+    assert len(reducer.reads) == 1
+
+
 async def test_an_expired_handle_names_the_call_that_makes_it_again(
     held: MemoryHandles, reducer: Reducer, engine: RowsEngine, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -539,6 +613,9 @@ async def test_a_handle_expired_or_erased_while_it_is_reduced_answers_as_a_page_
     reducer.during = held.rows.clear
     called = _one(await _call(reduce=_PLAN))
     assert (called.status, called.reason, called.rows) == ("not_found", "handle_not_found", None)
+    # The operation exists: the call keeps its source and the handle's sentence.
+    assert called.rewrite == {"text": outcomes.HANDLE_NOT_FOUND}
+    assert called.source is not None
     assert audited == []
 
 
@@ -558,8 +635,10 @@ async def test_groups_count_against_the_process_bound_on_live_rows(
 
     monkeypatch.setattr(broker, "reserve_result_bytes", reserve)
     # Refused, the groups read are dropped.
-    refused = _one(await _reduce(handle_id))
+    out = await _reduce(handle_id)
+    refused = _one(out)
     assert (refused.status, refused.reason, refused.rows) == ("skipped", "budget", None)
+    assert refused.truncated and out.truncated
     assert refused.handle is not None and refused.handle.id == handle_id
     assert audited == []
     # Granted, the groups' bytes are held.

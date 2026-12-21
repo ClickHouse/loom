@@ -365,7 +365,7 @@ def reduction_of(plan: ReducePlan) -> reduce.Plan:
 
 def _reduce_rewrite(r: reduce.ReduceRefusal) -> dict[str, Any]:
     """A refused reduction as `param_invalid` names it: where in the plan (`reduce.<path>`),
-    the value sent, the result's columns and the sentence."""
+    the value sent, the column names the field may take and the sentence."""
     return {
         "param": "reduce" if r.field == "reduce" else f"reduce.{r.field}",
         "schema": {"columns": list(r.available)},
@@ -1102,26 +1102,22 @@ async def _reduced(
 
 def _reduced_nothing(d: _Done, plan: reduce.Plan) -> _Done:
     """The reduction of a call that read no row: nothing is stored, so its receipt names
-    the call's address with the plan's digest."""
+    the call's address and, as `params`, the call's bound parameters beside the plan,
+    which tell apart two calls that read nothing."""
+    assert d.receipt is not None
     resolved = reduce.resolve(plan, d.table.columns)
     assert not isinstance(resolved, reduce.ReduceRefusal)  # checked before the call ran
-    rows = reduce.of_nothing(resolved)
-    table = ResultTable(
-        columns=resolved.columns,
-        rows=rows,
-        total=len(rows),
-        total_exact=True,
-        sizes=tuple(len(jsonrows.row_text(r)) for r in rows),
-        rows_sha256=jsonrows.rows_sha256(rows),
-    )
-    plan_json = reduce.as_json(plan)
-    plan_digest = digests.params_digest(plan_json)
+    table = jsonrows.table_of(resolved.columns, reduce.of_nothing(resolved), exact=True)
+    params = {"params": d.receipt.params, "reduce": reduce.as_json(plan)}
+    params_digest = digests.params_digest(params)
     receipt = LiveReceipt(
-        digest=receipts.result_digest_of(d.base.op, plan_digest, table.columns, table.rows_sha256),
+        digest=receipts.result_digest_of(
+            d.base.op, params_digest, table.columns, table.rows_sha256
+        ),
         op=d.base.op,
-        params=plan_json,
-        params_digest=plan_digest,
-        rows=len(rows),
+        params=params,
+        params_digest=params_digest,
+        rows=len(table.rows),
     )
     return _Done(
         at=d.at,
@@ -1129,7 +1125,7 @@ def _reduced_nothing(d: _Done, plan: reduce.Plan) -> _Done:
         table=table,
         fmt=d.fmt,
         receipt=receipt,
-        held=len(rows),
+        held=len(table.rows),
         totals=(d.table.total, d.table.total_exact),
     )
 
@@ -1234,7 +1230,12 @@ async def _handle_reduce(
     )
     answer = _reduce_answer(0, base, got, m, plan, input.format)
     if isinstance(answer, LiveCallResult):
-        return LiveQueryOutput(request_id=request_id, calls=[answer], coverage=_coverage([answer]))
+        return LiveQueryOutput(
+            request_id=request_id,
+            calls=[answer],
+            coverage=_coverage([answer]),
+            truncated=answer.truncated,
+        )
     owner = handles.owner_of(reach)
     out = LiveQueryOutput(request_id=request_id, calls=[answer.base])
     return await _plan(
@@ -1356,11 +1357,12 @@ def _suggestion(address: str, op: Operation) -> dict[str, Any]:
 async def _render_not_found(
     org: str, calls: list[LiveCallResult], reach: LiveReach
 ) -> list[LiveCallResult]:
-    """Fill the `rewrite` of every `not_found` call: its sentence and close matches,
-    ranked once for each address the request repeats and for the first `_RANKINGS_MAX`
-    addresses only. Close matches are best effort: a store that fails while they are read
-    leaves every call its sentence alone."""
-    if not any(c.status == "not_found" for c in calls):
+    """Fill the `rewrite` of every call whose operation is unknown: its sentence and close
+    matches, ranked once for each address the request repeats and for the first
+    `_RANKINGS_MAX` addresses only. A reduce call whose handle went keeps its own answer.
+    Close matches are best effort: a store that fails while they are read leaves every
+    call its sentence alone."""
+    if not any(_unknown(c) for c in calls):
         return calls
     try:
         found, unsearched = await _candidates(org, reach)
@@ -1371,7 +1373,7 @@ async def _render_not_found(
     ranked: dict[str, list[_Candidate] | None] = {}
     out: list[LiveCallResult] = []
     for c in calls:
-        if c.status != "not_found":
+        if not _unknown(c):
             out.append(c)
             continue
         requested = c.op[:_OP_CHARS]
@@ -1388,3 +1390,7 @@ async def _render_not_found(
         rewrite = {"operations": [_suggestion(a, op) for a, op in matches or ()], "text": text}
         out.append(c.model_copy(update={"rewrite": rewrite, "source": None}))
     return out
+
+
+def _unknown(c: LiveCallResult) -> bool:
+    return (c.status, c.reason) == ("not_found", "unknown_operation")

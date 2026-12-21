@@ -114,7 +114,8 @@ class ReduceRefusal:
     field: str
     value: str | None
     sentence: str
-    # The result's column names, the first `AVAILABLE_MAX`.
+    # The names the field may take, the first `AVAILABLE_MAX`: the reduced result's for an
+    # order item, else the result's own.
     available: tuple[str, ...]
 
 
@@ -233,7 +234,12 @@ def resolve(plan: Plan, columns: Sequence[tuple[str, str]]) -> Resolved | Reduce
     order = []
     for i, o in enumerate(plan.order):
         if o.column not in keys:
-            return refused(f"order[{i}].column", o.column, outcomes.reduce_order_text(o.column))
+            return ReduceRefusal(
+                f"order[{i}].column",
+                o.column,
+                outcomes.reduce_order_text(o.column),
+                tuple(keys)[:AVAILABLE_MAX],
+            )
         order.append((keys[o.column], o.desc))
     return Resolved(
         groups=tuple(groups),
