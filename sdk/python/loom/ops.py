@@ -11761,6 +11761,7 @@ class CodePathsStatusOutput(TypedDict, total=False):
     extractor_stamp: NotRequired[str]
     stage_stamps: NotRequired[dict[str, str]]
     language_stamps: NotRequired[dict[str, str]]
+    settings: NotRequired[dict[str, str]]
 
 
 class CodePrCheckInput(TypedDict, total=False):

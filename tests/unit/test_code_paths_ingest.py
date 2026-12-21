@@ -819,13 +819,18 @@ def test_status_lists_the_missing_parts_and_the_indexed_commit(repo: _Repo) -> N
 
 def test_status_with_no_batch_id_shows_the_entry_and_its_newest_batch(repo: _Repo) -> None:
     """What an indexer reads before it ships: the format version and the shape this
-    deployment holds the entry to, the stamps recorded on it, and its newest batch."""
+    deployment holds the entry to, the stamps and row-shaping settings recorded on it,
+    and its newest batch."""
     out = _status(batch_id="")
     assert (out.batch_id, out.status, out.total_parts) == ("", "", 0)
     assert out.format_version == fmt.FORMAT_VERSION and out.shape == fmt.shape_of(_cfg())
     assert out.extractor_stamp == "" and set(out.stage_stamps.values()) == {""}
+    assert out.settings == {}
 
     repo.state[(ORG, NS, "extractor_stamp")] = ("e" * 16, "")
+    shipped = {**fmt.row_settings(), "code_chunk_max_chars": "7"}
+    recorded = json.dumps(shipped, sort_keys=True, separators=(",", ":"))
+    repo.state[(ORG, NS, "index_shipment_settings")] = (recorded, "")
     repo.state[(ORG, NS, "extractor_stamp_chunk")] = ("c" * 16, "")
     repo.state[(ORG, NS, "extractor_stamp_lang_python")] = ("p" * 16, "")
     first, newest = str(uuid.UUID(int=1)), str(uuid.UUID(int=2))
@@ -839,7 +844,7 @@ def test_status_with_no_batch_id_shows_the_entry_and_its_newest_batch(repo: _Rep
         2,
     )
     assert out.extractor_stamp == "e" * 16 and out.stage_stamps["chunk"] == "c" * 16
-    assert out.language_stamps["python"] == "p" * 16
+    assert out.language_stamps["python"] == "p" * 16 and out.settings == shipped
     assert _status(batch_id=first).batch_id == first
 
     with pytest.raises(NotFoundError, match="'acme/code-none' has no repository entry"):

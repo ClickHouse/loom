@@ -104,3 +104,7 @@ class CodePathsStatusOutput(BaseModel):
     stage_stamps: dict[str, str] = Field(default_factory=dict)
     # The stamp recorded per language family; '' where none is.
     language_stamps: dict[str, str] = Field(default_factory=dict)
+    # The row-shaping settings the entry's rows were built with (a header's `settings`),
+    # as its last complete snapshot recorded them; {} when none are. A delta applies only
+    # at these and at the stamps above.
+    settings: dict[str, str] = Field(default_factory=dict)

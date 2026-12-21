@@ -57,6 +57,7 @@ from server.code.domain.index.blame_range import sha_text
 from server.code.domain.index.compiler_tiers import state_value
 from server.code.domain.index.path_snapshot import PathsHeader
 from server.code.domain.index.repos import RepoConfig, externally_indexed, repo_for_namespace
+from server.code.domain.index.state import recorded_settings
 from server.code.store.index import CodeRepo, pg_paths_jobs, scip_objects, upload_jobs
 from server.code.store.index.paths_staging import PathsBatch
 from server.core import errors, leases, pg, pg_lease, rmt_carry
@@ -736,6 +737,7 @@ async def handle_code_paths_status(input: CodePathsStatusInput) -> CodePathsStat
         language_stamps={
             f: state_value(state, f"extractor_stamp_lang_{f}") for f in LANGUAGE_FAMILIES
         },
+        settings=recorded_settings(state),
     )
     if shown is None:
         set_code_span_attributes(route="none", results=0)

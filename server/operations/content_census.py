@@ -105,6 +105,7 @@ NOT_CONTENT: dict[str, str] = {
     "server.code.api.models_paths:CodePathsStatusOutput.extractor_stamp": "version",
     "server.code.api.models_paths:CodePathsStatusOutput.git_head": "hash",
     "server.code.api.models_paths:CodePathsStatusOutput.language_stamps": "version",
+    "server.code.api.models_paths:CodePathsStatusOutput.settings": "config",
     "server.code.api.models_paths:CodePathsStatusOutput.shape": "config",
     "server.code.api.models_paths:CodePathsStatusOutput.stage_stamps": "version",
     "server.code.api.models_read:BundleBlock.local_note": "server_text",
