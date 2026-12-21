@@ -2532,23 +2532,22 @@ _TAKES_NO_BRANCH = (
     "out of the URL (the entry's github_token holds an HTTPS token)"
 )
 _CANNOT_HOLD = (
-    "'code-widgets' takes no branch: the registry cannot hold the remote of the operator's "
-    "entry, which a branch would copy; ask the operator to write it as a path on the server "
-    "or as an HTTPS or SSH URL"
+    "'code-widgets' takes no branch: the remote of the operator's entry is one code.repo.add "
+    "does not take, which a branch would copy; ask the operator to rewrite it as a path on "
+    "the server or as a remote code.repo.add takes"
 )
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("authority", ["", "localhost"])
-async def test_under_the_git_waiver_a_file_url_with_no_host_is_read_by_a_plain_process(
-    plane, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, authority: str
+async def test_under_the_git_waiver_a_file_url_with_no_authority_is_read_by_a_plain_process(
+    plane, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """A `file` URL names a path on the server with no authority or `localhost`: git
-    reads the repository at its path, and the branch's row holds the URL as written."""
+    """A `file` URL with no authority names a path on the server: git reads the
+    repository at its path, and the branch's row holds the URL as written."""
     from server.settings import settings
 
     source, head = _repository(tmp_path)
-    remote = f"file://{authority}{source}"
+    remote = f"file://{source}"
     plain = _host_without_the_sandbox(monkeypatch, plane, remote)
     monkeypatch.setattr(settings, "code_self_service_git_unsandboxed", True)
     out = await admin.handle_code_repo_add_branch(
@@ -2569,17 +2568,20 @@ async def test_under_the_git_waiver_a_file_url_with_no_host_is_read_by_a_plain_p
         ("user:ghp_operator@[x", _TAKES_NO_BRANCH),
         ("user%3Aghp_operator%40host", _CANNOT_HOLD),
         ("somehost", _CANNOT_HOLD),
+        ("localhost", _CANNOT_HOLD),
         ("localhost:8080", _CANNOT_HOLD),
     ],
 )
-async def test_under_the_git_waiver_a_file_url_with_any_other_authority_takes_no_branch(
+async def test_under_the_git_waiver_a_file_url_with_an_authority_takes_no_branch(
     plane, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, authority: str, sentence: str
 ) -> None:
     """git reads nothing of the authority of a `file` URL: as a plain process it reads
     the repository at the URL's path whatever stands before it (user info, in an
-    authority that cannot be split or percent-escaped too, a host, a port), and the
-    branch's row would then hold that text. The branch is refused before any process
-    starts, as a credential where the authority holds an `@`."""
+    authority that cannot be split or percent-escaped too, a host, `localhost`, a port),
+    and the branch's row would then hold that text. A sandboxed job mounts no repository
+    for such a URL, so the same entry would take a branch on one host and none on
+    another. The branch is refused before any process starts, as a credential where the
+    authority holds an `@`."""
     from server.settings import settings
 
     source, _ = _repository(tmp_path)
@@ -2621,15 +2623,17 @@ async def test_a_branch_of_an_operator_entry_whose_url_holds_a_credential_is_ref
     assert started == [] and _registered(plane) == []
 
 
-# An operator entry's remote the registry cannot hold for another reason than a
-# credential.
+# Operator entries' remotes that `code.repo.add` refuses for another reason than a
+# credential, each a URL a clone can read or one git reads as a path.
 _REMOTES_NO_ROW_HOLDS = {
     "query": "https://github.com/acme/widgets.git?access_token=ghp_operator",
     # git reads the scheme as ssh, where the user name is a login: the entry clones
     "git-ssh-login": "git+ssh://git@git.example.com/acme/widgets.git",
     "http": "http://git.example.com/acme/widgets.git",
     "cannot-be-split": "https://user:ghp_operator@[x/acme/widgets.git",
+    "dot-segment": "https://github.com/acme/./widgets.git",  # an HTTPS URL as it is
     "file-url-host": "file://somehost/srv/mirrors/widgets.git",
+    "file-url-localhost": "file://localhost/srv/mirrors/widgets.git",
     "file-url-escaped-user-info": "file://user%3Aghp_operator%40host/srv/mirrors/widgets.git",
 }
 
@@ -2642,9 +2646,14 @@ async def test_a_branch_of_an_operator_entry_whose_remote_the_registry_cannot_ho
     """What else the registry refuses in a remote it stores is refused for a branch too,
     before any job, in one sentence for the admin of the entry, who named no URL: it
     names the entry, says whom to ask, and shows nothing of the URL or of the words the
-    parse has for it. A login name under a scheme the registry does not take is not
-    called a credential."""
+    parse has for it. The sentence is true of each: `code.repo.add` takes none of them,
+    an HTTPS URL with a dot segment in its path included. A login name under a scheme
+    the registry does not take is not called a credential."""
     started = _operator_entry(monkeypatch, plane, remote, "acme/widgets")
+    # no add takes it either, so what the sentence says of it holds
+    with pytest.raises(ValidationError) as add:
+        await admin.handle_code_repo_add(CodeRepoAddInput(org=ORG, repo=remote, branch="main"))
+    assert add.value.to_detail()["code"] == "BAD_REPO"
     with pytest.raises(ValidationError) as ei:
         await admin.handle_code_repo_add_branch(
             CodeRepoAddBranchInput(org=ORG, namespace="code-widgets", branch="release/1.2")
@@ -2652,3 +2661,66 @@ async def test_a_branch_of_an_operator_entry_whose_remote_the_registry_cannot_ho
     assert ei.value.to_detail()["code"] == "REMOTE_REFUSED"
     assert ei.value.to_detail()["message"] == _CANNOT_HOLD
     assert started == [] and _registered(plane) == []
+
+
+# --- no caller names a path ---------------------------------------------------------------
+
+_PATHS = {"absolute": "/srv/repo", "relative": "./repo", "file-url": "file:///srv/repo"}
+_NO_PATH = b"repository must use HTTPS or SSH; local and file remotes are not allowed"
+
+
+def _a_repository_wherever_a_read_looks(monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
+    """The real reads of a remote, each repository job answered as a repository whose
+    one branch is `main` would: a path that reached a read would be listed, and an add
+    of it registered. Returns the jobs started."""
+    from server.code.app.index import sandbox
+
+    started: list[list[str]] = []
+    sha = "a" * 40
+
+    async def _run(argv: Any, **_options: Any) -> Any:
+        started.append(list(argv))
+        symref = f"ref: refs/heads/main\tHEAD\n{sha}\tHEAD\n" if "--symref" in argv else ""
+        return sandbox.JobResult(0, f"{symref}{sha}\trefs/heads/main\n".encode(), b"")
+
+    monkeypatch.setattr(sandbox, "run_job", _run)
+    monkeypatch.setattr(reg, "remote_has_branch", _remote_has_branch)
+    return started
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path", _PATHS.values(), ids=_PATHS)
+async def test_code_repo_add_refuses_a_path_before_any_job(
+    plane, monkeypatch: pytest.MonkeyPatch, path: str
+) -> None:
+    """A read of a path on the server is one `code.repo.add_branch` starts, on the path
+    an operator configured. `code.repo.add` takes a caller's own text, and refuses a
+    path in the words it always had, with a branch named or left for the remote's
+    default: no job starts and nothing is stored."""
+    started = _a_repository_wherever_a_read_looks(monkeypatch)
+    for branch in ("main", ""):
+        with pytest.raises(ValidationError) as ei:
+            await admin.handle_code_repo_add(CodeRepoAddInput(org=ORG, repo=path, branch=branch))
+        detail = ei.value.to_detail()
+        assert detail["code"] == "BAD_REPO" and detail["message"].encode() == _NO_PATH
+    assert started == []
+    assert (plane.ch.inserted, plane.grants, plane.states) == ([], [], [])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path", _PATHS.values(), ids=_PATHS)
+async def test_code_repo_remote_branches_refuses_a_path_before_any_job(
+    plane, monkeypatch: pytest.MonkeyPatch, path: str
+) -> None:
+    """`code.repo.remote_branches` lists what a remote shows for a caller's own text: it
+    refuses a path in the same words, so no op lists the branches at a path on the
+    server."""
+    started = _a_repository_wherever_a_read_looks(monkeypatch)
+    with pytest.raises(ValidationError) as ei:
+        await admin.handle_code_repo_remote_branches(
+            CodeRepoRemoteBranchesInput(org=ORG, repo=path)
+        )
+    detail = ei.value.to_detail()
+    assert detail["code"] == "BAD_REPO" and detail["message"].encode() == _NO_PATH
+    assert started == []
+    assert (plane.ch.inserted, plane.grants, plane.states) == ([], [], [])

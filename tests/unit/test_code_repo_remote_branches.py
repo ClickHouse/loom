@@ -434,13 +434,9 @@ async def test_a_path_remote_is_read_as_its_clone_and_fetch_read_it(
     """An operator entry's remote can be a path on the server. The read before a branch
     of it is registered names the path as the clone and the fetch do: absolute, with
     the upload-pack a repository another uid owns needs, mounted read-only and with no
-    network. A path is never parsed as a remote, which would refuse it."""
+    network."""
     from server.code.app.index import gitrepo, sandbox
 
-    def _refuses(value: str) -> Any:
-        raise AssertionError(f"a path is not parsed as a remote: {value}")
-
-    monkeypatch.setattr(reg, "parse_remote", _refuses)
     monkeypatch.chdir(tmp_path)
     mirror = os.path.join(os.getcwd(), "mirrors", "widgets.git")
     remote = {
@@ -569,8 +565,10 @@ async def test_a_path_remote_that_cannot_be_read_is_not_blamed_on_a_token(
     kept = printed.strip()[-600:]
     assert len(kept) == 600 and kept.endswith("\nfatal: unable to read tree")
     assert _logged() == [f"git ls-remote of acme/widgets at {path} exited 1: {kept}"]
-    # a read that ran out of time reads as a remote's
+    # a read that ran out of time reads as a remote's, and names no provider for a path:
+    # `mirrors/widgets.git` read as a remote would be a GitHub name
     _jobs(monkeypatch, TimeoutError())
-    with pytest.raises(ValueError) as slow:
-        await reg.remote_has_branch("acme/widgets", "main", "", git_remote=path)
-    assert str(slow.value) == "git remote did not answer in time; try again"
+    for remote in (path, "mirrors/widgets.git"):
+        with pytest.raises(ValueError) as slow:
+            await reg.remote_has_branch("acme/widgets", "main", "", git_remote=remote)
+        assert str(slow.value) == "git remote did not answer in time; try again"

@@ -129,9 +129,10 @@ _REFUSED_OTHERWISE = [
     "",
 ]
 # `file` URLs, which it refuses whole. git reads the path of one on this host and nothing
-# of its authority, so the registry holds one whose authority is empty or `localhost`,
-# read as text: user info in the authority, in one that cannot be split too; any other
-# authority, a percent-escape that git decodes included; and what is held.
+# of its authority, and a repository job mounts what follows `file://`, so the registry
+# holds one whose authority is empty, read as text: user info in the authority, in one
+# that cannot be split too; any other authority, `localhost` and a percent-escape that
+# git decodes included; and what is held.
 _FILE_URLS_WITH_USER_INFO = [
     "file://user@host/srv/mirrors/widget.git",
     "file://user:secret@host/srv/mirrors/widget.git",
@@ -140,6 +141,7 @@ _FILE_URLS_WITH_USER_INFO = [
 ]
 _FILE_URLS_WITH_A_HOST = [
     "file://host/srv/mirrors/widget.git",
+    "file://localhost/srv/mirrors/widget.git",
     "file://user%3Asecret%40host/srv/mirrors/widget.git",
     "file://LOCALHOST/srv/mirrors/widget.git",
     "file://localhost:8080/srv/mirrors/widget.git",
@@ -149,7 +151,6 @@ _FILE_URLS_WITH_A_HOST = [
 ]
 _FILE_URLS_HELD = [
     "file:///srv/mirrors/widget.git",
-    "file://localhost/srv/mirrors/widget.git",
     "file:///srv/user@host/widget.git",  # an `@` in the path
     "file:///srv/mirrors/widget.git?token=1#top",  # git reads these as the path's text
 ]
@@ -187,7 +188,7 @@ def test_a_file_url_with_any_other_authority_is_refused_as_no_credential(remote:
 
 
 @pytest.mark.parametrize("remote", _FILE_URLS_HELD)
-def test_a_file_url_with_no_host_or_localhost_is_one_the_registry_holds(remote: str) -> None:
+def test_a_file_url_with_no_authority_is_one_the_registry_holds(remote: str) -> None:
     assert require_local_file_url(remote) is None
 
 

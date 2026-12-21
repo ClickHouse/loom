@@ -50,9 +50,10 @@ class RemoteSpec:
 
 
 class CredentialInUrl(ValueError):
-    """`parse_remote`'s refusal of a URL for the credential in its user info: a user name
-    under https, a password under https or ssh. A caller whose requester did not name the
-    URL catches it and words its own refusal."""
+    """The refusal of a URL for the credential its user info can hold: `parse_remote`'s
+    for a user name under https and a password under https or ssh, and
+    `require_local_file_url`'s for an `@` in the authority of a `file` URL. A caller whose
+    requester did not name the URL catches it and words its own refusal."""
 
 
 def _clean_path(path: str) -> str:
@@ -118,17 +119,19 @@ def parse_remote(value: str) -> RemoteSpec:
 
 
 def require_local_file_url(remote: str) -> None:
-    """ValueError unless the `file` URL `remote` is one a registry row can hold. git
-    reads the path of a `file` URL on this host and nothing of its authority, the text
-    between `file://` and the next `/`: a host, a port, user info or a percent-escape
-    there changes nothing of what it reads. So the authority is empty or `localhost`,
-    read as text, and any other is refused: as `CredentialInUrl` where it holds an `@`,
-    since what stands before one can be a credential."""
+    """ValueError unless the `file` URL `remote` is one a registry row can hold: one with
+    an empty authority, `file:///<path>`. git reads the path of a `file` URL on this host
+    and nothing of its authority, the text between `file://` and the next `/`: a host, a
+    port, user info or a percent-escape there changes nothing of what it reads. A
+    repository job mounts what follows `file://` as the path, so behind an authority,
+    `localhost` included, it mounts no repository. Every authority is refused: as
+    `CredentialInUrl` where it holds an `@`, since what stands before one can be a
+    credential."""
     authority = remote.removeprefix("file://").split("/", 1)[0]
     if "@" in authority:
         raise CredentialInUrl("a file URL must not contain user info")
-    if authority not in ("", "localhost"):
-        raise ValueError("a file URL names a path on this host: no host but localhost")
+    if authority:
+        raise ValueError("a file URL names a path on this host and no host, as file:///<path>")
 
 
 # Hosts that serve one host's repositories under another name, and the hosts that take

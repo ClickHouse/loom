@@ -1439,13 +1439,12 @@ class CodeSettings(BaseModel):
     # True lets a host without the sandbox add and fetch a self-service entry with a
     # network remote: its git jobs (ls-remote, clone, fetch) run as plain processes and
     # it gets no compiler tier. It also lets that host add a branch of an operator entry
-    # whose remote is a path on the server. Such a branch is fetched and indexed there
-    # under either value, unless code_sandbox_required is set, as plain processes: it
-    # keeps the Go, Python and TypeScript compiler tiers and gets no C/C++ or JVM tier.
-    # Refused at load without code_self_service_platform_admin_only, where a request can
-    # carry no principal (auth off, or mcp_auth_mode open), and with
-    # code_sandbox_required. False: an entry with a network remote needs the sandbox,
-    # and so does adding any entry.
+    # whose remote is a path on the server; what such a branch runs there, under either
+    # value, is in "Without the sandbox" in code-index-operations.md. Refused at load
+    # without code_self_service_platform_admin_only, where a request can carry no
+    # principal (auth off, or mcp_auth_mode open), and with code_sandbox_required.
+    # False: an entry with a network remote needs the sandbox, and so does adding any
+    # entry.
     code_self_service_git_unsandboxed: bool = False
     # Largest file one process of a sandboxed repository job may write, in MiB (a
     # pack or index.scip).

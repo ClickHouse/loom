@@ -27,12 +27,12 @@ runs it, on a host with the AppArmor profile loaded. On the others, the released
 included, index a repository through `LOOM_CODE_REPOS_JSON`
 ([quickstart](../../getting-started/quickstart.md#optional-index-a-repository-on-the-released-stack)).
 
-One entry added here is still fetched and indexed without the sandbox: a branch of an
-operator entry whose remote is a path on the server. Its clone and fetches read that
-path, so they run as plain processes, unless `LOOM_CODE_SANDBOX_REQUIRED` is set. It
-keeps the fast tier and the Go, Python and TypeScript compiler tiers, whose dependency
-installs and module downloads then run outside the egress proxy, and gets no C/C++ or
-JVM tier, which run the repository's build.
+An entry added here over a path on the server is still fetched and indexed without the
+sandbox, unless `LOOM_CODE_SANDBOX_REQUIRED` is set: it is a branch of a repository an
+operator entry reads at that path, and its clone and fetches read the path and run as
+plain processes. It keeps the fast tier and the Go, Python and TypeScript compiler
+tiers, whose dependency installs and module downloads then run outside the egress
+proxy, and gets no C/C++ or JVM tier, which run the repository's build.
 
 A deployment that cannot run the sandbox can instead index the repositories its
 platform admins add. `LOOM_CODE_SELF_SERVICE_GIT_UNSANDBOXED=true` lifts the refusal and
@@ -42,9 +42,9 @@ connect to its remote with nothing vetting the address. It loads only together w
 a principal: with auth on and MCP not in `open` mode. Such a repository gets the fast
 tier and no compiler tier
 ([without the sandbox](../../operations/code-index-operations.md#repository-job-sandbox)).
-The setting also lifts the refusal of `code.repo.add_branch` on an operator entry whose
-remote is a path on the server. That branch's git jobs connect to no host, and it is
-indexed as the paragraph above says with the setting on or off.
+The setting also lifts the refusal of `code.repo.add_branch` on an entry whose remote is
+a path on the server. That branch's git jobs connect to no host, and it is indexed as
+the paragraph above says with the setting on or off.
 
 Each org holds at most `LOOM_CODE_SELF_SERVICE_MAX_REPOS` (20) entries.
 
@@ -127,42 +127,39 @@ Rules:
 - An operator entry's remote can be a path on the server: a mirror or a checkout on its
   disk. `code.repo.add_branch` on such an entry reads the repository at that path and
   registers the branch over the same path, as the entry writes it; a branch of that
-  branch is added the same way. The caller names the branch and no path:
-  `code.repo.add` and `code.repo.remote_branches` refuse one, so no op lists the
-  branches at a path. The dashboard's **Add branch** takes the branch name as typed and
-  calls `code.repo.add_branch` with the entry's namespace, for an entry over a path as
-  for any other. The read is a repository job: inside the sandbox the path is mounted
-  read-only and the job has no network. On a host without the sandbox, where
-  `LOOM_CODE_SELF_SERVICE_GIT_UNSANDBOXED` admits the op for a platform admin, the read
-  is a plain process on the server, as the entry's clone and fetches are there. A read
-  that git ends with an error answers `REMOTE_REFUSED` in a sentence that names the
+  branch is added the same way. `code.repo.add` and `code.repo.remote_branches` refuse
+  a path, so no op lists the branches at one. The dashboard's **Add branch** takes the
+  branch name as typed and calls `code.repo.add_branch` with the entry's namespace, for
+  an entry over a path as for any other. The process that answers the op reads the
+  path, a relative one against its own working directory, so where only the workers
+  hold the path the op answers the sentence of a failed read
+  ([how the read is confined](../../architecture/security.md#the-gate)). A read that
+  git ends with an error answers `REMOTE_REFUSED` in a sentence that names the
   repository, not the path, and says to ask the operator; git's own words are in the
   server log. A read that runs out of time answers `REMOTE_REFUSED` with
   `git remote did not answer in time; try again`.
-- The answer of such a branch gives the path as `remote`, and as `provider` the one
-  `code.index_status` gives for the entry. It is `github` where the path reads as a
-  GitHub `owner/name`: after surrounding white space and trailing `/` are dropped, two
-  parts around one `/`, each of letters, digits, `_`, `.` and `-`, with no `..` in the
-  path and neither part `.` or `.git`, as `mirrors/widgets` and `mirrors/widgets/` are.
-  For any other path the entry's `repo` is read by the same rule, so `acme/widgets` and
-  `acme.team/api` answer `github`; a `repo` written as a URL answers the provider of
-  its host, and anything else `git`.
-- Every viewer of the branch's namespace reads the path, as viewers of the entry's
-  namespace read it for the entry: `code.index_status` gives it as the `repo_remote`
-  state, `code.index_status` and `code.repos` give it in the detail of the `cloning`
-  stage, and after a clone that failed both give it in the error of the `fetch` tier's
-  health record, where only credentials are masked. The branch is cloned and fetched as
-  any repository added here over a local path is
-  ([repository-job sandbox](../../operations/code-index-operations.md#repository-job-sandbox)).
-- An entry whose remote the registry cannot hold takes no branch, since the branch's
-  row would copy it. The call answers `REMOTE_REFUSED` before any job, in a sentence
-  that names the entry, says to ask the operator and shows nothing of the remote. Such
-  a remote is a URL under a scheme other than `https`, `ssh` and `file` (`http://`,
-  `git+ssh://`), one with a query or a fragment, one that cannot be parsed, and a `file`
-  URL whose authority is neither empty nor `localhost`: git reads the path of a `file`
-  URL and nothing of what stands before it. User info that can be a credential has a
-  sentence of its own: a user name under `https`, a password under `https` or `ssh`,
-  an `@` in the authority of a `file` URL.
+- The answer of such a branch gives the path as `remote`, and every viewer of the
+  branch's namespace reads it, as viewers of the entry's namespace read it for the
+  entry ([where it is shown](../../architecture/security.md#the-gate)). As `provider`
+  the answer gives the one `code.index_status` gives for the entry. It is `github`
+  where the path reads as a GitHub `owner/name`: after surrounding white space and
+  trailing `/` are dropped, two parts around one `/`, each of letters, digits, `_`, `.`
+  and `-`, with no `..` in the path and neither part `.` or `.git`, as
+  `mirrors/widgets` and `mirrors/widgets/` are. For any other path the entry's `repo`
+  is read as a remote is: `acme/widgets` and `acme.team/api` are GitHub names and
+  answer `github`, an HTTPS or SSH remote answers the provider of its host, and a
+  `repo` that reading refuses answers `git`.
+- A branch's row copies the entry's remote, so an entry takes a branch only over a
+  remote the registry holds: a path on the server, a `file:///<path>` URL, or a remote
+  that `code.repo.add` takes and that holds no credential. Over any other the call
+  answers `REMOTE_REFUSED` before any job, in a sentence that names the entry, says to
+  ask the operator and shows nothing of the remote. User info that can be a credential
+  has a sentence of its own: a user name under `https`, a password under `https` or
+  `ssh`, an `@` in the authority of a `file` URL. Every other such remote is one
+  `code.repo.add` refuses, for example a URL under `http://` or `git+ssh://`, one with
+  a query or a fragment, one whose path holds a dot segment, and a `file` URL with a
+  host, `localhost` included: git reads the path of a `file` URL and nothing of what
+  stands before it, so the operator writes the path.
 - Where the deployment's git goes through a forward proxy, `code.repo.add` and
   `code.repo.remote_branches` take a `git_proxy_identity`, the user name the
   repository's git presents to that proxy, from a platform admin only: the caller

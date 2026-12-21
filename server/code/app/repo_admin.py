@@ -131,10 +131,11 @@ async def _require_sandbox() -> None:
     own build code, and its clone talks to a host they chose: both need the
     repository-job sandbox (code/app/index/sandbox.py), so without it the add
     is refused. LOOM_CODE_SELF_SERVICE_GIT_UNSANDBOXED admits it instead: the
-    entry's git jobs then run as plain processes and it gets no compiler tier
-    (`compiler_tier.unsandboxed_skip`). The first call probes (runs a job), so
-    off the event loop, with the setting on too: the remote job that follows
-    asks the same probe on the loop."""
+    entry's git jobs then run as plain processes, and `compiler_tier.unsandboxed_skip`
+    says which tiers it gets: none with a network remote, and over a path on the
+    server (a branch of an operator entry) the ones that run no build of the
+    repository. The first call probes (runs a job), so off the event loop, with the
+    setting on too: the remote job that follows asks the same probe on the loop."""
     from server.code.app.index.sandbox import sandbox_available
 
     if not await asyncio.to_thread(sandbox_available):
@@ -164,10 +165,11 @@ def _require_reachable(git_remote: str) -> None:
 def _require_remote_a_row_holds(namespace: str, git_remote: str) -> None:
     """The last check before the remote job: a branch's row and its answer would copy
     the remote of the entry it is added from as written, so it is one the registry can
-    hold. A path is. A `file` URL is with no host but `localhost`, and any other remote
-    as `parse_remote` takes it. The refusal names the entry, whose admin named no URL,
-    says whom to ask and shows nothing of the URL or of the parse's words; user info
-    that can be a credential has its own sentence."""
+    hold: a path, a `file` URL with no authority (`require_local_file_url`), or a remote
+    `parse_remote` takes, as `code.repo.add` asks of the one it stores. The refusal
+    names the entry, whose admin named no URL, says whom to ask and shows nothing of the
+    URL or of the parse's words; user info that can be a credential has its own
+    sentence."""
     from server.code.app.index.gitrepo import is_local_remote
 
     try:
@@ -185,9 +187,9 @@ def _require_remote_a_row_holds(namespace: str, git_remote: str) -> None:
         ) from None
     except ValueError:
         raise ValidationError(
-            f"{quoted_name(namespace)} takes no branch: the registry cannot hold the remote "
-            "of the operator's entry, which a branch would copy; ask the operator to write "
-            "it as a path on the server or as an HTTPS or SSH URL",
+            f"{quoted_name(namespace)} takes no branch: the remote of the operator's entry "
+            "is one code.repo.add does not take, which a branch would copy; ask the operator "
+            "to rewrite it as a path on the server or as a remote code.repo.add takes",
             code="REMOTE_REFUSED",
         ) from None
 

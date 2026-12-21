@@ -12570,33 +12570,30 @@ in ClickHouse as before.
 
 584. **`code.repo.add_branch` adds a branch of an entry whose remote is a path on the
      server** (no migration, no stored form, no wire field): on N the op reads the
-     repository of an operator entry whose remote is a path or a `file` URL with
-     `git ls-remote`, the remote named as the clone and the fetch name it, and
+     repository of an operator entry whose remote is a path or a `file:///<path>` URL
+     with `git ls-remote`, the remote named as the clone and the fetch name it, and
      registers the branch: a `loom.code_repos` row whose `git_remote` is the entry's
-     path as the entry writes it. N-1 parses every remote as a URL first, and reads a
-     relative path as a GitHub `owner/name` where, after surrounding white space and
-     trailing `/` are dropped, it is two parts around one `/`, each of letters, digits,
-     `_`, `.` and `-`, with no `..` in the path and neither part `.` or `.git`
-     (`mirrors/widgets`, `mirrors/widgets.git`, `mirrors/widgets/`). For such a path
-     it starts the read on the path as written, where N names it absolute and with the
-     clone's `--upload-pack`, and registers the same row when that read succeeds. For
-     every other path it answers `REMOTE_REFUSED` before any job: an absolute path, a
-     `file` URL, and a relative path that is no such pair (`widgets.git`,
-     `./widgets.git`, `../widgets`, `checkout/.git`, `~/widgets`,
-     `srv/mirrors/widgets`). So while both serve, the answer depends on the replica
+     path as the entry writes it. N-1 parses every remote as a URL first. That parse
+     reads some relative paths as a GitHub `owner/name`
+     ([the answer's provider](../features/code-index/repositories.md#self-service-repositories)),
+     such as `mirrors/widgets`, `mirrors/widgets.git` and `mirrors/widgets/`. For such
+     a path N-1 starts the read on the path as written, where N names it absolute and
+     with the clone's `--upload-pack`, and registers the same row when that read
+     succeeds. For every other path it answers `REMOTE_REFUSED` before any job: an
+     absolute path, a `file` URL, and a relative path that is no such pair, such as
+     `widgets.git`, `./widgets.git`, `../widgets`, `checkout/.git`, `~/widgets` and
+     `srv/mirrors/widgets`. So while both serve, the answer depends on the replica
      that serves the call, and a call N-1 refused registers the branch when a replica
      of N serves it. The row is one N-1 reads as N does: a registry entry with a local
      remote, which both builds clone and fetch under one rule
      (`compiler_tier.unsandboxed_skip`), so a worker of either build indexes the
-     branch. An entry whose remote the registry cannot hold takes no branch on either
-     build, `REMOTE_REFUSED` before any job: a URL with a credential in its user info
-     (a user name under `https`, a password under `https` or `ssh`), under a scheme
-     other than `https`, `ssh` and `file`, with a query or a fragment, or that cannot
-     be parsed, and a `file` URL whose authority is neither empty nor `localhost`. N's
-     sentences name the entry and say to ask the operator, N-1's are the ones an add
-     gives for a URL its caller named. Every other remote is read alike on both
-     builds. No fleet gate and no migration. After a rollback the rows stay valid and
-     indexed, and N-1 answers the next branch of such an entry as it did before.
+     branch. An entry whose remote N's registry cannot hold
+     ([which](../features/code-index/repositories.md#self-service-repositories)) takes
+     no branch on either build, `REMOTE_REFUSED` before any job: N's sentences name
+     the entry and say to ask the operator, N-1's are the ones an add gives for a URL
+     its caller named. Every other remote is read alike on both builds. No fleet gate
+     and no migration. After a rollback the rows stay valid and indexed, and N-1
+     answers the next branch of such an entry as it did before.
      `tests/unit/test_code_remote_spec.py` checks which URLs hold a credential and
      which `file` URLs the registry holds,
      `tests/unit/test_code_repo_remote_branches.py` and

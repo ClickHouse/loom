@@ -668,11 +668,12 @@ async def _ls_remote(
     stdout, or ValueError with a sentence a person can act on. Authenticates through the
     environment (the token never reaches argv); the child never outlives the call.
     `proxy_identity` names the repository to an operator's git proxy: no row holds it yet.
-    A remote that is a path on this host (an operator entry's) is named as the clone and
-    the fetch name it (`job_remote`, `upload_pack_args`), so the three read one
-    repository. Inside the sandbox the path is mounted read-only and the job has no
-    network. On a host without it, where LOOM_CODE_SELF_SERVICE_GIT_UNSANDBOXED admits
-    the op, the read is a plain process, as the entry's clone and fetches are there."""
+    A remote that is a path on this host (an operator entry's, or the copy of it a
+    branch's row holds) is named as the clone and the fetch name it (`job_remote`,
+    `upload_pack_args`), so the three read one repository. Inside the sandbox the path
+    is mounted read-only and the job has no network. On a host without it, where
+    LOOM_CODE_SELF_SERVICE_GIT_UNSANDBOXED admits the op, the read is a plain process,
+    as the entry's clone and fetches are there."""
     from server.code.app.index.git_proxy import GitProxyRefused, refused_by_proxy
     from server.code.app.index.gitrepo import (
         auth_env,
@@ -685,8 +686,9 @@ async def _ls_remote(
 
     remote = job_remote(git_remote or remote_for(repo))
     local = is_local_remote(remote)
-    # A path has no provider to name. Any other remote is parsed before a job starts, as
-    # an add parses the one it stores: a remote it would refuse takes no branch.
+    # A path has no provider to name. Any other remote is parsed here for the provider
+    # the sentences below name, and for no more: the handlers refuse, before they call,
+    # a remote this parse refuses.
     provider = "git" if local else parse_remote(remote).provider
     try:
         done = await run_job(
