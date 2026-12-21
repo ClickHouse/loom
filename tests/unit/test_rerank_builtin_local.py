@@ -507,9 +507,10 @@ async def test_a_wait_for_a_condition_fails_under_a_manual_loop_clock_too(
 
 
 def _within(timeout_s: float) -> dict[str, float]:
-    """`LocalReranker.scores`' deadline and timeout for a rerank of `timeout_s` called
-    now."""
-    return {"deadline": asyncio.get_running_loop().time() + timeout_s, "timeout_s": timeout_s}
+    """`LocalReranker.scores`' deadline, `timeout_s` from a rerank called now, and the
+    time of that call."""
+    now = asyncio.get_running_loop().time()
+    return {"deadline": now + timeout_s, "since": now}
 
 
 async def _local(cands: list[R.RerankCandidate], **kw: Any) -> list[R.RerankCandidate]:
@@ -752,7 +753,8 @@ async def test_a_search_the_time_before_its_inference_leaves_too_little_ends_its
 
     await _loaded()
     _spending_checks(monkeypatch, 0.9)
-    # a pair takes 0.25 s: it fits the 1 s timeout, not the 0.1 s the checks leave
+    # a pair takes 0.25 s: it fits the 0.95 s from the call to the deadline less
+    # HANDOFF_S, not the 0.05 s the checks leave less it
     local_rerank._turns().rate[catalog.DEFAULT_LOCAL_RERANK_MODEL] = _pair_rate("a 1", 0.25)
     cands = _cands("a 1", "b 2")
     degradations.begin()
@@ -2790,7 +2792,8 @@ async def test_a_free_slot_starts_no_inference_the_checks_leave_too_little_of_a_
 ) -> None:
     """A free slot scores at least the first candidate whatever the estimate unless the time
     the checks before the inference spent is what leaves none fitting: the alias's rate
-    fits the first in the whole rerank timeout but none in what the checks left. Started,
+    fits the first in the time from the call to the deadline, here the whole rerank
+    timeout, but none in what the checks left. Started,
     it would be cut for that time alone, a provider failure in memory search, and hold the
     slot for scores nobody reads, so the search keeps its order as for a timeout the checks
     spent, and never takes the slot."""
@@ -2810,7 +2813,8 @@ async def test_a_free_slot_starts_no_inference_the_checks_leave_too_little_of_a_
 
     monkeypatch.setattr(turns.slot, "acquire", _counted)
     texts = ("a 1", "b 2")
-    # a pair takes 0.25 s: it fits the 1 s timeout, not the 0.1 s the checks leave
+    # a pair takes 0.25 s: it fits the 0.95 s from the call to the deadline less
+    # HANDOFF_S, not the 0.05 s the checks leave less it
     turns.rate[catalog.DEFAULT_LOCAL_RERANK_MODEL] = _pair_rate("a 1", 0.25)
     degradations.begin()
     out = await _local(_cands(*texts), timeout_s=1.0, own_deadline=own_deadline)
@@ -3002,31 +3006,129 @@ async def test_code_search_deadline_cuts_a_wait_for_the_slot_as_a_stage(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("spent_by", ["earlier stages", "checks"])
-async def test_code_search_starts_no_inference_the_time_before_it_leaves_too_little(
-    stub_model: type[_StubCrossEncoder], monkeypatch: pytest.MonkeyPatch, spent_by: str
+async def test_a_memory_search_re_read_takes_no_seat_its_wall_budget_would_cut(
+    stub_model: type[_StubCrossEncoder], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The slot judges a code.search by LOOM_MEMORY_SEARCH_RERANK_TIMEOUT_S, and counts as
-    spent whatever shortened the time to its deadline: the earlier stages, which leave the
-    rerank stage 1 s, or the checks, which take 7 s of the 8. With the units priced at
-    2 s the search starts no inference, keeps its fused order, names no cut and is not
+    """A fresh-hit re-read runs the whole memory search again within what is left of its
+    wall budget, here 0.3 s, which cuts it there (`consistency._sequential_pass`). Its
+    rerank, of org a, finds org b's inference running and another search of b waiting for
+    the slot. Judged by its 5 s rerank timeout alone, it would take the seat from b's
+    waiter and then be cut, and neither would rerank; with the pass's cut declared, it
+    keeps its order as busy at once, and b's waiter keeps the seat and gets its turn."""
+    import server.memory.app.search as search_package
+    from server.core.datetimes import naive_utc_now
+    from server.memory.api.models_search import MemorySearchInput
+    from server.memory.app.search import consistency
+    from server.memory.app.search.budget import SearchBudget
+
+    await _loaded()
+    monkeypatch.setattr(local_rerank, "_RECHECK_S", 30.0)
+    reranker = local_rerank.reranker(catalog.DEFAULT_LOCAL_RERANK_MODEL)
+    turns = local_rerank._turns()
+    stub_model.hold = threading.Event()
+    reread = _cands("r 1", "r 2")
+
+    async def _search(input: MemorySearchInput) -> Any:
+        ranked = await _local(reread, timeout_s=5, org=str(input.org))
+        return SimpleNamespace(results=ranked, retrieval_work={})
+
+    monkeypatch.setattr(search_package, "handle_memory_search", _search)
+    monkeypatch.setattr("server.memory.store.read_your_writes_enabled", lambda: True)
+    monkeypatch.setattr(consistency.pg, "enabled", lambda: False)
+    fresh = SimpleNamespace(created_at=naive_utc_now().strftime("%Y-%m-%d %H:%M:%S"))
+    ctx = SimpleNamespace(
+        input=MemorySearchInput(org="a", namespace="n", agent="x", query="q"),
+        search_budget=SearchBudget(max_wall_ms=300),
+        namespaces=["n"],
+    )
+    try:
+        held, waiting = await _held_with_seat(reranker, "b", "b")
+        degradations.begin()
+        out = await asyncio.wait_for(consistency._consistency_reread(ctx, [fresh]), 5)  # type: ignore[arg-type]
+        assert out is not None and out.results is reread
+        assert degradations.current() == ["rerank:local: input_order_kept (busy)"]
+        seat = turns.seat
+        assert seat is not None and seat.org == "b" and not waiting.done()
+    finally:
+        stub_model.hold.set()
+    assert await held == [1.0] and await waiting == [1.0]
+    assert [docs for _, docs in stub_model.calls] == [["h 1"], ["s 1"]]
+
+
+@pytest.mark.parametrize("loop_kind", _LOOP_KINDS)
+def test_code_search_s_stage_cuts_a_running_inference_with_no_provider_failure(
+    stub_model: type[_StubCrossEncoder], monkeypatch: pytest.MonkeyPatch, loop_kind: str
+) -> None:
+    """A code.search whose `deadline_ms` leaves the rerank stage 0.6 s, less than
+    LOOM_MEMORY_SEARCH_RERANK_TIMEOUT_S, starts its inference on a free slot with no rate
+    yet, and the stage cuts it as it runs: the inference's own deadline, counted from the
+    later call, has not passed, so the cut is the request's, named in `partial_reason`,
+    with no provider failure and no timed-out rerank in `degraded`. The inference keeps
+    the slot until it ends, and writes its rate."""
+
+    async def _case() -> None:
+        from server.code.app.search import rerank as code_rerank
+        from server.code.domain.deadline import Budget
+        from server.code.domain.units import CodeUnit
+
+        await _loaded()
+        monkeypatch.setattr(settings, "memory_search_rerank_timeout_s", 30.0)
+        failures: list[str] = []
+        monkeypatch.setattr(
+            R.provider_health, "record_failure", lambda provider, err: failures.append(provider)
+        )
+        turns = local_rerank._turns()
+        stub_model.hold = threading.Event()
+        units = [CodeUnit(unit_id=f"u{i}", path=f"p{i}.py", body=f"body {i}") for i in range(3)]
+        budget = Budget(ms=code_rerank._PAGE_RESERVE_MS + 600)
+        result = SimpleNamespace(budget=budget, score_explanation_extra="", pick_confidence="")
+        plan = ("builtin:local", 50, 300, None)
+        degradations.begin()
+        try:
+            ranked, ordered = await asyncio.wait_for(
+                code_rerank._rerank_stage(plan, "q", units, {}, result, org="o"), timeout=5
+            )
+            assert ranked == units and ordered == frozenset()
+            assert budget.cut == ["rerank cut at the deadline"]
+            assert len(stub_model.calls) == 1 and turns.slot.locked()
+            assert failures == [] and degradations.current() == []
+        finally:
+            stub_model.hold.set()
+        await _until(lambda: not turns.slot.locked())
+        assert catalog.DEFAULT_LOCAL_RERANK_MODEL in turns.rate and failures == []
+
+    _on_loop(loop_kind, _case)
+
+
+def _priced(units: list[Any], seconds: float) -> int:
+    """The default alias's rate, set so that code.search's query "q" over `units` takes
+    `seconds`; returns the characters the rate counts for them."""
+    chars = sum(
+        len("q") + len(f"{u.path} {u.symbol}{u.signature}\n{u.body}") + local_rerank.PAIR_CHARS
+        for u in units
+    )
+    local_rerank._turns().rate[catalog.DEFAULT_LOCAL_RERANK_MODEL] = seconds / chars
+    return chars
+
+
+@pytest.mark.asyncio
+async def test_code_search_starts_no_inference_its_checks_leave_too_little(
+    stub_model: type[_StubCrossEncoder], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A code.search whose stage has 30 s left reranks with LOOM_MEMORY_SEARCH_RERANK_TIMEOUT_S,
+    8 s from the call to its deadline, of which the checks take 7 s. With the units priced
+    at 2 s the search starts no inference, keeps its fused order, names no cut and is not
     counted as reranked."""
     from server.code.app.search import rerank as code_rerank
     from server.code.domain.units import CodeUnit
 
     await _loaded()
     monkeypatch.setattr(settings, "memory_search_rerank_timeout_s", 8.0)
-    _spending_checks(monkeypatch, 7.0 if spent_by == "checks" else 0.0)
+    _spending_checks(monkeypatch, 7.0)
     units = [CodeUnit(unit_id="u0", path="p0.py", body="body 0")]
-    excerpt = f"{units[0].path} {units[0].symbol}{units[0].signature}\n{units[0].body}"
-    local_rerank._turns().rate[catalog.DEFAULT_LOCAL_RERANK_MODEL] = 2.0 / (
-        len("q") + len(excerpt) + local_rerank.PAIR_CHARS
-    )
+    _priced(units, 2.0)
     cut: list[str] = []
-    stage_s = 1.0 if spent_by == "earlier stages" else 30.0
-    budget = SimpleNamespace(
-        left_ms=lambda: stage_s * 1000 + code_rerank._PAGE_RESERVE_MS, drop=cut.append
-    )
+    budget = SimpleNamespace(left_ms=lambda: 30_000 + code_rerank._PAGE_RESERVE_MS, drop=cut.append)
     result = SimpleNamespace(budget=budget, score_explanation_extra="", pick_confidence="")
     work: dict[str, Any] = {}
     degradations.begin()
@@ -3040,6 +3142,44 @@ async def test_code_search_starts_no_inference_the_time_before_it_leaves_too_lit
         "rerank:local: input_order_kept (timeout spent before inference)"
     ]
     assert not local_rerank._turns().slot.locked()
+
+
+@pytest.mark.asyncio
+async def test_code_search_starts_an_inference_its_stage_leaves_too_little_and_writes_its_rate(
+    stub_model: type[_StubCrossEncoder], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """On a free slot, a code.search whose earlier stages leave the rerank stage less time
+    than the rate prices its units at starts its inference all the same, as the checks
+    took none of that time: the rate here says 2 s for a stage of 1 s, and the inference
+    takes 0.4 s. The units are reranked, and the finished inference writes the new rate,
+    which a search refused for the old one would never have replaced."""
+    from server.code.app.search import rerank as code_rerank
+    from server.code.domain.units import CodeUnit
+
+    await _loaded()
+    monkeypatch.setattr(settings, "memory_search_rerank_timeout_s", 8.0)
+    clock = _spending_checks(monkeypatch, 0.0)
+    units = [CodeUnit(unit_id="u0", path="p0.py", body="body 0")]
+    chars = _priced(units, 2.0)
+    score = local_rerank.score
+
+    def _taking(*args: Any) -> list[float]:
+        clock.advance(0.4)
+        return score(*args)
+
+    monkeypatch.setattr(local_rerank, "score", _taking)
+    cut: list[str] = []
+    budget = SimpleNamespace(left_ms=lambda: 1000 + code_rerank._PAGE_RESERVE_MS, drop=cut.append)
+    result = SimpleNamespace(budget=budget, score_explanation_extra="", pick_confidence="")
+    work: dict[str, Any] = {}
+    degradations.begin()
+    plan = ("builtin:local", 50, 300, None)
+    _, ordered = await code_rerank._rerank_stage(plan, "q", units, work, result, org="o")
+    assert ordered == frozenset({"u0"}) and work["inline_rerank_used"] == 1
+    assert len(stub_model.calls) == 1 and cut == [] and degradations.current() == []
+    await _until(lambda: not local_rerank._turns().slot.locked())
+    rate = local_rerank._turns().rate[catalog.DEFAULT_LOCAL_RERANK_MODEL]
+    assert rate * chars == pytest.approx(0.4)
 
 
 @pytest.mark.asyncio
@@ -3203,10 +3343,9 @@ async def test_code_search_bounds_builtin_local_by_its_stage_or_the_setting(
     left_ms: float | None,
     deadline: float,
 ) -> None:
-    """builtin:local's inference in code.search ends by what its `deadline_ms` leaves the
+    """builtin:local's slot deadline in code.search is what its `deadline_ms` leaves the
     rerank stage or LOOM_MEMORY_SEARCH_RERANK_TIMEOUT_S from the call, whichever comes
-    first, and the slot judges what the checks or the earlier stages spent against the
-    setting (`Spent`)."""
+    first, and the slot counts the time the checks take from that call (`Spent`)."""
     from server.code.app.search import rerank as code_rerank
     from server.code.domain.units import CodeUnit
 
@@ -3216,9 +3355,9 @@ async def test_code_search_bounds_builtin_local_by_its_stage_or_the_setting(
     seen: list[tuple[float, float]] = []
 
     async def _scores(
-        self: Any, query: str, passages: list[str], *, deadline: float, timeout_s: float, org: str
+        self: Any, query: str, passages: list[str], *, deadline: float, since: float, org: str
     ) -> list[float]:
-        seen.append((deadline, timeout_s))
+        seen.append((deadline, since))
         return [0.0] * len(passages)
 
     monkeypatch.setattr(local_rerank.LocalReranker, "scores", _scores)
@@ -3229,7 +3368,7 @@ async def test_code_search_bounds_builtin_local_by_its_stage_or_the_setting(
     result = SimpleNamespace(budget=budget, score_explanation_extra="", pick_confidence="")
     plan = ("builtin:local", 50, 300, None)
     await code_rerank._rerank_stage(plan, "q", units, {}, result, org="o")
-    assert seen == [(deadline, 8.0)]
+    assert seen == [(deadline, 0.0)]
 
 
 @pytest.mark.asyncio
