@@ -646,6 +646,49 @@ async def test_a_manifest_check_keeps_a_workspace_s_shared_modules_apart_from_ea
 
 
 @pytest.mark.asyncio
+async def test_a_manifest_check_compares_a_shared_set_with_the_manifests_ahead_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The fast tier wrote each of 2,048 `go.mod` files below a root `go.work` past the
+    stamp, with bytes the batch's commit lacks (`uncovered_of`): no build read them, so no
+    file they reach is asked about. Every file shares one set of the 2,048 manifests
+    (`_reaching`), compared with those ahead once, stopping at the first it holds, not
+    intersected with them once per file (4,194,304 entries)."""
+    taken: list[str] = []
+
+    class Shared(frozenset[str]):
+        def isdisjoint(self, other: Any) -> bool:
+            taken.append("isdisjoint")
+            return super().isdisjoint(other)
+
+        def __and__(self, other: Any) -> frozenset[str]:
+            taken.append("&")
+            return super().__and__(other)
+
+    class Ahead(set[str]):
+        def isdisjoint(self, other: Any) -> bool:
+            taken.append("isdisjoint")
+            return super().isdisjoint(other)
+
+        def __rand__(self, other: Any) -> set[str]:
+            taken.append("&")
+            return super().__rand__(other)
+
+    modules = sorted(f"m{i:04}" for i in range(2048))
+    manifests = [f"{m}/go.mod" for m in modules]
+    files = [f"{m}/f.go" for m in modules]
+    reached = scip_apply._reaching(files, manifests, set(modules), workspaces={""})
+    ((built,),) = set(reached.values())  # one set every file shares, as `_reaching` keeps it
+    one = Shared(built)
+    reach = {path: (one,) for path in reached}
+    monkeypatch.setattr(scip_delta, "uncovered_of", AsyncMock(return_value=Ahead(manifests)))
+    repo = AsyncMock()
+    assert await scip_apply._built_at(repo, "o", "n", C, reach, manifests) == set()
+    repo.scip_row_commits.assert_not_awaited()
+    assert taken == ["isdisjoint"]
+
+
+@pytest.mark.asyncio
 async def test_a_manifest_check_asks_each_build_about_the_commits_beside_it_alone(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

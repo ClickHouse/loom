@@ -1179,7 +1179,15 @@ async def _built_at(
     if not reach:
         return set()
     later = await uncovered_of(repo, org, ns, commit, sorted(set(written))) if written else set()
-    if not (asked := {p: hits for p, hits in reach.items() if not any(h & later for h in hits)}):
+    # the files of a module share their sets (`_reaching`): each set is compared once
+    ahead: dict[frozenset[str], bool] = {}
+
+    def reaches_ahead(hits: frozenset[str]) -> bool:
+        if (found := ahead.get(hits)) is None:
+            found = ahead[hits] = not hits.isdisjoint(later)
+        return found
+
+    if not (asked := {p: hits for p, hits in reach.items() if not any(map(reaches_ahead, hits))}):
         return set()
     with own_write_reads():
         rows = await repo.scip_row_commits(org, ns, sorted(asked))
