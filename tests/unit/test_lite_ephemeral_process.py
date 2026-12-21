@@ -130,7 +130,10 @@ def banner(*args, said=lite._banner, **kwargs):
     Signalled()
 
 
-def taken(extractor, pick=lite._server_port, held=[]):
+held = []  # the listener on the first port picked
+
+
+def taken(extractor, pick=lite._server_port):
     port = pick(extractor)
     if not held:  # the first one picked
         held.append(socket.create_server(("127.0.0.1", port)))
@@ -205,7 +208,7 @@ class _Run:
         unless what starts it does."""
         # Named apart from the packages they import: a script's directory is searched first.
         file = self.root / f"stand_in_{name}.py"
-        file.write_text(_RECORD + body if records else body)
+        file.write_text((_RECORD + body) if records else body)
         return str(file)
 
     def start(
@@ -317,29 +320,24 @@ def _stop_recorded(file: Path) -> None:
         assert time.monotonic() < deadline, (
             f"killed, and still answering a signal after {_WAIT_S:g} s: {left}. A dead "
             "process answers until its parent waits for it: the case, for one the test run "
-            "started (`_end`); for an orphan, the first process of the system, which has to "
-            "be an init"
+            "started (`_end`); for an orphan, the nearest ancestor that is a subreaper, else "
+            "the first process of the system, which has to be an init"
         )
         time.sleep(0.05)
 
 
-@pytest.fixture
-def none_left_running(tmp_path: Path) -> Iterator[None]:
-    """Ends after `stop_stand_ins`, which asks for it: a case that leaves a recorded
-    process running fails here unless that fixture stopped it."""
-    yield
-    left = _still_running(tmp_path / _PIDS)
-    assert not left, f"recorded, and running after the cleanup: {left}"
-
-
 @pytest.fixture(autouse=True)
-def stop_stand_ins(tmp_path: Path, none_left_running: None) -> Iterator[Callable[[], None]]:
+def stop_stand_ins(tmp_path: Path) -> Iterator[Callable[[], None]]:
     """No process outlives its case: one that failed before it stopped its own, or
     whose supervisor left a server, would leave them running on the machine. What this
-    yields is what runs as the case ends, for a case to call sooner."""
-    stop = partial(_stop_recorded, tmp_path / _PIDS)
+    yields is what runs as the case ends, for a case to call sooner. A case fails when
+    a recorded process runs after that."""
+    file = tmp_path / _PIDS
+    stop = partial(_stop_recorded, file)
     yield stop
     stop()
+    left = _still_running(file)
+    assert not left, f"recorded, and running after the cleanup: {left}"
 
 
 _STOPS = ["its pipe closes", "its pipe and its output close", "a termination signal"]
@@ -542,7 +540,8 @@ def test_a_case_gets_the_cleanup_without_asking_for_it(request: pytest.FixtureRe
 
 def test_a_server_whose_port_was_taken_is_recorded_and_runs_no_more(tmp_path: Path) -> None:
     """The supervisor picks again when its port went to another process. The record
-    names the server it started first too, which has exited by the time Lite serves."""
+    names every server it started, and one that lost its port has exited by the time
+    Lite serves."""
     run = _Run(tmp_path)
     run.env["STAND_IN_FIRST_PORT_IS_TAKEN"] = "1"
     ready = tmp_path / "ready.json"
@@ -550,8 +549,8 @@ def test_a_server_whose_port_was_taken_is_recorded_and_runs_no_more(tmp_path: Pa
     try:
         known = run.until("Lite did not serve", lambda: _serving(ready), lite)
         assert "went to another process" in run.said()
-        supervisor, lost, serving = _recorded(run.pids)
-        assert (supervisor, serving) == (lite.pid, known["server_pid"]) and not _runs(lost)
+        supervisor, *lost, serving = _recorded(run.pids)
+        assert lost and (supervisor, serving) == (lite.pid, known["server_pid"])
         assert _still_running(run.pids) == [supervisor, serving]
         lite.send_signal(signal.SIGTERM)
         assert run.stopped(lite) == 0, run.said()
@@ -611,7 +610,7 @@ def test_an_ephemeral_lite_stops_when_the_application_holding_it_is_killed(
         # What stays is the application's own: the directory that holds Lite's output.
         assert [p.name for p in run.tmp.glob("*/*")] == ["lite.log"]
         if forks:
-            # Still running. The cleanup stops it, which `none_left_running` checks.
+            # Still running. The cleanup stops it, and checks that it did.
             os.kill(forked, 0)
     finally:
         _end(holder)
