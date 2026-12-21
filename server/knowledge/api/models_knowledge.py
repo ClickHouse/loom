@@ -25,6 +25,7 @@ from pydantic import (
 )
 
 from server.code.domain.index.remote import RepoReference
+from server.core.content_tag import CONTENT
 from server.core.evidence import Evidence, FetchEvidence, SyncedFrom
 from server.core.input_bounds import ClosedModel
 from server.core.naming import NAMESPACE_MAX_LEN
@@ -301,7 +302,7 @@ class KnowledgeAddOutput(_TextWriteAnswer):
     anchor_warnings: list[AnchorWarningOut] = Field(default_factory=list)
     # Frontmatter values not served as properties, each `key: why`; the document is
     # stored either way.
-    properties_skipped: list[str] = Field(default_factory=list)
+    properties_skipped: Annotated[list[str], CONTENT] = Field(default_factory=list)
     # Frontmatter `replaces` or `supersedes` entries stored but not linked; the document
     # is stored either way.
     link_warnings: list[LinkWarningOut] = Field(default_factory=list)
@@ -342,7 +343,7 @@ class KnowledgeUpsertOutput(_TextWriteAnswer):
     anchor_warnings: list[AnchorWarningOut] = Field(default_factory=list)
     # Frontmatter values not served as properties, each `key: why`; the document is
     # stored either way.
-    properties_skipped: list[str] = Field(default_factory=list)
+    properties_skipped: Annotated[list[str], CONTENT] = Field(default_factory=list)
     # Frontmatter `replaces` or `supersedes` entries stored but not linked; the document
     # is stored either way.
     link_warnings: list[LinkWarningOut] = Field(default_factory=list)
@@ -399,7 +400,7 @@ class _SearchHit(Evidence):
     source_uri: str
     chunk_idx: int
     content: str
-    tags: list[str]
+    tags: Annotated[list[str], CONTENT]
     distance: float  # cosine distance; 0=identical, 2=opposite
     similarity: float  # 1 - distance (caller-friendly)
     namespace: str = ""  # source namespace; populated on cross-namespace search
@@ -417,8 +418,8 @@ class _SearchHit(Evidence):
     discussion: DiscussionHit | None = None
     # Where in the document this chunk sits: the heading
     # breadcrumb as a list and as "A > B > C". Empty for unstructured text.
-    section_path: list[str] = Field(default_factory=list)
-    section: str = ""
+    section_path: Annotated[list[str], CONTENT] = Field(default_factory=list)
+    section: Annotated[str, CONTENT] = ""
     # Raw BM25 over the query tokens (0 when the lexical leg did not fire)
     # and the ranking score: fused reciprocal rank in hybrid mode,
     # similarity in semantic mode, BM25 in lexical mode. A search ordered by date
@@ -432,7 +433,7 @@ class _SearchHit(Evidence):
     # narrow_spans=True: the sentence window of this chunk nearest the query,
     # its character offsets in `content`, and its own similarity.
     # Empty / 0 when narrowing was not requested or the chunk is one window.
-    span: str = ""
+    span: Annotated[str, CONTENT] = ""
     span_start: int = 0
     span_end: int = 0
     span_similarity: float = 0.0
@@ -462,10 +463,10 @@ class _SearchHit(Evidence):
     # `knowledge_hit_authors_max`, else the item's author its source names. None when
     # it holds neither.
     block_type: str = ""
-    locator: dict[str, Any] | None = None
+    locator: Annotated[dict[str, Any] | None, CONTENT] = None
     # The query's identifier-shaped terms this chunk defines or reads (a table, a TOML
     # key path), from the exact-key leg of a hybrid search; empty otherwise.
-    keys_matched: list[str] = Field(default_factory=list)
+    keys_matched: Annotated[list[str], CONTENT] = Field(default_factory=list)
     # With `glossary`: the name of the query's definition this passage holds, which
     # brought it in after the ordinary hits; absent on an ordinary hit.
     glossary_name: str = ""
@@ -508,7 +509,7 @@ class _SearchHit(Evidence):
     text_owner: TextOwner | None = None
     # What changed, where to fix the text and what to check, for this hit; '' when
     # nothing does.
-    stale_note: str = ""
+    stale_note: Annotated[str, CONTENT] = ""
     # With `known_as_of`: the stamp of the ingestion that wrote this chunk.
     doc_version: int | None = None
     # With `known_as_of`: that stamp as a time.
@@ -1008,7 +1009,7 @@ class _KnowledgeBulkEntryOutcome(BaseModel):
     anchor_warnings: list[AnchorWarningOut] = Field(default_factory=list)
     # Frontmatter values of the written entry not served as properties, each `key: why`;
     # the entry is stored either way.
-    properties_skipped: list[str] = Field(default_factory=list)
+    properties_skipped: Annotated[list[str], CONTENT] = Field(default_factory=list)
     # As knowledge.add's: the entry's frontmatter replaces stored but not linked.
     link_warnings: list[LinkWarningOut] = Field(default_factory=list)
     # As knowledge.add's: the marks this entry's write settled, and those still open.
@@ -1173,7 +1174,7 @@ class DocumentPassage(BaseModel):
     # The passage's text.
     content: str
     # The heading breadcrumb the passage sits under; empty for unstructured text.
-    section_path: list[str] = Field(default_factory=list)
+    section_path: Annotated[list[str], CONTENT] = Field(default_factory=list)
     # The stamp of the ingestion that wrote it.
     doc_version: int
     # The document revision it was written as; 0 when the chunk records none.
@@ -1211,7 +1212,7 @@ class KnowledgeOutlineInput(ReplyChars):
 
 
 class _OutlineEntry(BaseModel):
-    path: list[str]
+    path: Annotated[list[str], CONTENT]
     title: str
     depth: int
     chunk_idxs: list[int]
@@ -1221,7 +1222,7 @@ class _OutlineEntry(BaseModel):
     section_key: str = ""
     # How to name the section to Loom: its title when no other heading has it, else its
     # heading path, with ` [n]` for the n-th of same-named siblings.
-    address: str = ""
+    address: Annotated[str, CONTENT] = ""
     # The hash of the section's text as the parse record holds it.
     section_sha256: str = ""
     # The anchors this section declares.
@@ -1246,7 +1247,7 @@ class KnowledgeOutlineOutput(BaseModel):
     sections: list[_OutlineEntry] = Field(default_factory=list)
     # When `section_path` was given: the section's text (its chunks in order)
     # and the chunk indices it came from. None when no chunk matched.
-    section_content: str | None = None
+    section_content: Annotated[str | None, CONTENT] = None
     # Chunk indices `section_content` was assembled from; empty when none matched.
     section_chunk_idxs: list[int] = Field(default_factory=list)
     # The anchors of the whole document, of its preamble and of sections no entry of
@@ -1340,7 +1341,7 @@ class _CitedChunk(BaseModel):
     # recorded), and where the chunk sits in the source for an extracted file
     # (`line_start`, `line_end`, a key path, ...; None for text a caller extracted).
     revision: int = 0
-    locator: dict[str, Any] | None = None
+    locator: Annotated[dict[str, Any] | None, CONTENT] = None
     # The worst state of the code the chunk's section describes, as on knowledge hits; ''
     # when the section tracks no code.
     code_state: SectionCodeState = ""
@@ -1382,7 +1383,7 @@ class KnowledgeSynthesizeOutput(BaseModel):
     abstain_reason: str = ""
     # ambiguous: the question to ask; invalid_plan: why no plan held; needs_clarification:
     # the dataset to approve (knowledge.dataset_approve); empty otherwise.
-    clarification: str = ""
+    clarification: Annotated[str, CONTENT] = ""
     # The calculation run over the datasets, cited in `answer` as `[knowledge.query#1]`.
     calculations: list[SynthesizeCalculation] = Field(default_factory=list)
     # LLM that wrote the notes and the answer; empty when it abstained before any call.
@@ -1417,15 +1418,15 @@ class KnowledgeGetOutput(FetchEvidence):
     title: str | None = None
     # The document's description; '' when it has none. An upsert replaces it whole: send
     # it back with the title, tags and metadata to keep it.
-    description: str | None = None
+    description: Annotated[str | None, CONTENT] = None
     # The document's extracted text: the whole text, or the span `chars` or `lines` asks
     # for (lines joined by "\n"); past the reply budget, the page `range` names, and
     # `cut.next` reads on.
     content: str | None = None
     # The document's tags.
-    tags: list[str] | None = None
+    tags: Annotated[list[str] | None, CONTENT] = None
     # The document's metadata JSON; `{}` when it was empty or unreadable.
-    metadata: dict[str, Any] | None = None
+    metadata: Annotated[dict[str, Any] | None, CONTENT] = None
     # When this version of the document was written.
     ingested_at: datetime | None = None
     # True when the returned version is soft-deleted or superseded.
@@ -1457,7 +1458,7 @@ class KnowledgeGetOutput(FetchEvidence):
     # The scalar values of the document's YAML frontmatter, as text, by key: up to 32
     # keys of 64 characters, values of up to 256. None for a copy of a source and on an
     # `identified` answer, which returns no text.
-    properties: dict[str, str] | None = None
+    properties: Annotated[dict[str, str] | None, CONTENT] = None
     # Where the document's text is changed. Null, as `write_note` and `stale_sections`
     # are, when not found and on a read with `known_as_of` or `revision`: the three
     # describe the document now.
@@ -1492,7 +1493,7 @@ class KnowledgeGetOutput(FetchEvidence):
     # The protected prefix of its namespace that covers it; null when none does.
     protected_prefix: str | None = None
     # What the live revision's write changes and why, as its writer sent it.
-    change_note: str | None = None
+    change_note: Annotated[str | None, CONTENT] = None
     # The person who published the live revision from an agent's draft ('' for a direct
     # write).
     published_by: str | None = None
@@ -1696,9 +1697,9 @@ class _KnowledgeListEntry(ProjectedRow):
     source_uri: str
     title: str
     # The meeting's topic for a transcript whose store names one; '' otherwise.
-    topic: str = ""
-    description: str = ""
-    tags: list[str]
+    topic: Annotated[str, CONTENT] = ""
+    description: Annotated[str, CONTENT] = ""
+    tags: Annotated[list[str], CONTENT]
     ingested_at: datetime
     chunk_count: int
     superseded: bool
@@ -1707,9 +1708,9 @@ class _KnowledgeListEntry(ProjectedRow):
     has_blob: bool = False
     blob_size: int = 0
     blob_content_type: str = ""
-    original_filename: str = ""
+    original_filename: Annotated[str, CONTENT] = ""
     # First ~200 chars of extracted text, for list snippets.
-    content_preview: str = ""
+    content_preview: Annotated[str, CONTENT] = ""
     # The https link to where the document came from; None when it has none.
     source_link: str | None = None
     # When the document's source last changed, ISO 8601 in UTC; None when it has no
@@ -1726,7 +1727,7 @@ class _KnowledgeListEntry(ProjectedRow):
     # has none; None while its text is not parsed yet (written by an older server), for a
     # deleted document and for a copy of a source. Rides whatever `fields` names unless
     # None.
-    properties: dict[str, str] | None = None
+    properties: Annotated[dict[str, str] | None, CONTENT] = None
     # As knowledge.get's, on a protected document only; null otherwise.
     protected: bool | None = None
     protected_by: str | None = None
@@ -1822,7 +1823,7 @@ class DirectoryPrefix(BaseModel):
     namespace: str
     # The listed prefix plus the next segment, ending in "/": send it as `uri_prefix` to
     # list it.
-    prefix: str
+    prefix: Annotated[str, CONTENT]
     # How many documents the request's filters keep under it, at any depth.
     documents: int
 
@@ -2095,9 +2096,9 @@ class KnowledgeUpdateMetadataOutput(_DocumentChangeAnswer):
     # Echo the post-update state so the client doesn't need to refetch.
     title: str = ""
     # The document's description after the call.
-    description: str = ""
+    description: Annotated[str, CONTENT] = ""
     # The document's tags after the call.
-    tags: list[str] = Field(default_factory=list)
+    tags: Annotated[list[str], CONTENT] = Field(default_factory=list)
     # The document's automatic-anchor switch after the call.
     auto_anchors: bool = True
     # The document's content-check switch after the call: false keeps it out of the
@@ -2118,7 +2119,7 @@ class KnowledgeUpdateMetadataOutput(_DocumentChangeAnswer):
     confirm_results: list[ConfirmResultOut] = Field(default_factory=list)
     # On a confirm conflict: which section changed again and what to read before
     # confirming it; '' otherwise.
-    note: str = ""
+    note: Annotated[str, CONTENT] = ""
     # The hidden passages served after the call, when it set `hidden_visible`; else null.
     hidden_visible: list[str] | None = None
 
@@ -2192,14 +2193,14 @@ class KnowledgeDedupListInput(BaseModel):
 class _KnowledgeDocCluster(BaseModel):
     content_sha256: str
     doc_count: int
-    docs: list[dict[str, object]] = Field(default_factory=list)
+    docs: Annotated[list[dict[str, object]], CONTENT] = Field(default_factory=list)
 
 
 class _KnowledgeChunkCluster(BaseModel):
     content_sha256: str
     chunk_count: int
     uri_count: int
-    samples: list[dict[str, object]] = Field(default_factory=list)
+    samples: Annotated[list[dict[str, object]], CONTENT] = Field(default_factory=list)
 
 
 class KnowledgeDedupListOutput(BaseModel):
@@ -2403,7 +2404,7 @@ class KnowledgeIngestStatusOutput(BaseModel):
     # The revision the job requires to be live when it publishes; None for any.
     expected_revision: int | None = None
     # The uploaded file's name.
-    filename: str = ""
+    filename: Annotated[str, CONTENT] = ""
     # Whether the document is searchable from this job: ready (published), pending
     # (not yet), failed (it will not be) or cancelled.
     retrieval: str = ""
@@ -2494,7 +2495,7 @@ class DatasetClarificationOut(BaseModel):
     # The column it is about; empty when it is about the table.
     column: str
     # What was found, in words.
-    detail: str
+    detail: Annotated[str, CONTENT]
 
 
 class DatasetRejectedOut(BaseModel):
@@ -2514,7 +2515,7 @@ class DatasetOut(BaseModel):
     # The sheet's name, or the CSV or Parquet file's.
     name: str
     # The XLSX sheet the table came from; empty for a CSV or Parquet file.
-    sheet: str = ""
+    sheet: Annotated[str, CONTENT] = ""
     # The source's first row the table came from: its header row (from 1), or for a
     # source whose names are no row of it (a Parquet file) its first row of data,
     # 0 when it has none.

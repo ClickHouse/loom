@@ -19,6 +19,7 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field
 
+from server.core.content_tag import CONTENT
 from server.core.naming import SENTINEL
 from server.knowledge.api.models_discussion import LowConfidenceSpan
 from server.knowledge.api.models_knowledge import NamedNamespaces
@@ -188,14 +189,14 @@ class DecisionRow(DecisionTrustOut):
     # edge holds no quote).
     quote: QuoteOut | None = None
     category: str = ""
-    scenario: str = ""
-    reasoning: str = ""
+    scenario: Annotated[str, CONTENT] = ""
+    reasoning: Annotated[str, CONTENT] = ""
     outcome: str = ""
-    alternatives: list[str] = Field(default_factory=list)
+    alternatives: Annotated[list[str], CONTENT] = Field(default_factory=list)
     confidence: float | None = None
     decision_maker: str = ""
     run_id: str = ""
-    realized_outcome: str = ""
+    realized_outcome: Annotated[str, CONTENT] = ""
     success: bool | None = None
     # When the decision was made, ISO 8601: its valid_at (for a decision mined from a
     # meeting or a chat, when its outcome was said), else when it was recorded.
@@ -386,7 +387,7 @@ class QueueItem(BaseModel):
     # The meeting's or conversation's title; '' when its document cannot be read.
     title: str
     # The meeting's topic as its store names it; '' when unknown.
-    topic: str = ""
+    topic: Annotated[str, CONTENT] = ""
     # When the meeting started or the conversation was held, UTC; null when unknown.
     item_time: datetime | None = None
     # The document's address; '' for a recorded decision.
@@ -405,8 +406,8 @@ class QueueQuote(QuoteOut):
     low_confidence_spans: list[LowConfidenceSpan] = Field(default_factory=list)
     # The turn before and after the quote's turn, "<speaker>: <text>" cut to 300
     # characters; '' when unknown.
-    turn_before: str = ""
-    turn_after: str = ""
+    turn_before: Annotated[str, CONTENT] = ""
+    turn_after: Annotated[str, CONTENT] = ""
 
 
 class QueueRow(DecisionTrustOut):
@@ -433,7 +434,7 @@ class QueueRow(DecisionTrustOut):
     category: str
     # The situation the decision applies to; '' when no record stands or for a decision
     # whose sensitivity is high.
-    scenario: str
+    scenario: Annotated[str, CONTENT]
     # The meeting or conversation the decision was mined from.
     item: QueueItem
     # The outcome quote with its turn, check-flag spans and the turns around it; null for

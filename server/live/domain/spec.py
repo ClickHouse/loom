@@ -29,6 +29,7 @@ from typing import Annotated, Any, ClassVar, Final, Literal
 from pydantic import Field, StrictBool, StrictFloat, StrictInt, StrictStr
 from pydantic import ValidationError as ShapeError
 
+from server.core.content_tag import CONTENT
 from server.core.input_bounds import ClosedModel
 from server.live.domain.digests import params_digest, spec_digest
 from server.live.domain.model import (
@@ -80,7 +81,7 @@ class LiveParamIn(ClosedModel):
     pair: _ParamName | None = None
     # Narrowing it shrinks what the operation reads.
     narrows: bool = False
-    description: str = Field(default="", max_length=300)
+    description: Annotated[str, CONTENT] = Field(default="", max_length=300)
 
 
 class LiveColumnIn(ClosedModel):

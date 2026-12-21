@@ -13,8 +13,11 @@ and calls no model."""
 
 from __future__ import annotations
 
+from typing import Annotated
+
 from pydantic import BaseModel, Field
 
+from server.core.content_tag import CONTENT
 from server.identity.api.models_namespace_tune import TuneApply
 from server.memory.domain.curator import DRAFT_OPEN_MAX, State, StatusSection
 
@@ -518,7 +521,7 @@ class CuratorDraftEvidence(BaseModel):
     # With `found`: the document's text around the quotes, in the form quotes are
     # compared in; excerpts that do not touch are set apart by an empty line. Plain
     # text, never markup. Empty with any other verdict.
-    passage: str = ""
+    passage: Annotated[str, CONTENT] = ""
     # With `found`: each quote's [start, end] in code points of `passage`, in order;
     # quotes that overlap are one span.
     quote_spans: list[list[int]] = Field(default_factory=list)
@@ -537,7 +540,7 @@ class CuratorDraft(BaseModel):
     content_sha256: str
     # The question the draft answers; null when `question_state` is `expired`, and
     # for a draft that answers a report.
-    question: str | None = None
+    question: Annotated[str | None, CONTENT] = None
     # `current` while `knowledge.gaps.list` shows the question; `expired` once it does
     # not: the question left the namespace's gaps, or the gaps are not shown. Always
     # `current` for a draft that answers a report.

@@ -7,6 +7,7 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
+from server.core.content_tag import CONTENT
 from server.core.input_bounds import ClosedModel
 from server.core.naming import named
 from server.core.request_ids import CALLER_REQUEST_ID
@@ -272,10 +273,10 @@ class KnowledgeReportSearchServed(BaseModel):
 class KnowledgeReportDetail(KnowledgeReport):
     # True when the target changed or was deleted since the report was filed.
     target_changed: bool = False
-    problem: str
-    suggested_correction: str = ""
+    problem: Annotated[str, CONTENT]
+    suggested_correction: Annotated[str, CONTENT] = ""
     run_id: str = ""
-    evidence: list[str] = Field(default_factory=list)
+    evidence: Annotated[list[str], CONTENT] = Field(default_factory=list)
     related: list[str] = Field(default_factory=list)
     reason: str = ""
     resolution_revision: str = Field(

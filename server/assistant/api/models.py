@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, Field
 
 from server.assistant.domain.citation_fields import CITATION_TAGS_MAX, SNIPPET_CHARS, DateKind
 from server.assistant.domain.limits import MAX_HISTORY, MAX_MESSAGE_CHARS
+from server.core.content_tag import CONTENT
 
 # What one request carries: the chat route holds its messages to the same bounds.
 
@@ -92,13 +93,13 @@ class AssistantCitation(BaseModel):
     complete: bool = Field(
         default=False, description="True when the read covered the cited item completely."
     )
-    origin: dict[str, Any] | None = Field(
+    origin: Annotated[dict[str, Any] | None, CONTENT] = Field(
         default=None, description="Where the cited passage sits in its item (its locator)."
     )
     namespace: str = Field(default="", description="The namespace the read found the item in.")
     source: str = Field(default="", description="The name of the source that wrote the item.")
     source_kind: str = Field(default="", description="The kind of that source, such as wiki.")
-    tags: list[str] = Field(
+    tags: Annotated[list[str], CONTENT] = Field(
         default_factory=list,
         max_length=CITATION_TAGS_MAX,
         description="The item's tags, at most 20.",

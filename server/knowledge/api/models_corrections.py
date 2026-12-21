@@ -7,6 +7,7 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
+from server.core.content_tag import CONTENT
 from server.core.naming import named
 from server.knowledge.api.models_citations import MAX_CITATIONS, Citation, Verdict
 from server.knowledge.domain.correction_plan import (
@@ -288,12 +289,12 @@ class CorrectionPlanExisting(BaseModel):
     version: int = 0
     version_text: str = ""
     content_sha256: str = ""
-    graph: dict[str, Any] | None = Field(
+    graph: Annotated[dict[str, Any] | None, CONTENT] = Field(
         default=None, description="procedure: the graph the procedure serves now."
     )
     revision: int = Field(default=0, description="procedure: the revision it serves now.")
     digest: str = Field(default="", description="procedure: the digest of the serving graph.")
-    steps: list[str] = Field(
+    steps: Annotated[list[str], CONTENT] = Field(
         default_factory=list, description="procedure: the serving graph's live steps, in order."
     )
 
@@ -315,7 +316,7 @@ class CorrectionPlanCitation(BaseModel):
     version: int | None = Field(default=None, description="The cited revision, or null.")
     verdict: Verdict
     reason: str = ""
-    passage: str = Field(
+    passage: Annotated[str, CONTENT] = Field(
         default="",
         description="With `found`: the document's text around the quote, in the form"
         " quotes are compared in. Empty with any other verdict.",
@@ -360,17 +361,19 @@ class CorrectionPlanItemServed(BaseModel):
     item: str
     action: CorrectionPlanActionWire
     target: CorrectionPlanTargetServed
-    proposed: dict[str, Any] | list[Any] | str | int | float | bool | None = Field(
-        default=None,
-        description="The item's value; null once a redaction of the version it published"
-        " removed it.",
+    proposed: Annotated[dict[str, Any] | list[Any] | str | int | float | bool | None, CONTENT] = (
+        Field(
+            default=None,
+            description="The item's value; null once a redaction of the version it published"
+            " removed it.",
+        )
     )
     redacted: bool = Field(
         default=False,
         description="True when the version this item published was redacted: the plan"
         " no longer holds its value.",
     )
-    proposed_steps: list[str] = Field(
+    proposed_steps: Annotated[list[str], CONTENT] = Field(
         default_factory=list,
         description="procedure: the steps a revision to the proposed graph serves, in order.",
     )

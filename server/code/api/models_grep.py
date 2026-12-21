@@ -28,6 +28,7 @@ from server.code.api.models_common import (
     _ResultLessons,
     _trim_namespaces,
 )
+from server.core.content_tag import CONTENT
 from server.operations.base import MCP_HIDDEN
 from server.operations.reply_shape import ReplyChars
 
@@ -226,7 +227,7 @@ class CodeGrepInput(_NamedNamespace, _ResultLessons, ReplyChars):
 
 class GrepDependency(BaseModel):
     qualified_name: str
-    path: str
+    path: Annotated[str, CONTENT]
     start_line: int
     end_line: int
     body: str
@@ -236,11 +237,11 @@ class GrepDependency(BaseModel):
 class RelatedGrepEvidence(BaseModel):
     """Verified lines for a qualified argument or member found by literal recovery."""
 
-    pattern: str
-    matches: list[dict[str, Any]]
-    contexts: list[dict[str, Any]] = Field(default_factory=list)
+    pattern: Annotated[str, CONTENT]
+    matches: Annotated[list[dict[str, Any]], CONTENT]
+    contexts: Annotated[list[dict[str, Any]], CONTENT] = Field(default_factory=list)
     contexts_partial: bool = False
-    definitions: list[dict[str, Any]] = Field(default_factory=list)
+    definitions: Annotated[list[dict[str, Any]], CONTENT] = Field(default_factory=list)
     definitions_partial: bool = False
     definitions_note: str = ""
     truncated: bool = False
@@ -292,13 +293,13 @@ class CodeGrepOutput(_LessonsOut):
     # matches mode, when no definition qualifies, and when no time is left to start a leg
     # or, with `at_commit`, to place the commit. With `at_commit` the entry carries
     # `at_commit` and, below the head, `dropped` counts as on code.symbol.
-    lead: list[dict[str, Any]] = Field(default_factory=list)
+    lead: Annotated[list[dict[str, Any]], CONTENT] = Field(default_factory=list)
     # {path, line, text, scope, scope_start_line, scope_end_line} per matching
     # LINE, path/line ordered except when prioritize_patterns gives different literals
     # first-page slots. scope_* is the span of the enclosing unit named
     # by `scope` (0/0 when the line sits in no unit) — enough to decide whether
     # to fetch the body, or to skip it when that unit is already on screen.
-    matches: list[dict[str, Any]]
+    matches: Annotated[list[dict[str, Any]], CONTENT]
     # Related source for a qualified argument or member, separate from literal matches.
     related: RelatedGrepEvidence | None = None
     # Exact retained source windows for this page, with inclusive line bounds. Without
@@ -308,12 +309,12 @@ class CodeGrepOutput(_LessonsOut):
     # shown. A window's `docstring_elided` {start_line, end_line} names three or more
     # docstring lines left out after it; `end_line` is absent when the docstring's end
     # was not read.
-    contexts: list[dict[str, Any]] = Field(default_factory=list)
+    contexts: Annotated[list[dict[str, Any]], CONTENT] = Field(default_factory=list)
     contexts_partial: bool = False
     # include_body: distinct enclosing units, in hit order; `lines` names the matching
     # lines each definition covers. Unavailable bodies retain the enclosing result's
     # disclosure and next lookup. Empty without include_body or without matches.
-    definitions: list[dict[str, Any]] = Field(default_factory=list)
+    definitions: Annotated[list[dict[str, Any]], CONTENT] = Field(default_factory=list)
     definitions_partial: bool = False
     definitions_note: str = ""
     # Continuation: cursor for the next page of matching lines, "" when the extracted
@@ -322,7 +323,7 @@ class CodeGrepOutput(_LessonsOut):
     # True when `next_cursor` is set.
     has_more: bool = False
     # mode=files: {path, chunks, first_line} per matching file, path ordered.
-    files: list[dict[str, Any]] = Field(default_factory=list)
+    files: Annotated[list[dict[str, Any]], CONTENT] = Field(default_factory=list)
     files_total: int = 0  # distinct matching files before `limit` (mode=files)
     # Indexed chunks read that contain the pattern (matches mode over-fetches up to 200).
     chunks_matched: int
@@ -343,7 +344,7 @@ class CodeGrepOutput(_LessonsOut):
     # The neighbours graph block: one entry per anchor — symbol_id, qualified_name,
     # path, module, callers, callees, tests, epistemic, causes; empty unless
     # `neighbours` ran.
-    neighbours: list[dict[str, Any]] = Field(default_factory=list)
+    neighbours: Annotated[list[dict[str, Any]], CONTENT] = Field(default_factory=list)
     anchors: int = 0  # distinct enclosing functions the block covers
     anchors_capped: bool = False  # more resolved functions than the 20 cap
     # Tokens of the neighbours block alone; 0 when it did not run.
@@ -358,7 +359,7 @@ class CodeGrepOutput(_LessonsOut):
     # carries `template` (the statement's own) and `coverage`.
     verdict: str = ""
     # mode=message: the message with `{}` where arguments stood.
-    template: str = ""
+    template: Annotated[str, CONTENT] = ""
     # mode=message: the ErrorCodes name for a `Code: N` prefix; '' when unmapped.
     error_code: str = ""
     # mode=message: the best statement's matched share of the message characters (0..1).
@@ -369,7 +370,7 @@ class CodeGrepOutput(_LessonsOut):
     # namespace answered with an index behind it; `unknown` names why in `reason`
     # (deadline | error:<code> | no_index | not_covered). `summary` = {present, absent,
     # unknown} lists. Both off the wire otherwise.
-    presence: list[dict[str, Any]] = Field(default_factory=list)
+    presence: Annotated[list[dict[str, Any]], CONTENT] = Field(default_factory=list)
     # mode=presence: {present, absent, unknown}, each the namespaces with that verdict.
     summary: dict[str, list[str]] = Field(default_factory=dict)
     # Id of this call's trace row ('' on a not_covered answer); pass it to `code.outcome`.
@@ -416,7 +417,7 @@ class CodeFilesOutput(BaseModel):
     # order. A stateless TEST row also carries `reference`: the path of its indexed
     # expectation file (`<stem>.reference` / `.reference.j2`) or null; the fixtures are
     # listed as rows of their own (lang `reference`).
-    files: list[dict[str, Any]] = Field(default_factory=list)
+    files: Annotated[list[dict[str, Any]], CONTENT] = Field(default_factory=list)
     total: int = 0  # matching files before `limit`
     # True when `total` is larger than the files returned.
     truncated: bool = False
@@ -426,6 +427,6 @@ class CodeFilesOutput(BaseModel):
     # True when `path_prefix` lies outside the indexed prefixes; `files` is then empty.
     not_covered: bool = False
     # With `not_covered`: which prefixes the index holds; '' otherwise.
-    note: str = ""
+    note: Annotated[str, CONTENT] = ""
     # Id of this call's trace row ('' on a not_covered answer); pass it to `code.outcome`.
     trace_run_id: str = ""

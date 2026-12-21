@@ -21,6 +21,7 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, Field, model_validator
 
+from server.core.content_tag import CONTENT
 from server.core.webhook_secrets import (
     WEBHOOK_SECRET_PREFIX,
     webhook_secret_org_prefix,
@@ -69,7 +70,7 @@ class TaskPayload(BaseModel):
     deadline: datetime | None = None
     defer_count: int = 0
     title: str
-    brief: dict[str, Any] = Field(default_factory=dict)
+    brief: Annotated[dict[str, Any], CONTENT] = Field(default_factory=dict)
     from_agent: str
     from_subject: str = ""
     origin: str = ""
@@ -97,8 +98,8 @@ class TaskEventPayload(BaseModel):
     fence: int = 0
     version: int = 0
     reason: str = ""
-    patch: dict[str, Any] = Field(default_factory=dict)
-    note: str = ""
+    patch: Annotated[dict[str, Any], CONTENT] = Field(default_factory=dict)
+    note: Annotated[str, CONTENT] = ""
     ts: datetime
 
 
@@ -107,7 +108,7 @@ class InboxPayload(BaseModel):
     inbox: str
     owner_agent: str
     owner_namespace: str
-    description: str = ""
+    description: Annotated[str, CONTENT] = ""
     posters: list[str] = Field(default_factory=list)
     accept_disclosure: list[str] = Field(default_factory=list)
     default_lease_seconds: int
@@ -591,7 +592,7 @@ class TaskListInput(_Caller, ReplyChars):
 
 class TaskListOutput(BaseModel):
     # One object per task, by priority then age unless `newest_first`.
-    tasks: list[dict[str, Any]]
+    tasks: Annotated[list[dict[str, Any]], CONTENT]
     # True when more tasks matched than `limit`.
     truncated: bool
 

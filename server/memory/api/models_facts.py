@@ -13,6 +13,7 @@ from typing import Annotated, Literal
 
 from pydantic import AfterValidator, BaseModel, Field
 
+from server.core.content_tag import CONTENT
 from server.core.read_envelope import Coverage
 from server.memory.api.models_identity import IdentityEntry, OmitsEmptyIdentity
 from server.operations.reply_shape import ReplyChars
@@ -78,9 +79,9 @@ class FactsListInput(ReplyChars):
 
 
 class FactRow(BaseModel):
-    subject: str
+    subject: Annotated[str, CONTENT]
     relation: str
-    object: str
+    object: Annotated[str, CONTENT]
     co_occur: int
     last_seen: datetime
     # The type of the subject and of the object among the namespace's accepted entity
@@ -154,7 +155,7 @@ class FactsRelatedInput(ReplyChars):
 
 
 class _RelatedEntity(BaseModel):
-    entity: str
+    entity: Annotated[str, CONTENT]
     co_occur: int
     # The neighbour's side of the entity's relations: `object` where the entity is the
     # subject, `subject` where it is the object, `both` for a neighbour on both sides.
@@ -163,7 +164,7 @@ class _RelatedEntity(BaseModel):
 
 class FactsRelatedOutput(OmitsEmptyIdentity):
     # `entity` canonicalised like a write, or "" when it has no canonical form.
-    entity: str
+    entity: Annotated[str, CONTENT]
     # Its type among the namespace's accepted entity types: the one the most rows gave
     # it, of at most 256 rows. "" when it has none.
     entity_type: str = ""
@@ -259,8 +260,8 @@ class FactsTraverseInput(ReplyChars):
 
 
 class _PathEdge(BaseModel):
-    entity_a: str  # the end nearer `entity_a` of the request
-    entity_b: str  # the end nearer `entity_b`
+    entity_a: Annotated[str, CONTENT]  # the end nearer `entity_a` of the request
+    entity_b: Annotated[str, CONTENT]  # the end nearer `entity_b`
     relation: str = ""  # typed walk only
     direction: str = ""  # typed walk only: "out" | "in" relative to entity_a
     co_occur: int  # observations of this pair inside the validity window
@@ -272,10 +273,10 @@ class _PathEdge(BaseModel):
 
 class _TraversalNode(BaseModel):
     # The node's name: the display name of its cluster in the namespace's identity.
-    entity: str
+    entity: Annotated[str, CONTENT]
     # The stored names of the cluster the walk reached for this node, in the order it
     # reached them.
-    spellings: list[str] = Field(default_factory=list)
+    spellings: Annotated[list[str], CONTENT] = Field(default_factory=list)
     hop: int
     cumulative_weight: float
     via_co_occur: int  # the strongest edge that brought this node in
@@ -305,14 +306,15 @@ class _TraversalNode(BaseModel):
     # last. It starts at the stored name of the seed its first edge is stored on, which
     # may not be `seed`; hop == len(path) - 1. Lets a reader draw the walk as a tree
     # instead of a star, and lets an agent cite the route.
-    path: list[str] = Field(default_factory=list)
+    path: Annotated[list[str], CONTENT] = Field(default_factory=list)
     # Closure only: the stored facts from the seed to this node, in order; entity_a is the
     # end nearer the seed, direction "out" when entity_a is the subject.
     chain: list[_PathEdge] = Field(default_factory=list)
 
 
 class FactsTraverseOutput(OmitsEmptyIdentity):
-    seed: str  # the first name of the seed's cluster with an edge, else its canonical form
+    # the first name of the seed's cluster with an edge, else its canonical form
+    seed: Annotated[str, CONTENT]
     # Community of the seed in the latest community pass; `None` when unclustered.
     seed_community_id: int | None = None
     nodes: list[_TraversalNode]  # ordered by hop ASC, then cumulative_weight DESC
@@ -321,7 +323,7 @@ class FactsTraverseOutput(OmitsEmptyIdentity):
     # Entities the hub policy reported but did not expand,
     # in the order the walk met them; empty when the policy is off or no
     # node crossed the threshold.
-    hubs: list[str] = Field(default_factory=list)
+    hubs: Annotated[list[str], CONTENT] = Field(default_factory=list)
     # One entry for each asked name the namespace's identity widened to more stored
     # names or hides; omitted when there is none.
     identity: list[IdentityEntry] | None = None
@@ -368,14 +370,14 @@ class FactsPathInput(ReplyChars):
 
 
 class FactsPathOutput(OmitsEmptyIdentity):
-    entity_a: str  # canonical form searched
+    entity_a: Annotated[str, CONTENT]  # canonical form searched
     # Canonical form searched for the other end.
-    entity_b: str
+    entity_b: Annotated[str, CONTENT]
     # True when a path within `max_hops` exists; also True when both ends canonicalise alike.
     found: bool
     # The nodes from entity_a to entity_b when found, each by its cluster's display name;
     # [] otherwise. `edges` hold the stored names.
-    path: list[str]
+    path: Annotated[list[str], CONTENT]
     edges: list[_PathEdge]  # len(path) - 1 when found
     hops: int  # len(edges) when found; hops explored when not
     # True when the answer may be incomplete: the hop budget ran out with

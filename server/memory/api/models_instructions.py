@@ -25,6 +25,7 @@ from typing import Annotated, Literal, Self
 from pydantic import BaseModel, Field, StringConstraints, model_validator
 
 from server.code.domain.index.remote import RepoReference
+from server.core.content_tag import CONTENT
 from server.memory.api.models_common import IdentityName
 from server.memory.domain.instruction_lines import parse_marker
 from server.operations.reply_shape import ReplyChars
@@ -98,19 +99,19 @@ class InstructionLine(BaseModel):
     # already_stated).
     text: str = ""
     # The file that holds the line; "" for an added one.
-    path: str = ""
+    path: Annotated[str, CONTENT] = ""
     # The line's 1-based number in `path` before the edit; 0 for an added line, and for a
     # line Loom knows only from the default branch.
     line: int = 0
     # close: the file line the rule is close to; updated: the line it replaces.
-    line_text: str = ""
+    line_text: Annotated[str, CONTENT] = ""
     # removed and updated: why, in words ("deleted in Loom").
     reason: str = ""
     # False when the line is in a file other than the target, which the plan never edits.
     applied: bool = True
     # added: "path:line" of a line that states the rule in a file the client does not load
     # at session start.
-    also_in: str = ""
+    also_in: Annotated[str, CONTENT] = ""
 
 
 class InstructionEdit(BaseModel):
@@ -125,7 +126,7 @@ class InstructionEdit(BaseModel):
     op: Literal["insert", "replace", "remove", "mark"]
     # 1-based; for insert, one past the last line appends.
     line: int
-    lines: list[str] = Field(default_factory=list)
+    lines: Annotated[list[str], CONTENT] = Field(default_factory=list)
     marker: str = ""
 
 
@@ -214,7 +215,7 @@ class InstructionsPlanOutput(BaseModel):
     # The repository as "repo:<10 hex>".
     repo: str
     # The file the edit is for.
-    target_path: str
+    target_path: Annotated[str, CONTENT]
     # sha256 of the target's text as received; "" for a file that does not exist yet. A
     # client applies `edits` only to a text that still has this hash.
     base_sha256: str
@@ -222,9 +223,9 @@ class InstructionsPlanOutput(BaseModel):
     edits: list[InstructionEdit] = Field(default_factory=list)
     # The received text with `edits` applied; null when nothing changes (never write it
     # then). A plugin's redacted text holds placeholders: apply `edits` to the real text.
-    new_text: str | None = None
+    new_text: Annotated[str | None, CONTENT] = None
     # The same edit as a unified diff `git apply` accepts; "" when nothing changes.
-    diff: str = ""
+    diff: Annotated[str, CONTENT] = ""
     added: list[InstructionLine] = Field(default_factory=list)
     updated: list[InstructionLine] = Field(default_factory=list)
     removed: list[InstructionLine] = Field(default_factory=list)
@@ -350,7 +351,7 @@ class InstructionRef(BaseModel):
     # The repository's "owner/name"; '' when no sync named it.
     repo_name: str = ""
     # The file holding the memory's line; '' when unknown.
-    path: str = ""
+    path: Annotated[str, CONTENT] = ""
     # The default-branch commit the ref was recorded at; '' for a review's decline or keep.
     commit: str = ""
     # present: a loaded file carries the memory's marker; kept: present, and a reviewer kept

@@ -16,6 +16,7 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field
 
+from server.core.content_tag import CONTENT
 from server.core.naming import SENTINEL
 from server.memory.api.models_common import IdentityName
 from server.memory.domain.link_suggestions import (
@@ -76,7 +77,7 @@ class Suggestion(BaseModel):
     # The row the suggestion is listed under: a row a coding session wrote.
     memory_key: str
     # The start of that row's text; "" for a high-sensitivity row.
-    memory_excerpt: str = ""
+    memory_excerpt: Annotated[str, CONTENT] = ""
     # On a kind suggestion, the kind the row may be; "" on a link.
     suggested_kind: str = ""
     # On a kind suggestion, that kind's status; "" on a link and for a kind with none.
@@ -89,13 +90,13 @@ class Suggestion(BaseModel):
     # On a link, the row at its other end; "" on a kind.
     target_key: str = ""
     # The start of that row's text; "" on a kind and for a high-sensitivity row.
-    target_excerpt: str = ""
+    target_excerpt: Annotated[str, CONTENT] = ""
     # On a link, the other end's kind; "" when it is of no kind.
     target_kind: str = ""
     # On a link, the other end's status; "" when it is of no kind.
     target_status: str = ""
     # On a link, why the other end was set aside; "" when it is not set aside.
-    target_set_aside: str = ""
+    target_set_aside: Annotated[str, CONTENT] = ""
     # Why the model suggested it, in one sentence; "" when either end is a
     # high-sensitivity row.
     reason: str

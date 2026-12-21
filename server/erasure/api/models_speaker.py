@@ -10,6 +10,7 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
+from server.core.content_tag import CONTENT
 from server.core.hashing import valid_unicode
 from server.core.input_bounds import ClosedModel
 from server.erasure.domain.person_hash import name_tokens, strong_tokens
@@ -278,13 +279,13 @@ class SpeakerSuggestionSource(BaseModel):
 class SpeakerNameSuggestion(BaseModel):
     label: str
     sources: list[SpeakerSuggestionSource]
-    sample_turn: str
+    sample_turn: Annotated[str, CONTENT]
 
 
 class SpeakerTitle(BaseModel):
     source_uri: str
     title: str
-    matched_text: str
+    matched_text: Annotated[str, CONTENT]
     can_retitle: bool  # False for Slack: Slack owns the channel name
     decisions_citing: int = 0
 
@@ -326,7 +327,7 @@ class SpeakerPreviewNamespace(BaseModel):
     # administer: counted, never listed.
     decisions_outside_scope: int = 0
     mentions: int
-    changes: list[str]
+    changes: Annotated[list[str], CONTENT]
     matched_ids: list[SpeakerMatchedId] = Field(default_factory=list)
     # The person's rows of this repository's change history, newest first, by the matched
     # logins; past MAX_PREVIEW_DOCUMENTS the rest are counted in code_rows_more.

@@ -45,6 +45,31 @@ Rules for the models:
 - **No model-level "one of A or B" validators** on read inputs. The transport validates the body before authorization, so a raising `@model_validator` describes the op to a principal the namespace gate would refuse. Put the rule in the handler and raise `server.core.errors.ValidationError`. `tests/unit/test_op_inputs_after_gate.py` checks every registered op.
 - **To retire a field**, delete it. A client that still sends it is served, with the field named in `ignored_args` ([unknown and removed fields](../reference/http-api.md#unknown-and-removed-fields)).
 
+### Content fields
+
+A field holds content when a document, memory, record, code file or upstream wrote its text or rows: a reader's permission governs who may see it. Every string-like field of an output model (a `str`, `bytes` or `Any` leaf, in a list or a mapping too) is classified, and `Operation.returns_content` follows from the classification (`server/operations/content.py`). `tests/unit/test_op_content_fields.py` fails on a field nothing classifies:
+
+- A field named `body`, `text`, `content`, `title`, `summary`, `snippet` or another name of `CONTENT_NAMES` is content.
+- A field named `namespace`, `memory_key` or `status`, or ending in `_id`, `_at` or another suffix of `NOT_CONTENT_SUFFIXES`, is not.
+- Any other string-like field is tagged in its model when it holds content, and gets a reason in the census when it does not.
+
+Tag the field's whole type, never through `Field(...)`:
+
+```python
+from typing import Annotated
+
+from server.core.content_tag import CONTENT
+
+
+class NoteGetOutput(BaseModel):
+    note: Annotated[str, CONTENT]
+    lines: Annotated[list[str] | None, CONTENT] = None
+```
+
+The tag changes no schema, so the SDKs and the reference stay as they are. For a field that holds no content, run `python scripts/codegen/content_census.py --write`: it lists the field in `server/operations/content_census.py` as `"?"`. Replace the `"?"` with a reason of `REASONS` (`id`, `own_name`, `enum`, `hash`, `time`, `address`, `cursor`, `error`, `count`, `version`, `config`, `server_text`) or with `"not_content:<why>"` in plain words. A content-named field that holds none, such as a `code` of a closed set, gets an entry the same way. `make lint` runs the script with `--check`, which refuses a `"?"` and an entry whose field is gone or tagged.
+
+When in doubt, tag the field: a wrong tag puts one more field under the reader's permission, while a wrong reason takes one out.
+
 ## 2. Write the handler
 
 One handler module per group, under `server/<domain>/app/`. A handler is `async`, takes the input model and returns the output model. It imports the wire models at module top; the models never import a handler, so the import is acyclic:
@@ -192,6 +217,7 @@ python scripts/codegen/sdk_rust_gen.py                     # Rust wire models, m
 python scripts/codegen/sdk_rust_gen.py --fixtures          # Rust schema mapping contracts
 python scripts/codegen/sdk_go_gen.py                       # Go wire models and grouped client methods
 python scripts/codegen/op_reach_census.py --write-manifest # server/operations/reach_manifest.py
+python scripts/codegen/content_census.py --write             # server/operations/content_census.py, then review each "?"
 python scripts/codegen/docs_reference.py                   # generated regions of docs/reference/*.md
 python scripts/codegen/plugin_eval_tools.py                # integrations/claude-code-plugin/evals/mocks/loom/_tools.json
 LOOM_UPDATE_SNAPSHOT=1 python -m pytest tests/unit/test_sdk_surface_contract.py  # tests/unit/snapshots/sdk_public_api.json

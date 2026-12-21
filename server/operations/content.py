@@ -1,0 +1,273 @@
+"""Which fields of an op's models hold content, and whether an op answers any.
+
+Content is text or row values that a document, memory, record, code file or upstream
+wrote: a reader's permission governs who may see it. Every string-like field of every
+op's output model is classified, in this order:
+
+1. tagged `Annotated[..., CONTENT]` in its model: content;
+2. a key of `NOT_CONTENT` (`server.operations.content_census`): not content, for the
+   reason it gives;
+3. a name in `CONTENT_NAMES`: content;
+4. a name in `NOT_CONTENT_NAMES`, or a suffix in `NOT_CONTENT_SUFFIXES`: not content;
+5. otherwise unclassified, which `tests/unit/test_op_content_fields.py` refuses.
+
+A field is string-like when a leaf of its type is `str`, `bytes`, `Any` or a reference
+that does not resolve; numbers, booleans, times, enums and `Literal` values carry no
+text. The walk goes into nested pydantic models and TypedDicts. A tag marks a field of
+any type, rows of numbers included. `Operation.returns_content` is derived from this,
+never declared. `path` is in neither name rule, so each code file path is judged where
+it is declared.
+"""
+
+from __future__ import annotations
+
+import collections.abc as abc
+import functools
+import inspect
+import types
+from collections.abc import Iterator, Mapping
+from dataclasses import dataclass, field
+from enum import Enum
+from typing import (
+    TYPE_CHECKING,
+    Annotated,
+    Any,
+    Final,
+    ForwardRef,
+    Literal,
+    NotRequired,
+    Required,
+    TypeAliasType,
+    Union,
+    get_args,
+    get_origin,
+    get_type_hints,
+)
+
+from pydantic import BaseModel
+from typing_extensions import is_typeddict  # knows both TypedDict classes
+
+from server.core.content_tag import CONTENT, ContentTag
+from server.operations.content_census import NOT_CONTENT
+
+if TYPE_CHECKING:
+    from server.operations.base import Operation
+
+__all__ = [
+    "CONTENT",
+    "CONTENT_NAMES",
+    "NOT_CONTENT_NAMES",
+    "NOT_CONTENT_SUFFIXES",
+    "REASONS",
+    "UNREVIEWED",
+    "ContentTag",
+    "FieldVerdict",
+    "classify",
+    "content_fields",
+    "field_key",
+    "returns_content",
+    "unclassified",
+]
+
+# A field of one of these names is content wherever it appears, unless the census says
+# otherwise for the model that declares it.
+CONTENT_NAMES: Final = frozenset({
+    "answer", "body", "chunk", "code", "content", "excerpt", "quote", "rows", "snippet",
+    "summary", "text", "title", "value", "values",
+})  # fmt: skip
+
+# A field of one of these names is never content, and why.
+NOT_CONTENT_NAMES: Final[Mapping[str, str]] = {
+    "org": "id", "namespace": "id", "namespaces": "id", "agent": "id", "user_id": "id",
+    "session_id": "id", "actor": "id", "memory_id": "id", "memory_key": "id", "key": "id",
+    "id": "id", "ref": "id", "run_id": "id", "trace_run_id": "id", "subject": "id",
+    "name": "own_name", "label": "own_name", "repo": "own_name", "branch": "own_name",
+    "status": "enum", "kind": "enum", "state": "enum", "mode": "enum", "role": "enum",
+    "tier": "enum", "type": "enum", "verdict": "enum", "outcome": "enum", "severity": "enum",
+    "source_class": "enum", "memory_type": "enum", "reason": "enum", "phase": "enum",
+    "content_sha256": "hash", "sha": "hash", "commit": "hash", "as_of": "time",
+    "next": "cursor", "next_cursor": "cursor", "source_uri": "address", "uri": "address",
+    "url": "address", "link": "address", "source_link": "address", "embedding_model": "config",
+    "model": "config", "provider": "config", "ignored_args": "server_text", "error": "error",
+}  # fmt: skip
+
+# A field whose name ends in one of these is never content, and why.
+NOT_CONTENT_SUFFIXES: Final[Mapping[str, str]] = {
+    "_id": "id", "_ids": "id", "_at": "time", "_sha256": "hash", "_sha": "hash", "_hash": "hash",
+    "_digest": "hash", "_cursor": "cursor", "_key": "id", "_keys": "id", "_uri": "address",
+    "_url": "address", "_kind": "enum", "_status": "enum", "_state": "enum", "_code": "enum",
+    "_codes": "enum", "_name": "own_name", "_names": "own_name", "_namespace": "id",
+    "_namespaces": "id", "_type": "enum", "_mode": "enum", "_reason": "enum", "_role": "enum",
+    "_version": "version", "_ref": "id", "_model": "config", "_subject": "id",
+}  # fmt: skip
+
+# The reasons a census entry may give, besides "not_content:<why>" in plain words.
+REASONS: Final = frozenset({
+    "address", "config", "count", "cursor", "enum", "error", "hash", "id", "own_name",
+    "server_text", "time", "version",
+})  # fmt: skip
+
+# The census value `scripts/codegen/content_census.py --write` gives a field nobody
+# reviewed yet: it classifies nothing.
+UNREVIEWED: Final = "?"
+
+Verdict = Literal["content", "not_content", "unclassified"]
+
+
+@dataclass(frozen=True)
+class FieldVerdict:
+    # "<module>:<qualname>.<field>" of the model that declares the field
+    key: str
+    # dotted from the walked model, a list's or set's items as `[]` and a mapping's
+    # values as `{}`: "results[].snippet"
+    path: str
+    verdict: Verdict
+    # "tag", "name", or the reason of a census entry or name rule; "" when unclassified
+    why: str
+
+
+def field_key(model: type, name: str) -> str:
+    """The census key of `model`'s field `name`: the class in its MRO that declares the
+    field, so a subclass that inherits it shares its parent's key (a TypedDict, which
+    keeps no such MRO, is its own owner). A generic or created model keeps its exact
+    qualname, brackets included."""
+    owner = next(
+        (
+            c
+            for c in model.__mro__
+            if issubclass(c, BaseModel) and name in inspect.get_annotations(c)
+        ),
+        model,
+    )
+    return f"{owner.__module__}:{owner.__qualname__}.{name}"
+
+
+def classify(model: type[BaseModel]) -> list[FieldVerdict]:
+    """A verdict for each string-like or tagged field of `model` and of every model
+    nested in it, each model once, at the first path that reaches it."""
+    return list(_verdicts(model))
+
+
+def content_fields(model: type[BaseModel]) -> list[str]:
+    """The paths of `model`'s content fields."""
+    return [v.path for v in _verdicts(model) if v.verdict == "content"]
+
+
+def unclassified(model: type[BaseModel]) -> list[FieldVerdict]:
+    """The string-like fields of `model` that no tag, census entry or name rule
+    classifies."""
+    return [v for v in _verdicts(model) if v.verdict == "unclassified"]
+
+
+def returns_content(op: Operation) -> bool:
+    """Whether `op`'s answer holds a content field."""
+    return _holds_content(op.output_model)
+
+
+@functools.cache
+def _holds_content(model: type[BaseModel]) -> bool:
+    return any(v.verdict == "content" for v in _verdicts(model))
+
+
+@dataclass
+class _Shape:
+    """What a field's type holds: text, a content tag, and the models nested in it, each
+    with the path suffix that reaches it."""
+
+    text: bool = False
+    tagged: bool = False
+    models: list[tuple[type, str]] = field(default_factory=list)
+    aliases: set[TypeAliasType] = field(default_factory=set)
+
+
+_SEQUENCES: Final = frozenset({
+    list, tuple, set, frozenset, abc.Sequence, abc.MutableSequence, abc.Set, abc.MutableSet,
+    abc.Collection, abc.Iterable,
+})  # fmt: skip
+_MAPPINGS: Final = frozenset({dict, abc.Mapping, abc.MutableMapping})
+
+
+def _scan(tp: Any, suffix: str, shape: _Shape) -> None:
+    origin = get_origin(tp)
+    if origin is Annotated:
+        shape.tagged |= any(isinstance(m, ContentTag) for m in tp.__metadata__)
+        _scan(tp.__origin__, suffix, shape)
+    elif isinstance(tp, TypeAliasType):
+        if tp not in shape.aliases:  # a recursive alias, such as pydantic's JsonValue
+            shape.aliases.add(tp)
+            _scan(tp.__value__, suffix, shape)
+    elif origin is Union or origin is types.UnionType:
+        for arg in get_args(tp):
+            _scan(arg, suffix, shape)
+    elif origin is Literal:
+        return
+    elif origin is NotRequired or origin is Required:
+        _scan(get_args(tp)[0], suffix, shape)
+    elif origin in _MAPPINGS or tp in _MAPPINGS:
+        args = get_args(tp)
+        _scan(args[1] if len(args) == 2 else Any, suffix + "{}", shape)
+    elif origin in _SEQUENCES or tp in _SEQUENCES:
+        for arg in get_args(tp) or (Any,):
+            if arg is not Ellipsis:
+                _scan(arg, suffix + "[]", shape)
+    elif tp is Any or tp is object or isinstance(tp, str | ForwardRef):
+        shape.text = True  # an unresolved reference too, so a rule or a review decides it
+    elif isinstance(tp, type):
+        if issubclass(tp, BaseModel) or is_typeddict(tp):
+            shape.models.append((tp, suffix))
+        elif not issubclass(tp, Enum) and issubclass(tp, str | bytes):
+            shape.text = True
+
+
+def _fields(record: type) -> Iterator[tuple[str, Any, bool]]:
+    """Each field of a pydantic model or a TypedDict: its name, its type, and whether
+    pydantic moved a content tag off the type into the field's metadata."""
+    if issubclass(record, BaseModel):
+        if not record.__pydantic_complete__:
+            # Resolve forward references now, as the model's first validation would.
+            record.model_rebuild(raise_errors=False)
+        for name, info in record.model_fields.items():
+            yield name, info.annotation, any(isinstance(m, ContentTag) for m in info.metadata)
+        return
+    try:
+        hints = get_type_hints(record, include_extras=True)
+    except NameError:  # an unresolved name reads as text
+        hints = dict(inspect.get_annotations(record))
+    for name, tp in hints.items():
+        yield name, tp, False
+
+
+def _verdict(model: type, name: str, path: str, tagged: bool) -> FieldVerdict:
+    key = field_key(model, name)
+    if tagged:
+        return FieldVerdict(key, path, "content", "tag")
+    reason = NOT_CONTENT.get(key, UNREVIEWED)
+    if reason != UNREVIEWED:
+        return FieldVerdict(key, path, "not_content", reason)
+    if name in CONTENT_NAMES:
+        return FieldVerdict(key, path, "content", "name")
+    reason = NOT_CONTENT_NAMES.get(name) or next(
+        (why for suffix, why in NOT_CONTENT_SUFFIXES.items() if name.endswith(suffix)), ""
+    )
+    return FieldVerdict(key, path, "not_content" if reason else "unclassified", reason)
+
+
+@functools.cache
+def _verdicts(model: type[BaseModel]) -> tuple[FieldVerdict, ...]:
+    out: list[FieldVerdict] = []
+    seen: set[type] = set()
+
+    def walk(m: type, prefix: str) -> None:
+        seen.add(m)
+        for name, tp, tagged in _fields(m):
+            shape = _Shape(tagged=tagged)
+            _scan(tp, "", shape)
+            path = prefix + name
+            if shape.text or shape.tagged:
+                out.append(_verdict(m, name, path, shape.tagged))
+            for nested, suffix in shape.models:
+                if nested not in seen:
+                    walk(nested, f"{path}{suffix}.")
+
+    walk(model, "")
+    return tuple(out)

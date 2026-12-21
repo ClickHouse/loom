@@ -5,10 +5,11 @@ automatic joins (`server.memory.app.entity_decide`, `server.memory.app.entity_hi
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field
 
+from server.core.content_tag import CONTENT
 from server.memory.domain.entity_identity import GateReason
 from server.operations.reply_shape import ReplyChars
 
@@ -42,7 +43,7 @@ class PersonDecisionRef(BaseModel):
 
 class ClusterMember(BaseModel):
     # A stored name of the cluster.
-    name: str
+    name: Annotated[str, CONTENT]
     # How it reads with the cluster's display name: `automatic` (the alias map joins it),
     # `person` (a person's `same` joined its star); null for the display name's own star
     # head.
@@ -64,7 +65,7 @@ class ClusterMember(BaseModel):
 
 class ClusterView(BaseModel):
     # The name the cluster is shown under.
-    display_name: str
+    display_name: Annotated[str, CONTENT]
     # At most 50: the decision's names first, then by graph degree.
     members: list[ClusterMember] = Field(default_factory=list)
     # How many stored names the cluster holds.
@@ -81,12 +82,12 @@ class FactCounts(BaseModel):
 class NoLongerCurrent(BaseModel):
     """A value of a single-valued relation the decision makes no longer current."""
 
-    subject: str
+    subject: Annotated[str, CONTENT]
     relation: str
     # The value that stops being current.
-    losing_value: str
+    losing_value: Annotated[str, CONTENT]
     # The value seen last, which stays current.
-    winning_value: str
+    winning_value: Annotated[str, CONTENT]
 
 
 class DecisionView(BaseModel):
@@ -95,16 +96,16 @@ class DecisionView(BaseModel):
     decision_id: str
     decision: DecisionKind
     # The names it names: `entity`, then `other` for `same` and `different`.
-    names: list[str]
+    names: Annotated[list[str], CONTENT]
     # The name a `same` keeps as the cluster's display name; null for other decisions.
-    display_name: str | None = None
+    display_name: Annotated[str | None, CONTENT] = None
     # Why, as recorded; empty after an erasure of its author.
     reason: str = ""
     # Who recorded it, case-folded; `<erased>` after an erasure of its author.
     actor: str
     decided_at: datetime
     # Who revoked it, when and why; null while it is in force.
-    revoked_by: str | None = None
+    revoked_by: Annotated[str | None, CONTENT] = None
     revoked_at: datetime | None = None
     revoke_reason: str | None = None
 
@@ -176,7 +177,7 @@ class EntityDecideOutput(BaseModel):
     # Each entity type of the two clusters the decision joins (a `same` or a revoked
     # `different`) and the names of that type when their types differ; null when they
     # agree, when it joins none, on a repeat, or when named in `preview_incomplete`.
-    type_conflict: dict[str, list[str]] | None = None
+    type_conflict: Annotated[dict[str, list[str]] | None, CONTENT] = None
     # The preview counts not answered: the slice ended before them, their read failed, or
     # it passed its cap; each named field is null.
     preview_incomplete: list[PreviewCount] = Field(default_factory=list)
@@ -186,14 +187,14 @@ class EntityDecideOutput(BaseModel):
         Literal["identifier_mismatch", "unknown_name", "type_conflict", "identity_capped"]
     ] = Field(default_factory=list)
     # The nearest stored names of each unknown name, at most 5.
-    did_you_mean: dict[str, list[str]] = Field(default_factory=dict)
+    did_you_mean: Annotated[dict[str, list[str]], CONTENT] = Field(default_factory=dict)
 
 
 class EntityView(BaseModel):
     # The asked name, canonicalised.
     name: str
     # The name its cluster is shown under.
-    display_name: str
+    display_name: Annotated[str, CONTENT]
     # Whether the name has stored rows; false with empty members for a name never seen,
     # null with null members when identity could not be read (the name as written).
     known: bool | None = None
@@ -211,15 +212,15 @@ class EntityView(BaseModel):
 
 
 class NameMember(BaseModel):
-    name: str
+    name: Annotated[str, CONTENT]
     hidden: bool = False
 
 
 class NameMatch(BaseModel):
     # A stored name the prefix matches: the whole name, or a path segment or word of it.
-    name: str
+    name: Annotated[str, CONTENT]
     # The name its cluster is shown under.
-    display_name: str
+    display_name: Annotated[str, CONTENT]
     # Its graph degree.
     degree: int = 0
     hidden: bool = False
@@ -233,8 +234,8 @@ class NameMatch(BaseModel):
 
 class AutomaticJoin(BaseModel):
     # The joined name and the name its map row points at.
-    mention: str
-    canonical: str
+    mention: Annotated[str, CONTENT]
+    canonical: Annotated[str, CONTENT]
     strategy: str
     # The strategy in words, such as "spelling variant".
     strategy_label: str
@@ -254,9 +255,9 @@ class UpgradeSeparated(BaseModel):
     it."""
 
     decision_id: str
-    mention: str
+    mention: Annotated[str, CONTENT]
     # The name the mention was joined to before the pass.
-    former_canonical: str
+    former_canonical: Annotated[str, CONTENT]
     gate_reason: str
     separated_at: datetime
     # False when a person can never join the pair: two different commits or versions.

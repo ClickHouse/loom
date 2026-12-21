@@ -12,6 +12,7 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, Field, model_validator
 
+from server.core.content_tag import CONTENT
 from server.core.input_bounds import ClosedModel
 from server.identity.api.models_findings import FindingEvidence
 from server.operations.reply_shape import ReplyChars
@@ -92,7 +93,7 @@ class TuneApply(BaseModel):
     # force once each server and worker restarts.
     via: Literal["op", "admin_route", "environment"] = "op"
     # Its arguments as the proposal would send them.
-    args: dict[str, Any]
+    args: Annotated[dict[str, Any], CONTENT]
     # False when `args` is a part to merge into each call the writer makes (the
     # instructions a memory.set_from_messages request adds to its own messages).
     args_complete: bool = True
@@ -219,7 +220,7 @@ class TuneProposal(BaseModel):
     # One line on what the proposal changes.
     title: str
     # Why, from the evidence, and the expected effect.
-    rationale: str
+    rationale: Annotated[str, CONTENT]
     # The setting's current value ("" when none is set or the caller may not read it).
     current: str
     # The revision `current` is at, when the setting is revisioned (the guide); else None.

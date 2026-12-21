@@ -9,6 +9,7 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, Field, StrictBool, StrictFloat, StrictInt, StrictStr
 
+from server.core.content_tag import CONTENT
 from server.core.input_bounds import ClosedModel
 from server.core.read_envelope import Envelope
 from server.operations.base import MCP_HIDDEN
@@ -120,7 +121,7 @@ class LiveCallResult(BaseModel):
     # Seconds to wait before asking again (rate_limited, breaker_open).
     retry_after_s: float | None = None
     # The (name, type) of each column of `rows`.
-    columns: list[tuple[str, str]] | None = None
+    columns: Annotated[list[tuple[str, str]] | None, CONTENT] = None
     # One object per row, keyed by column.
     rows: list[dict[str, Any]] | None = None
     row_count: int = 0

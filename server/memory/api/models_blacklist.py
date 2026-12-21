@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field
 
+from server.core.content_tag import CONTENT
 from server.operations.reply_shape import ReplyChars
 
 PatternType = Literal["substring", "regex"]
@@ -91,7 +92,7 @@ class _BlacklistRow(BaseModel):
     pattern_id: str
     org: str
     namespace: str
-    pattern: str
+    pattern: Annotated[str, CONTENT]
     pattern_type: PatternType
     scope: Scope
     reason: str

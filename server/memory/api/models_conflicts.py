@@ -16,10 +16,11 @@ write and is listed as no exception.
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, Field, SerializerFunctionWrapHandler, model_serializer
 
+from server.core.content_tag import CONTENT
 from server.memory.api.models_trust import DecisionTrustOptional, without_unset_trust
 from server.operations.base import MCP_HIDDEN
 from server.operations.read_projection import ProjectedRow, project
@@ -256,7 +257,7 @@ class _ConflictRevisionSuggestion(BaseModel):
     decision: SettleDecision
     target_local_id: int
     peer_local_ids: list[int]
-    rationale: str
+    rationale: Annotated[str, CONTENT]
     apply_operation: str = "conflicts.resolve"
 
 

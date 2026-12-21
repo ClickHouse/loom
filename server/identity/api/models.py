@@ -10,6 +10,7 @@ from typing import Annotated, Any, Literal
 from pydantic import BaseModel, Field, StringConstraints, field_validator
 
 from server.code.domain.index.remote import OptionalRepoReference
+from server.core.content_tag import CONTENT
 from server.core.input_bounds import ClosedModel
 from server.core.naming import NAMESPACE_MAX_LEN
 from server.core.read_envelope import Coverage
@@ -382,7 +383,7 @@ class _NamespaceEntry(BaseModel):
     namespace: str
     kind: str = "memory"
     owner_email: str
-    description: str
+    description: Annotated[str, CONTENT]
     tags: list[str]
     active: bool
     consolidation_enabled: bool = False
@@ -437,7 +438,7 @@ class NamespaceGetOutput(BaseModel):
     # The subject named as owner when the namespace was registered.
     owner_email: str | None = None
     # Free-text description; empty when none was set.
-    description: str | None = None
+    description: Annotated[str | None, CONTENT] = None
     # The namespace's labels, including markers such as `auto-registered`.
     tags: list[str] | None = None
     # False once the namespace is soft-deleted (its data stays in place).
@@ -541,7 +542,7 @@ class NamespaceGetOutput(BaseModel):
     # `namespace.guide_set`; 0 when it never had one.
     guide_revision: int | None = None
     # The guide's one-line summary; empty when there is no guide or it was cleared.
-    guide_summary: str | None = None
+    guide_summary: Annotated[str | None, CONTENT] = None
     # The repository the namespace's documents describe when they name none, whether
     # their names written as code become anchors, its protected prefixes and whether
     # Agent drafts hold agents' edits. None when not found.
@@ -596,7 +597,7 @@ class NamespaceBrowseInput(ReplyChars):
 class _BrowseEntry(BaseModel):
     namespace: str
     kind: str = "memory"
-    description: str
+    description: Annotated[str, CONTENT]
     owner_email: str
     member_count: int
     requires_approval: bool = False
@@ -615,7 +616,7 @@ class _BrowseEntry(BaseModel):
     # `namespace.guide_set`) and its one-line summary, for a public row or one listed with
     # a `my_role`; 0 and "" when it never had a guide, and "" when the guide was cleared.
     guide_revision: int = 0
-    guide_summary: str = ""
+    guide_summary: Annotated[str, CONTENT] = ""
 
 
 class NamespaceBrowseOutput(BaseModel):
@@ -731,7 +732,7 @@ class _MineEntry(BaseModel):
     kind: str = "memory"
     # A collection's title from the directory; '' for a namespace or an untitled collection.
     title: str = ""
-    description: str = ""
+    description: Annotated[str, CONTENT] = ""
     joined_at: datetime | None = None
     # True when unvisited since the grant; False for JWT-only namespaces.
     is_new: bool = False
@@ -759,7 +760,7 @@ class _CompletableEntry(BaseModel):
     kind: str = "memory"
     visibility: VisibilityStr = "private"
     title: str = ""
-    description: str = ""
+    description: Annotated[str, CONTENT] = ""
 
 
 class NamespaceListMineOutput(BaseModel):
@@ -831,7 +832,7 @@ class _SnapshotMemoryRow(BaseModel):
     source_trace: str
     pinned: bool
     expires_at: datetime | None = None
-    entities: list[str] = Field(default_factory=list, fail_fast=True)
+    entities: Annotated[list[str], CONTENT] = Field(default_factory=list, fail_fast=True)
     # Kept so a restore is faithful. `version` and
     # `content_sha256` also make the payload a manifest of the namespace.
     version: int = 0
@@ -843,8 +844,8 @@ class _SnapshotMemoryRow(BaseModel):
     verified_at: datetime | None = None
     verified_sha256: str = ""
     grounding: str = ""
-    evidence: str = ""
-    tags: list[str] = Field(default_factory=list, fail_fast=True)
+    evidence: Annotated[str, CONTENT] = ""
+    tags: Annotated[list[str], CONTENT] = Field(default_factory=list, fail_fast=True)
     valid_at: datetime | None = None
     # Stated validity end; a restore never strips it.
     valid_to: datetime | None = None
@@ -854,7 +855,7 @@ class _SnapshotMemoryRow(BaseModel):
     # empty means "not in this payload" and lands the model default on restore.
     created_at: datetime | None = None
     updated_at: datetime | None = None
-    value_json: str = "{}"
+    value_json: Annotated[str, CONTENT] = "{}"
     status: Literal[
         "active", "conflicted", "tombstoned", "duplicate", "superseded", "rejected", "proposed"
     ] = "active"
@@ -885,8 +886,8 @@ class _SnapshotMemoryRow(BaseModel):
     locked_at: datetime | None = None
     on_expire: str = ""
     expire_reason: str = ""
-    files: list[str] = Field(default_factory=list, fail_fast=True)
-    concepts: list[str] = Field(default_factory=list, fail_fast=True)
+    files: Annotated[list[str], CONTENT] = Field(default_factory=list, fail_fast=True)
+    concepts: Annotated[list[str], CONTENT] = Field(default_factory=list, fail_fast=True)
 
     @field_validator("memory_id")
     @classmethod
@@ -930,7 +931,7 @@ class _SnapshotAuditRow(BaseModel):
     ts: datetime
     event_type: str
     actor: str
-    subject_json: str
+    subject_json: Annotated[str, CONTENT]
 
 
 class NamespaceSnapshotInput(BaseModel):
