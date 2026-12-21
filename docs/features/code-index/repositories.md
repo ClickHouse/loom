@@ -1066,7 +1066,9 @@ In a checkout whose origin is such a value,
 `loom docs check`, `covering`, `from-code` and `confirm --commit` exit 2 with the line
 of a `--repo`; a file of the checkout is read as a `source_uri` of the token's
 namespace; and `loom docs stale` lists the token's namespace and compares no section
-with the checkout. `--repo` with the host and path of the repository, when they hold
+with the checkout. In a checkout whose origin would be sent as read and holds an `@`,
+`covering`, `from-code` and `confirm --commit` exit 2 with that line too.
+`--repo` with the host and path of the repository, when they hold
 no `@`, `?`, `#` or `\`, with its `repo:<id>` or with its code namespace names the repository
 for them, as that line says, and so does `--namespace` where the command takes one.
 `loom ingest-transcript` and
