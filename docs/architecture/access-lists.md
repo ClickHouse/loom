@@ -331,9 +331,9 @@ for an address no account ties to is the address itself. An address that ties to
 one account names no one person, so it is answered `identity_ambiguous` alone.
 
 `reads` is true when the person reads the namespace and either the namespace holds the
-document or a copy's list admits the person within its source's bound, judged by the rule
-a read applies. The person reads the namespace as the gate would admit a sign-in of
-theirs, from what is stored, never from a token's claim:
+document and reads serve it, or a copy's list admits the person within its source's bound,
+judged by the rule a read applies. The person reads the namespace as the gate would admit
+a sign-in of theirs, from what is stored, never from a token's claim:
 
 - a grant: their own on the namespace, on a shared collection also a group's or
   everyone's, there or on a collection above it; or the namespace is their personal one.
@@ -380,7 +380,9 @@ access decision:
   (`org_admin`, `platform_admin`), the second for a person with a verified email in the
   org unless the caller is a platform admin;
 - whether a group a copy's list names holds the person (`listed_group`,
-  `membership_stale`), never which group.
+  `membership_stale`), never which group;
+- whether reads withhold a copy of the item (`copy_withheld`), whoever the person is: its
+  source's state, which `knowledge.source.list` shows a viewer of an assigned source.
 
 | Code                 | Meaning                                                                              |
 | -------------------- | ------------------------------------------------------------------------------------ |
@@ -392,7 +394,7 @@ access decision:
 | `not_a_person`       | A bot, an agent or a group: only a list open to anyone admits it                     |
 | `identity_ambiguous` | The address ties to more than one account, so nothing is judged for it               |
 | `no_verified_email`  | The person has no verified email, so no email, domain or group entry matches         |
-| `copy_withheld`      | Reads leave the copy out: its source was not verified within the bound               |
+| `copy_withheld`      | Reads leave the copy out: its source went unverified, or switched to mirrored access |
 | `list_unread`        | The copy has no current access list: nobody reads it                                 |
 | `list_stale`         | The copy's list, or its source's listing, is older than the source's bound           |
 | `anyone`             | The list admits anyone                                                               |
@@ -412,4 +414,8 @@ since a fetch by the copy's address serves it.
 Each code appears once, in the table's order. A grant, admin role, list, membership,
 directory row or copy stamp that cannot be read answers 503 `BACKEND_UNAVAILABLE` and no
 code: a failed grant read is never `no_namespace_grant`, and an unread stamp is never
-`copy_withheld`, though a read leaves the copy out while its stamps are unread.
+`copy_withheld`, though a read leaves the copy out while its stamps are unread. A namespace
+that holds more assigned sources or switches than one stamp read returns
+([unverified copies](document-sources.md#copies-of-a-connection-nobody-verified)) has its
+stamps unread on every request, so an explain of a copy address there refuses until it
+holds fewer.

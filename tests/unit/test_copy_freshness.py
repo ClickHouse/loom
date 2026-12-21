@@ -490,6 +490,35 @@ async def test_a_list_of_addresses_reads_the_withheld_sources_once() -> None:
     assert len(down.statements(REGISTRY)) == 1
 
 
+async def test_withheld_at_reads_the_namespaces_that_store_a_copy_address_once() -> None:
+    """Fails when pairs with no copy address read a stamp, when a namespace that stores
+    only other addresses is asked, when the namespaces are read in more than one
+    statement, or when unread stamps raise without `refuse_unread` or are answered with
+    it."""
+    plain = [("docs", "ledgers/ballast.md"), ("wiki", "ledgers/keel.md")]
+    idle = RecordingCH()
+    assert await copy_freshness.withheld_at(ORG, plain, ch=idle) == copy_freshness.Withheld()
+    assert not idle.calls and not copy_freshness._cache
+
+    ch = _store(
+        [_source("docs", "stale", ONE, timedelta(days=30))],
+        [_state("docs", "stale", timedelta(days=2))],
+    )
+    copies = [("docs", assigned_source.assigned_uri(ONE, "page")), ("team", plain[0][1])]
+    held = await copy_freshness.withheld_at(ORG, [*copies, *plain], ch=ch)
+    assert held.pairs == {("docs", ONE)} and held.hides(*copies[0])
+    assert [s.params["names"] for s in ch.statements(REGISTRY)] == [["docs"]]
+
+    def refused(_sql: str, _params: dict[str, Any]) -> list[dict[str, Any]]:
+        raise ConnectionError("store down")
+
+    down = RecordingCH().on(REGISTRY, refused)
+    wiki = [("wiki", assigned_source.assigned_uri(TWO, "page"))]
+    assert (await copy_freshness.withheld_at(ORG, wiki, ch=down)).unread == {"wiki"}
+    with pytest.raises(copy_freshness.StampsUnread):
+        await copy_freshness.withheld_at(ORG, wiki, refuse_unread=True, ch=down)
+
+
 def test_the_clause_is_built_from_the_prefix_constant(monkeypatch: pytest.MonkeyPatch) -> None:
     """Fails when the prefix or the offset of the source id is written into the term,
     when an empty set yields a term, or when the term names a source without its

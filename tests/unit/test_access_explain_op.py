@@ -922,21 +922,23 @@ async def test_a_mirrored_copy_is_judged_by_its_list_while_the_namespace_copy_is
     )
 
 
-async def test_a_held_mirror_copy_the_read_withholds_admits_nobody(world, monkeypatch):
-    """Fails when explain judges a mirrored copy by its list though the read's check of
-    the address that stores it withholds it, or asks that check once per copy rather
-    than once for every namespace."""
+async def test_a_namespace_copy_and_its_mirrored_copy_cost_one_stamps_read(world, monkeypatch):
+    """Fails when explaining a namespace copy beside its mirrored copy reads the stamps
+    more than once, or of the mirror, which holds none, or withholds the mirrored copy
+    with the namespace copy a switch left behind."""
     world.doc(NS, COPY)
     world.doc(MIRROR, mirror_uri(COPY, SHARED), AccessList(emails=("ana@example.com",)))
-    pairs = frozenset({(NS, ASSIGNED), (MIRROR, ASSIGNED)})
-    withheld = AsyncMock(return_value=copy_freshness.Withheld(pairs=pairs))
-    monkeypatch.setattr(copy_freshness, "withheld", withheld)
+    assigned = AsyncMock(return_value=[])
+    switched = AsyncMock(return_value={(NS, ASSIGNED)})
+    monkeypatch.setattr(copy_freshness.store, "assigned_in", assigned)
+    monkeypatch.setattr(copy_freshness.retirements, "switched_in", switched)
 
     assert await explain("ana@example.com", item=COPY) == KnowledgeAccessExplainOutput(
-        reads=False, codes=["namespace_grant", "copy_withheld"]
+        reads=True, codes=["namespace_grant", "copy_withheld", "listed_email"]
     )
-    withheld.assert_awaited_once_with(ORG, [MIRROR, NS])
-    world.listings_read.assert_not_awaited()
+    for read in (assigned, switched):
+        read.assert_awaited_once()
+        assert read.await_args.args == (ORG, [NS])
 
 
 async def test_unread_stamps_refuse_rather_than_answer_a_code(world, monkeypatch):

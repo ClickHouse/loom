@@ -11,9 +11,10 @@ role a sign-in of theirs carries. Each copy is judged with the rule a read admit
 (`access_list.allows`): the person's verified identity, the list's canonical owner, the
 source's freshness bound and its group evidence; an admitted copy that search and listing
 leave out for the person (`access_list.discoverable`) is named so. A copy every read leaves
-out because its source went unverified past the bound (`copy_freshness.withheld`) admits
-nobody and is named so. The answer never holds a title, a text, a name or a count, and
-nothing is written. A read that fails refuses 503, never a code it did not establish."""
+out (`copy_freshness.withheld`) admits nobody and is named so: its source went unverified
+past the bound, or a switch to mirrored access left it in the namespace to be retired. The
+answer never holds a title, a text, a name or a count, and nothing is written. A read that
+fails refuses 503, never a code it did not establish."""
 
 from __future__ import annotations
 
@@ -51,7 +52,6 @@ from server.knowledge.domain.assigned_source import (
     AssignedSourceRefused,
     assigned_bound_s,
     decode_assigned_source,
-    is_copy_address,
 )
 from server.knowledge.domain.document_access import fresh
 from server.knowledge.domain.sources import MIRRORED_ACCESS, KnowledgeSource, mirror_uri
@@ -213,18 +213,13 @@ async def _live(org: str, pairs: list[Pair]) -> dict[Pair, dict[str, Any]]:
 async def _withheld(org: str, docs: dict[Pair, dict[str, Any]]) -> set[Pair]:
     """The pairs of `docs` every read leaves out: a copy address of a source whose stamp
     is past the bound, judged at the (namespace, address) that stores it as a read judges
-    it (`copy_freshness.withheld`, one call for every namespace that holds a copy
-    address). A mirror holds no stamp (`copy_freshness.stamps`), so a mirrored copy is
-    judged by its own list alone. Stamps that cannot be read raise `StampsUnread`,
-    answered 503: a read leaves those copies out too, but an unread stamp is no evidence
-    that the source went unverified."""
-    copies = [pair for pair in docs if is_copy_address(pair[1])]
-    if not copies:
-        return set()
-    held = await copy_freshness.withheld(org, sorted({namespace for namespace, _ in copies}))
-    if held.unread:
-        raise copy_freshness.StampsUnread("the namespace's copy stamps were not read")
-    return {pair for pair in copies if held.hides(*pair)}
+    it, with one call for all the namespaces that hold a copy address
+    (`copy_freshness.withheld_at`). A mirror holds no stamp (`copy_freshness.stamps`), so
+    a mirrored copy is judged by its own list alone. Stamps that cannot be read raise
+    `StampsUnread`, answered 503: a read leaves those copies out too, but an unread stamp
+    is no evidence that the source went unverified."""
+    held = await copy_freshness.withheld_at(org, docs, refuse_unread=True)
+    return {pair for pair in docs if held.hides(*pair)}
 
 
 async def _person(org: str, principal: str) -> _Person | None:

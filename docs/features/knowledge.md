@@ -313,9 +313,10 @@ operation.
   `loom call knowledge.access.explain item=<address> principal=<email>`; over MCP, through
   `loom_op`. The answer is reason codes only, and the dashboard shows nothing else of it
   ([explaining access](../architecture/access-lists.md#explaining-access)). A copy that
-  reads leave out because its source's connection went unverified past the bound
-  ([unverified copies](../architecture/document-sources.md#copies-of-a-connection-nobody-verified))
-  admits nobody and answers `copy_withheld`.
+  reads leave out admits nobody and answers `copy_withheld`: its source's connection went
+  unverified past the bound
+  ([unverified copies](../architecture/document-sources.md#copies-of-a-connection-nobody-verified)),
+  or a switch to `access: mirrored` left it in the namespace until it is retired.
 - `collection.settings_set` ([reference](../reference/operations/collection.md#collectionsettings_set)):
   in the dashboard, Library → a collection's menu → Settings…, on the General (archive) and
   Governance (attribution opt-out) tabs; `loom call collection.settings_set`; over MCP,
