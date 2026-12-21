@@ -6251,6 +6251,7 @@ export interface FactsTraverseInput {
   hub_degree?: number | null;
   hub_share?: number | null;
   rank_by?: "co_occur" | "specificity" | "cosine" | null;
+  closure?: "out" | "in" | null;
 }
 
 export interface TraversalNode {
@@ -6268,6 +6269,7 @@ export interface TraversalNode {
   valid_to?: string;
   community_id?: number | null;
   path?: string[];
+  chain?: PathEdge[];
 }
 
 export interface FactsTraverseOutput {
@@ -23888,7 +23890,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "facts.list", group: "facts", method: "list", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 80, audit: false, readOnly: true, timeFields: ["as_of"], coverageField: "coverage" },
   { name: "facts.path", group: "facts", method: "path", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 250, audit: false, readOnly: true, timeFields: ["as_of"], coverageField: "coverage" },
   { name: "facts.related", group: "facts", method: "related", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 60, audit: false, readOnly: true, timeFields: ["as_of"], coverageField: "coverage" },
-  { name: "facts.traverse", group: "facts", method: "traverse", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 200, audit: false, readOnly: true, timeFields: ["as_of"], coverageField: "coverage" },
+  { name: "facts.traverse", group: "facts", method: "traverse", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 200, audit: false, readOnly: true, timeFields: ["as_of"], coverageField: "coverage", appliedFields: {"closure": ""} },
   { name: "grants.accept_invite", group: "grants", method: "acceptInvite", idempotent: false, role: "viewer", maturity: "experimental", budgetP99Ms: 150, audit: true, readOnly: false },
   { name: "grants.approve", group: "grants", method: "approve", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 80, audit: true, readOnly: false },
   { name: "grants.cancel_invite", group: "grants", method: "cancelInvite", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 80, audit: true, readOnly: false },

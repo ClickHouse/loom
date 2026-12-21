@@ -1066,13 +1066,13 @@ names them as its owner. The count dates a memory revision by its oldest row in
 that the journal copied after it (a drop's carry-forward, a late delivery's among them)
 keeps only that copy, dated then, once the partition of its commit hour has dropped, so it
 counts. Its `payload->'audit'->>'ts'`, the time it was written, tells it apart: check the
-counted rows before you restore. A revision `loom authority migrate` copied from ClickHouse
-has no `ts` (its `audit` in `loom.memory_revisions` is `{"migrated": true}`) and is never
-such a copy: its `committed_at` is its version's time, when it was written. The journal is
-the only dated record of a memory write, and its partitions drop past the
-[horizon](#the-postgres-journal-and-a-clickhouse-restore). Once it dropped a row of an
-erasure's scope dated after the erasure, of any namespace of the org for a user's erasure,
-those writes cannot be counted: the refusal names the erasure with
+counted rows before you restore. A write made before `loom authority migrate` moved its
+namespace has no row in `loom.memory_journal` or `loom.memory_revisions`: the namespace's
+journal floor holds the time of its newest version, so the reconcile treats those writes as
+ones the journal dropped (below). The journal is the only dated record of a memory write,
+and its partitions drop past the [horizon](#the-postgres-journal-and-a-clickhouse-restore).
+Once it dropped a row of an erasure's scope dated after the erasure, of any namespace of the
+org for a user's erasure, those writes cannot be counted: the refusal names the erasure with
 `writes the journal dropped`. After a failover the deployment ran on for longer than the
 horizon, expect to restore from a backup. A source worker approval keeps no write time, so
 the reconcile sees one given on the promoted node only through the worker's enrolment that

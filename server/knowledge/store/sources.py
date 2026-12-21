@@ -62,6 +62,7 @@ from server.core.logging_config import log_value
 from server.core.naming import not_reserved_sql
 from server.core.principals import COLLECTION_PREFIX, PERSONAL_PREFIX
 from server.core.repo_base import _CHClient, _default_client
+from server.core.ttl_cache import TtlCache
 from server.knowledge.domain import access_list, rate_budget
 from server.knowledge.domain.assigned_source import (
     ASSIGNMENT,
@@ -343,9 +344,11 @@ def _kind_options(native: dict[str, Any]) -> dict[str, Any]:
     return dict(stored) if isinstance(stored, dict) else {}
 
 
-# The sources whose stored rate_budget did not read, each logged once by this process:
-# every list, turn and card reads the row again.
-_UNREAD_RATE_BUDGETS: set[str] = set()
+# The sources whose stored rate_budget did not read, each logged once an hour: every list,
+# turn and card reads the row again.
+_UNREAD_RATE_BUDGETS: TtlCache[str, bool] = TtlCache(
+    3600.0, name="knowledge.unread_rate_budgets", maxsize=1024
+)
 
 
 def _rate_budget(row: dict[str, Any], native: dict[str, Any]) -> dict[str, Any]:
@@ -356,7 +359,7 @@ def _rate_budget(row: dict[str, Any], native: dict[str, Any]) -> dict[str, Any]:
         return found
     source_id = str(row.get("source_id") or "")
     if source_id not in _UNREAD_RATE_BUDGETS:
-        _UNREAD_RATE_BUDGETS.add(source_id)
+        _UNREAD_RATE_BUDGETS.put(source_id, True)
         log.warning(
             "knowledge source %s/%s: its stored rate_budget does not read; none applies",
             log_value(str(row.get("namespace") or "")),

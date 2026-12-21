@@ -2293,6 +2293,40 @@ async def _facts_relation_support(ch: RecordingCH, c: dict[str, Any]) -> None:
             await ch.query_all(walked, params={**at, **hop})
 
 
+async def _facts_relation_hop(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """A hop of `facts.traverse` that follows the relations it names, with and without
+    the support test, now and at a past time: a walk's, top-K per parent, and a
+    closure's, one direction with each new node once through its strongest edge and at
+    most `cap` of them. The filled handler drive sends a closure with `labeled`, which
+    is refused before any statement."""
+    from server.memory.app.facts import RELATIONS_SQL
+    from server.memory.store import fact_relations
+    from server.memory.store.fact_graph import _traverse_hop_sql
+
+    past = bool(c["past"])
+    hop = _traverse_hop_sql(
+        typed=True,
+        relation_predicate=RELATIONS_SQL,
+        validity_predicate=f"AND {fact_relations.interval_sql(past=past)}",
+        supported=bool(c["supported"]),
+        past=past,
+        closure=c["closure"],
+    )
+    params: dict[str, Any] = {
+        "org": ORG,
+        "ns": NS,
+        "min_co": 1,
+        "rels": ["depend_on"],
+        "frontier": ["checkout"],
+        "visited": ["checkout"],
+        "top_k_per_hop": 5,
+        "cap": 401,
+    }
+    if past:
+        params["as_of"] = _dt.datetime(2026, 1, 1)
+    await ch.query_all(hop, params=params)
+
+
 async def _graph_readers_support(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The readers of the graph beside the `facts` operations in a namespace the relink
     pass has gone past: the expansion hop of a search now and at the query's date, its
@@ -3881,6 +3915,14 @@ def cases() -> list[Case]:
             "server.memory.store.fact_relations",
             _facts_relation_support,
             {},
+        )
+    )
+    out.append(
+        Case(
+            "facts_relation_hop",
+            "server.memory.store.fact_graph",
+            _facts_relation_hop,
+            {"closure": (None, "out", "in"), "supported": (False, True), "past": (False, True)},
         )
     )
     out.append(

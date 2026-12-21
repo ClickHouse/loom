@@ -81,8 +81,10 @@ class ValidationError(LoomServerError):
     `ref_syntax`, `ref_repository_required`, `ref_repository_unknown`,
     `ref_repository_ambiguous`, `ref_not_indexed`, `ref_path_missing`, `ref_symbol_missing`
     or `ref_symbol_ambiguous`, with the ref's 1-based `index` and `text`; and nothing was
-    written. The assistant answers it with `reason` `question_too_long` for a question
-    over 20,000 characters.
+    written. `facts.traverse` with `closure` answers it with `reason`
+    `closure_needs_one_relation`, or `relation_not_transitive` with `relation`. The
+    assistant answers it with `reason` `question_too_long` for a question over 20,000
+    characters.
     A source card's write (`knowledge.source.add`, `.update`, `code.repo.set_documents`)
     answers it with `reason` `description_lint` for a description that instructs agents,
     names an operation or a `loom_` word, links to another origin or holds a hidden or

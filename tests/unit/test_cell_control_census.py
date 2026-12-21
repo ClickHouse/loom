@@ -298,16 +298,16 @@ GENERIC_SQL_EXCLUSIONS = {
         ("", "INSERT INTO", "{TABLE}"): 1,
         ("", "DELETE FROM", "{TABLE}"): 1,
     },
-    # The pre-copy's staging tables, its scope's own rows replaced in its transaction (the
-    # document heads and catalog rows inserted a page at a time), and an erasure's or an org
-    # deletion's removal from the copy, each over a fixed list of the copy's tables.
+    # A scope's rows the pre-copy replaces in its transaction (the document heads and
+    # catalog rows inserted a page at a time), and an erasure's or an org deletion's removal
+    # from the copy, each over a fixed list of the copy's tables.
     "server/cli/authority_mover.py": {
-        ("_staging", "INSERT INTO", "{name}"): 1,
         ("_scope_insert", "INSERT INTO", "loom.{table}"): 1,
         ("copy_scope", "DELETE FROM", "loom.{table}"): 1,
     },
     "server/core/authority_copy.py": {
         ("_forget", "DELETE FROM", "loom.{table}"): 1,
+        ("forget_summaries", "DELETE FROM", "loom.{table}"): 1,
         ("_batch_sql", "DELETE FROM", "loom.{table}"): 1,
         ("_batch_sql", "UPDATE", "loom.{table}"): 1,
     },

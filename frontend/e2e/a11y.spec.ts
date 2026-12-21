@@ -1078,3 +1078,18 @@ for (const width of [1400, 375]) {
     });
   });
 }
+
+// Add document with an audio file picked: its transcription options, at desktop and phone width.
+for (const width of [1400, 375]) {
+  test(`Add document's transcription options for an audio file at ${width} px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 });
+    await open(page, "/documents");
+    await page.getByRole("main").getByRole("button", { name: "Add document", exact: true }).first().click();
+    const dialog = page.getByRole("dialog", { name: "Add document", exact: true });
+    await dialog
+      .getByLabel("Choose a file to upload")
+      .setInputFiles({ name: "standup.m4a", mimeType: "audio/mp4", buffer: Buffer.from("audio") });
+    await expect(dialog.getByRole("group", { name: "Transcription" })).toBeVisible();
+    expect(await violations(page)).toEqual([]);
+  });
+}

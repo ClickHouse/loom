@@ -416,11 +416,6 @@ def get_emitter() -> EventEmitter:
     return _emitter
 
 
-def _event_insert_settings(token: str) -> dict[str, Any]:
-    """A committed event's insert settings: with `token`, every insert naming it lands once."""
-    return dedup_settings(token, batched_insert_settings()) if token else batched_insert_settings()
-
-
 async def write_event(event: AgentEvent, *, token: str = "") -> None:
     """Commit one event outside the queue, awaited and visible on return: for a row that
     must neither be dropped nor land late (a booking a quota reads). An insert naming the
@@ -434,7 +429,7 @@ async def write_event(event: AgentEvent, *, token: str = "") -> None:
     await get_client().insert(
         "loom.agent_events",
         [for_this_cell(event).to_row()],
-        settings=_event_insert_settings(token),
+        settings=dedup_settings(token, batched_insert_settings()),
     )
 
 
@@ -449,7 +444,7 @@ async def write_private_event(event: AgentEvent, *, token: str = "") -> None:
     await get_client().insert(
         "loom.agent_events_private",
         [for_this_cell(event).to_row()],
-        settings=_event_insert_settings(token),
+        settings=dedup_settings(token, batched_insert_settings()),
         required_columns=frozenset({"mirror_marked"}),
     )
 

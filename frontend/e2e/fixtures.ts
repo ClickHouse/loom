@@ -615,11 +615,17 @@ export interface CodeRepoFixture {
   primary_namespace?: string;
 }
 
-// `knowledge.formats` as a server answers it with the reference extractor (every format
-// available): each known format sorted by name, with the extensions and media types that
-// name it (`server/core/document_formats.py`).
+// `knowledge.formats` as a server answers it with the reference extractor and a transcriber
+// (every format available): each known format sorted by name, with the extensions and media
+// types that name it (`server/core/document_formats.py`).
 const KNOWLEDGE_FORMATS = {
   formats: [
+    {
+      format: "audio",
+      extensions: ["aac", "flac", "m4a", "mp3", "oga", "ogg", "opus", "wav", "weba"],
+      media_types: ["audio/flac", "audio/mp4", "audio/mpeg", "audio/ogg", "audio/wav", "audio/webm", "audio/x-m4a"],
+      available: true,
+    },
     {
       format: "csv",
       extensions: ["csv", "tsv"],
@@ -650,6 +656,12 @@ const KNOWLEDGE_FORMATS = {
     { format: "sql", extensions: ["sql"], media_types: ["application/sql"], available: true },
     { format: "text", extensions: ["log", "rst", "text", "txt"], media_types: ["text/plain"], available: true },
     { format: "toml", extensions: ["toml"], media_types: ["application/toml"], available: true },
+    {
+      format: "video",
+      extensions: ["m4v", "mov", "mp4", "webm"],
+      media_types: ["video/mp4", "video/quicktime", "video/webm"],
+      available: true,
+    },
     {
       format: "xlsx",
       extensions: ["xlsx"],

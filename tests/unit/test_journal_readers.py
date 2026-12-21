@@ -23,7 +23,6 @@ _READ = re.compile(r"(?<!DELETE )\b(?:FROM|JOIN)\s+loom\.memory_revisions\b")
 _WRITE = re.compile(r"\b(?:INSERT INTO|UPDATE)\s+loom\.memory_revisions\b")
 
 _ERASER = "the erasure removes the table's rows, so it finds them there until it is emptied"
-_MOVER = "the authority mover copies a scope's revisions into the table and verifies them"
 _READERS = {
     ("server/memory/domain/pg_followers.py", "HISTORY"): (
         "an erasure and a decision purge remove the table's rows, so they find them there "
@@ -45,15 +44,11 @@ _READERS = {
     ("server/memory/store/pg_memory.py", "_POINT_AT_JOURNAL"): (
         "the boot copies the revision of each delivery an older build wrote into the journal"
     ),
-    ("server/cli/authority_mover.py", "_TORN_HEADS"): _MOVER,
-    ("server/cli/authority_mover.py", "_INSERT_HEADS"): _MOVER,
-    ("server/cli/authority_mover.py", "verify_scope"): _MOVER,
 }
 _WRITERS = {
     ("server/memory/store/pg_memory.py", "redact"): (
         "a redaction scrubs the text an older build left in the table"
     ),
-    ("server/cli/authority_mover.py", "_INSERT_REVISIONS"): _MOVER,
 }
 
 

@@ -186,7 +186,8 @@ export const WAIT_CODES: ReadonlySet<string> = new Set([
   "optout_unreadable",
 ]);
 
-/** Whether a job's file is audio or video, which the server transcribes. */
+/** Whether a job's file, or a picked file's verdict, is audio or video, which the server
+ *  transcribes. */
 export function isMediaJob(status: Pick<KnowledgeIngestStatus, "format">): boolean {
   return MEDIA_FORMATS.has(status.format);
 }
@@ -291,7 +292,8 @@ export async function ingestFile(
   onStep: (line: string, phase: IngestPhase) => void,
   opts: {
     signal?: AbortSignal;
-    /** `ignored` names the fields the ingest call's answer says the server did not read. */
+    /** `ignored` names the fields the ingest call's answer says the server did not read.
+     *  A throw ends the call with that error, before the job is polled. */
     onQueued?: (ingestionId: string, ignored: string[]) => void;
     /** Wraps the upload and the ingest call, to send each again when the server allows. */
     retry?: <T>(step: () => Promise<T>) => Promise<T>;

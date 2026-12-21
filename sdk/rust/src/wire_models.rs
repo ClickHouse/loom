@@ -2905,6 +2905,7 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
     ("decision.precedents", &[("namespaces", "")]),
     ("decision.record", &[("depends_on", ""), ("supersedes", "")]),
     ("erasure.list", &[("person_email", "")]),
+    ("facts.traverse", &[("closure", "")]),
     (
         "namespace.register",
         &[
@@ -38224,6 +38225,8 @@ pub struct TraversalNode {
     pub community_id: Option<Integer>,
     #[serde(default = "default_traversal_node_path")]
     pub path: Vec<String>,
+    #[serde(default = "default_traversal_node_chain")]
+    pub chain: Vec<PathEdge>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -38252,6 +38255,15 @@ pub enum FactsTraverseInputRankBy {
     Specificity,
     #[serde(rename = "cosine")]
     Cosine,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum FactsTraverseInputClosure {
+    #[serde(rename = "out")]
+    Out,
+    #[serde(rename = "in")]
+    In,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -38336,6 +38348,12 @@ pub struct FactsTraverseInput {
         deserialize_with = "present_nullable"
     )]
     pub rank_by: Option<Option<FactsTraverseInputRankBy>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub closure: Option<Option<FactsTraverseInputClosure>>,
 }
 impl FactsTraverseInput {
     pub fn new(seed_entity: impl Into<String>) -> Self {
@@ -38354,6 +38372,7 @@ impl FactsTraverseInput {
             hub_degree: None,
             hub_share: None,
             rank_by: None,
+            closure: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -38426,6 +38445,14 @@ impl FactsTraverseInput {
     }
     pub fn rank_by_null(mut self) -> Self {
         self.rank_by = Some(None);
+        self
+    }
+    pub fn closure(mut self, closure: FactsTraverseInputClosure) -> Self {
+        self.closure = Some(Some(closure));
+        self
+    }
+    pub fn closure_null(mut self) -> Self {
+        self.closure = Some(None);
         self
     }
     pub async fn send(
@@ -119467,6 +119494,9 @@ fn default_traversal_node_community_id() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_traversal_node_path() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_traversal_node_chain() -> Vec<PathEdge> {
     serde_json::from_str("[]").expect("schema default")
 }
 fn default_facts_traverse_output_truncated() -> bool {

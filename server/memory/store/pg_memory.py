@@ -270,8 +270,9 @@ _POINTED = (
 
 def _floor(org: str, namespace: str) -> str:
     """The highest seq of the namespace (`org`, `namespace`: SQL) the journal may lack
-    (`memory_journal_floor`): a dropped partition's, or the upgrade's that started the
-    journal; 0 for none. Every revision above it is in the journal."""
+    (`memory_journal_floor`): a dropped partition's, the upgrade's that started the journal,
+    or an authority migration's, the highest of the heads it copied; 0 for none. Every
+    revision above it is in the journal."""
     return (
         "coalesce((SELECT f.through_seq FROM loom.memory_journal_floor f "
         f"WHERE f.org = {org} AND f.namespace = {namespace}), 0)"
@@ -280,13 +281,14 @@ def _floor(org: str, namespace: str) -> str:
 
 def _dropped_through(alias: str, memory_key: str, ids: str) -> str:
     """The newest version under the key of row `alias` (its agent, user_id and session_id,
-    and `memory_key`; SQL) that the journal of namespace $1, $2 may lack because a drop took
-    it: at or below the key's head, and below every revision of the key the journal holds
-    above the namespace's floor. A key's versions rise one commit at a time under its head's
-    lock, a write over a deleted memory's included, which takes a new id, so the journal
-    holds every version above such a revision. A version above this one that the journal
-    lacks is a commit a failover lost. The journal is read by memory id, which its index
-    leads with: only the revisions of `ids` (SQL, a uuid[]) count."""
+    and `memory_key`; SQL) that the journal of namespace $1, $2 may lack, because a drop
+    took it or it was written before the namespace's authority migration, which wrote no
+    journal row: at or below the key's head, and below every revision of the key the journal
+    holds above the namespace's floor. A key's versions rise one commit at a time under its
+    head's lock, a write over a deleted memory's included, which takes a new id, so the
+    journal holds every version above such a revision. A version above this one that the
+    journal lacks is a commit a failover lost. The journal is read by memory id, which its
+    index leads with: only the revisions of `ids` (SQL, a uuid[]) count."""
     return (
         "least(coalesce((SELECT c.version FROM loom.memory_current c "
         "WHERE c.org = $1 AND c.namespace = $2 "
@@ -2827,7 +2829,7 @@ async def oldest_owed_audit_ts() -> datetime | None:
     None: those waiting in the outbox, and those of a delivery owing AUDIT_ROW that is
     leased, or parked while its last send may still land (the insert bound). One
     statement, so a row `defer_audits` moves from a delivery to the outbox is read in one
-    place or the other. A migrated revision's audit has no `ts` and is no row."""
+    place or the other."""
     value = await pg.fetchval(
         "SELECT min((audit->>'ts')::timestamptz) FROM ("
         "  SELECT o.audit FROM loom.audit_outbox o WHERE o.due_at < 'infinity' AND o.audit ? 'ts' "
