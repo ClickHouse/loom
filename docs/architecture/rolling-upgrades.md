@@ -12613,8 +12613,10 @@ in ClickHouse as before.
      (`machines.require_fleet`). An add without a name, and a branch of an entry without a
      stem, are not gated and work on either build. N-1 ignores the column, copies a row
      whole, and derives a namespace from the repository's own name for a branch it adds to
-     an entry that has a stem, as before. A rollback keeps the column and the stored
-     stems. `tests/integration/test_code_repo_name_stem.py` checks the gate on both
+     an entry that has a stem, as before. Its upsert also leaves the stem of a retired row
+     on the entry that takes its place, so N inherits a stored stem only when it gives
+     that entry's own namespace (`inherited_stem`). A rollback keeps the column and the
+     stored stems. `tests/integration/test_code_repo_name_stem.py` checks the gate on both
      authorities, with an older writer paused before it registers.
 
 ## What checks them
