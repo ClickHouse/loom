@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
+import pytest
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
@@ -52,6 +55,45 @@ def test_every_linked_code_has_a_catalogue_heading() -> None:
     page = (gen.REFERENCE / "errors.md").read_text(encoding="utf-8")
     for code in ("PRECONDITION_FAILED", "BLACKLISTED", "PINNED_CONFLICT", "RATE_LIMITED"):
         assert f"#### `{code}`" in page, code
+
+
+def test_a_code_passed_to_a_helper_by_position_is_collected(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A handler that raises through `_conflict("X", message)` writes no `"code"` entry
+    of its own, and its error links to the catalogue all the same. A string in that
+    position of a call the module cannot name as such a helper is no code."""
+    from scripts.codegen import docs_reference as gen
+
+    plane = tmp_path / "server" / "plane"
+    plane.mkdir(parents=True)
+    (plane / "common.py").write_text(
+        "def _conflict(code, message):\n"
+        "    return {'code': code, 'message': message}\n"
+        "\n"
+        "\n"
+        "async def _refuse(status, code, message):\n"
+        "    return _conflict(code, message)\n",
+        encoding="utf-8",
+    )
+    (plane / "handlers.py").write_text(
+        "from server.plane.common import _conflict\n"
+        "from server.plane.common import _refuse as refuse\n"
+        "\n"
+        "\n"
+        "async def move(row, text):\n"
+        "    if row is None:\n"
+        "        raise _conflict('ROW_TAKEN', 'another caller holds the row')\n"
+        "    if text.find('NOT_A_CODE') < 0:\n"
+        "        raise await refuse(409, 'ROW_MOVED', 'the row moved')\n"
+        "    return _unknown('SOME_WORD', 'ROW_MOVED')\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(gen, "ROOT", tmp_path)
+    assert gen._code_literals() == {
+        "ROW_TAKEN": {"server/plane/handlers.py"},
+        "ROW_MOVED": {"server/plane/handlers.py"},
+    }
 
 
 def test_no_catalogue_line_holds_half_a_code_span() -> None:

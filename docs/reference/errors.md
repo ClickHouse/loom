@@ -401,6 +401,10 @@ Raised in `server/router/app.py`. Category `configuration`, retryable: no.
 
 HTTP 503, raised as `server.memory.store.pg_memory.AdmissionContendedError`. 503 — commits kept landing in this write's scope faster than it could re-check against them, or a hypothesis's status kept changing while `hypothesis.record` set it. Category `capacity`, retryable: yes for an idempotent op, no for another op once it ran unless the error says the call stored nothing.
 
+#### `ALREADY_REDIRECTED`
+
+Raised in `server/memory/app/move.py`.
+
 #### `AMBIGUOUS_KEY`
 
 Raised in `server/memory/app/update.py`.
@@ -593,6 +597,10 @@ Raised in `server/router/app.py`. Category `configuration`, retryable: no.
 
 Raised in `server/memory/app/bulk_rows.py`, `server/memory/app/update.py`, `server/memory/app/write.py`.
 
+#### `CHECKSUM_MISMATCH`
+
+Raised in `server/knowledge/app/upload_routes.py`.
+
 #### `CHECKS_REQUIRED`
 
 HTTP 409, raised as `server.core.errors.ChecksRequiredError`. 409 — a write holds new served text under a memory key or a document address a required regression suite covers, and the suite holds no satisfied checks for that exact text at its current revision. Category `input`, retryable: no.
@@ -716,6 +724,10 @@ HTTP 422, raised as `server.core.errors.DefinitionPromotionRefusedError`. 422 �
 #### `DEPENDS_ON_NOT_LINKED`
 
 HTTP 500, raised as `server.core.errors.DependsOnNotLinkedError`. 500, or the failed write's own server status (503 when ClickHouse did not answer or timed out) — a record op (`decision.record`, `requirement.record`, `hypothesis.record`, `experiment.record`)… Category `dependency`, retryable: yes for an idempotent op, no for another op once it ran unless the error says the call stored nothing.
+
+#### `DESTINATION_NOT_WRITTEN`
+
+Raised in `server/memory/app/move.py`.
 
 #### `DIRECTORY_RECONCILING`
 
@@ -848,6 +860,10 @@ Raised in `server/router/identity.py`.
 #### `IMPORT_IN_PROGRESS`
 
 HTTP 409, raised as `server.core.errors.ImportInProgressError`. 409 — the document source already has an archive import job previewing, queued, running, cancelling, waiting to undo or undoing (`job_id`, `state`). Category `capacity`, retryable: no. What to do: [common errors](#common-errors-and-what-to-do).
+
+#### `INBOX_OWNED_ELSEWHERE`
+
+Raised in `server/tasks/app/inboxes.py`.
 
 #### `INDEXED_ELSEWHERE`
 
@@ -1035,7 +1051,7 @@ Raised in `server/memory/app/session_brief.py`.
 
 #### `NOT_FOUND`
 
-Raised in `server/identity/app/me_service_accounts.py`, `server/knowledge/app/download_routes.py`, `server/knowledge/app/source_downloads.py`, `server/knowledge/app/writes.py`, `server/memory/app/blacklist.py`, `server/memory/app/kind_records.py`.
+Raised in `server/identity/app/me_service_accounts.py`, `server/knowledge/app/download_routes.py`, `server/knowledge/app/source_downloads.py`, `server/knowledge/app/writes.py`, `server/memory/app/blacklist.py`, `server/memory/app/kind_records.py`, `server/memory/app/move.py`.
 
 #### `NOT_IN_LEDGER`
 
@@ -1317,6 +1333,10 @@ HTTP 409, raised as `server.core.errors.RunNotYoursError`. 409 — the run is an
 
 HTTP 422, raised as `server.core.errors.RunRequiredError`. 422 — No run_id was sent and the X-Loom-Run-Id header names no active run in this namespace: pass run_id. Category `input`, retryable: no. What to do: [common errors](#common-errors-and-what-to-do).
 
+#### `SAME_KEY`
+
+Raised in `server/memory/app/move.py`.
+
 #### `SANDBOX_UNAVAILABLE`
 
 Raised in `server/code/app/repo_admin.py`.
@@ -1481,11 +1501,71 @@ Raised in `server/knowledge/app/assigned_sources.py`.
 
 Raised in `server/memory/app/profile.py`, `server/memory/app/working_memory.py`.
 
+#### `TASK_ALREADY_CLAIMED`
+
+Raised in `server/tasks/app/transitions.py`.
+
+#### `TASK_FENCE_STALE`
+
+Raised in `server/tasks/app/common.py`, `server/tasks/app/transitions.py`.
+
+#### `TASK_IN_PROGRESS`
+
+Raised in `server/tasks/app/questions.py`, `server/tasks/app/transitions.py`.
+
 #### `TASK_NOT_BLOCKABLE`
 
 Raised in `server/tasks/app/transitions.py`.
 
+#### `TASK_NOT_BLOCKED`
+
+Raised in `server/tasks/app/transitions.py`.
+
+#### `TASK_NOT_CLAIMABLE`
+
+Raised in `server/tasks/app/transitions.py`.
+
 #### `TASK_NOT_DEFERRABLE`
+
+Raised in `server/tasks/app/transitions.py`.
+
+#### `TASK_NOT_DEFERRED`
+
+Raised in `server/tasks/app/transitions.py`.
+
+#### `TASK_NOT_EDITABLE`
+
+Raised in `server/tasks/app/transitions.py`.
+
+#### `TASK_NOT_IN_PROGRESS`
+
+Raised in `server/tasks/app/common.py`.
+
+#### `TASK_NOT_IN_TRIAGE`
+
+Raised in `server/tasks/app/transitions.py`.
+
+#### `TASK_NOT_REOPENABLE`
+
+Raised in `server/tasks/app/transitions.py`.
+
+#### `TASK_NOT_YET`
+
+Raised in `server/tasks/app/transitions.py`.
+
+#### `TASK_OWNED_ELSEWHERE`
+
+Raised in `server/tasks/app/common.py`.
+
+#### `TASK_POSTER_DENIED`
+
+Raised in `server/tasks/app/questions.py`, `server/tasks/app/transitions.py`.
+
+#### `TASK_SELF_ACCEPT`
+
+Raised in `server/tasks/app/transitions.py`.
+
+#### `TASK_TERMINAL`
 
 Raised in `server/tasks/app/transitions.py`.
 
@@ -1520,6 +1600,10 @@ HTTP 404, raised as `server.core.errors.UnknownBranchError`. 404 — a code call
 #### `UNKNOWN_FIELD`
 
 Raised in `server/memory/domain/record_values.py`.
+
+#### `UNSUPPORTED_FILE`
+
+Raised in `server/knowledge/app/upload_routes.py`.
 
 #### `VALIDATION`
 

@@ -552,27 +552,71 @@ def render_cli() -> str:
 _CODE_LITERAL = re.compile(r"^[A-Z][A-Z0-9_]{3,}$")
 
 
+_CODE_NAMES = ("code", "error_code")
+
+
+def _code_positions(tree: ast.Module) -> dict[str, int]:
+    """The module's own functions that take the code as a positional parameter: each
+    one's name and that parameter's position."""
+    positions: dict[str, int] = {}
+    for stmt in tree.body:
+        if isinstance(stmt, ast.FunctionDef | ast.AsyncFunctionDef):
+            names = [a.arg for a in (*stmt.args.posonlyargs, *stmt.args.args)]
+            for name in _CODE_NAMES:
+                if name in names:
+                    positions[stmt.name] = names.index(name)
+    return positions
+
+
+def _code_values(
+    tree: ast.Module, module: str, positions: dict[str, dict[str, int]]
+) -> list[ast.expr]:
+    """The expressions `tree` gives as a code: a `"code"` dict entry, a `code=` keyword,
+    and the argument in the code position of a function the module defines or imports
+    by name."""
+    known: dict[str, int] = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom):
+            source = positions.get(node.module or "", {})
+            known |= {a.asname or a.name: source[a.name] for a in node.names if a.name in source}
+    known |= positions[module]  # the module's own function wins over an import of its name
+    values: list[ast.expr] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Dict):
+            values += [
+                v
+                for k, v in zip(node.keys, node.values, strict=True)
+                if isinstance(k, ast.Constant) and k.value in _CODE_NAMES
+            ]
+        elif isinstance(node, ast.Call):
+            values += [k.value for k in node.keywords if k.arg in _CODE_NAMES]
+            position = known.get(node.func.id) if isinstance(node.func, ast.Name) else None
+            if position is not None and position < len(node.args):
+                values.append(node.args[position])
+    return values
+
+
 def _code_literals() -> dict[str, set[str]]:
-    """Every `"code": "X"` dict entry and `code="X"` keyword under server/."""
+    """Every code a module under server/ names as a literal, with the modules naming it:
+    `"code": "X"`, `code="X"`, and "X" passed in the code position of a helper such as
+    `_conflict("X", message)`."""
+    trees = {
+        path: ast.parse(path.read_text(encoding="utf-8"))
+        for path in sorted((ROOT / "server").rglob("*.py"))
+    }
+    modules = {
+        path: path.relative_to(ROOT).with_suffix("").as_posix().replace("/", ".") for path in trees
+    }
+    positions = {modules[path]: _code_positions(tree) for path, tree in trees.items()}
     found: dict[str, set[str]] = defaultdict(set)
-    for path in sorted((ROOT / "server").rglob("*.py")):
-        tree = ast.parse(path.read_text(encoding="utf-8"))
-        rel = path.relative_to(ROOT).as_posix()
-        for node in ast.walk(tree):
-            pairs: list[tuple[ast.AST, ast.AST]] = []
-            if isinstance(node, ast.Dict):
-                pairs = [(k, v) for k, v in zip(node.keys, node.values, strict=False) if k]
-            elif isinstance(node, ast.Call):
-                pairs = [(ast.Constant(k.arg), k.value) for k in node.keywords if k.arg]
-            for k, v in pairs:
-                if (
-                    isinstance(k, ast.Constant)
-                    and k.value in ("code", "error_code")
-                    and isinstance(v, ast.Constant)
-                    and isinstance(v.value, str)
-                    and _CODE_LITERAL.match(v.value)
-                ):
-                    found[v.value].add(rel)
+    for path, tree in trees.items():
+        for v in _code_values(tree, modules[path], positions):
+            if (
+                isinstance(v, ast.Constant)
+                and isinstance(v.value, str)
+                and _CODE_LITERAL.match(v.value)
+            ):
+                found[v.value].add(path.relative_to(ROOT).as_posix())
     return found
 
 
