@@ -5,6 +5,7 @@ import {
   buildCards,
   buildCodeFacet,
   buildRecordFacet,
+  inheritanceLine,
   leavable,
   maintainsOutOfScope,
   primaryAction,
@@ -459,5 +460,32 @@ describe("retireAllMessage and retireAllSummary", () => {
       { namespace: "code-w-1-2", repo: "acme/w", my_role: "admin" },
     ];
     expect(retireAllTargets(branches).map((r) => r.namespace)).toEqual(["code-w-1-2"]);
+  });
+});
+
+describe("inheritanceLine", () => {
+  it("says whether a branch takes its trunk's readers, now or after the upgrade", () => {
+    expect(inheritanceLine({ inheritance: "inherits" })).toBe("Takes the trunk's readers");
+    expect(inheritanceLine({ inheritance: "from_upgrade" })).toBe(
+      "Will take the trunk's readers once the upgrade completes",
+    );
+  });
+
+  it("names why a branch keeps its own readers", () => {
+    expect(inheritanceLine({ inheritance: "off", inheritance_blocked_by: "field" })).toBe(
+      "Keeps its own readers: turned off",
+    );
+    expect(inheritanceLine({ inheritance: "off", inheritance_blocked_by: "join_policy" })).toBe(
+      "Keeps its own readers: stricter join rule",
+    );
+    expect(inheritanceLine({ inheritance: "off", inheritance_blocked_by: "unknown" })).toBe(
+      "Keeps its own readers: could not be read; reload",
+    );
+    expect(inheritanceLine({ inheritance: "off" })).toBe("Keeps its own readers");
+  });
+
+  it("shows no line on a trunk, or from a server without inheritance", () => {
+    expect(inheritanceLine({ inheritance: "" })).toBeNull();
+    expect(inheritanceLine({})).toBeNull();
   });
 });

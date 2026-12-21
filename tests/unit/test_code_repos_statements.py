@@ -54,6 +54,8 @@ SITES = {
     "server/code/store/index/code_repos.py::insert_code_repo_row.write": "ch_only",
     "server/code/store/index/code_repos.py::deactivate_code_repo": "journal",
     "server/code/store/index/code_repos.py::_deactivate": "ch_only",
+    "server/code/store/index/code_repos.py::decide_inheritance": "journal",
+    "server/code/store/index/code_repos.py::_decide_inheritance": "ch_only",
     # The governance inventories, keyed by table.
     "server/core/governance_fields.py::_settled": "mention",
     "server/core/governance_fields.py::_rules": "mention",
@@ -76,6 +78,7 @@ SITES = {
     "server/core/pg_code_repos.py::_upsert_sql": "pg",
     "server/core/pg_code_repos.py::put": "pg",
     "server/core/pg_code_repos.py::change_access": "pg",
+    "server/core/pg_code_repos.py::decide_inheritance": "pg",
     "server/core/pg_code_repos.py::deactivate": "pg",
     "server/core/pg_code_repos.py::_copy_page": "pg",
     "server/core/pg_code_repos.py::copy_step.page": "copy",

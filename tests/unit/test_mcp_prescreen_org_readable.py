@@ -43,6 +43,12 @@ class _Directory:
     def code_entry(self, org: str, namespace: str) -> _Entry | None:
         return _Entry() if (org, namespace) == (ORG, CODE_NS) else None
 
+    async def trunk_of(self, org: str, namespace: str) -> str:
+        return ""  # no branch takes a trunk's readers
+
+    def inheriting_branches(self, org: str, trunk: str) -> tuple[str, ...]:
+        return ()
+
 
 @dataclass(frozen=True)
 class _Repo:

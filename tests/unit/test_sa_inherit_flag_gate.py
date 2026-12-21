@@ -39,6 +39,12 @@ class _Directory:
     def code_entry(self, org: str, namespace: str) -> None:
         return None
 
+    async def trunk_of(self, org: str, namespace: str) -> str:
+        return ""  # no branch takes a trunk's readers
+
+    def inheriting_branches(self, org: str, trunk: str) -> tuple[str, ...]:
+        return ()
+
 
 class _CH:
     """service_accounts: one row for SA; namespace_grants: CREATOR holds a

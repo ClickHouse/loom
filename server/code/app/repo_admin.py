@@ -54,6 +54,7 @@ from server.code.app.common import require_code_intel
 from server.code.app.index import repo_registry as reg
 from server.code.app.index.bootstrap import awaits_first_index, restrict_entry
 from server.code.app.repo_scope import trunk_namespace_of
+from server.code.domain import inheritance
 from server.code.domain import pr_decisions as pd
 from server.code.domain.anchor_globs import GlobSyntax, compile_glob
 from server.code.domain.index import repo_documents as docs
@@ -298,6 +299,7 @@ async def _register(
     base_namespace: str = "",
     indexer: str = "local",
     name_stem: str = "",
+    inherits_trunk_access: int = inheritance.UNDECIDED,
     columns: Mapping[str, Any] | None = None,
 ) -> CodeRepoAddOutput:
     from server.auth.default_namespace import auth_off_subject
@@ -381,6 +383,7 @@ async def _register(
                     base_namespace=base_namespace,
                     indexer=indexer,
                     name_stem=name_stem,
+                    inherits_trunk_access=inherits_trunk_access,
                     columns=columns,
                 )
                 stored = True
@@ -1451,6 +1454,9 @@ async def handle_code_repo_add_branch(input: CodeRepoAddBranchInput) -> CodeRepo
         git_proxy_identity=src.git_proxy_identity,
         base_namespace=src.namespace,
         name_stem=stem,
+        # Stored as asked: a branch classified otherwise than its trunk, or under a stricter
+        # join rule, keeps its own readers whatever it says (`inheritance.inherits`).
+        inherits_trunk_access=inheritance.YES if input.inherits_trunk_access else inheritance.NO,
     )
     await _inherit_tracker_links(input.org, input.namespace, namespace)
     return out

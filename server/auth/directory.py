@@ -98,6 +98,17 @@ class NamespaceDirectory(Protocol):
         """The configured code-plane entries of `org` classified restricted. No I/O."""
         ...
 
+    async def trunk_of(self, org: str, namespace: str) -> str:
+        """The trunk whose readers read the repository branch `namespace`; '' when it
+        does not take them, and while some live process runs a build that applies no
+        branch inheritance. Raises `ClassificationUnavailable` like `is_restricted`."""
+        ...
+
+    def inheriting_branches(self, org: str, trunk: str) -> tuple[str, ...]:
+        """The branches that take `trunk`'s readers, as `trunk_of` would answer from the
+        org's cached snapshot: none without one. No I/O."""
+        ...
+
     async def fanout_namespaces(
         self, org: str, namespaces: list[str], kinds: str | None = None
     ) -> list[str]:

@@ -950,6 +950,31 @@ the token and grant any change to its row takes
 A `code.repo.set_access` row wins over the configured classification and join policy
 and survives restarts. `code.refresh` (writer) and the admin ops always need a grant.
 
+### Branches take their trunk's readers
+
+A branch is read by whoever reads its repository's trunk: the entry on `master` or
+`main`, or an operator entry with `"trunk": true`. A grant on the trunk, a token claim
+that names it, a join, an org-readable entry and a delegated read within its ceiling all
+read the branch too, with no grant on the branch. This holds only while the branch is
+classified as its trunk is, its join rule is no stricter than the trunk's, and its
+`inherits_trunk_access` is true. Writes and admin ops on a branch keep their own grants.
+
+- `code.repo.add_branch` takes `inherits_trunk_access`, true by default. Send false to
+  keep the new branch's readers its own from creation.
+- An operator entry takes `"inherits_trunk_access": true` or `false`. An entry that
+  leaves it out takes its trunk's readers unless it is restricted or its join rule is
+  stricter.
+- A branch registered before this release is decided once by the code-repos refresher by
+  the same rule. Until then it keeps its own readers.
+- Branches take their trunk's readers only once every Loom process runs this release
+  ([upgrades](../../operations/upgrades.md#branches-take-their-trunks-readers)).
+
+`code.repos` lists each branch's `inherits_trunk_access`, `inheritance` (`inherits`,
+`from_upgrade` or `off`) and, for `off`, `inheritance_blocked_by`, and the repository's card
+shows one line per branch. A refusal on a branch never names its trunk. How the trunk is
+found and how the gate decides is in
+[branch inheritance](../../architecture/branch-inheritance.md).
+
 ## Repository groups
 
 The Repositories page lists the org's [repository groups](repository-groups.md) that hold
