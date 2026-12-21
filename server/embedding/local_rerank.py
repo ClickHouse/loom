@@ -321,8 +321,9 @@ class _Turns:
         ):
             raise Busy(alias)
         if (seated := self.seat) is not None:
-            # Kept from a release until the waiter it woke runs (no holder), when held by
-            # another org than the holder's, and from the holder's org.
+            # Only a search of another org than the holder's takes the seat, and only from a
+            # waiter of the holder's org; with no holder (a release woke the waiter) the seat
+            # stays.
             if seated.org != self.holder or org == self.holder:
                 raise Busy(alias)
             seated.displaced = True

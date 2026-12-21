@@ -31,6 +31,7 @@ from server.memory.api.models_search import MemorySearchInput, _MemorySearchHit
 from server.memory.app import rerank as R
 from server.memory.app.loom_search import sections
 from server.memory.domain.rerank_names import (
+    BUILTIN_PICK,
     LOCAL_RERANK_TOP,
     check_rerank_name,
     is_rerank_choice,
@@ -1234,6 +1235,35 @@ async def test_a_search_that_could_not_run_after_the_running_inference_takes_no_
         stub_model.hold.set()
     assert await held == [float(i) for i in range(6)]
     assert await waiting == [1.0]
+
+
+@pytest.mark.asyncio
+async def test_a_search_of_the_holders_org_that_could_not_run_after_the_running_inference_takes_no_seat(
+    stub_model: type[_StubCrossEncoder], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The holder's org is judged by the rate too, counted from when the running inference
+    should end: org a's inference should take 6 s, and a's next search, with 8 s for a pair
+    that takes 3 s, would be left 2 s once that inference ends. It keeps its order as busy
+    at once and takes no seat, though its deadline falls after that end and the pair fits
+    the 8 s counted from now."""
+    await _loaded()
+    monkeypatch.setattr(local_rerank, "_RECHECK_S", 30.0)
+    alias = catalog.DEFAULT_LOCAL_RERANK_MODEL
+    reranker = local_rerank.reranker(alias)
+    turns = local_rerank._turns()
+    pair = len("q") + len("x 1") + local_rerank.PAIR_CHARS
+    turns.rate[alias] = 1.0 / pair  # a pair takes 1 s
+    long = "s" * (3 * pair - len("q") - local_rerank.PAIR_CHARS - len(" 1")) + " 1"  # 3 s
+    stub_model.hold = threading.Event()
+    try:
+        held = asyncio.create_task(reranker.scores("q", [f"h {i}" for i in range(6)], 30, org="a"))
+        await _until(lambda: len(stub_model.calls) == 1)
+        with pytest.raises(local_rerank.Busy):
+            await asyncio.wait_for(reranker.scores("q", [long], 8, org="a"), 0.1)
+        assert turns.seat is None
+    finally:
+        stub_model.hold.set()
+    assert await held == [float(i) for i in range(6)]
 
 
 @pytest.mark.asyncio
@@ -2477,6 +2507,54 @@ async def test_code_search_names_its_cut_when_a_stalled_slot_wait_answers_busy_f
     assert degradations.current() == ["rerank:local: input_order_kept (busy)"]
     assert turns.seat is None and stub_model.calls == []
     turns.release()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reranker", ["pick", "endpoint"])
+@pytest.mark.parametrize(
+    ("returns_s", "named"), [(3.5, True), (1.0, False)], ids=["past the cut", "before the cut"]
+)
+async def test_code_search_names_its_cut_for_any_kept_order_returned_past_it(
+    monkeypatch: pytest.MonkeyPatch, reranker: str, returns_s: float, named: bool
+) -> None:
+    """The stage's check is not builtin:local's: a failed pick, or an endpoint that hands
+    back its input, returning its kept order at or past the stage's 3 s cut before the
+    cut's timer runs (as when the loop stalled) names the cut in `partial_reason`; one
+    returning before the cut does not."""
+    from server.code.app.search import rerank as code_rerank
+    from server.code.domain.units import CodeUnit
+    from server.memory.app import rerank as memory_rerank
+
+    clock = ManualClock(t=0.0)
+    monkeypatch.setattr(asyncio.get_running_loop(), "time", clock.monotonic)
+    units = [CodeUnit(unit_id=f"u{i}", path=f"p{i}.py", body=f"body {i}") for i in range(3)]
+
+    # Each returns without yielding to the loop, so the cut's timer has not run.
+    async def _failed_pick(client: Any, query: str, ranked: list[Any]) -> Any:
+        clock.advance(returns_s)
+        return ranked, 0, ""
+
+    async def _handed_back(**kwargs: Any) -> Any:
+        clock.advance(returns_s)
+        return kwargs["candidates"]
+
+    if reranker == "pick":
+        monkeypatch.setattr(code_rerank, "_pick_units", _failed_pick)
+        plan: tuple[str, int, int, Any] = (BUILTIN_PICK, 50, 300, object())
+    else:
+        monkeypatch.setattr(memory_rerank, "rerank", _handed_back)
+        plan = ("http://reranker.test/rerank", 50, 300, None)
+    cut: list[str] = []
+    budget = SimpleNamespace(
+        left_ms=lambda: code_rerank._PAGE_RESERVE_MS + 3000.0 - 1000 * clock.monotonic(),
+        drop=cut.append,
+    )
+    result = SimpleNamespace(budget=budget, score_explanation_extra="", pick_confidence="")
+    work: dict[str, Any] = {}
+    out = await code_rerank._rerank_stage(plan, "q", units, work, result, org="o")
+    assert out == (units, frozenset())
+    assert cut == (["rerank cut at the deadline"] if named else [])
+    assert work == ({"pick_failed": 1} if reranker == "pick" else {})
 
 
 @pytest.mark.asyncio
