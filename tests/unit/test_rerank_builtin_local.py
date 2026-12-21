@@ -407,8 +407,8 @@ async def _loaded(alias: str = catalog.DEFAULT_LOCAL_RERANK_MODEL) -> None:
     await asyncio.wait([reranker._loading])
 
 
-# The loops the cases on the order of loop callbacks run on: asyncio's, and uvloop, which a
-# server process runs when `LOOM_UVICORN_LOOP` is `uvloop` or `auto`.
+# The event loops the callback-order cases run on: asyncio's, and uvloop, which a server
+# process runs when `LOOM_UVICORN_LOOP` is `uvloop` or `auto`.
 _LOOP_KINDS = ["asyncio", "uvloop"]
 
 

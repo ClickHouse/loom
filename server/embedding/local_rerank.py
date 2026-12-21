@@ -201,10 +201,8 @@ class _Turns:
             await self.slot.acquire()  # free: returns without suspending
             self._hold(alias, chars, org)
             return
-        # Before the seat: a search likely to wait only to be refused would keep other
-        # searches from the wait meanwhile, a seated one of the holder's org included. The
-        # holder's org is judged on `deadline` alone, since the running inference may be its
-        # request's other section, whose wait moves the cut out.
+        # The holder's org is judged on `deadline` alone, since the running inference may be
+        # its request's other section, whose wait moves the cut out.
         left = wait_left()
         until = deadline if org == self.holder else loop.time() + left
         if (
