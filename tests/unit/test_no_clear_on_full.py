@@ -91,6 +91,8 @@ UNBOUNDED: dict[str, str] = {
     "server/code/app/common.py::_TRACE_TASKS": _IN_FLIGHT,
     "server/code/app/commit_cache.py::_RUNNING": _IN_FLIGHT,
     "server/code/app/index/bootstrap.py::_CHMOD_FAILED": _PER_MIRROR,
+    "server/code/app/index/store_sweep.py::_freed": "per-store: one entry per repository store this process freed",
+    "server/code/app/index/store_sweep.py::_own_since": "per-branch: one entry per branch with rows of its own, in the leader's pass",
     "server/code/app/index/bootstrap.py::_MIRROR_JOBS": _PER_MIRROR,
     "server/code/app/index/compiler_tier.py::_unshared_logged": _PER_MIRROR,
     "server/code/app/index/compiler_tier.py::_last_runs": "code-keyed: a configured entry a compiler tier runs here, pruned to them at each pass",

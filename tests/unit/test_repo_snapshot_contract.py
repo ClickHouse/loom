@@ -73,7 +73,11 @@ def test_only_the_registry_and_the_add_read_the_raw_registry_snapshot() -> None:
         for path, tree in _modules()
         if path != "code/domain/index/repos.py" and "registry_repos" in _names(tree)
     }
-    assert readers <= {"code/app/index/repo_registry.py", "code/app/repo_admin.py"}, readers
+    assert readers <= {
+        "code/app/index/repo_registry.py",
+        "code/app/index/store_sweep.py",
+        "code/app/repo_admin.py",
+    }, readers
 
 
 def test_only_the_request_gate_records_its_refusal_of_the_default_namespace() -> None:
