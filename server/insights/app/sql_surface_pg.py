@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
 import ipaddress
 import logging
 from collections.abc import AsyncIterator
@@ -265,9 +266,11 @@ async def _role_password(conn: Any, role: str, limit: int, version: int) -> str:
     its SCRAM verifier, and its limit, bounds and grants in schema loom set again, in one
     transaction that commits only when it leaves nothing beyond the setup's grants. Else it
     rolls back and the role is refused, as it is before any statement when `_refusal` says
-    an admin acts first. A try that gives up a lock wait, or fails with an internal error
-    such as the `tuple concurrently updated` a committing DDL causes, is rolled back and run
-    again, five tries in all (`pg.retry_lock_waits`); the last error closes the surface."""
+    an admin acts first. A try that gives up a lock wait, or that fails as DDL commits while
+    it waits (an internal error such as `tuple concurrently updated`, or a relation the DDL
+    dropped), is rolled back and run again, reading the relations to revoke on again: five
+    tries in all (`pg.retry_lock_waits`, which raises a corruption error at once); the last
+    error closes the surface."""
     import asyncpg
 
     if settings.sql_surface_pg_password:
@@ -282,7 +285,9 @@ async def _role_password(conn: Any, role: str, limit: int, version: int) -> str:
         if state.exists
         else surface_pg.create_role_sql(role, verifier, limit)
     )
-    statements = [first, *surface_pg.role_spec_sql(role, limit, version)]
+
+    def statements(targets: list[str]) -> list[str]:
+        return [first, *surface_pg.role_spec_sql(role, limit, version, targets)]
 
     def kept(found: surface_pg.RoleState) -> bool:
         return not surface_pg.beyond(role, found)
@@ -290,7 +295,7 @@ async def _role_password(conn: Any, role: str, limit: int, version: int) -> str:
     after = await pg.retry_lock_waits(
         f"the setup of the Postgres role {role}",
         lambda: store.role_after(conn, role, statements, kept),
-        busy=(asyncpg.exceptions.InternalServerError,),
+        busy=(asyncpg.exceptions.InternalServerError, asyncpg.exceptions.UndefinedTableError),
     )
     if left := surface_pg.beyond(role, after):
         raise Unprovisioned(_role_finding(role, state, limit, version, left))
@@ -338,7 +343,7 @@ async def _setup_problem(
 ) -> tuple[str, str]:
     """Why Loom's Postgres role may not set the role up, and what an admin runs, or two
     empty strings."""
-    member, superuser, createrole, unreachable = await store.loom_role(conn)
+    member, superuser, createrole, unreachable = await store.loom_role(conn, role)
     why, grant = surface_pg.setup_problem(
         role,
         state,
@@ -349,7 +354,9 @@ async def _setup_problem(
     )
     if not why:
         return "", ""
-    sql = "; ".join(surface_pg.admin_role_sql(role, limit, version, exists=state.exists))
+    targets = await store.revoke_targets(conn, role)
+    admin = surface_pg.admin_role_sql(role, limit, version, targets, exists=state.exists)
+    sql = "; ".join(admin)
     # Loom cannot run the statements to learn which entries they leave.
     removes = ""
     if surface_pg.beyond(role, state):
@@ -547,7 +554,7 @@ async def _role_now(conn: Any, deployment: str, limit: int) -> str:
         return refusal
     left = surface_pg.beyond(role, state)
     if left:
-        spec = surface_pg.role_spec_sql(role, limit, version)
+        spec = functools.partial(surface_pg.role_spec_sql, role, limit, version)
         try:
             left = surface_pg.beyond(role, await store.role_tried(conn, role, spec))
         except asyncpg.PostgresError as e:

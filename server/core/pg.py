@@ -44,6 +44,7 @@ from server.core import (
     write_deadline,
 )
 from server.core.background import retrieve_task
+from server.core.ch_errors import error_line
 from server.core.error_summary import error_summary
 from server.core.errors import LoomServerError, OverloadedError, ValidationError
 from server.core.tenant_pool import TenantPool, no_reserve
@@ -1952,16 +1953,20 @@ async def retry_lock_waits[T](
 ) -> T:
     """Await `attempt`, trying again after a lock wait past `lock_timeout`, or one of
     `busy`, the error the attempt answers such a wait with, five tries in all; the last
-    one's error is raised."""
+    one's error is raised. A corrupted page or index fails every try alike, so its error
+    is raised at once, even when `busy` names InternalServerError, its parent."""
     import asyncpg
 
     waits = (asyncpg.exceptions.LockNotAvailableError, *busy)
+    corrupt = (asyncpg.exceptions.DataCorruptedError, asyncpg.exceptions.IndexCorruptedError)
     attempts = 5
     for n in range(1, attempts):
         try:
             return await attempt()
-        except waits:
-            log.warning("%s waited too long for a lock; retrying", what)
+        except corrupt:
+            raise
+        except waits as e:
+            log.warning("%s: %s; trying again", what, error_line(e))
             await sleep(n)
     return await attempt()
 

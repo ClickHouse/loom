@@ -65,6 +65,11 @@ SELECT EXISTS (
   SELECT FROM pg_locks WHERE NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid))
 )
 """
+# The versions of a relation's catalog row: a statement that rewrites the row and commits
+# moves xmin, and one that rolls back leaves its transaction in xmax.
+_ROW_VERSION = (
+    "SELECT xmin::text AS xmin, xmax::text AS xmax FROM pg_class WHERE oid = $1::regclass"
+)
 # The grants a role made on schema loom, its relations and their columns.
 _GRANTS_BY = """
 SELECT count(*) FROM (
@@ -342,6 +347,13 @@ async def _waited_on(conn: Any) -> None:
         await asyncio.sleep(0.01)
 
 
+async def _waits_for_another(conn: Any, pid: int) -> None:
+    """Until the session `pid` waits for a lock another session holds, as `conn` sees it."""
+    blocked = "SELECT cardinality(pg_blocking_pids($1)) > 0"
+    while not await conn.fetchval(blocked, pid):  # noqa: ASYNC110 — Postgres holds the state
+        await asyncio.sleep(0.01)
+
+
 async def _doctor(ch: Any) -> tuple[str, str, str]:
     """`loom doctor`'s line for the surface, which leaves every ACL, limit and setting as it
     found them: the setup's statements it runs roll back."""
@@ -418,28 +430,82 @@ async def test_the_doctor_reads_the_role_as_postgres_holds_it(ch: Any) -> None:
     assert "the Postgres role" not in text
 
 
-async def test_the_doctor_gives_way_to_ddl_in_schema_loom(ch: Any) -> None:
-    """The setup's statements the doctor runs and rolls back change the catalog rows of
-    schema loom's relations, which DDL there changes too. The doctor waits for such a row a
-    moment at most and reports the role as not checked, so a migration that holds one and
-    then changes another goes on rather than failing as a deadlock."""
+@pytest.mark.parametrize("kind", ["TABLE", "SEQUENCE"])
+async def test_the_setup_and_the_doctor_leave_a_relation_the_role_holds_nothing_on(
+    ch: Any, kind: str
+) -> None:
+    """A revoke rewrites its relation's catalog row, which DDL on the relation waits for and
+    every session's cache of it drops. The setup's revokes run only on the relations whose
+    ACLs name the role, so a relation of schema loom it holds nothing on keeps its row
+    through the doctor's statements, run while the role holds a grant beyond the setup's,
+    and through `loom migrate`'s, which commit."""
+    assert await sql_surface_pg.point(ch, rotate=True) == sql_surface_pg.Verdict()
+    role, me = await _names()
+    relation = f"loom.loom_test_scratch_{uuid.uuid4().hex[:12]}"
+    held = f"table loom.sql_access: SELECT to {role} granted by {me}"
+    async with pg.dedicated() as conn:
+        await conn.execute(f"CREATE {kind} {relation}" + (" ()" if kind == "TABLE" else ""))
+        await conn.execute(f"GRANT SELECT ON loom.sql_access TO {role}")
+        before = await conn.fetchrow(_ROW_VERSION, relation)
+    try:
+        name, grade, text = await _doctor(ch)
+        assert (name, grade) == ("sql_surface", "FAIL")
+        assert _found(role, [held], []) in text
+        async with pg.dedicated() as conn:
+            assert await conn.fetchrow(_ROW_VERSION, relation) == before
+        assert await sql_surface_pg.point(ch, rotate=True) == sql_surface_pg.Verdict()
+        async with pg.dedicated() as conn:
+            assert await conn.fetchrow(_ROW_VERSION, relation) == before
+            assert await conn.fetchval(_HELD, "loom.sql_access", role) == []
+    finally:
+        async with pg.dedicated() as conn:
+            await conn.execute(f"REVOKE ALL ON loom.sql_access FROM {role}")
+            await conn.execute(f"DROP {kind} {relation}")
+    text = (await _doctor(ch))[2]
+    assert "the Postgres role" not in text
+
+
+async def test_the_doctor_gives_way_to_ddl_in_schema_loom(
+    ch: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The setup's statements the doctor runs and rolls back change the catalog rows of the
+    relations the role holds grants on, in name order, which DDL there changes too. A
+    migration holds the row of loom.sql_access while the doctor holds that of
+    loom.namespaces and waits for it, then changes loom.namespaces: each waits on the other.
+    The doctor stops waiting first, reports the role as not checked and rolls back, so the
+    migration goes on rather than failing as a deadlock. The doctor's bound is raised from
+    100 ms to 400 ms, still under half of the default deadlock_timeout, so that the
+    migration's second change starts while the doctor waits."""
+    monkeypatch.setattr(surface_pg, "LOCK_WAIT_MS", 400)
     assert await sql_surface_pg.point(ch, rotate=True) == sql_surface_pg.Verdict()
     role, _ = await _names()
+    tables = ["loom.namespaces", "loom.sql_access"]
     async with pg.dedicated() as conn:
-        await conn.execute(f"GRANT SELECT ON loom.sql_access TO {role}")
+        for table in tables:
+            await conn.execute(f"GRANT SELECT ON {table} TO {role}")
     migration = await asyncpg.connect(settings.pg_dsn)
+    observer = await asyncpg.connect(settings.pg_dsn)
     tx = migration.transaction()
     await tx.start()
     try:
         await migration.execute("SET LOCAL lock_timeout = '5s'")
         await migration.execute("ALTER TABLE loom.sql_access SET (fillfactor = 100)")
-        name, grade, text = await asyncio.wait_for(_doctor(ch), 60)
-        await migration.execute("ALTER TABLE loom.namespaces SET (fillfactor = 100)")
+        doctor = asyncio.create_task(_doctor(ch))
+        await asyncio.wait_for(_waited_on(migration), 10)
+        ddl = asyncio.create_task(
+            migration.execute("ALTER TABLE loom.namespaces SET (fillfactor = 100)")
+        )
+        # The migration now waits on the doctor's row of loom.namespaces.
+        await asyncio.wait_for(_waits_for_another(observer, migration.get_server_pid()), 10)
+        await asyncio.wait_for(ddl, 10)
+        name, grade, text = await asyncio.wait_for(doctor, 60)
     finally:
         await tx.rollback()
         await migration.close()
+        await observer.close()
         async with pg.dedicated() as conn:
-            await conn.execute(f"REVOKE SELECT ON loom.sql_access FROM {role}")
+            for table in tables:
+                await conn.execute(f"REVOKE SELECT ON {table} FROM {role}")
     assert (name, grade) == ("sql_surface", "FAIL")
     assert f"the Postgres role {role} was not checked: canceling statement due to lock " in text
     text = (await _doctor(ch))[2]
@@ -449,11 +515,15 @@ async def test_the_doctor_gives_way_to_ddl_in_schema_loom(ch: Any) -> None:
 async def test_the_setup_gives_way_to_ddl_in_schema_loom_and_tries_again(
     ch: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The setup's transaction changes the same catalog rows as the doctor's. While a
-    migration holds one, each try stops waiting for it before deadlock_timeout, after which
-    Postgres's deadlock check would cancel DDL waiting on the setup in turn; once the
-    migration ends, a later try commits and the surface opens."""
+    """The setup's transaction changes the same catalog rows as the doctor's, here that of
+    loom.sql_access, which the role holds a grant on. While a migration holds it, each try
+    stops waiting for it before deadlock_timeout, after which Postgres's deadlock check
+    would cancel DDL waiting on the setup in turn; once the migration ends, a later try
+    commits, taking the grant, and the surface opens."""
     assert await sql_surface_pg.point(ch, rotate=True) == sql_surface_pg.Verdict()
+    role, _ = await _names()
+    async with pg.dedicated() as conn:
+        await conn.execute(f"GRANT SELECT ON loom.sql_access TO {role}")
     naps: list[float] = []
     started: list[float] = []
     tried_twice = asyncio.Event()
@@ -479,7 +549,11 @@ async def test_the_setup_gives_way_to_ddl_in_schema_loom_and_tries_again(
     finally:
         await tx.rollback()
         await migration.close()
-    assert await asyncio.wait_for(setup, 60) == sql_surface_pg.Verdict()
+    try:
+        assert await asyncio.wait_for(setup, 60) == sql_surface_pg.Verdict()
+    finally:
+        async with pg.dedicated() as conn:
+            await conn.execute(f"REVOKE SELECT ON loom.sql_access FROM {role}")
     assert naps == [1, 2]
     # The second try ran between the two naps, and most of it was its wait.
     assert started[1] - started[0] - naps[0] < deadlock_s
@@ -491,9 +565,11 @@ async def test_the_setup_gives_way_to_ddl_in_schema_loom_and_tries_again(
 async def test_the_setup_tries_again_when_ddl_in_schema_loom_commits_while_it_waits(
     ch: Any, monkeypatch: pytest.MonkeyPatch, ddl: str
 ) -> None:
-    """DDL in schema loom that commits while the setup waits for a catalog row it changed,
-    such as the journal's partition drop, ends the wait in an internal error rather than a
-    lock timeout. The setup tries again after it too, and the next try commits."""
+    """DDL in schema loom that commits while the setup waits for a relation it revokes on,
+    such as a drop of a relation the role holds a grant on, ends the wait in an internal
+    error, or for a drop, on Postgres 18, in a relation that does not exist, rather than a
+    lock timeout. The setup tries again after it too, and the next try, which reads the
+    relations to revoke on again, commits."""
     table = f"loom.loom_test_scratch_{uuid.uuid4().hex[:12]}"
     async with pg.dedicated() as conn:
         await conn.execute(f"CREATE TABLE {table} ()")
@@ -507,6 +583,9 @@ async def test_the_setup_tries_again_when_ddl_in_schema_loom_commits_while_it_wa
     monkeypatch.setattr(surface_pg, "lock_wait_ms", lambda _: 30_000)
     try:
         assert await sql_surface_pg.point(ch, rotate=True) == sql_surface_pg.Verdict()
+        role, _ = await _names()
+        async with pg.dedicated() as conn:
+            await conn.execute(f"GRANT SELECT ON {table} TO {role}")
         migration = await asyncpg.connect(settings.pg_dsn)
         try:
             async with migration.transaction():
@@ -1328,13 +1407,16 @@ async def test_loom_sets_the_role_up_as_postgres_lets_it(ch: Any) -> None:
 
 async def test_loom_reads_the_relations_its_revokes_cannot_run_on() -> None:
     """Postgres refuses a revoke on a relation to a role that neither acts as its owner nor
-    holds a privilege on it, so the setup's revokes in schema loom would fail on such a
-    relation: Loom's role reads it as one, until it holds a privilege on it or acts as its
-    owner. All in one transaction, rolled back, so no other session sees the relation."""
+    holds a privilege on it, so the setup's revokes would fail on such a relation whose ACL
+    names the surface's role: Loom's role reads it as one, until it holds a privilege on it
+    or acts as its owner. A relation whose ACL does not name the role gets no revoke, and
+    is not read. All in one transaction, rolled back, so no other session sees the
+    relations."""
     suffix = uuid.uuid4().hex[:12]
     creator, stranger = f"loom_test_creator_{suffix}", f"loom_test_stranger_{suffix}"
-    table = f"loom.loom_test_{suffix}"
-    revoke = f"REVOKE ALL ON {table} FROM PUBLIC"
+    role = f"loom_test_role_{suffix}"
+    table, other = f"loom.loom_test_{suffix}", f"loom.loom_test_other_{suffix}"
+    revoke = f"REVOKE ALL ON {table} FROM {role}"
     async with pg.dedicated() as conn:
         me = await conn.fetchval("SELECT quote_ident(current_user)")
         tx = conn.transaction()
@@ -1343,14 +1425,18 @@ async def test_loom_reads_the_relations_its_revokes_cannot_run_on() -> None:
             for sql in [
                 f"CREATE ROLE {creator} NOLOGIN CREATEROLE",
                 f"CREATE ROLE {stranger} NOLOGIN",
+                f"CREATE ROLE {role} NOLOGIN",
                 # It stands for Loom's role, which owns schema loom and its relations.
                 f"GRANT {me} TO {creator} WITH SET FALSE",
                 f"CREATE TABLE {table} (a int)",
+                f"CREATE TABLE {other} (a int)",
+                f"GRANT SELECT ON {table} TO {role}",
                 f"ALTER TABLE {table} OWNER TO {stranger}",
+                f"ALTER TABLE {other} OWNER TO {stranger}",
                 f"SET LOCAL ROLE {creator}",
             ]:
                 await conn.execute(sql)
-            assert (await store.loom_role(conn))[3] == [table]
+            assert (await store.loom_role(conn, role))[3] == [table]
             with pytest.raises(asyncpg.InsufficientPrivilegeError):
                 async with conn.transaction():
                     await conn.execute(revoke)
@@ -1358,13 +1444,13 @@ async def test_loom_reads_the_relations_its_revokes_cannot_run_on() -> None:
             await conn.execute("RESET ROLE")
             await conn.execute(f"GRANT SELECT ON {table} TO PUBLIC")
             await conn.execute(f"SET LOCAL ROLE {creator}")
-            assert (await store.loom_role(conn))[3] == []
+            assert (await store.loom_role(conn, role))[3] == []
             await conn.execute(revoke)
             # So is acting as the owner.
             await conn.execute("RESET ROLE")
             await conn.execute(f"REVOKE SELECT ON {table} FROM PUBLIC")
             await conn.execute(f"GRANT {stranger} TO {creator}")
             await conn.execute(f"SET LOCAL ROLE {creator}")
-            assert (await store.loom_role(conn))[3] == []
+            assert (await store.loom_role(conn, role))[3] == []
         finally:
             await tx.rollback()
