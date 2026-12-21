@@ -101,6 +101,7 @@ from server.erasure.store.steps_pg import (
     pg_document_person,
     pg_residue,
 )
+from server.knowledge.domain.legal_holds import HoldsUnreadable
 from server.knowledge.domain.source_bindings import (
     NATIVE_ACCOUNT_BINDING,
     WORKER_ACCOUNT_ROWS,
@@ -1845,7 +1846,7 @@ def _unread_store(e: Exception) -> str:
     are pooled, and a busy Postgres pool is checked before ClickHouse's errors, since
     `BACKEND_NOT_NOW` holds its base class. Holds that could not be read are filed under
     the store whose read failed."""
-    if isinstance(e, steps_held.HoldsUnreadable) and isinstance(e.__cause__, Exception):
+    if isinstance(e, HoldsUnreadable) and isinstance(e.__cause__, Exception):
         e = e.__cause__
     if isinstance(e, (object_store.ObjectStoreError, EgressRefused)):
         return "bucket"
