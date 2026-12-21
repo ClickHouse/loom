@@ -2,7 +2,8 @@
 only placeholders whose parameters are the 1-based positions; the plan's order comes
 first and every group key after it; and, run on clickhouse-local over pages the handle
 store wrote, it counts every stored row once, a page an insert retry stored twice
-included, adds 64-bit integers without wrapping and sorts numbers as numbers."""
+included, adds 64-bit integers without wrapping, sorts numbers as numbers and says how
+many rows it read across every group, past its limit too."""
 
 from __future__ import annotations
 
@@ -79,6 +80,7 @@ def test_the_text_holds_placeholders_and_no_name_or_value_of_the_plan() -> None:
     assert "count() AS a0" in sql
     assert "toInt128(" in sql
     assert "LIMIT 1 BY page" in sql
+    assert "sum(count()) OVER () AS rows_in" in sql
 
 
 def test_the_order_items_come_first_then_every_group_key_ascending() -> None:
@@ -104,10 +106,13 @@ async def test_the_read_binds_one_limit_past_the_plan_and_its_bounds() -> None:
     class Recorder:
         async def query_all(self, sql: str, params: Any = None, *, settings: Any = None) -> Any:
             seen.update(params=params, settings=settings)
-            return [{"g0": '"open"', "a0": 3}]
+            return [
+                {"g0": '"open"', "a0": 3, "rows_in": 5},
+                {"g0": '"done"', "a0": 2, "rows_in": 5},
+            ]
 
     got = _resolved(("status",), limit=9)
-    rows = await handles_store.reduce_rows(
+    rows, rows_in = await handles_store.reduce_rows(
         got,
         org="acme",
         namespaces=("team",),
@@ -117,7 +122,7 @@ async def test_the_read_binds_one_limit_past_the_plan_and_its_bounds() -> None:
         max_bytes=1024,
         ch=Recorder(),  # type: ignore[arg-type]
     )
-    assert rows == [('"open"', 3)]
+    assert (rows, rows_in) == ([('"open"', 3), ('"done"', 2)], 5)
     assert seen["params"] == {
         "p_g0": 2,
         "org": "acme",
@@ -187,8 +192,11 @@ async def _stored(
     return ref.handle_id
 
 
-async def _reduce(kept: KeptCH, handle_id: str, got: Resolved) -> list[tuple[Any, ...]]:
-    raw = await handles_store.reduce_rows(
+async def _reduce_counted(
+    kept: KeptCH, handle_id: str, got: Resolved
+) -> tuple[list[tuple[Any, ...]], int]:
+    """The reduced rows, parsed, and the rows read."""
+    raw, rows_in = await handles_store.reduce_rows(
         got,
         org="acme",
         namespaces=["team"],
@@ -198,7 +206,11 @@ async def _reduce(kept: KeptCH, handle_id: str, got: Resolved) -> list[tuple[Any
         max_bytes=64 << 20,
         ch=kept,  # type: ignore[arg-type]
     )
-    return [row_of(got, r) for r in raw]
+    return [row_of(got, r) for r in raw], rows_in
+
+
+async def _reduce(kept: KeptCH, handle_id: str, got: Resolved) -> list[tuple[Any, ...]]:
+    return (await _reduce_counted(kept, handle_id, got))[0]
 
 
 def _bulk(n: int) -> list[list[Any]]:
@@ -216,8 +228,9 @@ async def test_every_stored_row_is_counted_once(
     plan = Plan(("status",), (Aggregate("count", None),), (), 1000)
     got = resolve(plan, columns)
     assert isinstance(got, Resolved)
-    reduced = await _reduce(kept, handle_id, got)
+    reduced, rows_in = await _reduce_counted(kept, handle_id, got)
     assert [(key, int(n)) for key, n in reduced] == [("s0", 33_334), ("s1", 33_333), ("s2", 33_333)]
+    assert rows_in == 100_000
 
 
 @needs_clickhouse
@@ -227,7 +240,7 @@ async def test_another_principal_or_namespace_reduces_nothing(
     handle_id = await _stored(kept, monkeypatch, _bulk(10))
     got = _resolved(("status",))
     for principal, namespaces in (("p-bob@example.com", ["team"]), (_WHO.principal, ["other"])):
-        raw = await handles_store.reduce_rows(
+        got_rows = await handles_store.reduce_rows(
             got,
             org="acme",
             namespaces=namespaces,
@@ -237,7 +250,7 @@ async def test_another_principal_or_namespace_reduces_nothing(
             max_bytes=64 << 20,
             ch=kept,  # type: ignore[arg-type]
         )
-        assert raw == []
+        assert got_rows == ([], 0)
 
 
 @needs_clickhouse
@@ -285,8 +298,8 @@ async def test_numbers_sort_as_numbers_and_the_limit_reads_one_more(
 ) -> None:
     rows = [[n, "s", 0, None, "2026-01-01T00:00:00.000Z"] for n in (9, 10, 100, 2, 10)]
     handle_id = await _stored(kept, monkeypatch, rows)
-    ascending = await _reduce(kept, handle_id, _resolved(("n",), limit=3))
-    assert ascending == [(2, 1), (9, 1), (10, 2), (100, 1)]
+    ascending, rows_in = await _reduce_counted(kept, handle_id, _resolved(("n",), limit=2))
+    assert (ascending, rows_in) == ([(2, 1), (9, 1), (10, 2)], 5)
     by_count = await _reduce(kept, handle_id, _resolved(("n",), order=(("count", True),)))
     assert by_count == [(10, 2), (2, 1), (9, 1), (100, 1)]
 
@@ -296,5 +309,7 @@ async def test_with_no_group_column_one_row_aggregates_every_row(
     kept: KeptCH, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     handle_id = await _stored(kept, monkeypatch, _bulk(1000))
-    reduced = await _reduce(kept, handle_id, _resolved((), (("count", None), ("max", "n"))))
-    assert [(int(a), int(b)) for a, b in reduced] == [(1000, 999)]
+    reduced, rows_in = await _reduce_counted(
+        kept, handle_id, _resolved((), (("count", None), ("max", "n")))
+    )
+    assert ([(int(a), int(b)) for a, b in reduced], rows_in) == ([(1000, 999)], 1000)

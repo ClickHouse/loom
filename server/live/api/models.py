@@ -55,9 +55,9 @@ _CALL_FIELDS: Final = ("handle_ttl_s", "deadline_ms", "max_age_s")
 _WINDOW_FIELDS: Final = ("offset", "limit")
 # not a setting: the groups a reduction answers when its plan sends no limit
 REDUCE_LIMIT_DEFAULT: Final = 1_000
-# not a setting: the group columns and the aggregates one plan names at most, and its
-# order items
+# not a setting: the group columns and the aggregates one plan names at most, a wire bound
 _REDUCE_COLUMNS_MAX: Final = 16
+# not a setting: the order items one plan names at most, a wire bound
 _REDUCE_ORDER_MAX: Final = 4
 _ColumnName = Annotated[str, Field(min_length=1, max_length=256)]
 
@@ -102,7 +102,7 @@ class ReducePlan(ClosedModel):
     order: list[ReduceOrder] = Field(
         default_factory=list, max_length=_REDUCE_ORDER_MAX, fail_fast=True
     )
-    # The most groups answered; more answer truncated, with a cut whose next asks for more.
+    # The most groups answered, 1000 when unset; more answer truncated, with a cut.
     limit: int = Field(default=REDUCE_LIMIT_DEFAULT, ge=1, le=REDUCE_GROUPS_MAX)
 
 
@@ -131,8 +131,8 @@ class LiveCallIn(ClosedModel):
     # How the rows are written: objects (the default, one object per row), table (one
     # array per row, the columns every row shares in constants) or csv (one text).
     format: Format = "objects"
-    # Answer groups over the whole result instead of its rows: the result is stored as the
-    # call's handle and reduced in Loom's store. Not with max_rows, fields or estimate_only.
+    # Answer groups over the whole result, stored as the call's handle and reduced in
+    # Loom's store, instead of its rows; not with max_rows, fields or estimate_only.
     reduce: ReducePlan | None = None
 
 
@@ -284,7 +284,8 @@ class LiveCallResult(BaseModel):
     truncated: bool = False
     # Where the rows were cut: `next` reads the rest from the handle.
     cut: Cut | None = None
-    # The stored rest of a result cut to the reply budget.
+    # The stored rest of a result cut to the reply budget, or the stored result a
+    # reduction read.
     handle: LiveHandleRef | None = None
     # When the live source read the rows.
     as_of: datetime | None = None

@@ -363,8 +363,10 @@ def reduce_needs_column_text(fn: str) -> str:
     return f"{fn} needs a column."
 
 
-def reduce_not_served_text(fn: str, column: str, column_type: str) -> str:
-    return f"{fn} is not served over {column[:_NAME_CHARS]} ({column_type}); count and uniq are."
+def reduce_not_served_text(fn: str, column: str, column_type: str, served: Sequence[str]) -> str:
+    """The sentence of `fn` over a column whose type serves only the functions `served`."""
+    listed = ", ".join(served[:-1]) + " and " + served[-1]
+    return f"{fn} is not served over {column[:_NAME_CHARS]} ({column_type}); {listed} are."
 
 
 def reduce_twice_text(name: str) -> str:

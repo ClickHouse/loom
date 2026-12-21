@@ -27,7 +27,9 @@ AVAILABLE_MAX: Final = 64
 
 ColumnKind = Literal["int", "uint", "float", "decimal", "string", "other"]
 
-_ALL: Final = frozenset({"count", "sum", "min", "max", "avg", "uniq"})
+# Every function, in the order a refusal lists them.
+_FUNCTIONS: Final = ("count", "sum", "min", "max", "avg", "uniq")
+_ALL: Final = frozenset(_FUNCTIONS)
 # The functions served over a column of each kind.
 _SERVED: Final[Mapping[ColumnKind, frozenset[str]]] = {
     "int": _ALL,
@@ -39,7 +41,7 @@ _SERVED: Final[Mapping[ColumnKind, frozenset[str]]] = {
 }
 # Functions whose value never fits in the column's own type: counts, by output name.
 _COUNTS: Final = frozenset({"count", "uniq"})
-# The widest decimal a reduction reads: 128-bit.
+# not a setting: Decimal128's 38 digits, the widest decimal a 128-bit sum holds
 _DECIMAL_DIGITS_MAX: Final = 38
 
 _WRAPPED: Final = re.compile(r"(?:Nullable|LowCardinality)\((.*)\)", re.S)
@@ -210,11 +212,13 @@ def resolve(plan: Plan, columns: Sequence[tuple[str, str]]) -> Resolved | Reduce
             continue
         position, ch_type = at[a.column]
         kind, scale = kind_of(ch_type)
-        if a.fn not in _SERVED[kind]:
+        if a.fn not in (served := _SERVED[kind]):
             return refused(
                 f"aggregates[{i}].fn",
                 a.fn,
-                outcomes.reduce_not_served_text(a.fn, a.column, ch_type),
+                outcomes.reduce_not_served_text(
+                    a.fn, a.column, ch_type, [f for f in _FUNCTIONS if f in served]
+                ),
             )
         out_type = _out_type(a.fn, kind, scale, _bare(ch_type))
         aggregates.append(ResolvedAggregate(output_name(a), out_type, a.fn, position, kind, scale))

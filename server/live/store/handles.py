@@ -61,11 +61,13 @@ LIMIT 1
 # A handle's pages without their rows, one line per namespace and operation audience they
 # are filed under, with page 0's header (`head_*`) on the line that holds it: what a
 # reduction checks before it reads the rows. `shapes` counts the column lists the line's
-# pages hold, and `line_columns` is one of them. No alias is a column's name, which a
+# pages hold, and `line_columns` is one of them; `end_row` is the row after the line's
+# last, as rows are numbered across the handle. No alias is a column's name, which a
 # WHERE would read as the aggregate.
 _META: Final = f"""
 SELECT namespace, audience, min(page) AS first_page, uniqExact(columns) AS shapes,
        sum(bytes) AS held_bytes, any(columns) AS line_columns,
+       max(first_row + row_count) AS end_row,
        anyIf(rows_total, page = 0) AS head_total,
        anyIf(total_exact, page = 0) AS head_exact, anyIf(op_address, page = 0) AS head_op,
        anyIf(source_id, page = 0) AS head_source_id,
@@ -225,7 +227,7 @@ def reduce_statement(resolved: Resolved) -> tuple[str, dict[str, int]]:
     positions it binds. The text is built from the plan's shape alone: every position and
     the limit are parameters. `LIMIT 1 BY page` counts a page once when an insert retry
     stored it twice. Sorted by the plan's order items, then by every group key ascending;
-    nulls sort last."""
+    nulls sort last. Each row also carries `rows_in`, the rows read across every group."""
     positions: dict[str, int] = {}
     select: list[str] = []
     order: list[str] = []
@@ -238,6 +240,8 @@ def reduce_statement(resolved: Resolved) -> tuple[str, dict[str, int]]:
         if a.position is not None:
             positions[f"p_a{i}"] = a.position
         select.append(f"{_aggregate(a, f'{{p_a{i}:Int32}}')} AS a{i}")
+    # A window runs after the grouping and before the limit: every group's rows.
+    select.append("sum(count()) OVER () AS rows_in")
     tail = ""
     if resolved.groups:
         for key, desc in resolved.order:
@@ -275,13 +279,14 @@ async def reduce_rows(
     max_execution_s: int,
     max_bytes: int,
     ch: _CHClient | None = None,
-) -> list[tuple[Any, ...]]:
+) -> tuple[list[tuple[Any, ...]], int]:
     """The reduced rows of a handle `principal` stored, from its pages in `namespaces`: at
     most one past the plan's limit, which proves more groups exist, each the group keys'
-    raw JSON text then the aggregates. The statement stops at `max_execution_s` (code 159)
-    and at `max_bytes` of result (code 396). A reduction often reads a handle its request
-    stored a moment ago, perhaps on another replica, so it reads with sequential
-    consistency."""
+    raw JSON text then the aggregates; and the stored rows they reduce, which fall short of
+    the handle's when a page expired or was erased since it was listed. The statement stops
+    at `max_execution_s` (code 159) and at `max_bytes` of result (code 396). A reduction
+    often reads a handle its request stored a moment ago, perhaps on another replica, so it
+    reads with sequential consistency."""
     sql, positions = reduce_statement(resolved)
     params: dict[str, Any] = {
         **positions,
@@ -300,4 +305,6 @@ async def reduce_rows(
         rows = await (ch or _default_client()).query_all(sql, params=params, settings=bounds)
     keys = [f"g{i}" for i in range(len(resolved.groups))]
     keys += [f"a{i}" for i in range(len(resolved.aggregates))]
-    return [tuple(r[k] for k in keys) for r in rows]
+    # Grouped rows over no row are none, so nothing was read.
+    rows_in = int(rows[0]["rows_in"]) if rows else 0
+    return [tuple(r[k] for k in keys) for r in rows], rows_in

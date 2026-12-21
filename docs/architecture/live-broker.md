@@ -244,12 +244,16 @@ which one encoder writes one way per type, and reads each aggregated value as it
 column's kind: integers widened to 128 bits for a sum, `Decimal` at its scale. It sorts
 by the plan's order, then by each key's typed value, and reads one group past the
 plan's limit to know it cut. It runs with sequential consistency, at most the request's
-time left (at least 1 s) within the source's `max_execution_s`, and at most
+whole seconds left (at least 1) within the source's `max_execution_s`, and at most
 `live_result_max_bytes` of result, its bounds answering `cut_off`. A reduction of a
 stored handle first reads its pages' namespaces and audiences without their rows, and
-answers as a page read does for a handle the caller cannot read. Groups cut to the reply
-are stored as their own handle, under the input's namespace; an input stored across
-namespaces names no `next`.
+answers as a page read does for a handle the caller cannot read. The statement also
+counts the rows it read across every group; fewer than the pages hold, a page expired or
+erased since they were listed, answers as a page read of that handle does. The groups
+count against the process's bound on live rows once read, and a refusal drops them as
+`skipped: budget`. Groups cut to the reply are stored as their own handle, under the
+input's namespace, its total a lower bound when more groups exist past the plan's limit;
+an input stored across namespaces names no `next`.
 
 ## Shared calls
 
@@ -331,8 +335,9 @@ that name its registration and operation (`source_id`, `source_name`, `engine`,
 `credential_mode`, `operation_id`, `digest`) and `private: true`.
 
 Each reduction leaves one `live.reduce` row per namespace its input was stored in, with
-the caller's writer actor, awaited by nothing: `handle_id`, `op_address`,
-`plan_digest`, `receipt_digest`, `rows_in`, `groups` and `truncated`. Under private work
+the caller's writer actor, in fail-open inserts awaited through a shield, so a late
+cancel never drops one: `handle_id`, `op_address`, `plan_digest`, `receipt_digest`,
+`rows_in`, `groups` and `truncated`. Under private work
 it keeps the first three and `private: true`.
 
 A leg's row goes to the caller's org; Loom's own legs and a run without a token write to

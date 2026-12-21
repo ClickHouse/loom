@@ -7,6 +7,8 @@ here instead."""
 
 from __future__ import annotations
 
+import json
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import timedelta
 from typing import Any
@@ -17,9 +19,10 @@ from server.core import read_envelope
 from server.core.errors import OverloadedError, ValidationError
 from server.core.read_envelope import ReplyBudget
 from server.live.api.models import LiveCallIn, LiveCallResult, LiveQueryInput, LiveQueryOutput
-from server.live.app import handles, query
+from server.live.app import broker, handles, query
 from server.live.app.handles import HandleOrigin, HandleRows
 from server.live.domain import digests, outcomes, receipts
+from server.live.domain.jsonrows import row_text
 from server.live.domain.reduce import Resolved
 from server.live.store import handles as handles_store
 from server.observability import audit
@@ -37,17 +40,23 @@ _COUNTED = [('"a"', 2), ('"b"', 1)]
 @dataclass
 class Reducer:
     """`reduce_rows` answering the rows a test sets, at most one past the plan's limit,
-    and recording each read; `fail` raises instead."""
+    beside the rows `store` holds for the handle once `during` ran, as what changed while
+    the statement ran; it records each read, and `fail` raises instead."""
 
+    store: MemoryHandles
     rows: list[tuple[Any, ...]] = field(default_factory=list)
     reads: list[dict[str, Any]] = field(default_factory=list)
     fail: BaseException | None = None
+    during: Callable[[], None] | None = None
 
-    async def __call__(self, resolved: Resolved, **kw: Any) -> list[tuple[Any, ...]]:
+    async def __call__(self, resolved: Resolved, **kw: Any) -> tuple[list[tuple[Any, ...]], int]:
         self.reads.append({"resolved": resolved, **kw})
         if self.fail is not None:
             raise self.fail
-        return self.rows[: resolved.limit + 1]
+        if self.during is not None:
+            self.during()
+        rows_in = self.store.rows_read(kw["org"], kw["handle_id"], kw["principal"])
+        return self.rows[: resolved.limit + 1], rows_in
 
 
 @dataclass(eq=False)
@@ -75,8 +84,8 @@ def held(monkeypatch: pytest.MonkeyPatch) -> MemoryHandles:
 
 
 @pytest.fixture
-def reducer(monkeypatch: pytest.MonkeyPatch) -> Reducer:
-    r = Reducer(rows=list(_COUNTED))
+def reducer(monkeypatch: pytest.MonkeyPatch, held: MemoryHandles) -> Reducer:
+    r = Reducer(held, rows=list(_COUNTED))
     monkeypatch.setattr(handles_store, "reduce_rows", r)
     return r
 
@@ -117,10 +126,14 @@ async def _call(chars: int | None = None, **call: Any) -> LiveQueryOutput:
         return await query.handle_live_query(request)
 
 
-async def _reduce(handle_id: str, plan: dict[str, Any] = _PLAN, **kw: Any) -> LiveQueryOutput:
-    return await query.handle_live_query(
-        LiveQueryInput(org="acme", handle=handle_id, reduce=plan, **kw)
-    )
+async def _reduce(
+    handle_id: str, plan: dict[str, Any] = _PLAN, chars: int | None = None, **kw: Any
+) -> LiveQueryOutput:
+    request = LiveQueryInput(org="acme", handle=handle_id, reduce=plan, **kw)
+    if chars is None:
+        return await query.handle_live_query(request)
+    with read_envelope.bind_budget(ReplyBudget(chars=chars, bound_by="call")):
+        return await query.handle_live_query(request)
 
 
 def _one(out: LiveQueryOutput) -> LiveCallResult:
@@ -276,6 +289,10 @@ async def test_more_groups_than_the_limit_are_cut_with_a_next_that_asks_for_more
         False,
     )
     assert len(engine.calls) == 1
+    # The wider call answers in the format the reduction asked for.
+    tabled = _one(await _reduce(c.handle.id, {**_PLAN, "limit": 2}, format="csv"))
+    assert tabled.cut is not None and tabled.cut.next is not None
+    assert tabled.cut.next.arguments == {**c.cut.next.arguments, "format": "csv"}
     # At the widest limit there is nothing more to ask for.
     reducer.rows = [(f'"{i}"', 1) for i in range(10_001)]
     widest = _one(await _reduce(c.handle.id, {**_PLAN, "limit": 10_000}))
@@ -300,7 +317,33 @@ async def test_a_group_table_cut_to_the_budget_pages_its_own_handle(
     }
     groups = held.of(c.cut.next.arguments["handle"])
     assert sum(p["row_count"] for p in groups) == 400
+    assert (groups[0]["rows_total"], groups[0]["total_exact"]) == (400, 1)
     assert '"reduce"' in groups[0]["call"]
+
+
+async def test_a_cut_group_table_past_the_limit_says_more_groups_exist(
+    held: MemoryHandles, reducer: Reducer, engine: RowsEngine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _serve(monkeypatch, engine)
+    reducer.rows = [(f'"group-{i:04d}"', i) for i in range(500)]
+    c = _one(await _call(chars=4_000, reduce={**_PLAN, "limit": 400}))
+    assert 0 < c.row_count < 400 and c.truncated
+    assert c.cut is not None and c.cut.reason == "reply_budget" and c.cut.next is not None
+    # The handle of the groups holds the plan's limit of them, and at least one more exists.
+    group_id = c.cut.next.arguments["handle"]
+    groups = held.of(group_id)
+    assert sum(p["row_count"] for p in groups) == 400
+    assert (groups[0]["rows_total"], groups[0]["total_exact"]) == (401, 0)
+    # Read to its end, it still says so.
+    page = _one(
+        await query.handle_live_query(LiveQueryInput(org="acme", handle=group_id, limit=10_000))
+    )
+    assert (page.row_count, page.truncated, page.cut) == (400, True, None)
+    assert (page.rows_total, page.rows_total_at_least) == (None, 401)
+    # The answer's handle and its receipt's plan, with a larger limit, answer the rest.
+    assert c.handle is not None and c.receipt is not None
+    wider = _one(await _reduce(c.handle.id, {**c.receipt.params, "limit": 10_000}))
+    assert (wider.row_count, wider.truncated) == (500, False)
 
 
 async def test_an_inexact_input_reduces_to_partial(
@@ -345,8 +388,9 @@ async def test_the_statement_has_the_request_time_left_within_the_source_limit(
 ) -> None:
     _serve(monkeypatch, engine)
     c = _one(await _call(reduce=_PLAN))
-    # The request waits 30 s, less its publication reserve; the source allows 60 s.
-    assert reducer.reads[-1]["max_execution_s"] == 30
+    # The whole seconds of the request's 30, less its publication reserve, that are left;
+    # the source allows 60 s.
+    assert reducer.reads[-1]["max_execution_s"] == 29
     assert reducer.reads[-1]["max_bytes"] == settings.live_result_max_bytes
     # A request with no time left still gives the statement a second.
     monkeypatch.setattr(settings, "live_query_deadline_s", 0.1)
@@ -359,9 +403,15 @@ async def test_the_statement_has_the_request_time_left_within_the_source_limit(
 
 
 async def _stored(
-    who: ScriptedReach, rows: int = 60, *, ttl_s: float = 900, audience: tuple[str, ...] = ()
+    who: ScriptedReach,
+    rows: int = 60,
+    *,
+    ttl_s: float = 900,
+    audience: tuple[str, ...] = (),
+    call: dict[str, Any] | None = None,
 ) -> str:
-    """The handle of `rows` rows of the operation, as a cut call stores it."""
+    """The handle of `rows` rows of the operation, as a cut call stores it, made by
+    `call`."""
     [ref] = await handles.store(
         "acme",
         [
@@ -373,7 +423,7 @@ async def _stored(
                     source_name="events",
                     op_address="team/events/daily",
                     audience=audience,
-                    call={"op": "team/events/daily", "params": {}},
+                    call=call or {"op": "team/events/daily", "params": {}},
                 ),
             )
         ],
@@ -467,3 +517,76 @@ async def test_a_refused_plan_over_a_handle_names_the_handle_columns(
     assert (c.id, c.status, c.reason) == ("reduce", "refused", "param_invalid")
     assert c.rewrite is not None and c.rewrite["param"] == "reduce.aggregates[0].fn"
     assert reducer.reads == []
+
+
+async def test_a_handle_expired_or_erased_while_it_is_reduced_answers_as_a_page_read(
+    held: MemoryHandles,
+    reducer: Reducer,
+    audited: list[dict[str, Any]],
+    engine: RowsEngine,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    handle_id = await _stored(_serve(monkeypatch, engine), ttl_s=60)
+    reducer.during = lambda: setattr(held, "skew", timedelta(seconds=61))
+    with pytest.raises(ValidationError) as refused:
+        await _reduce(handle_id)
+    assert refused.value.extra["reason"] == "handle_expired"
+    held.skew = timedelta(0)
+    reducer.during = held.rows.clear
+    c = _one(await _reduce(handle_id))
+    assert (c.id, c.status, c.reason) == ("reduce", "not_found", "handle_not_found")
+    # A call's own handle, erased before it is reduced, answers the same.
+    reducer.during = held.rows.clear
+    called = _one(await _call(reduce=_PLAN))
+    assert (called.status, called.reason, called.rows) == ("not_found", "handle_not_found", None)
+    assert audited == []
+
+
+async def test_groups_count_against_the_process_bound_on_live_rows(
+    held: MemoryHandles,
+    reducer: Reducer,
+    audited: list[dict[str, Any]],
+    engine: RowsEngine,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    handle_id = await _stored(_serve(monkeypatch, engine))
+    asked: list[int] = []
+
+    def reserve(n: int) -> bool:
+        asked.append(n)
+        return len(asked) > 1
+
+    monkeypatch.setattr(broker, "reserve_result_bytes", reserve)
+    # Refused, the groups read are dropped.
+    refused = _one(await _reduce(handle_id))
+    assert (refused.status, refused.reason, refused.rows) == ("skipped", "budget", None)
+    assert refused.handle is not None and refused.handle.id == handle_id
+    assert audited == []
+    # Granted, the groups' bytes are held.
+    c = _one(await _reduce(handle_id))
+    assert (c.status, c.row_count) == ("ok", 2)
+    assert asked == [sum(len(row_text(r)) for r in (("a", 2), ("b", 1)))] * 2
+
+
+async def test_a_group_handle_makes_its_groups_again_from_the_whole_result(
+    held: MemoryHandles, reducer: Reducer, engine: RowsEngine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    made_by = {
+        "op": "team/events/daily",
+        "params": {},
+        "max_rows": 60,
+        "fields": ["id", "status"],
+        "format": "table",
+    }
+    handle_id = await _stored(_serve(monkeypatch, engine), call=made_by)
+    reducer.rows = [(f'"group-{i:04d}"', i) for i in range(400)]
+    c = _one(await _reduce(handle_id, {**_PLAN, "limit": 10_000}, chars=4_000))
+    assert c.cut is not None and c.cut.next is not None and c.receipt is not None
+    [head] = [p for p in held.of(c.cut.next.arguments["handle"]) if p["page"] == 0]
+    # A reduction reads the whole result, so the call that makes it again bounds none.
+    assert json.loads(head["call"]) == {
+        "op": "team/events/daily",
+        "params": {},
+        "format": "table",
+        "reduce": c.receipt.params,
+    }

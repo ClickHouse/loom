@@ -27,6 +27,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, Final, Literal, cast
 
 from server.auth import machines
+from server.core.background import TaskSet
 from server.core.ch_errors import error_code
 from server.core.datetimes import as_aware_utc, utc_now
 from server.core.diagnostics import codes_only
@@ -38,7 +39,7 @@ from server.live.app.reach import LiveReach
 from server.live.domain import digests, outcomes, receipts
 from server.live.domain.jsonrows import normalise, row_text, rows_sha256
 from server.live.domain.model import SYSTEM_ACTOR, JsonValue, ResultTable
-from server.live.domain.reduce import Plan, ReduceRefusal, as_json, resolve, row_of
+from server.live.domain.reduce import Plan, ReduceRefusal, Resolved, as_json, resolve, row_of
 from server.live.store import handles as handles_store
 from server.memory.app.provenance import label_actor, writer_actor
 from server.memory.domain.provenance import source_class_for
@@ -57,6 +58,8 @@ EXPIRY_GRACE_S: Final = 900
 _REACH_RETRY_S: Final = 5
 _ID: Final = re.compile(HANDLE_ID_PATTERN)
 _DIGITS: Final = "0123456789abcdefghijklmnopqrstuvwxyz"
+# The `live.reduce` audit writes, awaited through a shield.
+_TASKS = TaskSet()
 
 
 @dataclass(frozen=True, slots=True)
@@ -171,10 +174,11 @@ async def store(
     org: str, results: Sequence[HandleRows], *, owner: HandleOwner, ttl_s: float
 ) -> list[HandleRef | None]:
     """Store each of `results` as a handle `owner` may page for the lower of `ttl_s` and
-    `live_handle_ttl_s` seconds, every page in one insert: one org read and one part for a
-    request's cuts. A result's ref is None with no row to store, when not every live
-    replica runs `HANDLES_MIGRATION`, or when the org's unexpired handles, with the
-    results stored before it, would pass `live_handle_max_bytes_per_org`.
+    `live_handle_ttl_s` seconds, all their pages in one insert: one org read and one part
+    a call. `live.query` calls it once for a request's cuts, and before that once for the
+    results its reduce calls read. A result's ref is None with no row to store, when not
+    every live replica runs `HANDLES_MIGRATION`, or when the org's unexpired handles, with
+    the results stored before it, would pass `live_handle_max_bytes_per_org`.
 
     The bound is read once, then written: stores racing in one org may each pass it, so
     the org may hold what each concurrent store adds past it, which the next store's read
@@ -455,7 +459,8 @@ class HandleMeta:
     # Every row of the result, or the proven lower bound when not `total_exact`.
     rows_total: int
     total_exact: bool
-    # Bytes of row JSON stored.
+    # The rows its pages hold, and the bytes of their JSON.
+    rows_held: int
     bytes: int
     expires_at: datetime
     # Each namespace the pages are filed under, with the operation audience stored on them.
@@ -477,6 +482,7 @@ class HandleMeta:
             columns=tuple(_typed(result.columns)),
             rows_total=ref.rows_total,
             total_exact=ref.total_exact,
+            rows_held=sum(len(rows) for rows in result.rows_by_namespace.values()),
             bytes=ref.bytes,
             expires_at=ref.expires_at,
             scopes=tuple((ns, audience) for ns, rows in result.rows_by_namespace.items() if rows),
@@ -489,7 +495,7 @@ class ReduceAnswer:
     """A reduction's groups, over every stored row of its handle."""
 
     # The groups in the plan's order, at most its limit: each row its group keys, then
-    # its aggregates.
+    # its aggregates. Its total is exact unless more groups exist.
     table: ResultTable
     # More groups exist than the plan's limit.
     truncated: bool
@@ -501,10 +507,11 @@ class ReduceAnswer:
 
 @dataclass(frozen=True, slots=True)
 class ReduceStopped:
-    """A reduction its statement's bound stopped: the request's time, or the bytes of its
-    result."""
+    """A reduction a bound stopped: the request's time or the bytes of its result, which
+    bound its statement, or the process's bound on the live rows it holds, which refused
+    its groups."""
 
-    reason: Literal["deadline", "bytes"]
+    reason: Literal["deadline", "bytes", "budget"]
 
 
 def receipt_op(handle_id: str) -> str:
@@ -535,6 +542,7 @@ async def meta(
         columns=tuple((str(n), str(t)) for n, t in json.loads(head["line_columns"])),
         rows_total=int(head["head_total"]),
         total_exact=bool(head["head_exact"]),
+        rows_held=max(int(line["end_row"]) for line in lines),
         bytes=sum(int(line["held_bytes"]) for line in lines),
         expires_at=as_aware_utc(head["head_expires_at"]),
         scopes=tuple((str(line["namespace"]), _audience(line["audience"])) for line in lines),
@@ -554,14 +562,22 @@ def _audience(stored: str) -> tuple[str, ...]:
 
 
 async def reduce(
-    org: str, m: HandleMeta, principal: str, plan: Plan, *, deadline: float
-) -> ReduceAnswer | ReduceRefusal | ReduceStopped:
+    org: str,
+    m: HandleMeta,
+    reach: LiveReach,
+    plan: Plan,
+    *,
+    deadline: float,
+    reserve: Callable[[int], bool],
+) -> ReduceAnswer | ReduceRefusal | ReduceStopped | HandleMissing | HandleExpired:
     """`plan` over every stored row of the handle `m`, as one grouped statement in Loom's
     store: nothing reaches the upstream. The statement stops at the request's `deadline`
     (a `time.monotonic()` instant) or the live source's `max_execution_s`, whichever comes
-    first, at least a second, and at `live_result_max_bytes` of result. One `live.reduce`
-    audit row per namespace of the pages names the handle, the digests and the counts,
-    never a value."""
+    first, at least a second, and at `live_result_max_bytes` of result. A page expired or
+    erased since `m` was read answers as a page read does. `reserve(n)` asks the process
+    for the `n` bytes of the groups read (`broker.reserve_result_bytes`); a refusal drops
+    them. One `live.reduce` audit row per namespace of the pages names the handle, the
+    digests and the counts, never a value."""
     resolved = resolve(plan, m.columns)
     if isinstance(resolved, ReduceRefusal):
         return resolved
@@ -569,46 +585,58 @@ async def reduce(
     limits = await registrations.limits_for(org, m.namespaces[0], m.origin.source_name)
     seconds = min(deadline - started, limits.max_execution_s)
     try:
-        raw = await handles_store.reduce_rows(
+        raw, rows_in = await handles_store.reduce_rows(
             resolved,
             org=org,
             namespaces=m.namespaces,
             handle_id=m.handle_id,
-            principal=principal,
-            max_execution_s=max(1, math.ceil(seconds)),
+            principal=reach.principal,
+            max_execution_s=max(1, math.floor(seconds)),
             max_bytes=settings.live_result_max_bytes,
         )
-    except Exception as e:
+    except Exception as e:  # 159 and 396 stop the reduction; any other store error re-raises
         code = error_code(e)
         if code == outcomes.TIMEOUT_EXCEEDED:
             return ReduceStopped("deadline")
         if code == outcomes.TOO_MANY_ROWS_OR_BYTES:
             return ReduceStopped("bytes")
         raise
-    rows = tuple(row_of(resolved, r) for r in raw[: plan.limit])
-    table = ResultTable(
-        columns=resolved.columns,
-        rows=rows,
-        total=len(rows),
-        total_exact=True,
-        sizes=tuple(len(row_text(r)) for r in rows),
-        rows_sha256=rows_sha256(rows),
-    )
+    if rows_in < m.rows_held:
+        # Expired or erased since its pages were listed.
+        return await _unservable(org, m.handle_id, reach) or HandleMissing()
+    table = await asyncio.to_thread(_groups, resolved, raw)
+    if (held := sum(table.sizes)) and not reserve(held):
+        return ReduceStopped("budget")
     plan_digest = digests.params_digest(as_json(plan))
     receipt = receipts.result_digest_of(
         receipt_op(m.handle_id), plan_digest, table.columns, table.rows_sha256
     )
-    answer = ReduceAnswer(table, len(raw) > plan.limit, plan_digest, receipt)
+    answer = ReduceAnswer(table, not table.total_exact, plan_digest, receipt)
     elapsed_ms = int((time.monotonic() - started) * 1000)
     log.debug(
         "live reduce %s plan %s: %d groups in %d ms",
         m.handle_id,
         plan_digest[:12],
-        len(rows),
+        len(table.rows),
         elapsed_ms,
     )
-    await _audited(org, m, answer)
+    await asyncio.shield(_TASKS.spawn(_audited(org, m, answer), name="live.reduce.audit"))
     return answer
+
+
+def _groups(resolved: Resolved, raw: Sequence[Sequence[Any]]) -> ResultTable:
+    """The statement's rows as the group table, at most the plan's limit: a row past it
+    makes the total a lower bound, so a handle of the groups says more exist."""
+    rows = tuple(row_of(resolved, r) for r in raw[: resolved.limit])
+    truncated = len(raw) > resolved.limit
+    return ResultTable(
+        columns=resolved.columns,
+        rows=rows,
+        total=len(rows) + truncated,
+        total_exact=not truncated,
+        sizes=tuple(len(row_text(r)) for r in rows),
+        rows_sha256=rows_sha256(rows),
+    )
 
 
 async def _audited(org: str, m: HandleMeta, answer: ReduceAnswer) -> None:

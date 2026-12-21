@@ -100,17 +100,23 @@ def test_every_function_but_count_needs_a_column() -> None:
     assert got.sentence == "avg needs a column."
 
 
+_TEXT_SERVES = "count, min, max and uniq"
+
+
 @pytest.mark.parametrize(
-    ("fn", "column", "type_"),
-    [("sum", "status", "LowCardinality(String)"), ("avg", "seen", "DateTime64(3)")]
-    + [(fn, "tags", "Array(String)") for fn in ("sum", "min", "max", "avg")],
+    ("fn", "column", "type_", "served"),
+    [
+        ("sum", "status", "LowCardinality(String)", _TEXT_SERVES),
+        ("avg", "seen", "DateTime64(3)", _TEXT_SERVES),
+    ]
+    + [(fn, "tags", "Array(String)", "count and uniq") for fn in ("sum", "min", "max", "avg")],
 )
-def test_a_function_its_column_kind_does_not_serve_is_refused(
-    fn: str, column: str, type_: str
+def test_a_function_its_column_kind_does_not_serve_is_refused_with_those_it_does(
+    fn: str, column: str, type_: str, served: str
 ) -> None:
     got = _refused(_plan(aggregates=((fn, column),)))
     assert (got.field, got.value) == ("aggregates[0].fn", fn)
-    assert got.sentence == f"{fn} is not served over {column} ({type_}); count and uniq are."
+    assert got.sentence == f"{fn} is not served over {column} ({type_}); {served} are."
 
 
 def test_an_output_name_twice_is_refused() -> None:
