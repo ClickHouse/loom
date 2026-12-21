@@ -63,6 +63,7 @@ class Server:
         self.sent: list[tuple[str, dict[str, Any]]] = []
         self.refusal: tuple[int, dict[str, Any]] | None = None
         self.ignored: list[str] = []
+        self.degraded: list[str] = []
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         op = request.url.path.removeprefix("/v1/")
@@ -85,6 +86,7 @@ class Server:
             and (not wanted or wanted & {key_text(n) for n in (t["name"], *t["aliases"])})
         ]
         answer = {"entries": entries, "org": "acme", "namespace": "billing"}
+        answer |= {"degraded": self.degraded} if self.degraded else {}
         return answer | ({"ignored_args": self.ignored} if self.ignored else {})
 
     def _register(self, body: dict[str, Any]) -> dict[str, Any]:
@@ -481,8 +483,30 @@ def test_a_refused_code_ref_is_named_as_sent(
         "loom ontology: [VALIDATION_FAILED] Not registered: code ref 3 (name not shown): "
         "not in 'acme/billing'.\n"
         "  reason: ref_path_missing\n"
-        f"  code ref 3 is {long}\n"
+        f'  code ref 3 is "{long}"\n'
     )
+
+
+def test_a_degraded_listing_refuses_a_code_ref_edit_and_says_why(
+    wired: Callable[..., Server], capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A listing that could not read the repository registry shows no stored ref: an added
+    ref sent with that list would drop every stored one."""
+    server = wired(CUSTOMER | {"code_refs": [], "code_refs_declared": [], "code_refs_hidden": 3})
+    server.degraded = ["identity: repo_registry_unread"]
+    for flags in (["--add-code-ref", "acme/billing:x.py"], ["--remove-code-ref", "x"]):
+        code, out, err = _run(capsys, "set", "customer", *flags, "--apply")
+        assert (code, out) == (1, "")
+        assert err.startswith("degraded: identity: repo_registry_unread\n")
+        assert err.endswith(
+            "could not read every code ref the term stores; --add-code-ref and "
+            "--remove-code-ref send the stored ones back, so try again when it can\n"
+        )
+    assert server.bodies(REGISTER) == []
+    # Another field is sent without the refs, so the stored ones stay; the note follows.
+    code, out, err = _run(capsys, "set", "customer", "--usage-notes", "x", "--apply")
+    assert code == 0 and "code_refs" not in _sent(server.bodies(REGISTER)[0])
+    assert err == "degraded: identity: repo_registry_unread\n"
 
 
 def test_help_and_output_say_term_never_entry(capsys: pytest.CaptureFixture[str]) -> None:
