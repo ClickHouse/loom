@@ -33486,6 +33486,7 @@ class OntologyEntry(TypedDict, total=False):
     stale_hidden: NotRequired[bool]
     rejected: NotRequired[bool]
     delivered: NotRequired[bool]
+    entity: NotRequired[Optional["EntitySpec"]]
 
 
 class RelationAttribute(TypedDict, total=False):
@@ -33493,6 +33494,29 @@ class RelationAttribute(TypedDict, total=False):
     type: Required[str]
     enum: NotRequired[list[str]]
     required: NotRequired[bool]
+
+
+class EntitySpec(TypedDict, total=False):
+    "An entity kind's identity spec: what a record of the kind holds and how it"
+
+    key_pattern: Required[str]
+    names: NotRequired[list[str]]
+    match_keys: NotRequired[list["MatchKeySpec"]]
+    context: NotRequired[list[str]]
+    identity_attributes: NotRequired[list[str]]
+    tie_rule: NotRequired["TieRule"]
+    suggest_min_score: NotRequired[float]
+    person: NotRequired[bool]
+
+
+class MatchKeySpec(TypedDict, total=False):
+    name: Required[str]
+    contact: NotRequired[bool]
+
+
+class TieRule(TypedDict, total=False):
+    context: NotRequired[Optional[str]]
+    window_s: NotRequired[int]
 
 
 class VocabularyDelivery(TypedDict, total=False):
@@ -33726,6 +33750,7 @@ class NamespaceRegisterOntologyInput(TypedDict, total=False):
     to_types: NotRequired[Optional[list[str]]]
     attributes: NotRequired[Optional[list["RelationAttributeIn"]]]
     aliases: NotRequired[Optional[list[str]]]
+    entity: NotRequired[Optional["EntitySpec"]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -33756,6 +33781,7 @@ class NamespaceRegisterOntologyBody(TypedDict, total=False):
     to_types: NotRequired[Optional[list[str]]]
     attributes: NotRequired[Optional[list["RelationAttributeIn"]]]
     aliases: NotRequired[Optional[list[str]]]
+    entity: NotRequired[Optional["EntitySpec"]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
