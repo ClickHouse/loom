@@ -777,7 +777,7 @@ python scripts/codegen/docs_reference.py
 | `loom namespace list` | one line for each namespace you reach, with whether it is in your sessions; --all: every namespace of the org | `--all`, `--json`, `--org`, `--server`, `--profile` |
 | `loom namespace show` | print the settings a namespace's row holds | `<NS>`, `--json`, `--org`, `--server`, `--profile` |
 | `loom namespace set` | change settings of a registered namespace | `<NS>`, `--apply`, `--dry-run`, `--json`, `--org`, `--server`, `--profile`, `name=value` [fields](#operation-fields) of `namespace.register` |
-| `loom namespace tune` | read the drafts of changes to the namespace's settings, and apply chosen ones | `<NS>`, `--out`, `--from`, `--only`, `--apply`, `--dry-run`, `--json`, `--org`, `--server`, `--profile`, `name=value` [fields](#operation-fields) of `namespace.tune` |
+| `loom namespace tune` | read the drafts of changes to the namespace's settings, and apply chosen ones | `<NS>`, `--out`, `--from`, `--only`, `--reject`, `--apply`, `--dry-run`, `--json`, `--org`, `--server`, `--profile`, `name=value` [fields](#operation-fields) of `namespace.tune` |
 | `loom namespace take-up` | record your visit to a namespace | `<NS>`, `--json`, `--org`, `--server`, `--profile` |
 | `loom namespace join` | join a namespace, or ask its admins for a role | `<NS>`, `--role`, `--json`, `--org`, `--server`, `--profile` |
 | `loom namespace requests` | the join requests of the org that wait for you to decide them | `--json`, `--org`, `--server`, `--profile` |

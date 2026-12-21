@@ -11202,6 +11202,11 @@ fn namespace_tune() {
         "namespace.tune:skipped"
     );
     assert_eq!(
+        encoded["code_skipped"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "namespace.tune:code_skipped"
+    );
+    assert_eq!(
         encoded["model_used"],
         serde_json::from_str::<serde_json::Value>("false").unwrap(),
         "namespace.tune:model_used"

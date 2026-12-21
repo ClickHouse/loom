@@ -192,6 +192,7 @@ CACHE_NAMES = frozenset(
         "knowledge.repo_docs",
         "knowledge.screen_fleet",
         "knowledge.slack_people",
+        "knowledge.unread_rate_budgets",
         "knowledge.worker_screen_policy",
         "live.breakers",
         "live.fresh_sync_asked",

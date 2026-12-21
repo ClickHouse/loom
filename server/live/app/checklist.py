@@ -54,7 +54,7 @@ from server.live.domain import checks, digests
 from server.live.domain.checks import CheckResult
 from server.live.domain.model import Limits, Operation, SourceRow, Spec
 from server.live.domain.outcomes import upstream_class
-from server.live.domain.spec import ParamRefusal, bind, statement_of
+from server.live.domain.spec import Bound, bind, statement_of
 from server.live.store import remote_clickhouse
 from server.live.store.remote_clickhouse import (
     COLUMNS_READ_MAX,
@@ -440,7 +440,7 @@ async def _golden(
     """(code, subject) of one operation that fails the golden check; None when it passes.
     Its statement reads no rows, and only the header is compared."""
     bound = bind(op, op.golden_params, utc_now(), limits=row.limits)
-    if isinstance(bound, ParamRefusal):
+    if not isinstance(bound, Bound):
         return "golden_params_invalid", ""
     try:
         header = await remote_clickhouse.columns(

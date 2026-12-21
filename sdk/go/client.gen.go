@@ -3044,6 +3044,9 @@ type LinkedRun = wire.LinkedRun
 // ListingDecision is a model used by Loom operations.
 type ListingDecision = wire.ListingDecision
 
+// LiveCallEstimate is a model used by Loom operations.
+type LiveCallEstimate = wire.LiveCallEstimate
+
 // LiveCallIn is a model used by Loom operations.
 type LiveCallIn = wire.LiveCallIn
 
@@ -5920,6 +5923,12 @@ type TuneApplyProposal = wire.TuneApplyProposal
 
 // TuneApplyResult is a model used by Loom operations.
 type TuneApplyResult = wire.TuneApplyResult
+
+// TuneCodeSkip is a model used by Loom operations.
+type TuneCodeSkip = wire.TuneCodeSkip
+
+// TuneCodeSymbol is a model used by Loom operations.
+type TuneCodeSymbol = wire.TuneCodeSymbol
 
 // TuneEvidence is a model used by Loom operations.
 type TuneEvidence = wire.TuneEvidence
@@ -14845,6 +14854,7 @@ var appliedFieldOperations = map[string][]appliedField{
 	"namespace.list_mine":                    {{"include_review_counts", ""}},
 	"namespace.register_ontology":            {{"code_refs", ""}, {"transitive", ""}, {"usage_notes", ""}},
 	"namespace.list_ontology":                {{"names", ""}},
+	"namespace.tune":                         {{"code_repos", ""}, {"max_code_proposals", ""}, {"sources", ""}},
 	"knowledge.source.add":                   {{"repo", ""}, {"members_notified", ""}, {"backfill_days", ""}, {"recording_links", ""}, {"archived_on", ""}, {"authority", "card"}, {"description", "card"}, {"item_descriptions", "card"}, {"item_tags", "card"}, {"kind_options", ""}, {"preferred_sources", ""}, {"tags", "card"}, {"discover_org_wide", ""}},
 	"knowledge.source.update":                {{"repo", ""}, {"members_notified", ""}, {"read_again", ""}, {"backfill_days", ""}, {"recording_links", ""}, {"confirm", ""}, {"optout_reaction", ""}, {"archived_on", ""}, {"authority", "card"}, {"description", "card"}, {"examples", ""}, {"item_descriptions", "card"}, {"item_tags", "card"}, {"kind_options", ""}, {"preferred_sources", ""}, {"tags", "card"}, {"discover_org_wide", ""}},
 	"knowledge.add":                          {{"change_note", ""}, {"decisions", ""}, {"derived_from", ""}, {"expected_draft_sha256", ""}, {"expected_revision", "outcome"}, {"replaces", ""}},

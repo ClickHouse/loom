@@ -519,8 +519,12 @@ ASSISTANT_FORCED_ARGS: dict[str, dict[str, object]] = {
     "namespace.worklist": {"limit": 5},
     # No ontology drafts: five of them citing five rows each nearly fill that bound, and a
     # person accepts or rejects them on the tune card, which calls namespace.tune itself.
-    # No chat turn waits on the entity-type model call either.
-    "namespace.tune": {"max_ontology_proposals": 0, "draft_entity_types": False},
+    # No chat turn waits on the entity-type model call, nor on the drafts from code.
+    "namespace.tune": {
+        "max_ontology_proposals": 0,
+        "draft_entity_types": False,
+        "sources": ["memories"],
+    },
 }
 
 # Per op, the list arguments an assistant call bounds, with the most values each takes:

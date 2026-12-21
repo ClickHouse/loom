@@ -6755,6 +6755,21 @@ export is a fraction of the video's size, and that long recordings are read from
 cuts a running call ([transcription
 jobs](../architecture/document-extraction.md#transcription-jobs)).
 
+For an audio or video file added on its own, not among several, **Add document** shows the
+transcription options under **Transcription**: **Spoken language** (a tag such as `en` or
+`pt-BR`, with common ones suggested; left empty, the transcriber detects it), **Speaker
+labels** (**Transcriber default**, **Label speakers** or **No labels**) and **Words to
+recognise** (names and terms, one per line, at most 100 of at most 64 characters each).
+Anyone who may add the document sees them. The upload sends `transcription` with only the
+options changed from these defaults, and none when all are untouched; a tag or a list the
+server would refuse is said under its field before anything is sent. A server of the
+earlier build during a [rolling upgrade](../architecture/rolling-upgrades.md) names
+`transcription` in `ignored_args`, having queued the file without the options, so the
+dialog cancels that job (`knowledge.ingest_cancel`) and says "Not applied by this server:
+transcription options. The upload was cancelled; nothing was stored.", keeping the options
+to send again. A job that published in the moment before the cancel stays listed, and the
+line says instead that the file was already added without them.
+
 ### Many files from the dashboard
 
 An empty collection the person writes also accepts files and folders in its **Drop files

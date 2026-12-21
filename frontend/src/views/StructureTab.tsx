@@ -45,7 +45,8 @@ import { setViewParam, urlParam, useIdentity, useStore } from "../lib/state";
 import { useAbortableEffect } from "../lib/hooks";
 import { ApiError } from "../lib/errors";
 import { humanizeError } from "../lib/errorWords";
-import { callReason } from "../lib/callReason";
+import { callReason, roleReason } from "../lib/callReason";
+import { openAssistantSoon, useDock } from "../lib/assistantDock";
 import { useNamespaceRoleRead } from "../lib/namespaceRole";
 import { confirmAction } from "../components/ConfirmDialog";
 import { toast, toastError } from "../components/Toast";
@@ -667,6 +668,36 @@ const ACTION_STATUS: Record<RowAction, OntologyStatus> = {
   restore_pending: "pending",
 };
 
+/** Draft from code: the Assistant opens on a tune card of entity types drafted from the
+ *  domain types in the namespace's indexed repositories alone, read with no model call, its
+ *  controls offering the memories' drafts too. The server drafts from code for any reader,
+ *  but accepting or rejecting a draft takes an admin, so the button is an admin's, as the
+ *  card's own toggle is. The card's code loads with the panel's, not with this page. */
+function DraftFromCode() {
+  const namespace = useIdentity().namespace;
+  const whoami = useStore((s) => s.whoami);
+  const roleRead = useNamespaceRoleRead(namespace);
+  // While an answer comes in, no card joins the conversation.
+  const answering = useDock((s) => s.working);
+  const reason =
+    roleReason("admin", roleRead, whoami, namespace) ??
+    (answering ? docsText("ui.structure.draft_from_code_answering") : null);
+  const start = () =>
+    void import("./assistant/cards/cardStore")
+      .then((m) => {
+        m.startCodeDrafts(namespace, roleRead, whoami);
+        openAssistantSoon();
+      })
+      .catch((e: unknown) => toastError("Couldn't open the Assistant", e));
+  return (
+    <Unavailable reason={reason} tip={docsText("ui.structure.draft_from_code_tip")}>
+      <Button type="secondary" htmlType="button" onClick={start}>
+        {docsText("ui.structure.draft_from_code")}
+      </Button>
+    </Unavailable>
+  );
+}
+
 /**
  * The team vocabulary: every term of every kind, the accepted and pending ones by default
  * and the retired and rejected ones under their own filter, which the address keeps. Find
@@ -843,6 +874,7 @@ function Vocabulary({ registerReason }: { registerReason: Reason }) {
             {docsText("ui.structure.add")}
           </Button>
         </Unavailable>
+        <DraftFromCode />
       </div>
       <SectionState error={error} loading={data === null} things="the team vocabulary" onRetry={refresh} />
       <p role="status" className="m-0 mt-2 text-sm text-text-muted">

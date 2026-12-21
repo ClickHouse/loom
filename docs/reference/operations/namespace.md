@@ -738,19 +738,23 @@ Draft changes to a namespace's rules, categories, guide, ontology and document s
 | `max_category_proposals` | `int` | `5` | Category drafts returned, most used tags first, 0 to 20 (default 5). |
 | `max_ontology_proposals` | `int` | `5` | Ontology drafts returned of each kind, relation verbs on the most memories first, 0 to 10 (default 5); at most 8 entity types. |
 | `draft_entity_types` | `bool` | `False` | Also draft entity types: one model call over the entities the namespace's facts are most about, for the org's admin or an admin of the namespace, under its spend cap (default false). |
+| `sources` | `list[Literal['memories', 'code']]` | *(computed)* | Where drafts come from: "memories" (the rows, the audit, the entity graph and the documents; the default) and "code" (entity types from the domain types in the namespace's indexed repositories, with code refs; no model call). |
+| `max_code_proposals` | `int` | `20` | Entity types drafted from code, most used first, 0 to 50 (default 20). |
+| `code_repos` | `list[str]` | *(computed)* | The repositories to draft from code, at most 8, in any form `--repo` takes; empty: the namespace's repositories. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `org` | `str` | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | The namespace the op reads or writes. |
 | `computed_at` | `datetime` | When the drafts were read (UTC). |
-| `proposals` | `list[TuneProposal]` | The drafts, extraction instructions first, then categories, the guide, ontology entries, chunking and extractor routes. |
+| `proposals` | `list[TuneProposal]` | The drafts, extraction instructions first, then categories, the guide, ontology entries, chunking and extractor routes, then the entity types drafted from code. |
 | `guide_revision` | `int \| None` | The guide's current revision (0: none written), which a guide draft's `expected_revision` carries; None when the guide could not be read. |
 | `categories_registered` | `int \| None` | Categories registered in the namespace now; None when they could not be read. |
 | `extraction_policy` | `str \| None` | The operator extraction policy the namespace's extractions run under (the org's, then the namespace's), for the org's admin or an admin of the namespace; None otherwise. |
 | `extraction_policy_unavailable` | `str` | Why `extraction_policy` is None, or "". |
 | `chunking` | `ChunkingSample \| None` | The namespace's documents re-chunked at the current values, the evidence a chunking draft is judged on; null when the namespace has no live document or the sample could not be read. |
 | `skipped` | `list[str]` | Sections that drafted nothing, as "section: reason": a read that failed, or evidence that rules the draft out. |
+| `code_skipped` | `list[TuneCodeSkip]` | The causes of the code source drafting nothing or less, one each, beside their `skipped` lines, for a surface that words them itself. |
 | `model_used` | `bool` | True when `draft_entity_types` called the model. |
 
 ## `namespace.tune_apply`
