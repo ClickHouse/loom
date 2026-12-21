@@ -27,7 +27,7 @@ import uvicorn
 import loom_extractor.stt
 from loom_extractor import __main__ as entry
 from loom_extractor import child, service
-from loom_extractor.stt import model, pipeline, qualify, remote, startup
+from loom_extractor.stt import model, pipeline, qualify, remote, startup, vad
 from loom_extractor.stt.config import SttConfig
 from loom_extractor.stt.model import ModelRequest, RawWord, Region
 from loom_extractor.stt.options import parse_options
@@ -193,6 +193,21 @@ async def test_a_language_and_a_vocabulary_are_sent_only_when_the_call_has_them(
     assert second["language"] == ["yue"] and "prompt" not in second
 
 
+async def test_a_piece_shorter_than_voice_activity_keeps_is_not_sent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A run just over the longest region is cut at the quietest frame of its last span,
+    a pad frame past the speech, and leaves 72 ms of pad alone: an endpoint may refuse
+    audio that short, and it holds no speech."""
+    regions = tuple(vad.frames_to_regions([0.9] * 931 + [0.1] * 69, vad.FRAME / RATE))
+    assert regions == (Region(0.0, 29.92), Region(29.92, 29.992))
+    endpoint = _endpoint(monkeypatch, _json(_words(("Hi.", 0.0, 0.5))))
+    assert [w.text for w in await _transcribe(tmp_path, regions)] == ["Hi."]
+    assert [round(_seconds(_form(r)[1]), 3) for r in endpoint.requests] == [29.92]
+    # Nor is the sliver left past a cut of a region the model process answered too long.
+    assert remote.pieces([Region(40.0, 70.1)]) == [Region(40.0, 70.0)]
+
+
 async def test_words_are_rebased_to_the_recording_and_held_inside_their_region(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -218,8 +233,8 @@ async def test_an_answer_without_word_times_gives_untimed_words_over_their_segme
         RawWord("there.", 11.0, 12.0, False, None),
     ]
     # Text alone is one segment over the whole region.
-    assert remote.parse_answer(b'{"text": "Hi."}', 4.0).segments == (
-        remote.RemoteSegment(0.0, 4.0, "Hi."),
+    assert remote.parse_answer(b'{"text": "Hi."}', 4.0) == remote.RemoteAnswer(
+        (("Hi.", 0.0, 4.0),), timed=False
     )
 
 
@@ -369,6 +384,21 @@ async def test_the_most_words_an_answer_may_hold_are_read(
 ) -> None:
     _endpoint(monkeypatch, _json(answer(remote.WORDS_MAX)))
     assert len(await _transcribe(tmp_path, (Region(1.0, 3.0),))) == remote.WORDS_MAX
+
+
+async def test_a_job_s_answers_hold_no_more_words_than_the_model_process_may_answer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each region answered with the most words an answer may hold: a job reads
+    model.MAX_WORDS in all, and fails at the region past them, sending no more."""
+    endpoint = _endpoint(monkeypatch, _json(_many_words(remote.WORDS_MAX)))
+    most = model.MAX_WORDS // remote.WORDS_MAX
+    regions = tuple(Region(float(i), i + 1.0) for i in range(most + 10))
+    assert len(await _transcribe(tmp_path, regions[:most])) == model.MAX_WORDS
+    endpoint.requests.clear()
+    with pytest.raises(pipeline.RemoteUnavailable, match="answers hold over 200000 words$"):
+        await _transcribe(tmp_path, regions)
+    assert len(endpoint.requests) <= most + remote.CONCURRENCY
 
 
 async def test_the_client_takes_no_proxy_from_the_environment(
@@ -667,10 +697,9 @@ async def test_an_endpoint_without_word_times_loses_them(
 
 @landlock
 async def test_an_endpoint_that_keeps_failing_is_503_remote_unavailable(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, slept: list[float]
 ) -> None:
     _model(tmp_path, monkeypatch, REGIONS)
-    monkeypatch.setattr(remote, "BACKOFF_S", (0.0, 0.0))
     endpoint = _endpoint(monkeypatch, _status(503))
     r = await _post(tmp_path)
     error = r.json()["error"]

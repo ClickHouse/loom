@@ -12,12 +12,13 @@ untrusted input within its bounds, and no answer's body is logged or quoted.
 from __future__ import annotations
 
 import asyncio
+import itertools
 import json
 import math
 import os
 import ssl
 import struct
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -25,9 +26,9 @@ import httpx
 
 from loom_extractor.stt.config import SttConfig, read_token
 from loom_extractor.stt.decode import SAMPLE_RATE
-from loom_extractor.stt.model import MAX_WORD_CHARS, RawWord, Region
+from loom_extractor.stt.model import MAX_WORD_CHARS, MAX_WORDS, RawWord, Region
 from loom_extractor.stt.pipeline import RemoteUnavailable
-from loom_extractor.stt.vad import MAX_REGION_S
+from loom_extractor.stt.vad import MAX_REGION_S, MIN_REGION_S
 
 RESPONSE_MAX_BYTES = 1024 * 1024
 TEXT_MAX_CHARS = 20_000
@@ -45,28 +46,23 @@ Form = dict[str, str | list[str]]  # a request's fields beside its file
 
 
 @dataclass(frozen=True)
-class RemoteSegment:
-    start: float  # seconds from the region's start
-    end: float
-    text: str
-
-
-@dataclass(frozen=True)
 class RemoteAnswer:
-    segments: tuple[RemoteSegment, ...]
-    words: tuple[tuple[str, float, float], ...] | None  # None: the answer timed no word
+    words: tuple[tuple[str, float, float], ...]  # text, start, end from the region's start
+    timed: bool  # False: the answer timed no word, and each word spans its segment
 
 
 def pieces(regions: Sequence[Region]) -> list[Region]:
     """The regions in order, each longer than the voice activity step's MAX_REGION_S cut
-    into pieces of at most that: the model process's answer is not trusted to hold it."""
+    into pieces of at most that: the model process's answer is not trusted to hold it.
+    A piece under that step's MIN_REGION_S is dropped: it holds less speech than the step
+    keeps (a cut can leave a sliver of trailing pad alone), and an endpoint may refuse it."""
     out: list[Region] = []
     for r in regions:
         start = r.start
         while r.end - start > MAX_REGION_S:
             out.append(Region(start, start + MAX_REGION_S))
             start += MAX_REGION_S
-        if r.end > start:
+        if r.end - start >= MIN_REGION_S:
             out.append(Region(start, r.end))
     return out
 
@@ -120,14 +116,12 @@ def _text(value: object) -> str:
     return value
 
 
-def _split(text: str) -> list[str]:
+def _split(text: str) -> Iterator[str]:
     """`text`'s words, a run longer than MAX_WORD_CHARS cut into pieces of at most that:
     Japanese, Chinese and Thai put no space between words."""
-    return [
-        run[i : i + MAX_WORD_CHARS]
-        for run in text.split()
-        for i in range(0, len(run), MAX_WORD_CHARS)
-    ]
+    for run in text.split():
+        for i in range(0, len(run), MAX_WORD_CHARS):
+            yield run[i : i + MAX_WORD_CHARS]
 
 
 def _word(value: object) -> str:
@@ -140,9 +134,9 @@ def parse_answer(data: bytes, region_s: float) -> RemoteAnswer:
     """A verbose JSON answer for a region of `region_s` seconds: `text` of at most
     TEXT_MAX_CHARS, and at most WORDS_MAX `words` ({word, start, end}) and `segments`
     ({start, end, text}), every time in [0, region_s + 1]; ValueError on anything else.
-    An answer with text and no segment is one segment over the whole region. Without
-    `words` the segments' texts give the words (`_split`), so they too hold at most
-    WORDS_MAX."""
+    Without `words`, each segment's text gives untimed words spanning it (`_split`), at
+    most WORDS_MAX of them; an answer with text and no segment is one segment over the
+    whole region."""
     if len(data) > RESPONSE_MAX_BYTES:
         raise ValueError("the answer is over its bound")
     doc = json.loads(data)
@@ -158,29 +152,24 @@ def parse_answer(data: bytes, region_s: float) -> RemoteAnswer:
     segments = []
     for item in _entries(doc, "segments"):
         seg, start, end = _entry(item, top)
-        segments.append(RemoteSegment(start, end, _text(seg.get("text"))))
-    if not segments and text.strip():
-        segments.append(RemoteSegment(0.0, region_s, text))
-    if not words and sum(len(_split(seg.text)) for seg in segments) > WORDS_MAX:
+        segments.append((_text(seg.get("text")), start, end))
+    if words:
+        return RemoteAnswer(tuple(words), timed=True)
+    spans = segments or [(text, 0.0, region_s)]
+    untimed = ((word, start, end) for said, start, end in spans for word in _split(said))
+    words = list(itertools.islice(untimed, WORDS_MAX + 1))
+    if len(words) > WORDS_MAX:
         raise ValueError(f"the segments hold over {WORDS_MAX} words")
-    return RemoteAnswer(tuple(segments), tuple(words) or None)
+    return RemoteAnswer(tuple(words), timed=False)
 
 
 def _words(region: Region, answer: RemoteAnswer) -> list[RawWord]:
-    """The answer's words in the recording's time, each held inside its region: timed
-    when the answer timed them, else each segment's words (`_split`) spanning the
-    segment."""
+    """The answer's words in the recording's time, each held inside its region."""
 
     def at(t: float) -> float:
         return min(region.start + t, region.end)
 
-    if answer.words is not None:
-        return [RawWord(text, at(s), at(e), True, None) for text, s, e in answer.words]
-    return [
-        RawWord(text, at(seg.start), at(seg.end), False, None)
-        for seg in answer.segments
-        for text in _split(seg.text)
-    ]
+    return [RawWord(text, at(s), at(e), answer.timed, None) for text, s, e in answer.words]
 
 
 def _client(stt: SttConfig, token: str | None) -> httpx.AsyncClient:
@@ -282,7 +271,8 @@ async def transcribe_regions(
 ) -> list[RawWord]:
     """The words of the speech `regions` of the PCM in `pcm`, in the recording's time,
     the regions posted CONCURRENCY at a time; RemoteUnavailable once one region has no
-    usable answer, which stops the others."""
+    usable answer, or the answers hold over MAX_WORDS words (the bound on the model
+    process's), which stops the others."""
     try:
         token = read_token(stt.remote_token_file) if stt.remote_token_file else None
     except (OSError, ValueError):
@@ -290,16 +280,23 @@ async def transcribe_regions(
     url = f"{stt.remote_url}/audio/transcriptions"
     form = _form(stt, language, vocabulary)
     todo = pieces(regions)
-    answers: list[RemoteAnswer] = [RemoteAnswer((), None)] * len(todo)
+    answers: list[RemoteAnswer] = [RemoteAnswer((), timed=False)] * len(todo)
     queue = iter(enumerate(todo))  # shared by the workers: each takes the next region
+    held = 0  # words in `answers`
     fd = os.open(pcm, os.O_RDONLY | os.O_NOFOLLOW)
     try:
         async with _client(stt, token) as client:
 
             async def worker() -> None:
+                nonlocal held
                 for i, region in queue:
                     wav = wav_of(_samples(fd, region))
                     answers[i] = await _post(client, url, wav, form, region.end - region.start)
+                    held += len(answers[i].words)
+                    if held > MAX_WORDS:
+                        raise RemoteUnavailable(
+                            f"the transcription endpoint's answers hold over {MAX_WORDS} words"
+                        )
 
             try:
                 async with asyncio.TaskGroup() as tasks:

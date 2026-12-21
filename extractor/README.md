@@ -195,11 +195,14 @@ holds. These settings are refused on the local backend:
 The image's qualification record measures the bundled models, so on this backend
 the transcriber declares no format until `LOOM_EXTRACTOR_STT_QUALIFICATION_FILE`
 names a record of the endpoint's model, which this command, run from the
-repository root with the same variables set, writes:
+repository root with the same variables set, writes. The backend still finds the
+speech regions and clusters the speakers locally, so `--models` names a directory
+holding the profile's pinned models
+(`python -m loom_extractor.stt.models fetch cpu --dest <models>`):
 
 ```bash
 PYTHONPATH=$PWD .venv/bin/python bench/transcriber.py --held-out <dir> \
-  --backend openai_compatible --out <file>
+  --backend openai_compatible --models <models> --out <file>
 ```
 
 A failed or refused call to the endpoint is a `503 remote_unavailable`, and a

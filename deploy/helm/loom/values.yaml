@@ -597,7 +597,8 @@ transcriber:
     # A CA bundle's Secret, which replaces the default roots for the endpoint.
     caSecret: { name: "", key: "" }
     # The endpoint's NetworkPolicy peers: its addresses, never a host name, e.g.
-    # [{ipBlock: {cidr: 192.0.2.10/32}}]. Every address and an empty selector are refused.
+    # [{ipBlock: {cidr: 192.0.2.10/32}}]. A /0 (every address) and an empty selector
+    # are refused.
     to: []
     port: 443
     # DNS for the endpoint's name; false with an address in url closes that channel too.

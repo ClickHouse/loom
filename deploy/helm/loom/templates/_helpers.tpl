@@ -62,10 +62,11 @@ operator's own services, routed by LOOM_DOCUMENT_EXTRACTORS_JSON, their own toke
 {{- if hasKey $settingsFile "document_extractor_token" }}{{ fail (printf "%s, not document_extractor_token in settingsFile or settingsFileWithPostgres" $refused) }}{{ end }}
 {{- end }}
 
-{{/* The transcriber's pods are named and labelled apart for the same reason, and apart
-per backend: a changed backend is a new Service URL, so no Loom pod calls the new backend's
-pods with the old one's capabilities, which it keeps up to a minute by URL, and no Service
-holds pods of both while they roll. */}}
+{{/* The transcriber's pods are named and labelled apart, as the extractor's are, so no
+policy or Service that selects Loom's pods takes them in. They are also apart per backend: a
+changed backend is a new Service URL, so no Loom pod calls the new backend's pods with the
+old one's capabilities, which it keeps up to a minute by URL, and no Service holds pods of
+both while they roll. */}}
 {{- define "loom.transcriberSuffix" -}}
 {{- if eq (toString (dig "backend" "" (.Values.transcriber | default dict))) "openai_compatible" }}transcriber-remote{{ else }}transcriber{{ end }}
 {{- end }}

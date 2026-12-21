@@ -640,13 +640,14 @@ an FFmpeg of audio decoders and demuxers only, configured without GPL parts, and
 and clusters the speakers as above and recognizes nothing. The service's own process, never a child, posts each region
 to `<LOOM_EXTRACTOR_STT_REMOTE_URL>/audio/transcriptions`, four at a time, as WAV of at most 30 s with the model, word
 and segment timestamps, temperature 0, the primary subtag of the call's language (`pt` for `pt-BR`) unless it is
-`auto`, and its vocabulary joined by commas as the prompt. So the endpoint receives speech regions, never the media
+`auto`, and its vocabulary joined by commas as the prompt. A piece under 250 ms, such as the pad a cut leaves alone,
+holds less speech than voice activity keeps and is not sent. So the endpoint receives speech regions, never the media
 file, its name or the caller's other options. The client follows no redirect and takes no proxy or CA setting from its
 environment, and reads the bearer token from `LOOM_EXTRACTOR_STT_REMOTE_TOKEN_FILE` at each job, so a rotated file
 needs no restart. A 429, a 5xx, a timeout or a failed connection is tried again after 1 s and then 4 s, or after the
 `Retry-After` it names, up to 30 s; any other status, an answer over 1 MiB, 20,000 characters or 5,000 words or
-segments, a timed word over 200 characters, or a time more than 1 s past its region's end fails the job as
-`503 remote_unavailable`. Words are rebased to the recording and held inside their region. An answer with segments and
+segments, a timed word over 200 characters, a time more than 1 s past its region's end, or a job's answers over
+200,000 words in all (the model process's bound) fails the job as `503 remote_unavailable`. Words are rebased to the recording and held inside their region. An answer with segments and
 no word times gives untimed words, a run of more than 200 characters with no space (Japanese, Chinese or Thai) cut into
 words of 200, and the startup check then declares no `word_times`; the endpoint's words carry no confidence, so
 `word_confidence` is never declared. The image's qualification record measures the local models only, so the remote
