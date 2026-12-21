@@ -12519,16 +12519,27 @@ in ClickHouse as before.
      files. The warm-up clones before the first sweep, so until then a host needs room
      for a second copy of every such mirror and of every compiler-tier checkout of such
      an entry, with its build output. A host that runs no sweep
-     (`LOOM_CODE_MIRROR_FETCH_INTERVAL_S=0`, `LOOM_GIT_HISTORY=none`, or
-     `LOOM_CODE_SELF_SERVICE_ENABLED` off) keeps N-1's directories until an operator
-     removes them, and a host whose sweep removes nothing (it reports a configuration
-     error of its repository entries, `loom.code.repos_config_errors`, or cannot read
-     the registry) keeps them until that ends. Two processes of the two builds on one
+     (`LOOM_CODE_MIRROR_FETCH_INTERVAL_S=0`, `LOOM_GIT_HISTORY=none`,
+     `LOOM_CODE_INTEL_ENABLED` off or `LOOM_CODE_SELF_SERVICE_ENABLED` off) keeps N-1's
+     directories until an operator removes them, and a host whose sweep removes nothing
+     (it reports a configuration error of its repository entries,
+     `loom.code.repos_config_errors`, or cannot read the registry or a row of it) keeps
+     them until that ends. Two processes of the two builds on one
      `LOOM_CODE_REPOS_ROOT` each sweep the other's directories at every round and each
      clones again: a read, a fetch or a compiler-tier pass of the other build that
-     meets a removed directory fails and is retried, until one build stops. After a
-     rollback N-1 clones under its own names again and its sweep removes N's, with the
-     same room until that sweep.
+     meets a removed directory fails and is retried, until one build stops. N's sweep
+     leaves a mirror no entry names while its clone lock, its fetch lock or its gc lock
+     is held, and removes it holding the three; it removes a checkout under no lock.
+     N-1's sweep leaves a mirror only while its clone lock is held. So N-1's sweep can
+     remove a mirror or a checkout while a job of N writes in it, and N's sweep a
+     checkout while a tier's build of N-1 writes in it. Such a job can leave a part of
+     the directory under its name, which the build that names it takes as it stands:
+     reads and fetches of that mirror fail, and the tier refuses the tree, until an
+     operator removes the directory. So stop the processes of the other build at once:
+     after `./redeploy.sh --rollback` of a
+     [zero-downtime pair](../operations/deployment.md#zero-downtime-pair), the colour it
+     leaves running. After a rollback N-1 clones under its own names again and its
+     sweep removes N's, with the same room until that sweep.
      `tests/unit/test_code_repo_self_service.py`, `tests/unit/test_mirrors.py` and
      `tests/unit/test_tier_checkout.py` check N's side; the mixed-version gate does not
      check this rule.

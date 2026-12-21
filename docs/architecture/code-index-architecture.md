@@ -171,10 +171,11 @@ overlays, commit coverage), so every host keeps its own bare mirrors
 (`code/app/index/mirrors.py`). A mirror is a cache of its remote: ClickHouse names the
 remote, and any host can rebuild the mirror from it. For a repository added with
 `code.repo.add`, the mirror's directory is named for the org and the repository's registry
-key (`<name>_<digest>.git`) and the compiler-tier checkout's for the org and the namespace
-(`checkout-<namespace>_<digest>`), each digest the first 32 hex characters of the SHA-256
-of the JSON list of the two, written without spaces and ASCII-escaped; an operator entry
-keeps the directories its configuration names.
+key (`<name>_<digest>.git`, `<name>` the key's last path part in lower-case letters,
+digits and hyphens, cut to 40 characters) and the compiler-tier checkout's for the org and
+the namespace (`checkout-<namespace>_<digest>`), each digest the first 32 hex characters of
+the SHA-256 of the JSON list of the two, written without spaces and ASCII-escaped; an
+operator entry keeps the directories its configuration names.
 
 - **Warm-up.** At boot each process clones the mirrors of the indexed entries it lacks,
   `LOOM_CODE_MIRROR_WARMUP_CONCURRENCY` at a time, each after a random wait of up to
@@ -234,8 +235,9 @@ keeps the directories its configuration names.
   a read's) holds the mirror's `.fetch-lock`; the pass's fetch also counts as the host's
   round for the interval. The same loop runs `git gc --no-prune` when due and sweeps
   `LOOM_CODE_REPOS_ROOT`: mirrors, `checkout-*` trees and mirror lock files no active
-  entry names (restricted entries included) and half-done clones. It sweeps nothing
-  when the registry cannot be read.
+  entry names (restricted entries included) and half-done clones. It leaves a mirror
+  while a clone, a fetch or a gc holds one of its locks, and sweeps nothing when the
+  registry cannot be read.
 - **Sandbox.** A host without the repository-job sandbox clones or fetches a
   self-registered entry with a network remote only where
   `LOOM_CODE_SELF_SERVICE_GIT_UNSANDBOXED` is set, on the read path as in the worker

@@ -93,6 +93,15 @@ def test_git_dir_is_one_mirror_per_repository(monkeypatch: pytest.MonkeyPatch) -
         reg.checkout_dir_for(ORG, "code-clickhouse")
         == f"var/code_repos/self/checkout-code-clickhouse_{checkout}"
     )
+    # A key holds what its path percent-decodes to, and the JSON list writes a character
+    # outside ASCII as its `\u` escape.
+    accented = _digest(rb'["org-a","git.example/acm\u00e9/api"]')
+    assert (
+        reg.git_dir_for(
+            "org-a", "git.example/acm\u00e9/api", "https://git.example/acm%C3%A9/api.git"
+        )
+        == f"var/code_repos/self/api_{accented}.git"
+    )
 
 
 def test_a_checkout_name_with_a_digest_is_no_name_without_one() -> None:
