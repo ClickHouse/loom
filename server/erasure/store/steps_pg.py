@@ -3878,20 +3878,20 @@ def _label_actors(spellings: Sequence[str]) -> list[str]:
     return [a for a in label_actors(spellings) if not pg.unstorable(a)]
 
 
-def _names_held(org: str, spellings: Sequence[str], param: str) -> dict[str, tuple[str, list[str]]]:
+def _names_held(org: str, spellings: Sequence[str]) -> dict[str, tuple[str, list[str]]]:
     """Each table a user step reaches by a name its rows hold rather than by user_id, with
-    the condition that finds the user's rows by the names bound as `param` and those names:
-    who wrote the row (`_BY_ACTOR`) or any name the row holds (`_BY_PERSON`). A table for
-    which no name can be stored is left out."""
+    the condition that finds the user's rows by the names bound as $2 and those names: who
+    wrote the row (`_BY_ACTOR`) or any name the row holds (`_BY_PERSON`). A table for which
+    no name can be stored is left out."""
     actors = _label_actors(spellings)
     keys = person_keys(org, (s for s in spellings if not pg.unstorable(s)))
     out: dict[str, tuple[str, list[str]]] = {}
     if actors:
         for table, column in _BY_ACTOR.items():
-            out[table] = (f"{column} = ANY({param}::text[])", actors)
+            out[table] = (f"{column} = ANY($2::text[])", actors)
     if keys:
         for table in _BY_PERSON:
-            out[table] = (f"person_keys && {param}::text[]", keys)
+            out[table] = ("person_keys && $2::text[]", keys)
     return out
 
 
@@ -4098,7 +4098,7 @@ async def _residue_no_user_id_finds(conn: Any, org: str, names: list[str]) -> di
     out = {
         "pg:loom.learning_candidates": sum([len(page) async for page in _orphan_drafts(conn, org)])
     }
-    for table, (held, bound) in _names_held(org, names, "$2").items():
+    for table, (held, bound) in _names_held(org, names).items():
         sql = f"SELECT count(*) FROM {table} WHERE org = $1 AND {held}"
         out["pg:" + table] = await _count_named(conn, sql, org, bound)
     return out
@@ -4365,13 +4365,13 @@ def _written_by_name(
 ) -> list[tuple[str, list[str]]]:
     """The statement counting each of `tables`, (table, write time) pairs a user step
     reaches by a name its rows hold rather than by user_id (`_names_held`), written after
-    $2, and the names it binds as $3. A table for which no name can be stored has none."""
-    named = _names_held(org, spellings, "$3")
+    $3, and the names it binds as $2. A table for which no name can be stored has none."""
+    named = _names_held(org, spellings)
     out = []
     for table, at in tables:
         if table in named:
             held, names = named[table]
-            sql = f"SELECT count(*) FROM {table} WHERE org = $1 AND {held} AND {at} > $2"
+            sql = f"SELECT count(*) FROM {table} WHERE org = $1 AND {held} AND {at} > $3"
             out.append((sql, names))
     return out
 
@@ -4467,7 +4467,7 @@ async def pg_written_after(
                 return None
             total += int(count)
         for sql, names in by_name:
-            total += await _count_named(conn, sql, org, after, names)
+            total += await _count_named(conn, sql, org, names, after)
         if drafts:
             total += sum([len(page) async for page in _orphan_drafts(conn, org, after)])
         for sql, named in access:
