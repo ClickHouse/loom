@@ -1165,7 +1165,7 @@ async def retire_headless(
 
     org, namespace, agent, user_id, session_id, memory_key = key
     ch = get_client()
-    live = await memory_repo.live_rows_for_keys([key], ch=ch, sequential=True)
+    live = await memory_repo.live_rows_for_keys([key], ch=ch, sequential=True, columns=("version",))
     vectors = any(int(r.get("version") or 0) < version for r in live)
     if vectors and apply:
         ts = datetime.now(UTC).replace(tzinfo=None)

@@ -1094,10 +1094,14 @@ async def test_a_delete_of_a_key_a_split_backup_holds_no_row_of_retires_its_rows
         assert bool(await traced()) is not (apply or again), out
     retired = "only the rows derived from the key: the copy does not hold it"
     skipped = "skipped: the copy does not hold the key"
+    expected = [f"would issue, {retired}", f"issued, {retired}", skipped]
     if again:
-        assert statuses == [skipped] * 3
+        # The later write's rows stay. A chunk's tombstone keeps the chunk's `created_at`,
+        # the table's version, and the drill reads the rows in no order: its copy may hold
+        # the deleted value's chunks live again, which the apply then retires.
+        assert statuses in ([skipped] * 3, expected), statuses
     else:
-        assert statuses == [f"would issue, {retired}", f"issued, {retired}", skipped]
+        assert statuses == expected
 
 
 @pytest.mark.parametrize(
@@ -1297,12 +1301,14 @@ async def test_a_redaction_of_a_version_a_split_backup_lacks_clears_its_rows(
     copied = {t: held(t) for t in texts}
     assert all(copied.values()), copied
 
-    async def traced() -> list[str]:
-        body = {**k, "query": _HEAD_SECRET, "top_k": 20}
+    async def traced(scope: str = "private") -> list[str]:
+        # A shared copy is no writer's: the shared scope is read with none named.
+        who: dict[str, str] = k if scope == "private" else {}
+        body = {**who, "query": _HEAD_SECRET, "top_k": 20, "scope": scope}
         hits = (await o.call("memory.search_trace", body))["results"]
         return [h["content_excerpt"] for h in hits if _HEAD_SECRET in h["content_excerpt"]]
 
-    assert await traced()
+    assert await traced() and await traced("shared")
     cleared = "only the rows its key and text select: the copy does not hold"
     # A dry run counts them and deletes none; the second apply finds nothing left.
     for n, apply in enumerate((False, True, True)):
@@ -1317,6 +1323,7 @@ async def test_a_redaction_of_a_version_a_split_backup_lacks_clears_its_rows(
         assert line.split(": ", 1)[1].startswith("would issue") is (n == 0), line
         assert {t: held(t) for t in texts} == ({t: 0 for t in texts} if apply else copied), out
         assert bool(await traced()) is not apply, out
+        assert bool(await traced("shared")) is not apply, out
 
 
 async def test_a_redaction_of_a_decision_s_version_a_split_backup_lacks_deletes_its_record(

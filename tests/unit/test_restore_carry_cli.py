@@ -234,6 +234,7 @@ def _store(
         "ended_at": "2000-01-01 00:00:03.000",
         "moved_to": "",
         "moved_at": 0,
+        "head_version": 0,
     }
     ch.on("redacted_at IS NOT NULL", [redacted | r for r in (redactions or [{}])])
     ch.on("AS next_shared_version", shared or [])
@@ -2778,13 +2779,15 @@ def test_a_redaction_entry_carries_its_key_s_scrubbed_shared_copies_and_a_kind_s
     entries = [json.loads(line) for line in out.read_text().splitlines()[1:-1]]
     first, second = [e for e in entries if e["kind"] == "redaction"]
     for redaction in (first, second):
-        assert redaction["shared"] == [["s1", 3, 5]]
         assert redaction["record_schemas"] == ["decision"]
-        assert redaction["head_records"] == [str(uuid.UUID(int=4))]
         assert "memory_type" not in redaction and "tags" not in redaction
-    # The key's history, on its first entry alone: one read of the key.
+    # The key's shared copies and history, on its first entry alone: one read of each.
+    assert first["shared"] == [["s1", 3, 5]] and "shared" not in second
     assert first["key_history"] == [[2, "c" * 64], [3, "e" * 64]] and "key_history" not in second
     assert len(ch.statements("AS sha FROM loom.memory_versions")) == 1
+    # The record, first stamped at 2, is v2's: a redaction of v2 deletes it, and of v3
+    # keeps it. A store's redaction of v2 that stopped before its records left it.
+    assert first["head_records"] == [] and second["head_records"] == [str(uuid.UUID(int=4))]
     (read,) = ch.statements("AS next_shared_version")
     assert read.params == {"org": "o", "redacted": '"[REDACTED]"'}
 
@@ -3390,9 +3393,10 @@ def test_the_export_carries_a_head_an_earlier_apply_kept_with_what_it_cleared(
         "head_quotes": "d" * 64,
         "head_terms": "f" * 64,
         "ended_at": "2000-01-02T00:00:00+00:00",
-        "shared": [],
         "head_records": [str(uuid.UUID(int=8)), str(uuid.UUID(int=9))],
     }
+    # The key's shared copies, on its first entry, the store's redaction's.
+    assert stored["shared"] == []
     (read,) = ch.statements("GROUP BY namespace, mid, v")
     assert read.params == {"org": "o", "reason": restore_carry.KEPT_REASON}
     # The store's redacted version and the kept head serve their value on one key: it is

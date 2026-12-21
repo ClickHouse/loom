@@ -1720,14 +1720,15 @@ async def delete_procedure_runs_before(
     apply: bool,
     ch: _CHClient | None = None,
 ) -> int:
-    """Hard-delete one procedure's runs recorded at or before `before`, as a delete of the
-    procedure then deleted its ledger (`delete_procedure_runs_by_key`): `loom
-    restore-carry` in a copy that holds no row of the key. A run recorded after it is a
-    later write's. Returns how many; without `apply`, counted and left."""
+    """Hard-delete one procedure's runs recorded by `before`, to the second, as a delete of
+    the procedure then deleted its ledger (`delete_procedure_runs_by_key`): `loom
+    restore-carry` in a copy that holds no row of the key. The delete's own second is
+    taken whole, as its tombstone stamps it; a run recorded after it is a later write's.
+    Returns how many; without `apply`, counted and left."""
     return await delete_by_key(
         "loom.procedure_runs",
         "org = {org:String} AND namespace = {ns:String} AND memory_key = {key:String} "
-        "AND ts <= {before:DateTime64(3)}",
+        "AND toStartOfSecond(ts) <= {before:DateTime}",
         {"org": org, "ns": namespace, "key": memory_key, "before": before},
         apply=apply,
         ch=ch,

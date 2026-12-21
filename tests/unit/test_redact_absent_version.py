@@ -222,3 +222,26 @@ async def test_a_copy_the_store_scrubbed_is_purged_where_the_copy_holds_no_row_o
             SharedCopy("k-carried", 2, 6, REDACTED_VALUE),
         ]
     ]
+
+
+async def test_a_copy_the_copy_holds_is_read_from_it_with_the_store_s_bound(
+    seen: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A carried copy the copy holds of other text, another version's, is that version's
+    to scrub, not this one's; one that holds this text keeps the store's next shared
+    version, which a later promotion the copy lacks moved, so that promotion's search row
+    stays."""
+    other = SharedCopy("k-other", 1, 0, json.dumps({"note": "another text"}))
+    seen["copies"] = [SharedCopy("k-shared", 4, 0, json.dumps(SECRET)), other]
+    taken: list[list[SharedCopy]] = []
+
+    async def scrub_copies(
+        org: str, namespace: str, source: str, copies: Any, *, apply: bool
+    ) -> dict[str, int]:
+        taken.append(list(copies))
+        return {"loom.memory_embeddings": 1}
+
+    monkeypatch.setattr(memory_repo, "scrub_shared_copies", scrub_copies)
+    carried = [("k-shared", 4, 9), ("k-other", 1, 0)]
+    assert await _scrub(False, shared_carried=carried) == (True, {"k-shared"})
+    assert taken == [[SharedCopy("k-shared", 4, 9, json.dumps(SECRET))]]

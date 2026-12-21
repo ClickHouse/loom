@@ -179,13 +179,18 @@ def test_a_headless_delete_closes_its_writer_s_records_from_before_it_alone(
 
 @_SKIP
 def test_a_headless_delete_deletes_the_runs_recorded_by_it_alone(tmp_path: Path) -> None:
-    """On clickhouse-local: the key's runs recorded by the delete go, a later write's and
-    another key's stay; a dry run counts them and deletes none."""
+    """On clickhouse-local: the key's runs recorded by the delete's second go, one within
+    it too, a later write's and another key's stay; a dry run counts them and deletes
+    none."""
     ch = clickhouse_local.KeptCH(tmp_path, clickhouse_local.ddl("procedure_runs"))
     rows = [
         {"org": "acme", "namespace": "shop", "memory_key": key, "ok": True, "ts": ts}
-        for key, ts in (("k", "2000-01-01 00:00:05"), ("k", "2000-01-01 00:00:20"))
-        + (("other", "2000-01-01 00:00:05"),)
+        for key, ts in (
+            ("k", "2000-01-01 00:00:05"),
+            ("k", "2000-01-01 00:00:10.400"),  # in the delete's second, before its tombstone
+            ("k", "2000-01-01 00:00:20"),
+            ("other", "2000-01-01 00:00:05"),
+        )
     ]
 
     async def run() -> list[int]:
@@ -197,7 +202,7 @@ def test_a_headless_delete_deletes_the_runs_recorded_by_it_alone(tmp_path: Path)
             for apply in (False, True, True)
         ]
 
-    assert asyncio.run(run()) == [1, 1, 0]
+    assert asyncio.run(run()) == [2, 2, 0]
     left = asyncio.run(
         ch.query_all("SELECT memory_key, toString(ts) AS ts FROM loom.procedure_runs ORDER BY ts")
     )
@@ -205,3 +210,64 @@ def test_a_headless_delete_deletes_the_runs_recorded_by_it_alone(tmp_path: Path)
         ("other", "2000-01-01 00:00:05"),
         ("k", "2000-01-01 00:00:20"),
     ]
+
+
+@_SKIP
+def test_the_chunk_tombstone_stops_at_the_delete_s_second(tmp_path: Path) -> None:
+    """On clickhouse-local: of the user's live memory.set chunks of the key, those created
+    by the delete's second go, the one kept and a later write's stay; a dry run counts
+    them and writes nothing, and a second run finds none."""
+    from server.memory.domain.set_chunk_session import set_chunk_session_id
+
+    # A chunk insert reads the refusals and the erasure ledger first, as every content write.
+    tables = ("memory_chunks", "memory_refusals", "erasure_requests")
+    ch = clickhouse_local.KeptCH(
+        tmp_path, "SET enable_quantized_codec = 1", *(clickhouse_local.ddl(t) for t in tables)
+    )
+    rows = [
+        {
+            "org": "acme",
+            "namespace": "shop",
+            "agent": "a",
+            "user_id": "u",
+            "session_id": set_chunk_session_id("k"),
+            "chunk_index": i,
+            "content_sha256": f"{i}" * 64,
+            "content": f"chunk {i}",
+            "embedding": [0.0] * 3072,
+            "embedding_model": "m",
+            "embedding_dim": 3072,
+            "parent_memory_key": "k",
+            "created_at": at,
+        }
+        for i, at in enumerate(
+            ("2000-01-01 00:00:05", "2000-01-01 00:00:10", "2000-01-01 00:00:20")
+        )
+    ]
+    rows.append(rows[0] | {"chunk_index": 3, "content_sha256": "3" * 64})
+
+    async def run() -> list[int]:
+        await ch.insert("loom.memory_chunks", rows)
+        return [
+            await set_chunks.tombstone_set_chunks(
+                org="acme",
+                namespace="shop",
+                memory_key="k",
+                user_id="u",
+                keep=frozenset({(3, "3" * 64)}),
+                ch=ch,
+                strong=True,
+                apply=apply,
+                before=BEFORE,
+            )
+            for apply in (False, True, True)
+        ]
+
+    assert asyncio.run(run()) == [2, 2, 0]
+    live = asyncio.run(
+        ch.query_all(
+            "SELECT chunk_index FROM loom.memory_chunks FINAL WHERE tombstoned_at IS NULL "
+            "ORDER BY chunk_index"
+        )
+    )
+    assert [int(r["chunk_index"]) for r in live] == [2, 3]

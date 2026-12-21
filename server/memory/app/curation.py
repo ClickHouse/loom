@@ -1279,21 +1279,24 @@ async def _scrub_shared_copies(
     held text: a second apply writes nothing. `carried` names, by key, version and next
     shared version, the copies the store scrubbed, which a backup that copied the shared
     tables before their promotion holds no row of, and their search rows it may hold: each
-    the copy holds no row of is taken as one scrubbed."""
+    the copy holds no row of is taken as one scrubbed, and a matched copy it names keeps
+    the store's next version as its bound, which a later promotion the copy lacks moved."""
     import server.memory.store as memory_repo
     from server.memory.store.redaction import SharedCopy
 
     if head_now is not None and head_now.content_sha256 == content_sha256:
         return False, set()
     org, namespace, source = key[0], key[1], promotion_source(*key)
+    copies = await memory_repo.shared_copies(org, namespace, source)
+    bound = {(k, v): after for k, v, after in carried}  # the store's: it may know a later one
     shared = [
-        c
-        for c in await memory_repo.shared_copies(org, namespace, source)
+        c._replace(next_shared_version=bound.get((c.memory_key, c.version), c.next_shared_version))
+        for c in copies
         if c.value == REDACTED_VALUE or _content_sha256_of_stored(c.value) == content_sha256
     ]
-    matched = {(c.memory_key, c.version) for c in shared}
+    in_copy = {(c.memory_key, c.version) for c in copies}
     shared += [
-        SharedCopy(k, v, after, REDACTED_VALUE) for k, v, after in carried if (k, v) not in matched
+        SharedCopy(k, v, after, REDACTED_VALUE) for k, v, after in carried if (k, v) not in in_copy
     ]
     if not shared:
         return False, set()
