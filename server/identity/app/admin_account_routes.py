@@ -6,7 +6,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Iterable
 from datetime import datetime
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import Field
@@ -255,6 +255,10 @@ class BotInput(_Input):
     max_access_token_s: int = machines.TOKEN_TTL
     # Its tokens carry platform_admin, which spans every org.
     platform_admin: bool = False
+    # `consented`: it may ask people for consent to read as them (server/auth/consent.py).
+    delegation: Literal["", "consented"] = ""
+    # Where a person who answers its consent link is sent back; https, matched exactly.
+    redirect_uris: list[str] = Field([], max_length=10)
     replace: bool = False
 
 
@@ -301,6 +305,8 @@ async def bots_create(input: BotInput, info: Admin) -> dict[str, Any]:
             max_agents=input.max_agents,
             max_access_token_s=input.max_access_token_s,
             platform_admin=input.platform_admin,
+            delegation=input.delegation,
+            redirect_uris=input.redirect_uris,
         )
     except ValueError as e:
         raise _invalid(e) from None

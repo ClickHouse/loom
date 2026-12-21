@@ -214,6 +214,8 @@ def label(flags: BotFlags) -> str:
         said.append("strict acting-for")
     if flags.require_audience:
         said.append("requires an audience")
+    if flags.delegation == "consented":
+        said.append("reads as consenting people")
     return ", ".join(said)
 
 

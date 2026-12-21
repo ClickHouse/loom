@@ -503,6 +503,36 @@ async def _step_revoke_grants_by_user(org: str, user_id: str) -> int:
     return revoked
 
 
+async def _step_delete_consents_by_user(org: str, user_id: str) -> int:
+    """The consents the user gave a bot or approved: each live one revoked, then every
+    version deleted. Returns the rows deleted."""
+    from server.erasure.store.predicates import CONSENT_PERSON
+
+    return await _delete_consents(org, CONSENT_PERSON, {"uid": user_id})
+
+
+async def _step_delete_consents_by_ns(org: str, namespace: _NS) -> int:
+    """The consents that name the namespace, whole: the set the person approved has
+    changed. Each live one revoked, then every version deleted."""
+    from server.erasure.store.predicates import CONSENT_NS
+
+    scope = namespace if isinstance(namespace, str) else list(namespace)
+    return await _delete_consents(org, CONSENT_NS, {"ns": scope})
+
+
+async def _delete_consents(org: str, where: str, params: dict[str, Any]) -> int:
+    """Revoke each live consent `where` matches (`consent.revoke`: its tokens refused first,
+    then its tombstone with the restrictive record), then delete every matched version."""
+    from server.auth import consent
+    from server.memory.app.provenance import writer_actor
+
+    for cid in await principal_steps.live_consent_ids(org, where, params):
+        found = await consent.by_id(org, cid)
+        if found is not None:
+            await consent.revoke(org, found, by=writer_actor("-"), reason="erasure")
+    return await principal_steps.delete_consents(org, where, params)
+
+
 async def _step_revoke_pg_grants_by_user(org: str, user_id: str) -> int:
     """`grants.revoke` in the Postgres head: each grant revoked in its own transaction, the
     user's id off the grants they gave, then their rows deleted with the step's mark."""
@@ -1566,6 +1596,8 @@ USER_STEPS: tuple[UserStep, ...] = (
     ("pg_grants.revoke", _step_revoke_pg_grants_by_user),
     ("pg_invites.forget_maker", _step_forget_pg_invite_maker_by_user),
     ("grants.revoke", _step_revoke_grants_by_user),
+    # The consents the user gave bots or approved: each revoked, then deleted.
+    ("delegation_consents.delete", _step_delete_consents_by_user),
     # An assignment made after the step can name the user again: the census counts that
     # row, and a resumed saga runs the step again.
     ("stewardship.scrub", _step_scrub_stewardship_by_user),
@@ -1625,6 +1657,8 @@ NAMESPACE_STEPS: tuple[NamespaceStep, ...] = (
     ("memory.refusals.delivered", refusal_steps.capture_delivered_by_namespace),
     # Before `pg_knowledge.delete` removes the account rows that name the tokens.
     ("worker_credentials.revoke", _step_revoke_worker_credentials_by_ns),
+    # Early, as a credential's: no bot reads as a person here once the consent is revoked.
+    ("delegation_consents.delete", _step_delete_consents_by_ns),
     ("pg_knowledge.delete", pg_steps.delete_pg_knowledge_by_namespace),
     ("pg_threads.delete", pg_steps.delete_pg_threads_by_namespace),
     ("pg_conversation_states.delete", pg_steps.delete_pg_conversation_states_by_namespace),

@@ -126,6 +126,9 @@ _BOT_REDO = "/v1/admin/bots.create"
 # schemas/migrations/318_bot_flags.sql, which adds a bot's flag columns.
 _BOT_FLAGS_SINCE: Final = 318
 _SETTINGS_REDO = "/v1/admin/settings.set"
+_CONSENT_REDO = "delegation.grant"
+# schemas/migrations/319_delegation_consents.sql, which creates the consents table.
+_CONSENTS_SINCE: Final = 319
 _LIVE_GRANT = {"status": "active", "revoked_at": None}
 _OPEN_INVITE = {"state": "open"}
 _EXCLUSION = {"kind": EXCLUSION_RULE_KINDS}
@@ -390,6 +393,23 @@ GOVERNED_FIELDS: Final[Mapping[tuple[str, str], FieldRule]] = {
         ("loom.machine_identities", attribute): _bot_flag("set_diff")
         for attribute in ("redirect_uris", "reads_as", "audience_groups")
     },
+    # -- a person's consent to a bot reading as them: a new consent, a namespace or an
+    # audience added and a later expiry widen; a revoke and an earlier expiry restrict
+    ("loom.delegation_consents", ""): FieldRule(
+        "presence", "org", _CONSENT_REDO, set_restricts=False, since=_CONSENTS_SINCE
+    ),
+    **{
+        ("loom.delegation_consents", field): FieldRule(
+            "set_diff", "org", _CONSENT_REDO, since=_CONSENTS_SINCE
+        )
+        for field in ("namespaces", "audiences")
+    },
+    ("loom.delegation_consents", "expires_at"): FieldRule(
+        "limit", "org", _CONSENT_REDO, since=_CONSENTS_SINCE
+    ),
+    ("loom.delegation_consents", "revoked"): FieldRule(
+        "flag_on_restrictive", "org", _CONSENT_REDO, default=False, since=_CONSENTS_SINCE
+    ),
     # -- blacklist: a lifted pattern lets its matches be written again
     ("loom.blacklist", "tombstoned_at"): FieldRule(
         "presence", "namespace", "blacklist.add", set_restricts=False
@@ -763,6 +783,17 @@ ORDINARY_FIELDS: Final[Mapping[tuple[str, str], str]] = {
         "client_id_url",
     ),
     **_ordinary("loom.machine_identities", _BOOK, "updated_by", "updated_at", "version"),
+    **_ordinary("loom.delegation_consents", _KEY, "org", "bot_id", "person_id", "consent_id"),
+    **_ordinary("loom.delegation_consents", _FIXED, "kind", "group_name", "client_kind"),
+    **_ordinary(
+        "loom.delegation_consents",
+        _BOOK,
+        "granted_by",
+        "granted_at",
+        "revoked_by",
+        "revoked_at",
+        "version",
+    ),
     **_ordinary("loom.blacklist", _KEY, "org", "namespace", "pattern_id"),
     **_ordinary("loom.blacklist", _FIXED, "pattern", "pattern_type", "scope"),
     **_ordinary("loom.blacklist", _LABEL, "reason"),
@@ -809,7 +840,6 @@ GOVERNANCE_TABLES: Final[frozenset[str]] = frozenset(t for t, _ in GOVERNED_FIEL
 # `schemas/schema.sql`, the change that creates it classifies every column and writes it
 # through `governed_write` (tests/unit/test_governance_fields.py).
 EXPECTED_GOVERNANCE_TABLES: Final[Mapping[str, str]] = {
-    "loom.delegation_consents": "a person's consent to a bot acting for them",
     "loom.code_repo_audience": "a repository's audience grants",
 }
 
@@ -872,6 +902,9 @@ TABLE_KEYS: Final[Mapping[str, TableKey]] = {
         (("org", "String"), ("namespace", "String"), ("invite_id", "String")),
         in_postgres=True,
         defaults={"state": "open"},
+    ),
+    "loom.delegation_consents": TableKey(
+        (("org", "String"), ("bot_id", "String"), ("person_id", "String"), ("consent_id", "String"))
     ),
     "loom.machine_identities": TableKey(
         (("name", "String"),),

@@ -265,3 +265,55 @@ async def _mutate(
         final=False,
         ch=ch,
     )
+
+
+CONSENTS = "loom.delegation_consents"
+CONSENTS_TAG = "erasure.delegation_consents"
+
+
+def _consent_scope(where: str, params: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+    """`where` over a list of namespaces when `params` binds one (`ns_list_predicate`)."""
+    from server.erasure.store.mutations import ns_list_predicate
+
+    if isinstance(params.get("ns"), (list, tuple)):
+        return ns_list_predicate(where), {**params, "ns": [str(n) for n in params["ns"]]}
+    return where, params
+
+
+async def live_consent_ids(
+    org: str, where: str, params: dict[str, Any], *, ch: _CHClient | None = None
+) -> list[str]:
+    """The consents of `org` that `where` matches and that are neither revoked nor expired:
+    those whose tokens a step revokes before it deletes the rows. Read with sequential
+    consistency: a consent approved a moment ago must not be deleted unrevoked."""
+    from server.core.ch import decision_settings, sequential_reads
+
+    ch = ch or _default_client()
+    where, params = _consent_scope(where, params)
+    with query_tag(CONSENTS_TAG), sequential_reads():
+        rows = await ch.query_all(
+            f"SELECT consent_id FROM {CONSENTS} FINAL WHERE org = {{org:String}} AND {where} "
+            "AND revoked = 0 AND expires_at > now64(3)",
+            {"org": org, **params},
+            settings=decision_settings(),
+        )
+    return sorted({str(r["consent_id"]) for r in rows})
+
+
+async def delete_consents(
+    org: str, where: str, params: dict[str, Any], *, ch: _CHClient | None = None
+) -> int:
+    """Every version of the consents of `org` that `where` matches, after their count."""
+    from server.erasure.store.mutations import count_then_mutate
+
+    scoped = "org = {org:String} AND " + where
+    with query_tag(CONSENTS_TAG):
+        return await count_then_mutate(
+            CONSENTS,
+            count_where=scoped,
+            mutation="DELETE",
+            mutation_where=scoped,
+            params={"org": org, **params},
+            final=False,
+            ch=ch,
+        )

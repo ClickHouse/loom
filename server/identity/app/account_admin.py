@@ -12,6 +12,7 @@ from collections.abc import Awaitable, Callable, Iterable
 from contextlib import AsyncExitStack
 from datetime import UTC, datetime
 from typing import Any
+from urllib.parse import urlsplit
 
 from server.auth import agents, machines, namespace_rows, revocation, sso_links
 from server.auth.grant_claims import (
@@ -527,13 +528,17 @@ def bot_from(
     max_agents: int = 1000,
     max_access_token_s: int = machines.TOKEN_TTL,
     platform_admin: bool = False,
+    delegation: str = "",
+    redirect_uris: list[str] | None = None,
 ) -> machines.Machine:
     """A bot from what an operator gave; ValueError says what is wrong. With
     `agent_claim`, a trust whose agents each get their own subject and
     namespace (server/auth/agents.py); its namespace roles are what they share.
     `max_access_token_s` caps each token, the hour-long default included. With
     `platform_admin`, every token carries that role, which spans every org: it
-    names no namespace and tells no agents apart."""
+    names no namespace and tells no agents apart. With `delegation` `consented`, the bot
+    asks people for consent to read as them (server/auth/consent.py), and sends each
+    back to one of its `redirect_uris`."""
     from server.auth.authz import GRANT_ROLES
 
     if not _BOT_NAME.fullmatch(name):
@@ -588,6 +593,9 @@ def bot_from(
         raise ValueError("an agent claim needs a workload trust and no key: a key is one bot")
     if agent_claim and f"{name}-".startswith(SSO_NAMESPACE_PREFIX):
         raise ValueError(f"name: its agents' namespaces would take SSO's {SSO_NAMESPACE_PREFIX}")
+    uris = _delegation_checked(
+        delegation, redirect_uris or [], has_key=bool(public_key_pem), platform_admin=platform_admin
+    )
     if agent_claim:
         # Every agent's token names these and its own namespace (an agent name
         # is at most 63 characters): they must fit before anything is lent.
@@ -612,33 +620,92 @@ def bot_from(
         "max_agents": max_agents,
         "max_access_token_s": max_access_token_s,
         "platform_admin": platform_admin,
-        # No input sets a flag yet (server/auth/bot_flags.py).
+        # No input sets a narrowing flag yet (server/auth/bot_flags.py).
         "read_only": False,
         "grants_only": False,
         "grants_only_max_role": "",
         "acting_for": "",
         "require_audience": False,
-        "delegation": "",
+        "delegation": delegation,
         "public_client": False,
         "client_id_url": "",
-        "redirect_uris": [],
+        "redirect_uris": uris,
         "reads_as": [],
         "audience_groups": [],
     }
 
 
-def _refuse_dropping_flags(existing: machines.Machine) -> None:
-    """Refuse to replace a bot whose row carries a flag or an attribute: this build
-    cannot set one, so the replace would drop it and serve the bot wider."""
+_MAX_REDIRECT_URIS = 10
+_MAX_URI_CHARS = 2048
+# What a replace sets again from its input: every other flag or attribute a row carries
+# refuses the replace, which would drop it.
+_SETTABLE = frozenset({"delegation", "redirect_uris"})
+
+
+def _delegation_checked(
+    delegation: str, redirect_uris: list[str], *, has_key: bool, platform_admin: bool
+) -> list[str]:
+    """The bot's redirect URIs, once each, when `delegation` and they make a bot that may
+    ask people for consent; ValueError otherwise."""
+    if delegation not in ("", "consented"):
+        raise ValueError(f"delegation is consented, or none; got {quoted_name(delegation)}")
+    uris = list(dict.fromkeys(u.strip() for u in redirect_uris))
+    if len(uris) > _MAX_REDIRECT_URIS:
+        raise ValueError(f"a bot has at most {_MAX_REDIRECT_URIS} redirect URIs")
+    for uri in uris:
+        parts = urlsplit(uri)
+        if (
+            len(uri) > _MAX_URI_CHARS
+            or parts.scheme != "https"
+            or not parts.hostname
+            or "#" in uri
+            or "@" in parts.netloc
+        ):
+            raise ValueError(
+                f"a redirect URI is https, at most {_MAX_URI_CHARS} characters, with no "
+                f"fragment and no user name; got {quoted_name(uri)}"
+            )
+    if not delegation:
+        if uris:
+            raise ValueError(
+                "a redirect URI is where a person who approves the bot is sent back: give it "
+                "with delegation consented"
+            )
+        return uris
+    if not uris:
+        raise ValueError("delegation consented needs at least one redirect URI")
+    if not has_key:
+        raise ValueError("delegation consented needs a key (a generated or a given public key)")
+    if platform_admin:
+        raise ValueError("a platform-admin bot cannot read as a person")
+    return uris
+
+
+def _refuse_dropping_flags(existing: machines.Machine, bot: machines.Machine) -> None:
+    """Refuse a replace that would drop a flag or an attribute of the bot's row: one this
+    build cannot set, or its delegation left out of the replace, so a key rotation never
+    turns delegation off by omission. A changed list of redirect URIs drops nothing."""
     from server.auth import bot_flags
 
     flags = bot_flags.from_row(existing)
-    if flags.any_set():
-        named = sorted(flags.attributes() | set(flags.unknown))
+    unsettable = flags.narrowing() | (flags.attributes() - _SETTABLE)
+    if unsettable:
+        named = sorted((flags.attributes() - _SETTABLE) | set(flags.unknown))
         held = ", ".join(filter(None, [bot_flags.label(flags), *named]))
         raise ValueError(
             f"bot {existing['name']!r} carries flags or attributes this build cannot set "
             f"({held}); replace it from a build that sets them, or disable it"
+        )
+    if flags.delegation and not bot["delegation"]:
+        again = " ".join(
+            [
+                f"--delegation {flags.delegation}",
+                *(f"--redirect-uri {u}" for u in flags.redirect_uris),
+            ]
+        )
+        raise ValueError(
+            f"bot {existing['name']!r} reads as consenting people: send {again} with the "
+            "replace, or disable it"
         )
 
 
@@ -792,7 +859,7 @@ async def _save_checked(
             if admitted is not None and existing is not None and existing["org"] not in admitted:
                 raise machines.moved(name)
             if existing is not None:
-                _refuse_dropping_flags(existing)
+                _refuse_dropping_flags(existing, bot)
             if bot["agent_claim"]:
                 await _refuse_overlap(name, may_name)
             if bot["issuer"]:

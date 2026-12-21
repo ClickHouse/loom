@@ -64055,6 +64055,8 @@
             "max_agents",
             "agent_claim",
             "platform_admin",
+            "delegation",
+            "redirect_uri",
             "replace"
            ]
           }
@@ -64297,6 +64299,38 @@
           },
           {
            "option_strings": [
+            "--delegation"
+           ],
+           "dest": "delegation",
+           "action": "_StoreAction",
+           "default": "",
+           "const": null,
+           "choices": [
+            "consented"
+           ],
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "It may ask people for consent to read as them, through a link it sends each; it needs a key and at least one --redirect-uri",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--redirect-uri"
+           ],
+           "dest": "redirect_uri",
+           "action": "_AppendAction",
+           "default": [],
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "With --delegation: where a person who answers is sent back, an https URL (repeatable, at most 10); a consent link names one of them exactly",
+           "metavar": "URL"
+          },
+          {
+           "option_strings": [
             "--replace"
            ],
            "dest": "replace",
@@ -64307,7 +64341,7 @@
            "nargs": 0,
            "type": null,
            "required": false,
-           "help": "Replace a bot of the same name",
+           "help": "Replace a bot of the same name; a bot with --delegation is replaced with it and its --redirect-uri again",
            "metavar": null
           }
          ]

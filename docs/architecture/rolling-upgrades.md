@@ -8737,7 +8737,7 @@ in ClickHouse as before.
      admit (`context.repositories_hidden`): those rollups, an export of a user or of a
      namespace list, `erasure.speaker_preview` across namespaces and the sagas
      `erasure.list` shows (`context.org_wide_read_hidden`), the speaker sagas
-     `erasure.status` serves (`speaker_authz.org_wide_view`) and the namespace-list sagas it
+     `erasure.status` serves (`org_view.org_wide_view`) and the namespace-list sagas it
      serves, decided by the names each holds (`context.org_wide_read_shows`), where N-1's
      export, speaker preview, legal hold list and hold waits show an org admin every
      repository. A repository there is a configured entry or a registry row whether or not
@@ -12885,6 +12885,22 @@ in ClickHouse as before.
      agree on it whichever build serves. `tests/unit/test_bot_flags.py` and
      `tests/integration/test_bot_flags.py` check the refusals; the mixed-version gate
      checks that the base's bot rows read unflagged.
+
+591. **A person's consent to a bot reading as them** (`319_delegation_consents.sql`;
+     `consent.DELEGATION_CONSENTS_MIGRATION`): the migration adds
+     `loom.delegation_consents`, which no earlier build reads or writes. N answers
+     `delegation.consent_link` with 503 `OVERLOADED` (`reason: "rollout_incomplete"`,
+     `retry_after_s` 30) until `machines.fleet_at` says every live process runs migration
+     319, and the authorization page (`/oauth/delegate`) says so too, so no link exists
+     while N-1 serves. N-1 answers 404 to the page and to both `delegation.*` ops, and
+     would finish a sign-in of the `delegation` kind as a sign-in; the gate keeps every such
+     round trip away from it. N sets a bot's `delegation` and `redirect_uris` columns
+     (`318_bot_flags.sql`); N-1 refuses to replace a bot whose row carries either, and a
+     build before the columns writes them empty, which only stops the bot asking for
+     consent. Operators turn `auth_delegation_enabled` on once the rollout ends. A rollback
+     leaves consent rows nothing reads; they expire by their TTL and stay under the
+     erasure census. `tests/unit/test_consent.py` and `tests/unit/test_delegation_page.py`
+     check N's side; the mixed-version gate does not check this rule.
 
 ## What checks them
 

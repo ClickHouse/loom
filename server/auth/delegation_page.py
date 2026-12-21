@@ -1,0 +1,354 @@
+"""The authorization page a bot's consent link opens (`server.auth.consent`): the person signs
+in, sees the bot, the namespaces and roles it would read as them, the audiences and the
+expiry, and approves or denies.
+
+1. `GET /oauth/delegate?state=` reads the link and starts a sign-in of its own kind,
+   `delegation`, at the identity provider, or shows the password form, which posts to
+   `POST /oauth/delegate`. The sign-in names the link's org, so only that org's accounts
+   are read.
+2. `consent_page` runs once the person is signed in (`oauth._signed_in_as`, or after the
+   password post): the link again, the person the one it was made for, the bot consented,
+   and `consent.offered`, the bot's ceiling cut to the person's org-wide view. What it shows
+   is saved in a single-use ticket, which the page's form posts back.
+3. `POST /oauth/delegate/decide` approves through `consent.approve`, with exactly the
+   namespaces the ticket holds, and sends the browser to the bot with a code and its
+   state; or denies, writing nothing, with `error=access_denied`.
+
+Every page after the sign-in says who is signed in. A page that refuses records nothing. The
+link's state is never logged: it names the person's address.
+"""
+
+from __future__ import annotations
+
+import html
+import logging
+import secrets
+from datetime import UTC, datetime, timedelta
+from typing import Any
+from urllib.parse import urlsplit
+
+from fastapi import APIRouter, Request
+from fastapi.responses import RedirectResponse, Response
+
+from server.auth import claims, consent, machines, oauth, scim
+from server.auth.attempts import client_address
+from server.auth.authz import Role
+from server.auth.context import set_current_auth
+from server.auth.jwt import AuthInfo
+from server.auth.oauth_store import token_id
+from server.core.errors import BackendUnavailableError, OverloadedError
+from server.core.request_ids import bind_request, request_id_from
+from server.observability import metrics
+from server.settings import settings
+
+log = logging.getLogger(__name__)
+
+router = APIRouter()
+
+KIND = "delegation"
+PATH = consent.PAGE_PATH
+_TITLE = "Let a bot read as you"
+_UNRECORDED = "Loom could not record this now. Ask the bot for a new link and approve again."
+
+
+def _page(body: str, status: int = 200, *, shown: str = "") -> Response:
+    signed_in = f"<p>Signed in as <b>{html.escape(shown)}</b>.</p>" if shown else ""
+    return oauth.html_page(_TITLE, signed_in + body, status)
+
+
+def _said(heading: str, text: str, status: int, *, shown: str = "") -> Response:
+    return _page(f"<h2>{html.escape(heading)}</h2><p>{html.escape(text)}</p>", status, shown=shown)
+
+
+def _expired(shown: str = "") -> Response:
+    return _said("This link has expired", "Ask the bot for a new one.", 410, shown=shown)
+
+
+def _not_a_link(shown: str = "") -> Response:
+    return _said("This is not an approval link", "Ask the bot for a new one.", 400, shown=shown)
+
+
+def _turned_off(shown: str = "") -> Response:
+    return _said(
+        "Bots cannot read as people on this server",
+        "Ask your Loom administrator to turn it on.",
+        403,
+        shown=shown,
+    )
+
+
+def _not_yet(shown: str = "") -> Response:
+    return _said("Not available yet", machines.ROLLOUT_INCOMPLETE + ".", 503, shown=shown)
+
+
+def _unrecorded(request_id: str, shown: str = "") -> Response:
+    return _page(
+        f"<h2>Not recorded</h2><p>{html.escape(_UNRECORDED)}</p>"
+        f"<p>Request id: <code>{html.escape(request_id)}</code></p>",
+        503,
+        shown=shown,
+    )
+
+
+def _wrong_account(shown: str) -> Response:
+    return _said(
+        "This link is for someone else",
+        "This approval link was made for another account. Sign in as that account, or ask "
+        "the bot for a new link.",
+        403,
+        shown=shown,
+    )
+
+
+def _bot_gone(shown: str) -> Response:
+    return _said(
+        "This bot cannot read as people",
+        "It is no longer registered to ask for consent here.",
+        403,
+        shown=shown,
+    )
+
+
+def _bound(request: Request) -> str:
+    """Bind the request's id to its log lines and queries, and return it."""
+    rid = request_id_from(request.headers.get("x-request-id"))
+    bind_request("delegation.page", rid)
+    return rid
+
+
+async def _open(state: str, shown: str = "") -> consent.LinkState | Response:
+    """The link `state` signs, or the page that answers instead."""
+    try:
+        link = consent.read_link(state, now=datetime.now(UTC))
+    except consent.LinkExpired:
+        return _expired(shown)
+    except consent.LinkInvalid:
+        return _not_a_link(shown)
+    except consent.ConsentUnavailable:
+        return _said("Not available right now", "Open the link again in a minute.", 503)
+    if not settings.auth_delegation_enabled:
+        return _turned_off(shown)
+    if not await machines.fleet_at_cached(consent.DELEGATION_CONSENTS_MIGRATION):
+        return _not_yet(shown)
+    return link
+
+
+@router.get(PATH)
+async def delegate(request: Request, state: str = "") -> Response:
+    """Start the person's sign-in for the link `state`: at the identity provider when this
+    host has one, else the password form. Writes nothing."""
+    _bound(request)
+    link = await _open(state)
+    if isinstance(link, Response):
+        return link
+    connection = await oauth.host_connection()
+    if connection is not None or settings.oauth_login_provider == "oidc":
+        return await oauth.start_oidc_login(
+            KIND, client_address(request), connection=connection, link=state, org=link.org
+        )
+    hidden = "".join(
+        f'<input type="hidden" name="{k}" value="{html.escape(v)}">'
+        for k, v in {"state": state, "org": link.org}.items()
+    )
+    return oauth.html_page(
+        _TITLE,
+        f"""<h2>Sign in to answer <b>{html.escape(link.bot)}</b></h2>
+<p>The bot asks to read Loom as you. Sign in to see what it would read.</p>
+<form method="post" action="{PATH}">{hidden}
+<input name="identifier" placeholder="email or namespace" autocomplete="username" required>
+<input name="password" type="password" placeholder="password"
+       autocomplete="current-password" required>
+<button type="submit">Sign in</button>
+</form>""",
+    )
+
+
+@router.post(PATH)
+async def delegate_password(request: Request) -> Response:
+    """The password form's post: sign the person in to the link's org, then the
+    authorization page."""
+    from server.auth.login import (
+        LoginThrottled,
+        SignInUnavailable,
+        password_org,
+        resolve_user_credentials,
+        sso_only_refusal,
+    )
+
+    rid = _bound(request)
+    f = await oauth.form_body(request)
+    state = f.get("state", "")
+    link = await _open(state)
+    if isinstance(link, Response):
+        return link
+    org = password_org(f.get("org", ""))
+    if refusal := await sso_only_refusal(org):
+        return _said("Sign in with SSO", refusal + ".", 404)
+    try:
+        identity = await resolve_user_credentials(
+            f.get("identifier", ""), f.get("password", ""), address=client_address(request), org=org
+        )
+    except LoginThrottled:
+        return _said("Too many sign-ins", "Try again in 15 minutes.", 429)
+    if identity is None:
+        return _said("Not signed in", "The email or password is wrong. Go back and retry.", 401)
+    try:
+        if await scim.refuses_subject(identity[0], org=identity[1]):
+            return _said("Sign-in denied", "This account is not allowed to sign in.", 403)
+    except SignInUnavailable:
+        return _unrecorded(rid)
+    return await consent_page({"kind": KIND, "link": state}, identity, "", request_id=rid)
+
+
+def _person(identity: Any, now: datetime) -> AuthInfo:
+    """The person's claims as a first-party sign-in would carry them, with no token: what
+    `consent.offered` reads the person's view with."""
+    subject, org, namespaces, roles = identity
+    return AuthInfo(
+        subject=subject,
+        org=org,
+        namespaces=tuple(namespaces),
+        roles=tuple(Role[r.upper()] for r in roles if r.upper() in Role.__members__),
+        is_service_account=False,
+        first_party=True,
+        issued_at=int(now.timestamp()),
+    )
+
+
+async def consent_page(
+    pending: dict[str, Any], identity: Any, email: str, *, request_id: str = ""
+) -> Response:
+    """The authorization page for the person `identity` signed in as (with the verified
+    `email` of an identity provider sign-in, '' for a password one): what the bot would
+    read as them, and a single-use ticket for Approve and Deny. Records nothing."""
+    from server.core.logging_config import request_id_var
+
+    rid = request_id or request_id_var.get() or ""
+    if not rid:  # the identity provider's callback binds none
+        rid = request_id_from(None)
+        bind_request("delegation.page", rid)
+    subject, org = str(identity[0]), str(identity[1])
+    shown = email or subject
+    link = await _open(str(pending.get("link", "")), shown)
+    if isinstance(link, Response):
+        return link
+    now = datetime.now(UTC)
+    try:
+        m = await consent.opened_by(link, person=subject, org=org, verified_email=email, now=now)
+        person = _person(identity, now)
+        set_current_auth(person)  # the page is no registry op: no transport binds the caller
+        roles = await consent.offered(m, person)
+    except consent.LinkExpired:
+        return _expired(shown)
+    except consent.DelegationDisabled:
+        return _turned_off(shown)
+    except consent.WrongAccount:
+        metrics.record_delegation(outcome="hint_mismatch")
+        return _wrong_account(shown)
+    except consent.BotNotConsented:
+        return _bot_gone(shown)
+    except (BackendUnavailableError, OverloadedError):
+        return _unrecorded(rid, shown)
+    if not roles:
+        return _said(
+            "Nothing to approve",
+            "This bot reads nothing you can read here, so there is nothing to approve.",
+            200,
+            shown=shown,
+        )
+    ticket = secrets.token_urlsafe(32)
+    try:
+        await oauth.store.save_pending(
+            token_id(ticket),
+            {
+                "kind": KIND,
+                "org": org,
+                "person": subject,
+                "email": email,
+                "link": str(pending.get("link", "")),
+                "namespaces": [ns for ns, _ in roles],
+            },
+        )
+    except claims.Busy:
+        return _unrecorded(rid, shown)
+    until = now + timedelta(days=settings.auth_delegation_max_days)
+    rows = "".join(
+        f"<tr><td>{html.escape(ns)}</td><td>{html.escape(role)}</td></tr>" for ns, role in roles
+    )
+    bot = html.escape(link.bot)
+    return _page(
+        f"""<h2>Let <b>{bot}</b> read as you?</h2>
+<p><b>{bot}</b> of {html.escape(link.org)} asks to read Loom as you, on these namespaces:</p>
+<table><tr><th>Namespace</th><th>Role</th></tr>{rows}</table>
+<p>It reads for you only what you can read yourself.</p>
+<p>Audiences: only you</p>
+<p>Until: {until.strftime("%Y-%m-%d")}</p>
+<p>Loom sends your answer to <b>{html.escape(_destination(link.return_url))}</b>.</p>
+<form method="post" action="{PATH}/decide">
+<input type="hidden" name="ticket" value="{ticket}">
+<button type="submit" name="decision" value="approve">Approve</button>
+<button type="submit" name="decision" value="deny" class="secondary">Deny</button>
+</form>""",
+        shown=shown,
+    )
+
+
+def _destination(url: str) -> str:
+    """Where the answer goes, as the page names it: the return URL's host."""
+    return urlsplit(url).netloc or url
+
+
+@router.post(f"{PATH}/decide")
+async def decide(request: Request) -> Response:
+    """Approve or deny what the ticket's page showed. Approve records the consent through
+    `consent.approve` with the ticket's namespaces; Deny records nothing."""
+    rid = _bound(request)
+    f = await oauth.form_body(request)
+    tid = token_id(f.get("ticket", ""))
+    expired = _said("This approval has expired", "Open the bot's link again.", 400)
+    try:
+        ticket = await oauth.store.pending(tid)
+    except claims.Busy:
+        return _unrecorded(rid)
+    if ticket is None or ticket.get("kind") != KIND:
+        return expired
+    shown = str(ticket.get("email") or ticket["person"])
+    link = await _open(str(ticket["link"]), shown)
+    if isinstance(link, Response):
+        return link
+    if f.get("decision") != "approve":
+        try:
+            taken = await oauth.store.take_pending(tid)
+        except claims.Busy:
+            return _unrecorded(rid, shown)
+        if taken is None:
+            return expired
+        metrics.record_delegation(outcome="denied")
+        return RedirectResponse(consent.redirect(link, {"error": "access_denied"}), 303)
+    try:
+        _, url = await consent.approve(
+            link,
+            person=str(ticket["person"]),
+            org=str(ticket["org"]),
+            verified_email=str(ticket.get("email") or ""),
+            namespaces=[str(ns) for ns in ticket["namespaces"]],
+        )
+    except consent.LinkExpired:
+        return _expired(shown)
+    except consent.LinkSpent:
+        return _said("This link was used already", "Ask the bot for a new one.", 409, shown=shown)
+    except consent.DelegationDisabled:
+        return _turned_off(shown)
+    except consent.WrongAccount:
+        metrics.record_delegation(outcome="hint_mismatch")
+        return _wrong_account(shown)
+    except consent.BotNotConsented:
+        return _bot_gone(shown)
+    except (BackendUnavailableError, OverloadedError):
+        return _unrecorded(rid, shown)
+    try:
+        await oauth.store.take_pending(tid)
+    except claims.Busy:
+        log.info("delegation page: the approved ticket is left to expire")
+    metrics.record_delegation(outcome="approved")
+    return RedirectResponse(url, 303)

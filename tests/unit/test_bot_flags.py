@@ -213,6 +213,7 @@ def test_one_wording_names_every_flag() -> None:
     )
     writer = BotFlags(grants_only=True, grants_only_max_role=Role.WRITER, reads_as=("support",))
     assert bot_flags.label(writer) == "grants only (max writer)"
+    assert bot_flags.label(BotFlags(delegation="consented")) == "reads as consenting people"
 
 
 async def test_the_fleet_state_is_pending() -> None:

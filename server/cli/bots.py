@@ -106,7 +106,27 @@ def register_bot_cli(sub: Any) -> None:
         help="Its tokens carry the platform_admin role, which spans every org; it takes no "
         "--namespace-role and no --agent-claim",
     )
-    p_create.add_argument("--replace", action="store_true", help="Replace a bot of the same name")
+    p_create.add_argument(
+        "--delegation",
+        choices=["consented"],
+        default="",
+        help="It may ask people for consent to read as them, through a link it sends each; "
+        "it needs a key and at least one --redirect-uri",
+    )
+    p_create.add_argument(
+        "--redirect-uri",
+        action="append",
+        default=[],
+        metavar="URL",
+        help="With --delegation: where a person who answers is sent back, an https URL "
+        "(repeatable, at most 10); a consent link names one of them exactly",
+    )
+    p_create.add_argument(
+        "--replace",
+        action="store_true",
+        help="Replace a bot of the same name; a bot with --delegation is replaced with it and "
+        "its --redirect-uri again",
+    )
     p_create.set_defaults(func=_cmd_create)
     p_list = bot.add_parser("list", help="Every bot, active or disabled.")
     p_list.set_defaults(func=_cmd_list)
@@ -144,6 +164,8 @@ def _cmd_create(args: argparse.Namespace) -> int:
             max_agents=args.max_agents,
             max_access_token_s=args.max_access_token_ttl,
             platform_admin=args.platform_admin,
+            delegation=args.delegation,
+            redirect_uris=args.redirect_uri,
         )
     except (OSError, ValueError) as e:
         return _fail(str(e))
@@ -183,6 +205,8 @@ def _cmd_create(args: argparse.Namespace) -> int:
             print(f"  key:  LOOM_CLIENT_ID={args.name} LOOM_CLIENT_KEY_FILE={key_file}")
         if bot["issuer"]:
             print(f"  CI:   LOOM_CLIENT_ID={args.name} LOOM_WORKLOAD_AUDIENCE={args.audience}")
+        if bot["delegation"]:
+            print(f"  delegation: {bot['delegation']}, back to {', '.join(bot['redirect_uris'])}")
         return 0
 
     return run_connected(_run, orgs=(args.org,))

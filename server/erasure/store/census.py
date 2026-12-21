@@ -36,6 +36,8 @@ from server.erasure.store.mutations import (
 from server.erasure.store.predicates import (
     ANSWER_NS_EQ,
     CODE_CALLER_UP_TO,
+    CONSENT_NS,
+    CONSENT_PERSON,
     CORRECTION_PERSON,
     DECISION_PERSON,
     DOCUMENT_PERSON,
@@ -602,6 +604,17 @@ _CENSUS: tuple[Substrate, ...] = (
         CORRECTION_PERSON,
         "corrections.delete",
         "corrections.delete",
+        sequential=True,
+    ),
+    # Who let which bot read as them, on which namespaces: identifiers, no memory content.
+    # Each live consent is revoked first, then every version deleted; a namespace erasure
+    # deletes every consent that names the namespace, since the set approved has changed.
+    Substrate(
+        "loom.delegation_consents",
+        CONSENT_PERSON,
+        "delegation_consents.delete",
+        "delegation_consents.delete",
+        ns_pred=CONSENT_NS,
         sequential=True,
     ),
     # When each mirrored source last listed, under its mirror's name: names and times.

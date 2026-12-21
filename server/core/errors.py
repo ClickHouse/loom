@@ -85,7 +85,9 @@ class ValidationError(LoomServerError):
     `closure_needs_one_relation`, or `relation_not_transitive` with `relation`.
     `namespace.confirm_ontology` answers it with `reason` `ontology_not_accepted` for an
     entry that is not accepted. The assistant answers it with `reason` `question_too_long`
-    for a question over 20,000 characters.
+    for a question over 20,000 characters. `delegation.grant` answers it with `reason`
+    `nothing_to_approve` when the bot reads no namespace the person can read, and nothing
+    was written.
     A source card's write (`knowledge.source.add`, `.update`, `code.repo.set_documents`)
     answers it with `reason` `description_lint` for a description that instructs agents,
     names an operation or a `loom_` word, links to another origin or holds a hidden or
@@ -445,6 +447,10 @@ class AuthInsufficientError(LoomServerError, PermissionError):
     `narrowed` for a token whose reads are narrower than its namespace,
     `token_expires_soon` (with `left_s`) for a token that expires sooner than an answer
     may run, and `no_read` for a caller that cannot read the namespace.
+    `delegation.consent_link` and `delegation.grant` answer it with `reason:
+    delegation_disabled` where bots may not read as people (`auth_delegation_enabled`),
+    and with `reason: delegation_not_registered` for a bot that is gone, disabled or not
+    registered with `delegation: consented`.
     """
 
     code = "AUTH_INSUFFICIENT"
@@ -748,6 +754,9 @@ class PreconditionFailedError(LoomServerError):
     or replace it first), and a stale ref that changed at a commit not among
     `seen_commits` (`reason: "ontology_changed_since_seen"`, with `unseen`, each `{ref,
     commit}`: read those changes and confirm again).
+    `delegation.grant` answers it with `reason: "link_expired"` for a consent link past its
+    expiry and `reason: "link_spent"` for one approved already: nothing was recorded; ask
+    the bot for a new link.
     Any other op that answers it names the precondition in its own description, and the
     message says which one failed."""
 
