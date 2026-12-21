@@ -115,7 +115,14 @@ export function writePrivateFile(file, text, { append = false } = {}) {
     // An existing file keeps its mode on open; tighten it.
     fs.fchmodSync(fd, 0o600);
     if (!append) fs.ftruncateSync(fd, 0);
-    fs.writeSync(fd, text);
+    // writeSync may write fewer bytes than given (a full disk): write them all or throw.
+    let done = fs.writeSync(fd, text);
+    const bytes = Buffer.from(text);
+    while (done < bytes.length) {
+      const n = fs.writeSync(fd, bytes, done, bytes.length - done);
+      if (!(n > 0)) throw new Error(`${file} took no more bytes`);
+      done += n;
+    }
     return st;
   } finally {
     fs.closeSync(fd);

@@ -1669,6 +1669,57 @@ def test_write_spool_check_ignores_lines_older_than_a_day(tmp_path: Path) -> Non
     assert "1 write waiting for the server (oldest 1 min)" in dc.write_spool_check(tmp_path, NOW)[2]
 
 
+def test_write_spool_check_counts_a_line_holding_a_unicode_line_separator(tmp_path: Path) -> None:
+    """A write whose captured text holds a raw U+2028 is one line of the file: the doctor
+    splits on the newline the hooks write, not on every break str.splitlines knows."""
+    line = json.loads(_spool_line(2 * 3600, body={"text": "a\u2028b\u0085c"}))
+    raw = json.dumps(line, ensure_ascii=False) + "\n"
+    assert "\u2028" in raw and len(raw.splitlines()) == 3
+    (tmp_path / "loom-write-spool-0123456789ab.writes.jsonl").write_text(raw, encoding="utf-8")
+    name, grade, detail = dc.write_spool_check(tmp_path, NOW)
+    assert (name, grade) == ("client:write-spool", "WARN")
+    assert detail.startswith("1 write waiting for the server (oldest 2.0 h).")
+
+
+def test_node_tmpdir_follows_the_rules_of_each_platform() -> None:
+    node = dc._node_tmpdir
+    assert node({}, windows=False) == Path("/tmp")
+    assert node({"TMP": "/p/tmp", "TEMP": "/p/temp"}, windows=False) == Path("/p/tmp")
+    assert node({"TMPDIR": "/p/d/", "TMP": "/p/tmp"}, windows=False) == Path("/p/d")
+    assert node({"TMPDIR": "", "TEMP": "/p/temp"}, windows=False) == Path("/p/temp")
+    assert node({"TMPDIR": "/"}, windows=False) == Path("/")
+    win = {"TEMP": "C:\\t", "TMP": "C:\\m", "TMPDIR": "C:\\d", "SystemRoot": "C:\\Windows"}
+    assert node(win, windows=True) == Path("C:\\t")
+    assert node({**win, "TEMP": ""}, windows=True) == Path("C:\\m")
+    assert node({"SystemRoot": "C:\\Windows", "windir": "D:\\w"}, windows=True) == Path(
+        "C:\\Windows\\temp"
+    )
+    assert node({"windir": "D:\\w"}, windows=True) == Path("D:\\w\\temp")
+    assert str(node({"TEMP": "C:\\t\\"}, windows=True)) == str(Path("C:\\t"))
+    assert str(node({"TEMP": "C:\\"}, windows=True)) == str(Path("C:\\"))
+
+
+def test_the_client_checks_look_for_the_spool_where_node_puts_it_with_only_tmp_set(
+    tmp_path: Path,
+) -> None:
+    """With TMPDIR unset and TMP a private directory, `os.tmpdir()` in the hooks is TMP,
+    so the doctor reads the write waiting there and not in /tmp."""
+    private = tmp_path / "private"
+    private.mkdir()
+    _spool(private, 2 * 3600)
+    get_json, post_json, _ = _http()
+    checks = dc.client_checks(
+        _args(),
+        get_json=get_json,
+        post_json=post_json,
+        home=tmp_path,
+        env={"LOOM_BASE_URL": "https://loom.test", "LOOM_API_KEY": TOKEN, "TMP": str(private)},
+        now=NOW,
+    )
+    assert _grades(checks)["client:write-spool"] == "WARN"
+    assert "1 write waiting for the server (oldest 2.0 h)" in _detail(checks, "client:write-spool")
+
+
 def test_write_spool_check_skips_what_it_cannot_read(tmp_path: Path) -> None:
     spool = tmp_path / "loom-write-spool-0123456789ab.writes.jsonl"
     spool.write_text(

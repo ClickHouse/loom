@@ -31,6 +31,7 @@ import {
   fileLines,
   ownFiles,
   readJsonFile,
+  readPrivateFile,
   removeFile,
   tmpStatePath,
   writeJsonFile,
@@ -117,6 +118,17 @@ function parsed(raw) {
   }
 }
 
+/** The lines of claim `file`: [] when it is gone, null when it cannot be read
+ *  (an I/O error, not ours): the caller leaves the claim for a later pass, as an
+ *  empty read would lose its lines. */
+function claimLines(file) {
+  try {
+    return readPrivateFile(file).split("\n").filter(Boolean);
+  } catch (e) {
+    return e?.code === "ENOENT" ? [] : null;
+  }
+}
+
 /** Add `counts` ({reason: n}) to the drop counts of one server and token. A
  *  count older than MAX_AGE_MS is forgotten, so a doctor warning ends. */
 function addDrops(srv, tid, counts, { tmp, now }) {
@@ -188,6 +200,16 @@ function firstTs(file) {
   }
 }
 
+/** Whether the first line of `file` is older than MAX_AGE_MS; false when it
+ *  cannot be read. */
+function firstLineOld(file, now) {
+  try {
+    return now - firstTs(file) > MAX_AGE_MS;
+  } catch {
+    return false;
+  }
+}
+
 /** Enforce the caps on the spool of one server and token. A spool within
  *  them costs a stat, a 64-byte read and, once the file could hold more than
  *  MAX_EVENTS lines, a read of the whole file (at most MAX_BYTES) to count its
@@ -210,7 +232,9 @@ function trim(srv, tid, { tmp, now }) {
   if (!taken) return;
   // A spool past a cap is cut below it; one only a day old loses its expired lines.
   const share = full ? TRIM_TO : 1;
-  const { keep, expired, evicted } = settle(fileLines(taken), now, {
+  const read = claimLines(taken);
+  if (!read) return; // the claim stays whole: a later replay or sweep takes it over
+  const { keep, expired, evicted } = settle(read, now, {
     events: Math.floor(MAX_EVENTS * share),
     bytes: Math.floor(MAX_BYTES * share),
   });
@@ -406,7 +430,18 @@ export async function replayWrites({
         if (taken) claims.push(taken);
       }
     }
-    entries = claims.flatMap((c) => fileLines(c).map(parsed).filter(Boolean)).sort((a, b) => a.ts - b.ts);
+    // A claim that cannot be read stays on disk, untouched, for a later pass.
+    const read = [];
+    for (const c of claims.splice(0)) {
+      const got = claimLines(c);
+      if (!got) continue;
+      claims.push(c);
+      read.push(...got);
+    }
+    entries = read
+      .map(parsed)
+      .filter(Boolean)
+      .sort((a, b) => a.ts - b.ts);
     const started = Date.now();
     const tally = (l, reason) => {
       const id = `${l.line.srv}|${l.line.tid}`;
@@ -513,8 +548,11 @@ export function startReplay({
  * nothing else would end them), the other lines go back to their spools, and
  * only the claim is removed, so a line appended meanwhile is never lost. A drop
  * count file whose `ts` (its mtime when it has none) is older than MAX_AGE_MS is
- * removed, as spoolBacklog forgets it. One directory listing and a stat each, and
- * a read only of a file that is taken or a drop count file.
+ * removed, as spoolBacklog forgets it. A file written within that time is taken
+ * too when its first line is older (a spool of another token mixes ages): its old
+ * lines are counted and its fresh ones stay. One directory listing and a stat
+ * each, a 64-byte read of each file's first line, and a full read only of a file
+ * that is taken or a drop count file.
  * Returns how many old spool files it took; never throws.
  */
 export function sweepExpiredSpools({ tmp = os.tmpdir(), now = Date.now() } = {}) {
@@ -526,12 +564,15 @@ export function sweepExpiredSpools({ tmp = os.tmpdir(), now = Date.now() } = {})
       if ((ts > 0 ? ts : st.mtimeMs) <= now - MAX_AGE_MS) removeFile(file);
     }
     for (const { file, st } of ownFiles(tmp, SPOOL_RE, CLAIM_RE)) {
-      if (now - st.mtimeMs <= MAX_AGE_MS) continue;
+      // Lines are oldest first: a file written today holds a day-old line when its first one is.
+      if (now - st.mtimeMs <= MAX_AGE_MS && !firstLineOld(file, now)) continue;
       const taken = claimOf(file, tmp);
       if (!taken) continue;
+      const read = claimLines(taken);
+      if (!read) continue; // unreadable: the claim stays, and a later sweep takes it over
       const fresh = [];
       const ids = new Map();
-      for (const l of fileLines(taken).map(parsed)) {
+      for (const l of read.map(parsed)) {
         if (!l) continue;
         if (now - l.ts <= MAX_AGE_MS) {
           fresh.push(l);

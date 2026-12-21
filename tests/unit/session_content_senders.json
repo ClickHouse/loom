@@ -610,7 +610,7 @@
     "integrations/claude-code-plugin/hooks/loom-flush.mjs": "27f95a24de0f3cbda1e37cfc940148e6045aa02d60473f3d8e7dbfe457980093",
     "integrations/claude-code-plugin/hooks/loom-namespace-health.mjs": "214710fb24746c407e4ddcf5f59c3f48a114e2ffe817e2c189092d5345340309",
     "integrations/claude-code-plugin/hooks/loom-prompt-pack.mjs": "f30d1caa27c37744177a9c3599be5690212e2438b663a9a39a9134be95378531",
-    "integrations/claude-code-plugin/hooks/loom-session-start.mjs": "ed39e06645e35ccaf3ed33753dd7e7247e3f87efb648f671bca993628f665d36",
+    "integrations/claude-code-plugin/hooks/loom-session-start.mjs": "b2b4145f3c20f2fd33d92c39f7cf71259c435b1116072851a3b4ce186c649ce0",
     "integrations/claude-code-plugin/lib/capture-review.mjs": "eef9e45355f8d1708b6e19cf40df2786d96a6616eef7736329d7d4f4a78a027b",
     "integrations/claude-code-plugin/lib/code-policy.mjs": "274013a0dac3d136fa1fe183f044f03a0ec367cec7c2b962ab44861e44c1ac69",
     "integrations/claude-code-plugin/lib/collections-line.mjs": "4415df00d8af1cbb64f5bc25fa1ba1176433b122c1ae35f809b3981f4439c8c9",
@@ -637,7 +637,7 @@
     "integrations/codex-plugin/hooks/loom-flush.mjs": "27f95a24de0f3cbda1e37cfc940148e6045aa02d60473f3d8e7dbfe457980093",
     "integrations/codex-plugin/hooks/loom-namespace-health.mjs": "214710fb24746c407e4ddcf5f59c3f48a114e2ffe817e2c189092d5345340309",
     "integrations/codex-plugin/hooks/loom-prompt-pack.mjs": "f30d1caa27c37744177a9c3599be5690212e2438b663a9a39a9134be95378531",
-    "integrations/codex-plugin/hooks/loom-session-start.mjs": "ed39e06645e35ccaf3ed33753dd7e7247e3f87efb648f671bca993628f665d36",
+    "integrations/codex-plugin/hooks/loom-session-start.mjs": "b2b4145f3c20f2fd33d92c39f7cf71259c435b1116072851a3b4ce186c649ce0",
     "integrations/codex-plugin/lib/capture-review.mjs": "eef9e45355f8d1708b6e19cf40df2786d96a6616eef7736329d7d4f4a78a027b",
     "integrations/codex-plugin/lib/code-policy.mjs": "274013a0dac3d136fa1fe183f044f03a0ec367cec7c2b962ab44861e44c1ac69",
     "integrations/codex-plugin/lib/collections-line.mjs": "4415df00d8af1cbb64f5bc25fa1ba1176433b122c1ae35f809b3981f4439c8c9",
@@ -681,7 +681,7 @@
     "sdk/typescript/src/integrations/openai-agents.ts": "e029913f6b7b573b5999afa0b32dcf3e616929b00c06648249e2134dc355695e",
     "sdk/typescript/src/session.ts": "c58b06f8f1b42132c870c04bc8a0472c72b6767d17422cdda2ff9b8d223e8a8e",
     "server/cli/_ingest_extract.py": "c6ba988033532a1040f29dfb2292d41eb315a3b5f2cb91706ad9b747fea38832",
-    "integrations/claude-code-plugin/lib/write-spool.mjs": "3492cccc339967639960aa895f463a6fb10205e2121ba9f2b64ca229c9863a73",
-    "integrations/codex-plugin/lib/write-spool.mjs": "3492cccc339967639960aa895f463a6fb10205e2121ba9f2b64ca229c9863a73"
+    "integrations/claude-code-plugin/lib/write-spool.mjs": "803d375387ca6fc458ece795ada29686acddd669cffe5dbecfd34505842db80f",
+    "integrations/codex-plugin/lib/write-spool.mjs": "803d375387ca6fc458ece795ada29686acddd669cffe5dbecfd34505842db80f"
   }
 }

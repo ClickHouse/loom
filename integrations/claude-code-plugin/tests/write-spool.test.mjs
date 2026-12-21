@@ -313,7 +313,7 @@ test("sweepExpiredSpools removes a spool of another token or server a day old, a
   inTmp(({ tmp }) => {
     const now = Date.now();
     // Lines are expired by their own ts_ms, not by the age of the file.
-    seed(tmp, [{ key: "mine", ts_ms: now - 25 * HOUR }]);
+    seed(tmp, [{ key: "mine", ts_ms: now - HOUR }]);
     seed(
       tmp,
       [
@@ -337,7 +337,7 @@ test("sweepExpiredSpools removes a spool of another token or server a day old, a
     fs.utimesSync(claim, old, old);
     assert.equal(sweepExpiredSpools({ tmp, now }), 1);
     assert.equal(sweepExpiredSpools({ tmp, now }), 0);
-    assert.equal(spoolBacklog({ tmp, now }).drops.expired, 3);
+    assert.equal(spoolBacklog({ tmp, now }).drops.expired, 2);
   }));
 
 test("sweepExpiredSpools keeps a line appended while it counts the expired ones, and a fresh line of an old file", (t) =>
@@ -1085,4 +1085,177 @@ test("a drop count is renamed into place from a temporary file, which never stay
     assert.equal(spoolBacklog({ tmp, now }).drops.evicted, 3);
     assert.deepEqual(fs.readdirSync(tmp).sort(), ["home", drops]);
     assert.equal(fs.statSync(path.join(tmp, drops)).mode & 0o777, 0o600);
+  }));
+
+const RETRY = { status: 503, body: { detail: { code: "STORE_DOWN", message: "down", retryable: true } } };
+/** The text of the one claim in `tmp`. */
+const claimText = (tmp) => {
+  const claims = named(tmp, CLAIM_RE);
+  assert.equal(claims.length, 1, "one claim stays");
+  return fs.readFileSync(path.join(tmp, claims[0]), "utf8");
+};
+const claimKeys = (tmp) =>
+  claimText(tmp)
+    .split("\n")
+    .filter(Boolean)
+    .map((l) => JSON.parse(l).key);
+
+test("a replay whose put-back fails with ENOSPC keeps its claim with every line, and the next one posts them", (t) =>
+  inTmp(async ({ tmp }) => {
+    const now = Date.now();
+    seed(tmp, [
+      { key: "one", ts_ms: now - 2000 },
+      { key: "two", ts_ms: now - 1000 },
+    ]);
+    t.mock.method(
+      fs,
+      "writeSync",
+      () => {
+        throw Object.assign(new Error("no space left on device"), { code: "ENOSPC" });
+      },
+      { times: 1 },
+    );
+    const out = await replayWrites({ tmp, now, post: server(() => RETRY).post, isOff: () => false });
+    assert.equal(out.sent, 0);
+    assert.deepEqual(claimKeys(tmp), ["one", "two"]);
+    assert.deepEqual(keys(tmp), [], "the failed write left no line");
+    const s = server();
+    await replayWrites({ tmp, now: now + 11 * 60 * 1000, post: s.post, isOff: () => false });
+    assert.deepEqual(
+      s.calls.map((c) => c.key),
+      ["one", "two"],
+    );
+    assert.deepEqual(named(tmp, CLAIM_RE), []);
+  }));
+
+test("a replay whose put-back writes a short count writes every line whole, and the next one posts them", (t) =>
+  inTmp(async ({ tmp }) => {
+    const now = Date.now();
+    seed(tmp, [
+      { key: "one", ts_ms: now - 2000 },
+      { key: "two", ts_ms: now - 1000 },
+    ]);
+    const real = fs.writeSync;
+    // The first write takes half its bytes, as a nearly full disk does.
+    t.mock.method(
+      fs,
+      "writeSync",
+      (fd, data) => {
+        const buf = Buffer.from(data);
+        return real(fd, buf, 0, Math.floor(buf.length / 2));
+      },
+      { times: 1 },
+    );
+    await replayWrites({ tmp, now, post: server(() => RETRY).post, isOff: () => false });
+    t.mock.restoreAll();
+    assert.deepEqual(keys(tmp), ["one", "two"]);
+    assert.equal(fs.readFileSync(spoolFile(tmp), "utf8").split("\n").length, 3, "two whole lines, no half line");
+    assert.deepEqual(named(tmp, CLAIM_RE), []);
+    const s = server();
+    await replayWrites({ tmp, now, post: s.post, isOff: () => false });
+    assert.deepEqual(
+      s.calls.map((c) => c.key),
+      ["one", "two"],
+    );
+  }));
+
+/** Make the next read of a file by descriptor, which is how every spool read goes, fail with EIO. */
+const failNextRead = (t) =>
+  t.mock.method(
+    fs,
+    "readFileSync",
+    () => {
+      throw Object.assign(new Error("input/output error"), { code: "EIO" });
+    },
+    { times: 1 },
+  );
+
+test("a replay that cannot read its claim, or a stale one, leaves it for the next pass", (t) =>
+  inTmp(async ({ tmp }) => {
+    const now = Date.now();
+    seed(tmp, [{ key: "kept", ts_ms: now - 1000 }]);
+    failNextRead(t);
+    const s = server();
+    await replayWrites({ tmp, now, post: s.post, isOff: () => false });
+    assert.equal(s.calls.length, 0);
+    assert.deepEqual(claimKeys(tmp), ["kept"]);
+    // A stale claim that cannot be read is taken over again, not dropped.
+    failNextRead(t);
+    await replayWrites({ tmp, now: now + 11 * 60 * 1000, post: s.post, isOff: () => false });
+    assert.equal(s.calls.length, 0);
+    assert.deepEqual(claimKeys(tmp), ["kept"]);
+    await replayWrites({ tmp, now: now + 22 * 60 * 1000, post: s.post, isOff: () => false });
+    assert.deepEqual(
+      s.calls.map((c) => c.key),
+      ["kept"],
+    );
+    assert.deepEqual(fs.readdirSync(tmp), ["home"]);
+  }));
+
+test("a trim that cannot read its claim leaves it with its lines for a later pass", (t) =>
+  inTmp(async ({ tmp }) => {
+    const now = Date.now();
+    seed(tmp, [{ key: "stale", ts_ms: now - 25 * HOUR }]);
+    failNextRead(t);
+    // The day-old first line sends the append to trim, which claims the spool and reads it.
+    assert.equal(appendWrite(write({ key: "new", ts_ms: now }), { tmp, now }), true);
+    assert.deepEqual(claimKeys(tmp), ["stale", "new"]);
+    assert.deepEqual(named(tmp, SPOOL_RE), []);
+    const s = server();
+    await replayWrites({ tmp, now: now + 11 * 60 * 1000, post: s.post, isOff: () => false });
+    assert.deepEqual(
+      s.calls.map((c) => c.key),
+      ["new"],
+    );
+    assert.equal(spoolBacklog({ tmp, now }).drops.expired, 1);
+    assert.deepEqual(named(tmp, CLAIM_RE), []);
+  }));
+
+test("a sweep that cannot read its claim leaves it, and the next sweep counts and keeps its lines", (t) =>
+  inTmp(({ tmp }) => {
+    const now = Date.now();
+    const old = new Date(now - 25 * HOUR);
+    seed(
+      tmp,
+      [
+        { key: "stale", ts_ms: now - 25 * HOUR },
+        { key: "fresh", ts_ms: now - HOUR },
+      ],
+      "u",
+    );
+    fs.utimesSync(spoolFile(tmp, "u"), old, old);
+    failNextRead(t);
+    assert.equal(sweepExpiredSpools({ tmp, now }), 0);
+    assert.deepEqual(claimKeys(tmp), ["stale", "fresh"]);
+    assert.equal(sweepExpiredSpools({ tmp, now }), 1);
+    assert.deepEqual(
+      lines(tmp, "u").map((l) => l.key),
+      ["fresh"],
+    );
+    assert.equal(spoolBacklog({ tmp, now }).drops.expired, 1);
+    assert.deepEqual(named(tmp, CLAIM_RE), []);
+  }));
+
+test("sweepExpiredSpools expires a day-old line in a spool written today, and keeps its fresh one", () =>
+  inTmp(({ tmp }) => {
+    const now = Date.now();
+    // Another token's spool: the sweep is the only thing that ends its lines.
+    seed(
+      tmp,
+      [
+        { key: "old", ts_ms: now - 25 * HOUR },
+        { key: "recent", ts_ms: now - 10 * HOUR },
+      ],
+      "u",
+    );
+    seed(tmp, [{ key: "fresh", ts_ms: now - HOUR }], "v");
+    const before = fs.statSync(spoolFile(tmp, "v")).ino;
+    assert.equal(sweepExpiredSpools({ tmp, now }), 1);
+    assert.deepEqual(
+      lines(tmp, "u").map((l) => l.key),
+      ["recent"],
+    );
+    assert.equal(spoolBacklog({ tmp, now }).drops.expired, 1);
+    assert.deepEqual(named(tmp, CLAIM_RE), []);
+    assert.equal(fs.statSync(spoolFile(tmp, "v")).ino, before, "a spool of fresh lines is not taken");
   }));

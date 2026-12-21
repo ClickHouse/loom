@@ -2050,10 +2050,13 @@ def write_spool_check(tmp: Path, now: float) -> Check:
     oldest = now_ms
     for path in _own_files(tmp, _SPOOL_RE):
         try:
-            rows = path.read_text(encoding="utf-8", errors="replace").splitlines()
+            # The delimiter is "\n" alone: splitlines() also breaks at U+2028 inside a string.
+            rows = path.read_text(encoding="utf-8", errors="replace").split("\n")
         except OSError:
             continue
         for row in rows:
+            if not row:
+                continue
             try:
                 line = json.loads(row)
                 ts = line["ts_ms"]
@@ -2316,6 +2319,19 @@ def _unstarted_check(unflagged: str, refusal: str) -> str:
     return f"{words} a run without --token finds is refused: {unflagged}"
 
 
+def _node_tmpdir(env: Mapping[str, str], windows: bool = os.name == "nt") -> Path:
+    """Where Node's `os.tmpdir()` puts the hooks' files, from `env`, by the rules of each
+    platform (the first non-empty variable; one trailing separator is removed)."""
+    if windows:
+        root = env.get("SystemRoot") or env.get("windir") or ""
+        path = env.get("TEMP") or env.get("TMP") or f"{root}\\temp"
+        if len(path) > 1 and path.endswith("\\") and not path.endswith(":\\"):
+            path = path[:-1]
+        return Path(path)
+    path = env.get("TMPDIR") or env.get("TMP") or env.get("TEMP") or "/tmp"
+    return Path(path[:-1] if len(path) > 1 and path.endswith("/") else path)
+
+
 def client_checks(
     args: argparse.Namespace,
     *,
@@ -2332,7 +2348,7 @@ def client_checks(
     captures, the native memory beside Loom."""
     home = home or Path.home()
     env = dict(os.environ if env is None else env)
-    tmp = tmp or Path(env.get("TMPDIR") or "/tmp")
+    tmp = tmp or _node_tmpdir(env)
     now = time.time() if now is None else now
     base_url, url_src = resolve_server_url(getattr(args, "server_url", None), home, env)
     found, token, tok_src, refusal, unstarted = _checked_token(args, home, env)

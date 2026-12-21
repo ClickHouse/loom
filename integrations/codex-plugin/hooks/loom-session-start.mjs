@@ -205,6 +205,8 @@ async function main() {
   // Nor do the sweeps of day-old state files and of old session records.
   sweepStaleStateFiles();
   sweepDurable();
+  // A spool no replay of this server and token reaches is removed after a day.
+  sweepExpiredSpools();
   // The record keeps the main checkout's root, by which an import of Claude
   // Code's auto memory tells the off spans that may have reached a folder.
   const view = startSession(payload, {
@@ -252,6 +254,10 @@ async function main() {
     scheduleExit(0);
     return;
   }
+  // Writes the server could not take wait in the write spool: a detached
+  // replayer posts them, and this start does not wait for it. Before the
+  // primer's returns: the replay needs a token, not the primer.
+  startReplay({ orphans: true });
   // The native memory folder as the session found it, and the log of which
   // store each tool call saved to, for the run's close (lib/store-writes.mjs).
   const ledger = planeEnabled("ledger") && runLedgerEnabled();
@@ -420,11 +426,6 @@ async function main() {
       /* the next judged call sweeps */
     }
   }
-  // Writes the server could not take wait in the write spool: a detached
-  // replayer posts them, and this start does not wait for it. A spool no
-  // replay of this server and token reaches is removed after a day.
-  sweepExpiredSpools();
-  startReplay({ orphans: true });
   // Who sees the presence of the person's runs on this repository, told once
   // per audience before any run shares it; only where the client's wiring
   // begins runs, and for a repository in the code index, as this start's

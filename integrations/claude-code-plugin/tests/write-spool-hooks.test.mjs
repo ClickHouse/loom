@@ -625,6 +625,37 @@ test("session start removes a day-old spool of another token and counts it", asy
   }
 });
 
+test("session start with the primer off still expires a day-old spool and replays the current token's", async () => {
+  const box = sandbox();
+  const loom = await standIn();
+  try {
+    assert.equal(spoolWrite(box, loom.url, { tid: "u", key: "00000000-0000-4000-8000-0000000000aa" }), true);
+    const [other] = fs.readdirSync(box.tmp).filter((f) => SPOOL_RE.test(f));
+    const old = new Date(Date.now() - 25 * 3600 * 1000);
+    const file = path.join(box.tmp, other);
+    fs.writeFileSync(file, fs.readFileSync(file, "utf8").replace(/"ts_ms":\d+/, `"ts_ms":${old.getTime()}`));
+    fs.utimesSync(file, old, old);
+    assert.equal(spoolWrite(box, loom.url), true);
+    const r = await run(
+      SESSION_START,
+      ["SessionStart"],
+      envOf(box, loom.url, { LOOM_INJECT_CONTEXT: "false" }),
+      JSON.stringify({ hook_event_name: "SessionStart", session_id: "other-session", cwd: box.cwd, source: "startup" }),
+    );
+    assert.equal(r.code, 0, r.stderr);
+    assert.ok(
+      await until(() => loom.seen.some((x) => x.key === "00000000-0000-4000-8000-000000000001"), 10000),
+      "the replayer never posted",
+    );
+    assert.ok(await until(() => spoolFiles(box).length === 0 && replayers(box).length === 0, 10000));
+    assert.equal(spoolBacklog({ tmp: box.tmp }).drops.expired, 1);
+    assert.equal(loom.seen.filter((x) => x.key === "00000000-0000-4000-8000-0000000000aa").length, 0);
+  } finally {
+    await loom.close();
+    cleanup(box);
+  }
+});
+
 test("a line spooled by a hook carries the time its request was sent, not the time it was kept", async () => {
   const box = sandbox();
   const loom = await standIn({ hold: ["observe.record"] });
