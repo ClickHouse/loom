@@ -14,6 +14,7 @@ taken, an org past its quota.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 from collections.abc import Mapping
 from contextlib import AbstractAsyncContextManager, AsyncExitStack
@@ -196,6 +197,12 @@ def _indexed(org: str, repo: str, git_remote: str, branch: str) -> bool:
     )
 
 
+def _branch_claim_key(repo: str, git_remote: str, branch: str) -> str:
+    """The account-claim name of one repository branch: the repository as `_indexed` reads
+    it. A colon is no part of a namespace, so no namespace's claim is the same."""
+    return "branch:" + json.dumps([repo_key(repo, git_remote), branch])
+
+
 @pg_registry.landing()
 async def _register(
     *,
@@ -225,79 +232,93 @@ async def _register(
     from server.core.ch import get_client
 
     subject = current_caller()[0] or auth_off_subject()
-    # Checked again under the account claim sign-up and register hold: the probe took time.
-    async with account_change(org, namespace):
-        if await _namespace_taken(org, namespace):
-            raise ValidationError(
-                f"{repo} @ {branch} is {namespace}, already in use here (join it if it is indexed)",
-                code="REPO_EXISTS",
-            )
-        from server.identity.app.registration import namespace_row, put_back
-        from server.identity.domain.take_back import kept_join_rule, soft_deleted
-
-        row = await namespace_row(org, namespace)
-        if kept := kept_join_rule(row):  # widening is code.repo.set_access's, confirmed
-            classification = "restricted"
-            join_policy = "closed" if "closed" in (kept, join_policy) else "approval"
-        # Rows a removed namespace of this name left (N-1 clears none; the purge is
-        # detached), emptied only once the name is this caller's.
-        await _empty_tracker_links(org, namespace, detail="stale row of a removed namespace")
-        # The grant first: a replica that has not loaded the entry yet sees the name in use.
-        if subject:
-            from server.identity.app.registration import grant_self_admin
-
-            await grant_self_admin(org, namespace, subject)
-        stored = False
-
-        async def _store() -> None:
-            nonlocal stored
-            if soft_deleted(row):  # before the entry: no pass writes a soft-deleted row again
-                from server.code.app.index.registry import describe, register_taken_back
-
-                await register_taken_back(
-                    org,
-                    namespace,
-                    describe(repo, branch),
-                    row,
-                    restricted=classification == "restricted",
-                    join_policy=join_policy,
-                )
-            await reg.insert_entry(
-                org=org,
-                namespace=namespace,
-                repo=repo,
-                git_remote=git_remote,
-                branch=branch,
-                classification=classification,
-                join_policy=join_policy,
-                github_token=github_token,
-                path_prefixes=path_prefixes,
-                exclude=exclude,
-                created_by=subject,
-                exclude_generated=exclude_generated,
-                scip_producer=scip_producer,
-                git_proxy_identity=git_proxy_identity,
-                base_namespace=base_namespace,
-                name_stem=name_stem,
-                columns=columns,
-            )
-            stored = True
-
-        # To its end within the claims: a put-back is sent only once the take-back ended,
-        # and an add cut short once its entry landed keeps the name.
-        try:
-            await to_its_end_within_claims(_store(), name=f"code.repo.add {namespace}")
-        except BaseException:
-            if not stored:  # deleted again, so the add can be retried
-                await put_back([row])
-            raise
+    # One add of a repository's branch at a time, whatever namespace each would get: the
+    # claim on the namespace alone lets two names for one branch both pass the duplicate
+    # check. Taken before the namespace's own claim in every add path, so none waits on
+    # another.
+    async with account_change(org, _branch_claim_key(repo, git_remote, branch)):
+        # A fresh registry, read under the claim: an add that finished meanwhile is seen.
         await reg.refresh_db_repos(force=True)
-        cfg = next(
-            (c for c in registry_repos() if c.org == org and c.namespace == namespace),
-            None,
-        )
-        if cfg is not None:
-            await ensure_registered(cfg, sync=False, account_held=True)  # synced after the claim
+        if _indexed(org, repo, git_remote, branch):
+            # The namespace that holds it may be restricted: it is not named.
+            raise ValidationError(
+                f"{repo} @ {branch} is already indexed here; join it instead", code="REPO_EXISTS"
+            )
+        # Checked again under the account claim sign-up and register hold: the probe took time.
+        async with account_change(org, namespace):
+            if await _namespace_taken(org, namespace):
+                raise ValidationError(
+                    f"{repo} @ {branch} is {namespace}, already in use here "
+                    "(join it if it is indexed)",
+                    code="REPO_EXISTS",
+                )
+            from server.identity.app.registration import namespace_row, put_back
+            from server.identity.domain.take_back import kept_join_rule, soft_deleted
+
+            row = await namespace_row(org, namespace)
+            if kept := kept_join_rule(row):  # widening is code.repo.set_access's, confirmed
+                classification = "restricted"
+                join_policy = "closed" if "closed" in (kept, join_policy) else "approval"
+            # Rows a removed namespace of this name left (N-1 clears none; the purge is
+            # detached), emptied only once the name is this caller's.
+            await _empty_tracker_links(org, namespace, detail="stale row of a removed namespace")
+            # The grant first: a replica that has not loaded the entry yet sees the name in use.
+            if subject:
+                from server.identity.app.registration import grant_self_admin
+
+                await grant_self_admin(org, namespace, subject)
+            stored = False
+
+            async def _store() -> None:
+                nonlocal stored
+                if soft_deleted(row):  # before the entry: no pass writes a soft-deleted row again
+                    from server.code.app.index.registry import describe, register_taken_back
+
+                    await register_taken_back(
+                        org,
+                        namespace,
+                        describe(repo, branch),
+                        row,
+                        restricted=classification == "restricted",
+                        join_policy=join_policy,
+                    )
+                await reg.insert_entry(
+                    org=org,
+                    namespace=namespace,
+                    repo=repo,
+                    git_remote=git_remote,
+                    branch=branch,
+                    classification=classification,
+                    join_policy=join_policy,
+                    github_token=github_token,
+                    path_prefixes=path_prefixes,
+                    exclude=exclude,
+                    created_by=subject,
+                    exclude_generated=exclude_generated,
+                    scip_producer=scip_producer,
+                    git_proxy_identity=git_proxy_identity,
+                    base_namespace=base_namespace,
+                    name_stem=name_stem,
+                    columns=columns,
+                )
+                stored = True
+
+            # To its end within the claims: a put-back is sent only once the take-back ended,
+            # and an add cut short once its entry landed keeps the name.
+            try:
+                await to_its_end_within_claims(_store(), name=f"code.repo.add {namespace}")
+            except BaseException:
+                if not stored:  # deleted again, so the add can be retried
+                    await put_back([row])
+                raise
+            await reg.refresh_db_repos(force=True)
+            cfg = next(
+                (c for c in registry_repos() if c.org == org and c.namespace == namespace),
+                None,
+            )
+            if cfg is not None:
+                # Synced after the claim.
+                await ensure_registered(cfg, sync=False, account_held=True)
     if cfg is not None:  # outside the account claim, as the fan-out's own claims wait
         await sync_maintainers(cfg, get_client())
     code_repo = CodeRepo()

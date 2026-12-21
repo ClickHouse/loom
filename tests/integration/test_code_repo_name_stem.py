@@ -105,3 +105,110 @@ async def test_a_named_add_and_a_later_branch_sit_beside_a_repository_of_the_sam
         for ns in ("code-api", "code-api-b", "code-api-b-dev")
     }
     assert stems == {"code-api": "", "code-api-b": "api-b", "code-api-b-dev": "api-b"}
+
+
+@pytest.fixture
+def as_platform_admin(world: str) -> Any:
+    from server.auth.context import set_current_auth
+    from server.auth.jwt import AuthInfo
+    from server.operations.base import Role
+
+    set_current_auth(
+        AuthInfo(
+            subject="ops@x",
+            org=world,
+            namespaces=("*",),
+            roles=(Role.PLATFORM_ADMIN,),
+            is_service_account=True,
+        )
+    )
+    yield world
+    set_current_auth(None)
+
+
+def _pause_register_of(monkeypatch: pytest.MonkeyPatch, stem: str) -> tuple[asyncio.Event, Any]:
+    """Hold the add whose name is `stem` just before `_register`, after its own checks passed;
+    the returned event is set once it waits, and `.go` lets it go on."""
+    from server.code.app import repo_admin
+
+    real = repo_admin._register
+    reached, go = asyncio.Event(), asyncio.Event()
+
+    async def paused(**kw: Any) -> Any:
+        if kw["name_stem"] == stem:
+            reached.set()
+            await go.wait()
+        return await real(**kw)
+
+    monkeypatch.setattr(repo_admin, "_register", paused)
+    return reached, go
+
+
+async def test_two_adds_of_one_branch_under_different_names_make_one_index(
+    as_platform_admin: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.code.api.models_repos import CodeRepoAddInput
+    from server.code.app import repo_admin
+    from server.code.app.index import repo_registry as reg
+    from server.code.domain.index.repos import repo_for_namespace
+    from server.core.errors import ValidationError
+
+    org = as_platform_admin
+    reached, go = _pause_register_of(monkeypatch, "left")
+    left = asyncio.create_task(
+        repo_admin.handle_code_repo_add(
+            CodeRepoAddInput(org=org, repo="team-a/api", branch="main", name="left")
+        )
+    )
+    await asyncio.wait_for(reached.wait(), 30)
+    right = await repo_admin.handle_code_repo_add(
+        CodeRepoAddInput(org=org, repo="team-a/api", branch="main", name="right")
+    )
+    assert right.namespace == "code-right"
+    go.set()
+    with pytest.raises(ValidationError) as refused:
+        await left
+    assert refused.value.to_detail()["code"] == "REPO_EXISTS"
+    await reg.refresh_db_repos(force=True)
+    assert repo_for_namespace(org, "code-left") is None
+    assert repo_for_namespace(org, "code-right") is not None
+    assert await reg.active_count(org) == 1
+
+
+async def test_two_branch_adds_of_one_branch_from_differently_named_entries_make_one_index(
+    as_platform_admin: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.code.api.models_repos import CodeRepoAddBranchInput, CodeRepoAddInput
+    from server.code.app import repo_admin
+    from server.code.app.index import repo_registry as reg
+    from server.code.domain.index.repos import repo_for_namespace
+    from server.code.store.index import CodeRepo
+    from server.core.errors import ValidationError
+
+    org = as_platform_admin
+    one = await repo_admin.handle_code_repo_add(
+        CodeRepoAddInput(org=org, repo="team-a/api", branch="main", name="left")
+    )
+    two = await repo_admin.handle_code_repo_add(
+        CodeRepoAddInput(org=org, repo="team-a/api", branch="dev", name="right")
+    )
+    for ns in (one.namespace, two.namespace):
+        await CodeRepo().set_state(org, ns, "git_head", "b" * 40)
+    reached, go = _pause_register_of(monkeypatch, "left")
+    left = asyncio.create_task(
+        repo_admin.handle_code_repo_add_branch(
+            CodeRepoAddBranchInput(org=org, namespace=one.namespace, branch="feat")
+        )
+    )
+    await asyncio.wait_for(reached.wait(), 30)
+    right = await repo_admin.handle_code_repo_add_branch(
+        CodeRepoAddBranchInput(org=org, namespace=two.namespace, branch="feat")
+    )
+    go.set()
+    with pytest.raises(ValidationError) as refused:
+        await left
+    assert refused.value.to_detail()["code"] == "REPO_EXISTS"
+    await reg.refresh_db_repos(force=True)
+    assert repo_for_namespace(org, right.namespace) is not None
+    assert repo_for_namespace(org, "code-left-feat") is None
+    assert await reg.active_count(org) == 3

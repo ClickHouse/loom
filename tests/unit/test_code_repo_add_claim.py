@@ -18,16 +18,20 @@ async def test_a_name_taken_during_the_probe_writes_nothing(
 ) -> None:
     """The free-name check runs again under the account's claim, which sign-up and
     namespace.register hold: one that took the name meanwhile wins."""
-    held: list[bool] = []
+    held: list[str] = []
 
     @asynccontextmanager
     async def _account_change(org: str, namespace: str) -> Any:
-        held.append(True)
+        held.append(namespace)
         yield
-        held.append(False)
+        held.pop()
 
     async def _taken(org: str, namespace: str) -> bool:
-        assert held == [True]  # asked under the account claim
+        # Asked under the account claim, inside the branch's.
+        assert held == [
+            repo_admin._branch_claim_key("o/x", "https://github.com/o/x", "main"),
+            "code-x",
+        ]
         return True
 
     monkeypatch.setattr(repo_admin, "account_change", _account_change)
@@ -35,6 +39,7 @@ async def test_a_name_taken_during_the_probe_writes_nothing(
     monkeypatch.setattr(repo_admin, "_empty_tracker_links", emptied)
     monkeypatch.setattr(repo_admin, "current_caller", lambda: ("alice", None))
     monkeypatch.setattr(repo_admin, "_namespace_taken", _taken)
+    monkeypatch.setattr(repo_admin.reg, "refresh_db_repos", AsyncMock())
     insert = AsyncMock()
     monkeypatch.setattr(repo_admin.reg, "insert_entry", insert)
     make = AsyncMock()
@@ -121,10 +126,60 @@ async def test_no_claim_is_waited_on_under_the_account_claim(
     )
     # The grant first: a replica that has not loaded the entry still sees the name in use.
     assert events == [
-        "claim",
+        "claim",  # the repository branch's
+        "claim",  # the namespace's
         "grant",
         "entry",
         "ensure sync=False account_held=True",
         "release",
+        "release",
         "sync",
     ]
+
+
+@pytest.mark.asyncio
+async def test_a_branch_already_indexed_under_another_name_is_refused_under_its_claim(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The branch's claim comes first and the duplicate check runs under it, on a registry
+    read after taking it; the namespace's own claim is never taken for a refused add."""
+    claims: list[str] = []
+    state: list[str] = []
+
+    @asynccontextmanager
+    async def _account_change(org: str, namespace: str) -> Any:
+        claims.append(namespace)
+        yield
+
+    async def _refresh(force: bool = False) -> None:
+        state.append("refresh")
+
+    def _indexed(org: str, repo: str, git_remote: str, branch: str) -> bool:
+        assert state == ["refresh"]  # read after the claim, before the check
+        return True
+
+    monkeypatch.setattr(repo_admin, "account_change", _account_change)
+    monkeypatch.setattr(repo_admin, "current_caller", lambda: ("alice", None))
+    monkeypatch.setattr(repo_admin.reg, "refresh_db_repos", _refresh)
+    monkeypatch.setattr(repo_admin, "_indexed", _indexed)
+    insert = AsyncMock()
+    monkeypatch.setattr(repo_admin.reg, "insert_entry", insert)
+    with pytest.raises(ValidationError) as ei:
+        await repo_admin._register(
+            org="dev",
+            namespace="code-right",
+            repo="o/x",
+            git_remote="https://github.com/o/x",
+            provider="github",
+            branch="main",
+            classification="standard",
+            join_policy="open",
+            github_token="",
+            path_prefixes=[],
+            exclude=[],
+            remote_head="abc",
+            name_stem="right",
+        )
+    assert ei.value.to_detail()["code"] == "REPO_EXISTS"
+    assert claims == [repo_admin._branch_claim_key("o/x", "https://github.com/o/x", "main")]
+    insert.assert_not_awaited()
