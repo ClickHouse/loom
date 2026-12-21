@@ -13150,11 +13150,17 @@ in ClickHouse as before.
      changes a bot's flags only when it names every flag and row attribute the bot keeps,
      or sends `clear_flags`, and it ends the bot's earlier tokens. N mints the
      `ceiling_bound` claim only for a strict bot's call, whose token N-1 refuses for its
-     `acting_for: strict` claim. A rollback past N first disables every flagged bot, as
+     `acting_for: strict` claim. N-1 mints a read-only bot's token with the `read_only`
+     claim beside the bot's registered roles, and N reads every role of a token that
+     carries the claim at viewer (`jwt.verify_token`), whichever build minted it, so a
+     rollback to N-1 needs no check: N-1 refuses the read-only and strict bots' tokens
+     503 and a grants-only bot's calls itself, and N serves the tokens N-1 mints within
+     their flags. A rollback past N-1 first disables every flagged bot (rule 598), as
      `docs/operations/upgrades.md` lists them. `tests/unit/test_bot_flags.py` and
      `tests/unit/test_account_admin_replace.py` check the gate and the replace; the
-     mixed-version gate checks the refusal, the registration once the base stops, and the
-     base's answers to the flagged tokens.
+     mixed-version gate checks the refusal, the registration once the base stops, the
+     base's answers to the flagged tokens, and N's refusal of a write by the read-only
+     bot's token the base mints.
 
 ## What checks them
 
@@ -13244,8 +13250,9 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   read-only, grants-only or strict bot with a 422 naming the migration, and registers
   each once the base build stops, reporting `bot_flags: enforced`; the base build,
   started again, refuses the read-only and strict bots' tokens 503 `bot_flags_pending`
-  with a 30-second retry and the grants-only bot's code read and grant 403, a part that
-  is printed and not judged beside a base build that reads no bot flags
+  with a 30-second retry and the grants-only bot's code read and grant 403, and this build
+  refuses a write by the read-only bot's token the base build issues, a part that is
+  printed and not judged beside a base build that reads no bot flags
   (`flagged_bots_wait_for_the_fleet`, rule 600; skipped where the base build has the
   gate);
 - a report filed through this build that cites a schema check's result is served by

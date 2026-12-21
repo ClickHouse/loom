@@ -81,8 +81,8 @@ async def authorize_op(
     (`agents.owns`), the owner a first write named to a read of the row it may
     complete (`namespace.owner_reads`: `namespace.get`), or the member rule admits the
     call and the request is marked so its handler refuses another principal's row. A
-    read-only bot's token (`bot_flags`) is never admitted as a member's: it writes
-    nowhere. A member whose token's claim leaves the repository out gets
+    read-only bot's token (`bot_flags`) is never admitted as a member's, so it writes no
+    team rule. A member whose token's claim leaves the repository out gets
     `_claim_refusal`, whatever their grant: the claim is what refuses them, where the
     ordinary refusal offers a grant or a token minted at the op's role."""
     from server.auth import agents

@@ -38,9 +38,10 @@ def effective_auth(auth: AuthInfo, on_behalf_of: str) -> AuthInfo:
 
     A bot whose flags read `acting_for: strict` acts for the subject as a token the
     subject delegated would: its own roles stay the ceiling and the subject's live
-    grants decide inside it (`authz._check_delegated`), where no grant is no access, a
-    code repository's read included (`ceiling_bound`). It does so with its own token
-    only, never a delegated one."""
+    grants decide inside it (`authz._check_delegated`), where no grant is no access but
+    for an org-readable code repository inside those roles, read with no grant as anyone
+    in the org reads it. `ceiling_bound` keeps every repository read inside the roles. It
+    does so with its own token only, never a delegated one."""
     from server.settings import settings
 
     on_behalf_of = on_behalf_of.strip()

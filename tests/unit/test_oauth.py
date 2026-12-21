@@ -1342,12 +1342,13 @@ def test_a_bots_tokens_carry_its_narrowing_flags_and_an_unflagged_bots_none(
 
 
 @pytest.mark.parametrize("read_only", [True, False])
-def test_a_read_only_bots_token_holds_every_namespace_at_viewer(
+def test_a_read_only_bots_token_is_read_with_every_namespace_at_viewer(
     monkeypatch: pytest.MonkeyPatch, read_only: bool
 ) -> None:
-    """Fails when a read-only bot's token, or one of its agent's, holds a role above viewer
-    anywhere, its agent's own namespace included, or another bot's token is capped."""
+    """Fails when a read-only bot's token, or one of its agent's, is read with a role above
+    viewer anywhere, its agent's own namespace included, or another bot's token is capped."""
     from server.auth import agents, machines, revocation
+    from server.auth.jwt import verify_token
 
     async def _roles(_bot: Any) -> list[tuple[str, str]]:
         return [("team", "admin"), ("docs", "writer")]
@@ -1366,5 +1367,6 @@ def test_a_read_only_bots_token_holds_every_namespace_at_viewer(
     )
     claims = jwt.decode(issued["access_token"], options={"verify_signature": False})
     roles = {"fleet-a1": "writer", "team": "admin", "docs": "writer", "lent": "writer"}
-    assert claims["ns_roles"] == (dict.fromkeys(roles, "viewer") if read_only else roles)
     assert claims.get("bot_flags") == ({"read_only": True} if read_only else None)
+    read = dict(verify_token(issued["access_token"]).ns_roles)
+    assert read == (dict.fromkeys(roles, "viewer") if read_only else roles)
