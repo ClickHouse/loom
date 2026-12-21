@@ -9,10 +9,11 @@ until every live replica transcribes (`media.MEDIA_MIGRATION`), which each fill 
 first, so jobs wait rather than run once a replica that does not transcribe appears. A
 deployment that routes no audio or video starts nothing: no such job is queued there.
 
-Every AGE_EVERY_S, gated or unrouted too, a pass reads for audio and video each the age of
-the lane's oldest open job of the format and whether a route declares the format, which the
-queue-age gauge reports (`LoomTranscriberQueueOld` fires on an old job of a format no route
-declares): jobs queued before their route was removed wait, and page.
+At most once an AGE_EVERY_S, at its next turn, gated or unrouted too, a pass reads for
+audio and video each the age of the lane's oldest open job of the format and whether a
+route declares the format, which the queue-age gauge reports (`LoomTranscriberQueueOld`
+fires on an old job of a format no route declares): jobs queued before their route was
+removed wait, and page.
 """
 
 from __future__ import annotations
@@ -43,7 +44,8 @@ AGE_EVERY_S = 60.0  # not a setting: the cadence of the queue-age reading
 # pass's longest wait past AGE_EVERY_S), so it stays up between them and the alert's `for`
 # completes, and ten minutes at least.
 _AGE_FRESH_MIN_S = 600.0  # not a setting: ten readings at the default intervals
-# When this process last read the queue's age (monotonic): idle passes run more often.
+# When this process last read the queue's age (monotonic): fills and passes come more often
+# than AGE_EVERY_S.
 _aged_at: float | None = None
 
 

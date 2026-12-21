@@ -159,7 +159,7 @@ INGEST_DONE = frozenset({"ready", "partial", "failed", "cancelled"})
 
 # The formats the server transcribes rather than extracts.
 MEDIA_FORMATS = ("audio", "video")
-# A document's default wait in `ingest_file`.
+# The default wait of `wait_for_ingest`, and of `ingest_file` for a document.
 DOCUMENT_WAIT_S = 600.0
 # The media length a wait is sized for when knowledge.formats names none.
 MEDIA_WAIT_FALLBACK_S = 7_200.0
@@ -677,7 +677,7 @@ class KnowledgeClient:
         self,
         ingestion_id: str,
         *,
-        timeout_s: float = 600.0,
+        timeout_s: float = DOCUMENT_WAIT_S,
         poll_s: float = 1.0,
         max_poll_s: float = 30.0,
     ) -> dict[str, Any]:

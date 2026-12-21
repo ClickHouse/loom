@@ -1756,6 +1756,11 @@ async def _media_call(
                     timeout_s=media.call_deadline_s(max_s, factor),
                 )
                 artifact, job = await _watched(job, call)
+        except asyncio.CancelledError:
+            # The run itself was cancelled: its worker stops, or its pass was cut.
+            if span is not None:
+                span.set_attribute("outcome", "stopped")
+            raise
         except Exception as e:
             if span is not None:
                 span.set_attribute("outcome", _call_outcome(e))
@@ -1819,10 +1824,11 @@ _STT_FAILED = {"pending": "retried", "cancelled": "cut"}
 
 def _call_outcome(e: Exception) -> str:
     """How a transcription call that raised `e` ended, as its span names it: the contract's
-    code of a refusal; `cut` by an erasure that deleted its job or by a cancel; `busy`, every
-    slot taken; `no_extractor`, the route no longer declares the format; `unavailable`, any
-    other outage; `source_read`, the store's read of the media; `lease_lost`, another run
-    took the job; a failure's own code; else `error`."""
+    code of a refusal; `cut` by an erasure that deleted its job or by the job's cancel;
+    `busy`, every slot taken; `no_extractor`, the route no longer declares the format;
+    `unavailable`, any other outage; `source_read`, the store's read of the media;
+    `lease_lost`, another run took the job; a failure's own code; else `error`. A call whose
+    own run was cancelled raises no Exception, and `_media_call` names it `stopped`."""
     if isinstance(e, ExtractionFailed):
         return e.code
     if isinstance(e, JobGone) or (isinstance(e, JobFailed) and e.code == "cancelled"):

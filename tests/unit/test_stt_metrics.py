@@ -229,6 +229,30 @@ def test_an_erased_or_cancelled_run_counts_cut(
     assert [span.attributes.get("outcome") for span in spans] == ["cut", "cut"]
 
 
+def test_a_call_whose_own_run_is_cancelled_names_stopped_on_its_span(
+    world: World,  # noqa: F811
+    stt: Transcriber,  # noqa: F811
+    spans: list[_Span],
+) -> None:
+    """Fails when a call cut by a cancel of its own run (its worker stopping, or its pass
+    cut) leaves its span without an outcome: the cancel is no Exception."""
+    job_id = _queued(world)
+
+    async def scenario() -> None:
+        stt.hold = asyncio.Event()
+        run = asyncio.ensure_future(
+            ingest_run.take_and_run(_job(world, job_id), lane=Lane.TRANSCRIBE)
+        )
+        await asyncio.wait_for(stt.started.wait(), timeout=5)
+        run.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await run
+
+    asyncio.run(scenario())
+    assert stt.cut == 1
+    assert [span.attributes.get("outcome") for span in spans] == ["stopped"]
+
+
 # ---- what the instruments carry --------------------------------------------------------
 
 

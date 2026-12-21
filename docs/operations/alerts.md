@@ -336,8 +336,10 @@ First steps:
   format in `/v1/capabilities`.
 - The transcriber's readiness: its pod or process, its `/healthz`, and the server's token
   for it.
-- `knowledge.formats` answers the format with `available` null while its route cannot be
-  read, and false while it does not declare it.
+- `knowledge.formats` reads the format's own key alone: it answers the format with
+  `available` null while that route cannot be read, and false while it does not declare
+  the format or no such key is set. A route set by media type alone is read at its own
+  `/v1/capabilities`.
 - `knowledge.ingest_status` of a waiting job answers `extractor_unavailable` and the next
   try in `next_attempt_at`.
 

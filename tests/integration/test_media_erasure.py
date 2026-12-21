@@ -196,6 +196,16 @@ async def _slot_free(name: str) -> bool:
     return True
 
 
+async def _forget_jobs(ch: Any, org: str) -> None:
+    """Delete the org's jobs: an open job left behind stays the oldest of the store's
+    cross-org queue age for 30 days, which a later run's assertion would read."""
+    await ch.execute(
+        "DELETE FROM loom.knowledge_ingestions WHERE org = {org:String}"
+        " SETTINGS lightweight_deletes_sync = 2",
+        {"org": org},
+    )
+
+
 def _step(steps: list[dict[str, Any]], name: str) -> tuple[int, int]:
     """The step's place in the receipt and its rows."""
     ((i, step),) = [(i, s) for i, s in enumerate(steps) if s["step"] == name]
@@ -337,6 +347,7 @@ async def test_an_erasure_of_another_namespace_leaves_a_running_transcription_al
     finally:
         run.task.cancel()
         await asyncio.gather(run.task, return_exceptions=True)
+        await _forget_jobs(ch, org)
 
 
 @pytest.mark.asyncio
@@ -392,8 +403,11 @@ async def test_the_queue_age_leaves_a_mirrors_older_job_out(ch: Any) -> None:
     older, newer = now - timedelta(days=20), now - timedelta(days=10)
     mirrored = {**_job_row(org, new_mirror_name(), up), "created_at": older}
     public = {**_job_row(org, "calls", up), "created_at": newer}
-    for row in (mirrored, public):
-        await ingest_jobs.submit(row)
-    oldest = (await ingestions.oldest_open(Lane.TRANSCRIBE, ch=ch)).get("audio")
-    # Other tests' open jobs may be older still; never the mirror's.
-    assert oldest is not None and oldest <= newer and oldest != older
+    try:
+        for row in (mirrored, public):
+            await ingest_jobs.submit(row)
+        oldest = (await ingestions.oldest_open(Lane.TRANSCRIBE, ch=ch)).get("audio")
+        # Other tests' open jobs may be older still; never the mirror's.
+        assert oldest is not None and oldest <= newer and oldest != older
+    finally:
+        await _forget_jobs(ch, org)

@@ -990,10 +990,10 @@ Under the Postgres authority the lane's open jobs have an index of their own (`k
 
 The `knowledge_transcribe` worker (`server/knowledge/workers/transcribe.py`) runs the transcribe lane. On a
 deployment whose extractor routes (`LOOM_DOCUMENT_EXTRACTORS_JSON`) name no audio or video format or media type, a pass
-reads nothing: no such job is queued there, and one queued before its route was removed waits for a route. A pass reads
-the gate (every live replica runs migration 313, `media.MEDIA_MIGRATION`), then the due jobs, then takes one lease per
-job of the deployment's `LOOM_KNOWLEDGE_STT_JOBS_IN_FLIGHT` slots and runs the jobs at once, each under its own job
-lease. It reads the gate again before each fill, so once a replica that does not transcribe appears, jobs wait rather
+starts nothing and reads only the queue's age (below): no such job is queued there, and one queued before its route was
+removed waits for a route. A pass reads the gate (every live replica runs migration 313, `media.MEDIA_MIGRATION`), then
+the due jobs, then takes one lease per job of the deployment's `LOOM_KNOWLEDGE_STT_JOBS_IN_FLIGHT` slots and runs the
+jobs at once, each under its own job lease. It reads the gate again before each fill, so once a replica that does not transcribe appears, jobs wait rather
 than run. A fill whose queue read or slot take fails starts nothing and gives back the slots it took; the calls running
 go on, and the next fill asks again. A pass that started no call is followed by the next after
 `LOOM_KNOWLEDGE_TRANSCRIBE_IDLE_INTERVAL_SECONDS` (30 s), and within a pass a fill that found nothing to start is
@@ -1077,14 +1077,14 @@ The stage reports itself without a file's name or text. `loom.knowledge.stt.jobs
 (`transcribed`, `waiting`, `retried`, `failed` or `cut`) and the route's `backend`, and
 `loom.knowledge.stt.audio_seconds` the seconds each answered call measured. The span `knowledge.transcribe` covers the
 call, with its backend, model, seconds and outcome: `answered`, the transcriber's code of a refusal, `cut` for a call an
-erasure or a cancel stopped, `busy`, `unavailable`, `no_extractor`, `source_read` for the store's read of the media,
-`lease_lost`, else `error`. At most once a minute, at its next turn, behind the rollout gate and with no audio or video
-route set too, the pass reads for audio and video each the age of the oldest open job of the format waiting for its
-transcript and whether a route the format can go to declares it: its own route, else each media type's route that names
-it, each read within 5 s and, once unread, not read again for a minute (`loom.knowledge.stt.queue_age_seconds`, by
-`format` and `route` up or down). `LoomTranscriberQueueOld` fires when a format's age passes an hour with its route
-down. A job in a mirror records none of them, and the age leaves mirrors out
-([alerts](../operations/alerts.md#loomtranscriberqueueold)).
+erasure or the job's cancel stopped, `busy`, `unavailable`, `no_extractor`, `source_read` for the store's read of the
+media, `lease_lost`, `stopped` for a call whose own run was cancelled (its worker stopping, or its pass cut), else
+`error`. At most once a minute, at its next turn, behind the rollout gate and with no audio or video route set too, the
+pass reads for audio and video each the age of the oldest open job of the format waiting for its transcript and whether
+a route the format can go to declares it: its own route, else each media type's route that names it, each read within
+5 s and, once unread, not read again for a minute (`loom.knowledge.stt.queue_age_seconds`, by `format` and `route` up or
+down). `LoomTranscriberQueueOld` fires when a format's age passes an hour with its route down. A job in a mirror records
+none of them, and the age leaves mirrors out ([alerts](../operations/alerts.md#loomtranscriberqueueold)).
 
 ## Faults
 
