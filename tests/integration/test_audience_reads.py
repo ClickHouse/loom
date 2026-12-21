@@ -22,6 +22,7 @@ from tests.integration._audience_world import (
     READER,
     World,
     audience_world,
+    person_token,
     without_request_id,
 )
 from tests.integration._eventually import wait_until
@@ -90,10 +91,8 @@ def test_the_reading_person_as_the_audience_narrows_nothing(world: World) -> Non
 
 
 def test_the_header_and_a_bound_token_name_the_audience_as_the_field_does(
-    world: World,
+    world: World, mint_test_token: Any
 ) -> None:
-    from server.auth.jwt import mint_token
-
     group = f"group:{world.group}"
     by_header = _search(world, header=group.upper())
     assert _served(world, by_header) == {world.k, world.p}
@@ -103,16 +102,7 @@ def test_the_header_and_a_bound_token_name_the_audience_as_the_field_does(
     assert conflict.status_code == 400, conflict.text[:300]
     assert conflict.json()["detail"]["reason"] == "audience_conflict"
 
-    bound = mint_token(
-        subject=READER,
-        org=world.org,
-        namespaces=["*"],
-        roles=["writer"],
-        ttl_seconds=1800,
-        is_service_account=False,
-        session_id=uuid.uuid4().hex,
-        aud_principal=group,
-    )
+    bound = person_token(mint_test_token, world.org, aud_principal=group)
     answer = _search(world, token=bound)
     assert _served(world, answer) == {world.k, world.p}
     assert answer.json()["audience"] == group

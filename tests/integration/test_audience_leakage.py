@@ -178,43 +178,25 @@ def test_a_namespace_the_audience_does_not_read_answers_as_one_that_does_not_exi
     assert world.words[world.s] not in held.text
 
 
-def test_the_download_is_served_for_the_audience_and_echoes_it(world: World) -> None:
-    from server.auth.jwt import mint_token
-
+def test_the_download_is_served_for_the_audience_and_echoes_it(
+    world: World, mint_test_token: Any
+) -> None:
     served = _download(world, world.k, **{"X-Loom-Audience": _group(world).upper()})
     assert served.status_code == 200, served.text[:300]
     assert world.words[world.k] in served.text
     assert served.headers["X-Loom-Audience"] == _group(world)
     alone = _download(world, world.s)
     assert alone.status_code == 200 and "X-Loom-Audience" not in alone.headers
-    bound = mint_token(
-        subject="ana",
-        org=world.org,
-        namespaces=["*"],
-        roles=["writer"],
-        ttl_seconds=1800,
-        is_service_account=False,
-        session_id=uuid.uuid4().hex,
-        aud_principal=_group(world),
-    )
+    bound = person_token(mint_test_token, world.org, aud_principal=_group(world))
     as_bound = {"Authorization": f"Bearer {bound}"}
     assert _download(world, world.k, **as_bound).headers.get("X-Loom-Audience") == _group(world)
     assert _download(world, world.s, **as_bound).status_code == 403
 
 
-def test_a_route_that_cannot_keep_its_answer_refuses_a_bound_token(world: World) -> None:
-    from server.auth.jwt import mint_token
-
-    bound = mint_token(
-        subject="ana",
-        org=world.org,
-        namespaces=["*"],
-        roles=["writer"],
-        ttl_seconds=1800,
-        is_service_account=False,
-        session_id=uuid.uuid4().hex,
-        aud_principal=_group(world),
-    )
+def test_a_route_that_cannot_keep_its_answer_refuses_a_bound_token(
+    world: World, mint_test_token: Any
+) -> None:
+    bound = person_token(mint_test_token, world.org, aud_principal=_group(world))
     headers = {"Authorization": f"Bearer {bound}"}
     refused = httpx.get(f"{world.base}/v1/me/service_accounts", headers=headers, timeout=30)
     assert refused.status_code == 403, refused.text[:300]

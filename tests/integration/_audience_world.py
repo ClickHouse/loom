@@ -88,9 +88,11 @@ class World:
 _WORLDS: dict[str, World] = {}
 
 
-def person_token(mint: Callable[..., str], org: str, subject: str = READER) -> str:
+def person_token(
+    mint: Callable[..., str], org: str, subject: str = READER, *, aud_principal: str = ""
+) -> str:
     """A signed-in session of the person `subject`: pinned to no user, so an audience
-    may narrow its reads."""
+    may narrow its reads; with `aud_principal`, bound to that audience."""
     return mint(
         org=org,
         namespaces=["*"],
@@ -99,6 +101,7 @@ def person_token(mint: Callable[..., str], org: str, subject: str = READER) -> s
         is_service_account=False,
         session_id=uuid.uuid4().hex,
         ttl_seconds=1800,
+        aud_principal=aud_principal,
     )
 
 

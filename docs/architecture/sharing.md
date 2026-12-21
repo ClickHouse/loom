@@ -253,14 +253,14 @@ the answer echoes the audience sent (`audience`, left out when none was). An aut
 Loom keeps for an owner, such as a source's registration, is decided for that owner
 alone, never for the audience of the request that reads it.
 
-| Refusal                              | When                                                                                        |
-| ------------------------------------ | ------------------------------------------------------------------------------------------- |
-| 400 `audience_conflict`              | The field and the header name different audiences                                           |
-| 403 `audience_bound`                 | The request names another audience than the token's `aud_principal`                         |
-| 422 `audience_unresolved`            | No audience, no group of the org with a member, no person of the org, or unreadable members |
-| 403 `audience_user_rows`             | The request names an audience and a user's rows                                             |
-| 403 `audience_unsupported`           | The op, or a route outside the op endpoint, cannot keep its answer to the audience          |
-| 403 `assistant_audience_unsupported` | `assistant.ask` and the chat route, for any audience                                        |
+| Refusal                              | When                                                                                                               |
+| ------------------------------------ | ------------------------------------------------------------------------------------------------------------------ |
+| 400 `audience_conflict`              | The field and the header name different audiences                                                                  |
+| 403 `audience_bound`                 | The request names another audience than the token's `aud_principal`                                                |
+| 422 `audience_unresolved`            | No audience, no group of the org with a member, no person of the org, or unreadable members                        |
+| 403 `audience_user_rows`             | The request names an audience and a user's rows, or its token is pinned to one user (an end-user token among them) |
+| 403 `audience_unsupported`           | The op, or a route outside the op endpoint, cannot keep its answer to the audience                                 |
+| 403 `assistant_audience_unsupported` | `assistant.ask` and the chat route, for any audience                                                               |
 
 Every replica narrows a read by its audience once every live process runs the build
 that does; `ops.capabilities` reports `audience: enforced` from then, and `pending`

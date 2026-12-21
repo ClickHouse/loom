@@ -29,6 +29,7 @@ from server.auth.bearer import missing_bearer, verify_bearer_header
 from server.auth.context import set_current_auth
 from server.auth.gateway import effective_auth
 from server.auth.jwt import AuthInfo
+from server.auth.reach import AUDIENCE_HEADER
 from server.core import (
     admission,
     fail_open,
@@ -371,7 +372,7 @@ async def chat_completions(request: Request) -> Any:
         org_seen,
         request.headers.get("X-Loom-Namespace") or "",
         request_id,
-        request.headers.get("X-Loom-Audience") or "",
+        request.headers.get(AUDIENCE_HEADER) or "",
     )
     slots = contextlib.ExitStack()
     try:

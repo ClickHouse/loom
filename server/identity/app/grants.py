@@ -514,7 +514,7 @@ async def _live_grant_rows(
     from server.auth.aliases import spellings, verified_tie
 
     if subject.strip().lower() == PUBLIC:
-        return await _rows_under(org, namespace, [subject]), False
+        return await _rows_under(org, namespace, [PUBLIC]), False
     verified, held = await verified_tie(org, subject)
     verified = [s for s in verified if s.lower() != PUBLIC]
     # A verified account holding the address is the person (by its verified email,

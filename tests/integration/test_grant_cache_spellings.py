@@ -11,8 +11,8 @@ to cap: their revoked rows cap a token's claim, their live grants never admit it
 A row under `public` is the public principal's grant, which every caller holds: for a
 person whose older account's handle is `public` it ranks 0 and stays in the map, and the
 public principal reads no tie, so it holds none of that person's rows. The grant listing
-names the two apart, and the audience gate's migration revokes each live row stored under
-`public` once.
+names the two apart, a revoke of either takes its own row alone, and the audience gate's
+migration revokes each live row stored under `public` once.
 """
 
 from __future__ import annotations
@@ -274,6 +274,17 @@ async def _check_the_public_principal(org: str) -> None:
     assert sorted(p.subject for p in listed) == ["p@x", "public"]
 
 
+async def _check_each_revoke_takes_its_own(org: str) -> None:
+    """The rows `grants.revoke` takes on the collection both hold a row on: the person's
+    alone for the person, the public principal's alone for `public`."""
+    from server.identity.app import grants
+
+    person, _ = await grants._live_grant_rows(org, "col-two", "p@x")
+    assert [s for s, _ in person] == ["p@x"], "a revoke of the person leaves the public row"
+    principal, _ = await grants._live_grant_rows(org, "col-two", "public")
+    assert [s for s, _ in principal] == ["public"], "a revoke of public leaves the person's"
+
+
 async def _check_revoked(org: str) -> None:
     assert not any((await grant_cache._read(org, "public")).ranks.values())
     assert (await grant_cache._read(org, "p@x")).ranks["col-two"] == 2, "the person's row stays"
@@ -288,6 +299,17 @@ async def test_under_postgres_a_tied_public_row_belongs_to_the_public_principal(
     pg_org: str,
 ) -> None:
     await _check_the_public_principal(pg_org)
+
+
+@clickhouse_authority
+async def test_a_revoke_of_the_person_or_of_public_takes_its_own_row(org: str) -> None:
+    await _check_each_revoke_takes_its_own(org)
+
+
+async def test_under_postgres_a_revoke_of_the_person_or_of_public_takes_its_own_row(
+    pg_org: str,
+) -> None:
+    await _check_each_revoke_takes_its_own(pg_org)
 
 
 @clickhouse_authority
