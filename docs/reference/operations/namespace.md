@@ -755,6 +755,7 @@ Show which team vocabulary terms a prompt, or a read of a file, would give an ag
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `prompt` | `str` | `''` | The prompt to try, at most 2000 characters. |

@@ -18635,6 +18635,7 @@ export interface TryEntry {
 }
 
 export interface NamespaceTryOntologyInput {
+  reply_chars?: number | null;
   org: string;
   namespace: string;
   prompt?: string;
