@@ -122,6 +122,7 @@ from uuid import UUID
 
 from server.core import pg
 from server.core.ch import sequential_reads
+from server.core.ch_params import has_one_of
 from server.core.repo_base import _CHClient, _default_client
 from server.core.vectors.index import state as index_state
 from server.memory.domain.decision_schema import SCHEMA_NAME as DECISION_SCHEMA
@@ -290,12 +291,13 @@ def _by_key(
     org: str, memory_key: str, keys: str, besides: Sequence[str]
 ) -> tuple[str, dict[str, Any]]:
     """The rows whose `keys` hold `memory_key`, but those that also hold one of
-    `besides`."""
+    `besides`, a list bound in as many parameters as it takes (`has_one_of`)."""
     where = f"org = {{org:String}} AND has({keys}, {{key:String}})"
     params: dict[str, Any] = {"org": org, "key": memory_key}
     if besides:
-        where += f" AND NOT hasAny({keys}, {{besides:Array(String)}})"
-        params["besides"] = list(besides)
+        held, bound = has_one_of(keys, besides, "besides")
+        where += f" AND NOT {held}"
+        params |= bound
     return where, params
 
 

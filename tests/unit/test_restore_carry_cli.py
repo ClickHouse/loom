@@ -8,7 +8,7 @@ import asyncio
 import json
 import stat
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -2650,7 +2650,7 @@ def test_an_answer_two_keys_share_is_counted_once_for_versions_the_copy_lacks(
     deletes = ("delete_code_answers_by_key", "delete_ask_precedents_by_key")
 
     async def answers(
-        org: str, memory_key: str, *, apply: bool, besides: list[str], **_: Any
+        org: str, memory_key: str, *, apply: bool, besides: Sequence[str] = (), **_: Any
     ) -> int:
         hit = [w for w in windows if memory_key in w and not w & set(besides)]
         if apply:

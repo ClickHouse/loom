@@ -2937,14 +2937,14 @@ def _taken_by(e: dict[str, Any]) -> tuple[tuple[str, ...], ...]:
 async def _key_caches(run: _Apply, org: str, memory_key: str) -> bool:
     """The cached answers and precedents of `memory_key` deleted, as `memory.redact`
     deletes them, or in a dry run counted: whether there were any. False for a key an
-    earlier entry of this run cleared, or would have, its redaction call included; and a
-    row that also names such a key is left to that entry, which deleted it with its own (or,
-    in a dry run, counted it)."""
+    earlier entry of this run cleared, or would have, its redaction call included. The
+    apply deleted with such a key every row that also names it; the dry run counted them
+    there, and leaves them out here."""
     import server.memory.store as memory_repo
 
     if (org, memory_key) in run.cleared_keys:
         return False
-    besides = sorted(k for o, k in run.cleared_keys if o == org)
+    besides = [] if run.apply else sorted(k for o, k in run.cleared_keys if o == org)
     deletes = (
         memory_repo.delete_llm_response_cache_by_key,
         memory_repo.delete_code_answers_by_key,
