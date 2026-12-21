@@ -58,11 +58,22 @@ export interface FollowRelationProps {
   drawn: boolean;
   /** What the last Follow said beside its result: the node limit, an error, an older server. */
   status: ReactNode;
+  /** The walk is read again: Follow and Back to the walk wait for the graph it lands. */
+  disabled: boolean;
   onFollow: (relation: string, direction: ClosureDirection) => void;
   onBack: () => void;
 }
 
-export function FollowRelation({ identity, seed, following, drawn, status, onFollow, onBack }: FollowRelationProps) {
+export function FollowRelation({
+  identity,
+  seed,
+  following,
+  drawn,
+  status,
+  disabled,
+  onFollow,
+  onBack,
+}: FollowRelationProps) {
   const [relations, setRelations] = useState<string[] | null>(null);
   const [failed, setFailed] = useState<string | null>(null);
   const [relation, setRelation] = useState("");
@@ -137,7 +148,7 @@ export function FollowRelation({ identity, seed, following, drawn, status, onFol
               type="secondary"
               htmlType="button"
               busy={following !== null}
-              disabled={!relation}
+              disabled={!relation || disabled}
               onClick={() => onFollow(relation, direction)}
             >
               {following !== null ? `Following ${following}…` : "Follow"}
@@ -145,7 +156,7 @@ export function FollowRelation({ identity, seed, following, drawn, status, onFol
           </>
         )}
         {drawn && (
-          <Button type="empty" htmlType="button" iconLeft="arrow-left" onClick={onBack}>
+          <Button type="empty" htmlType="button" iconLeft="arrow-left" disabled={disabled} onClick={onBack}>
             Back to the walk
           </Button>
         )}

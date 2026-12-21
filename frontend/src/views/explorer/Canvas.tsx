@@ -513,7 +513,9 @@ export function Canvas({
 
   // ---- Hover: attributes on the DOM, never state. A closure node's readout names the
   // chain of facts behind it, as its outline row does; a node expanded in place has none.
+  // Every edge a closure drew is a typed fact, whatever "typed edges only" says.
   const closure = model?.closure;
+  const typedEdges = typed || Boolean(closure);
   const light = useCallback(
     (id: string | null) => {
       const svg = svgRef.current;
@@ -536,8 +538,8 @@ export function Canvas({
         const py = (box.height - H * scale) / 2 + (isEdge ? (n.y + parent.y) / 2 : n.y) * scale;
         const above = py > 48;
         readout.textContent = isEdge
-          ? `${shorten(edgeSource(n) ?? parent.entity, 24)} — ${shorten(n.entity, 24)} · ${edgeText(n, typed)}${window_(n) ? ` · ${window_(n)}` : ""}`
-          : `${n.entity} · hop ${n.hop} · ${closure && n.chain ? `via: ${viaText(n, closure)}` : edgeText(n, typed)}${hasCommunities ? ` · ${communityLabel(n.community_id)}` : ""}`;
+          ? `${shorten(edgeSource(n) ?? parent.entity, 24)} — ${shorten(n.entity, 24)} · ${edgeText(n, typedEdges)}${window_(n) ? ` · ${window_(n)}` : ""}`
+          : `${n.entity} · hop ${n.hop} · ${closure && n.chain ? `via: ${viaText(n, closure)}` : edgeText(n, typedEdges)}${hasCommunities ? ` · ${communityLabel(n.community_id)}` : ""}`;
         readout.style.left = `${Math.round(px)}px`;
         readout.style.top = `${Math.round(above ? py - (isEdge ? 0 : n.r * scale) - 8 : py + (isEdge ? 0 : n.r * scale) + 8)}px`;
         readout.dataset.side = above ? "above" : "below";
@@ -551,7 +553,7 @@ export function Canvas({
       svg.querySelectorAll(ids.join(",")).forEach((el) => el.setAttribute("data-hot", ""));
       svg.setAttribute("data-hover", "");
     },
-    [byId, byEntity, placed, typed, closure, hasCommunities, communityLabel],
+    [byId, byEntity, placed, typedEdges, closure, hasCommunities, communityLabel],
   );
   // A new picture forgets the old hover.
   useEffect(() => {
@@ -782,7 +784,7 @@ export function Canvas({
               showLabel={
                 placed.linear || labels === "all" || (labels === "key" && (n.keyLabel || selectedEntity === n.entity))
               }
-              showRelation={!placed.linear && typed && labels === "all"}
+              showRelation={!placed.linear && typedEdges && labels === "all"}
               selected={selectedEntity === n.entity}
               sel={selChain ? selChain.has(n.entity) : false}
               pinned={pinned.has(n.entity)}

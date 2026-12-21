@@ -57,7 +57,7 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 
-def _query_relation(raw: str) -> str:
+def query_relation(raw: str) -> str:
     """Caller-supplied relation, normalized EXACTLY like the write path
     (memory_projections.write_entity_triples: canonicalize_verb -> canonical_relation).
     Falls back to plain lowercase when canonicalization empties the verb
@@ -152,7 +152,7 @@ def _list_filters(
         # Stored relations went through canonicalize_verb and canonical_relation at
         # write time ("works_at" -> "work_at"), so the read normalizes the same way.
         where.append("relation = {rel:String}")
-        params["rel"] = _query_relation(input.relation)
+        params["rel"] = query_relation(input.relation)
     where.append(fact_relations.interval_sql(past=input.as_of is not None))
     if input.as_of is not None:
         params["as_of"] = input.as_of
@@ -625,20 +625,23 @@ def walk_hops(input: FactsTraverseInput) -> int:
 def _traverse_key(input: FactsTraverseInput) -> tuple[Any, ...]:
     """A digest of the walk's seed and arguments, so the key does not follow the arguments
     a request sent; the org and the namespace stay as text. The hops are those the walk
-    takes, so a closure that sent no `max_hops` and one that sent 4 share an entry."""
+    takes, so a closure that sent no `max_hops` and one that sent 4 share an entry. A
+    closure keeps no per-parent top-K, stops at no hub and ranks by `co_occur` alone, so
+    closures that differ only in those fields share an entry too."""
+    trim: tuple[Any, ...] = ()
+    if not input.closure:
+        # The EFFECTIVE hub thresholds: a request that leaves them unset must not read a
+        # walk cached under others.
+        trim = (int(input.top_k_per_hop), _hub_policy_for(input), _rank_by_for(input))
     walk = (
         input.seed_entity.strip().lower(),
         walk_hops(input),
-        int(input.top_k_per_hop),
         int(input.min_co_occur),
         int(input.max_nodes),
         input.as_of.isoformat() if input.as_of is not None else "",
-        tuple(sorted(_query_relation(r) for r in input.relations)),
+        tuple(sorted(query_relation(r) for r in input.relations)),
         bool(input.labeled),
-        # The EFFECTIVE hub thresholds: a request that leaves them unset must not read a walk
-        # cached under others.
-        _hub_policy_for(input),
-        _rank_by_for(input),
+        trim,
         input.closure or "",
     )
     digest = hashlib.blake2b(repr(walk).encode(), digest_size=16)
@@ -708,7 +711,7 @@ async def _handle_facts_traverse_uncached(input: FactsTraverseInput) -> FactsTra
         from server.memory.app.facts_closure import closure_walk
 
         return await closure_walk(input, ch)
-    setup = await _walk_setup(input, ch)
+    setup = await walk_setup(input, ch)
     if setup.hidden:
         return setup.unwalked()
     params, supported = setup.params, setup.supported
@@ -754,7 +757,7 @@ async def _handle_facts_traverse_uncached(input: FactsTraverseInput) -> FactsTra
         ),
         see=setup.see,
     )
-    seed_cid = await _colour_by_community(ch, input.org, input.namespace, seed, nodes)
+    seed_cid = await colour_by_community(ch, input.org, input.namespace, seed, nodes)
     return FactsTraverseOutput(
         seed=seed,
         seed_community_id=seed_cid,
@@ -766,7 +769,7 @@ async def _handle_facts_traverse_uncached(input: FactsTraverseInput) -> FactsTra
 
 
 # The relation filter of a typed walk over `params["rels"]`, the write path's canonical
-# verbs (`_query_relation`), as facts.path and facts.list filter it: a plain lower-case
+# verbs (`query_relation`), as facts.path and facts.list filter it: a plain lower-case
 # form would miss every inflected verb (`works_at` is stored `work_at`).
 RELATIONS_SQL = "AND relation IN {rels:Array(String)}"
 
@@ -793,7 +796,7 @@ class WalkSetup:
         return FactsTraverseOutput(seed=self.seed, nodes=[], identity=self.block)
 
 
-async def _walk_setup(input: FactsTraverseInput, ch: Any) -> WalkSetup:
+async def walk_setup(input: FactsTraverseInput, ch: Any) -> WalkSetup:
     """The seed and its identity, and the hop statement's parameters.
 
     The seed is canonicalised the way the WRITE path stores entities (articles and
@@ -833,7 +836,7 @@ async def _walk_setup(input: FactsTraverseInput, ch: Any) -> WalkSetup:
     if input.as_of is not None:
         params["as_of"] = input.as_of
     if input.relations:
-        params["rels"] = [_query_relation(r) for r in input.relations]
+        params["rels"] = [query_relation(r) for r in input.relations]
     # Both typed and untyped edges use half-open validity intervals.
     interval = fact_relations.interval_sql(past=input.as_of is not None)
     validity_predicate = f"""
@@ -1088,7 +1091,7 @@ async def _hubs_of(kept: list[dict[str, Any]], hub_fn: Any) -> tuple[set[str], d
     return set(held), degree_of
 
 
-async def _colour_by_community(
+async def colour_by_community(
     ch: Any, org: str, namespace: str, seed: str, nodes: list[Any]
 ) -> int | None:
     """Colour by community: one lookup for the seed and every node, fail-open; a namespace
@@ -1211,7 +1214,7 @@ async def _path_search(
     typed = bool(input.labeled or input.relations)
     relation_predicate = ""
     if input.relations:
-        params["rels"] = [_query_relation(r) for r in input.relations]
+        params["rels"] = [query_relation(r) for r in input.relations]
         relation_predicate = "AND relation IN {rels:Array(String)}"
     supported = not typed and await _needs_support(input.org, input.namespace)
     past = input.as_of is not None

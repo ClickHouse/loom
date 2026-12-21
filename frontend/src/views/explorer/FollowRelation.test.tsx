@@ -33,6 +33,7 @@ function follow(over: Partial<FollowRelationProps> = {}) {
     following: null,
     drawn: false,
     status: null,
+    disabled: false,
     onFollow: vi.fn(),
     onBack: vi.fn(),
     ...over,
@@ -88,6 +89,17 @@ describe("FollowRelation", () => {
     expect(screen.getByRole("status")).toHaveTextContent("Stopped at 200 nodes.");
     await userEvent.click(screen.getByRole("button", { name: "Back to the walk" }));
     expect(props.onBack).toHaveBeenCalled();
+  });
+
+  it("waits while the walk is read again: neither Follow nor Back to the walk acts", async () => {
+    transitiveRelations.mockResolvedValue(["depends_on"]);
+    const { props } = follow({ drawn: true, disabled: true });
+    const button = await screen.findByRole("button", { name: "Follow" });
+    expect(button).toBeDisabled();
+    await userEvent.click(button);
+    await userEvent.click(screen.getByRole("button", { name: "Back to the walk" }));
+    expect(props.onFollow).not.toHaveBeenCalled();
+    expect(props.onBack).not.toHaveBeenCalled();
   });
 });
 

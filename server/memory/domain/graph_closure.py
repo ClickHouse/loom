@@ -79,7 +79,7 @@ class ClosureWalk:
         could not bind (only `bound` of them fit one parameter), which it may return and
         `fresh` drops. A statement that returns fewer returned every new name of its
         chunk; one that returns `cap` holds more than `room` new names, which may still
-        make `room` nodes or fewer (`overflows`)."""
+        make `room` nodes or fewer (`overflows`) and so may cut a node the hop keeps."""
         return self.room() + 1 + len(self.visited()) - bound
 
     def fresh(self, rows: Iterable[Mapping[str, Any]]) -> list[str]:
@@ -87,10 +87,15 @@ class ClosureWalk:
         asks `see` about."""
         return list(self._first(rows))
 
-    def overflows(self, clusters: Mapping[str, Sequence[str]]) -> bool:
-        """Whether the names `see` answered (each visible name with its cluster's names,
-        the display name first) make more new nodes than `room`."""
-        return len({names[0] for names in clusters.values()} - self.nodes.keys()) > self.room()
+    def overflows(
+        self, rows: Iterable[Mapping[str, Any]], clusters: Mapping[str, Sequence[str]]
+    ) -> bool:
+        """Whether the new names `rows` reach make more new nodes than `room`, by what
+        `see` answered for them in `clusters` (each visible name with its cluster's names,
+        the display name first; a name it leaves out is hidden and takes no place)."""
+        found = (clusters.get(name) for name in self._first(rows))
+        entities = {names[0] for names in found if names is not None}
+        return len(entities - self.nodes.keys()) > self.room()
 
     def take(
         self, rows: Iterable[Mapping[str, Any]], clusters: Mapping[str, Sequence[str]]

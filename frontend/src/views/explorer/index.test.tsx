@@ -316,6 +316,43 @@ describe("Explorer Follow one relation", () => {
     expect(readouts).toContain("pricing · hop 2 · via: checkout -depends_on-> tax -depends_on-> pricing");
   });
 
+  it("waits while the walk is read again, Back to the walk with it", async () => {
+    scripted(async () => closureOf("out"));
+    await walkThenFollow();
+    await saidPolitely("checkout reaches 2 entities by depends_on, from facts recorded in memories.");
+    const followed = () => traverseFacts.mock.calls.filter((c) => (c[c.length - 1] as { closure?: string }).closure);
+    let land: (r: TraverseResponse) => void = () => {};
+    traverseFacts.mockImplementationOnce(
+      () =>
+        new Promise<TraverseResponse>((resolve) => {
+          land = resolve;
+        }),
+    );
+    fireEvent.click(screen.getByRole("checkbox", { name: "Typed edges only" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Follow" })).toBeDisabled());
+    expect(screen.getByRole("button", { name: "Back to the walk" })).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "Follow" }));
+    expect(followed()).toHaveLength(1);
+
+    await act(async () => land(WALK));
+    await screen.findByRole("treeitem", { name: /^ledger/ });
+    expect(screen.getByRole("button", { name: "Follow" })).toBeEnabled();
+    expect(screen.queryByRole("button", { name: "Back to the walk" })).not.toBeInTheDocument();
+  });
+
+  it("draws every closure edge as the typed fact it is, with typed edges only unticked", async () => {
+    scripted(async () => closureOf("out"));
+    await walkThenFollow();
+    await saidPolitely("checkout reaches 2 entities by depends_on, from facts recorded in memories.");
+    const readout = document.querySelector<HTMLElement>(".graph-readout");
+    const edges = [...document.querySelectorAll<SVGGElement>("g.graph-edge")].map((g) => {
+      fireEvent.mouseOver(g);
+      return readout?.textContent;
+    });
+    expect(edges).toContain("tax — pricing · depend on (outgoing)");
+    expect(edges.join("\n")).not.toContain("co-mentioned");
+  });
+
   it("words an in closure by what reaches the seed, and names the command past the node limit", async () => {
     scripted(async () => closureOf("in", true));
     await walkThenFollow("in");

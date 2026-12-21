@@ -135,7 +135,8 @@ transitive from the walked seed, through the facts recorded in memories, not cod
 Pick the relation and the direction, **What {seed} reaches** or **What reaches {seed}**,
 then **Follow**: the closure replaces the walk in the picture and the outline, as a tree
 by hop. Each outline row names its chain (`via: a -r-> b -r-> c`), hovering a node in the
-picture names it too, and the Inspector lists the selected node's chain of facts in order.
+picture names it too and hovering an edge names its relation, and the Inspector lists the
+selected node's chain of facts in order.
 A line says what was reached ("checkout reaches 5 entities by depends_on, from facts
 recorded in memories."). A closure past the Graph's 200 nodes stops there and names the
 `loom ontology closure … --max-nodes N` command that reads more, up to 5000. With no

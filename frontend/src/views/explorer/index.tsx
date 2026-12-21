@@ -438,7 +438,9 @@ export function Explorer() {
     [cancelExpand],
   );
 
-  // A walk or a path that lands replaces a closure: its Follow read and its way back go.
+  // A walk or a path replaces a closure: its Follow read and its way back go when the read
+  // starts and again when it lands, since a Follow clicked before the page shows the read
+  // as running would draw the old seed's closure over the new walk.
   const dropFollow = useCallback(() => {
     followCtl.current?.abort();
     followCtl.current = null;
@@ -512,7 +514,10 @@ export function Explorer() {
         setError(humanizeError(e, { read: true }));
         replaceModel(null);
       } finally {
-        if (live()) setLoading(false);
+        if (live()) {
+          dropFollow();
+          setLoading(false);
+        }
       }
     },
     [mode, seed, hops, perHop, typed, asOf, identity.org, identity.namespace, reread],
@@ -575,7 +580,10 @@ export function Explorer() {
         replaceModel(null);
         setPathRes(null);
       } finally {
-        if (live()) setLoading(false);
+        if (live()) {
+          dropFollow();
+          setLoading(false);
+        }
       }
     },
     [mode, pathQuery?.[0], pathQuery?.[1], hops, perHop, typed, asOf, identity.org, identity.namespace, reread],
@@ -846,6 +854,7 @@ export function Explorer() {
               following={following}
               drawn={Boolean(model.closure)}
               status={followStatus}
+              disabled={loading}
               onFollow={follow}
               onBack={backToWalk}
             />

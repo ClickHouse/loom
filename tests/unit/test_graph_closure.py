@@ -189,7 +189,7 @@ def test_the_node_cap_cuts_by_cluster_after_see() -> None:
         walk = _walk(max_nodes=2)
         rows = [_row("s", "x", 5), _row("s", "x2", 4), _row("s", "y", 3), *extra]
         clusters = {"x": cluster, "x2": cluster}
-        assert walk.overflows(_seen(walk, rows, clusters)) is truncated
+        assert walk.overflows(rows, _seen(walk, rows, clusters)) is truncated
         _hop(walk, rows, clusters=clusters)
         assert [(n.entity, n.spellings) for n in walk.nodes.values()] == [
             ("X", ["x", "x2"]),
@@ -202,9 +202,21 @@ def test_the_node_cap_cuts_by_cluster_after_see() -> None:
 def test_a_hidden_name_takes_no_place_at_the_cap() -> None:
     walk = _walk(max_nodes=1)
     rows = [_row("s", "h", 5), _row("s", "x", 4)]
-    assert not walk.overflows(_seen(walk, rows, hidden={"h"}))
+    assert not walk.overflows(rows, _seen(walk, rows, hidden={"h"}))
     _hop(walk, rows, hidden={"h"})
     assert list(walk.nodes) == ["x"] and not walk.truncated
+
+
+def test_overflows_counts_the_names_of_the_rows_it_is_given() -> None:
+    # Fails when one chunk's names count against another's: `see` answered for both
+    # chunks, and only the second chunk's names make more nodes than the room of 2.
+    walk = _walk(max_nodes=2)
+    a = [_row("s", "a", 7)]
+    b = [_row("s", "b1", 5), _row("s", "b2", 4), _row("s", "b3", 3)]
+    seen = _seen(walk, a + b)
+    assert not walk.overflows(a, seen)
+    assert walk.overflows(b, seen)
+    assert not walk.overflows(b, _seen(walk, b, hidden={"b3"}))
 
 
 def test_a_new_name_of_a_listed_node_takes_no_place() -> None:
@@ -214,7 +226,7 @@ def test_a_new_name_of_a_listed_node_takes_no_place() -> None:
     _hop(walk, [_row("s", "x", 2)])
     rows = [_row("x", "x9", 1)]
     seen = _seen(walk, rows, clusters={"x9": ("x", "x9")})
-    assert not walk.overflows(seen)
+    assert not walk.overflows(rows, seen)
     walk.take(rows, seen)
     assert [(n.entity, n.spellings) for n in walk.nodes.values()] == [("x", ["x", "x9"])]
     assert not walk.truncated and walk.frontier() == ["x9"]

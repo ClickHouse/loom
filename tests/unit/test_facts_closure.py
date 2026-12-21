@@ -1,6 +1,6 @@
 """`facts.traverse` with `closure` (`server.memory.app.facts_closure`): the refusals, the
 hop statement each frontier chunk sends, the hop default, the walk memo's key, hidden
-names, a full hop read again when its names fold, and the chain behind each node."""
+names, a full chunk read again when its names fold, and the chain behind each node."""
 
 from __future__ import annotations
 
@@ -14,6 +14,7 @@ from server.identity.app import namespace_ontology
 from server.identity.domain.relations import RelationDef, RelationIndex
 from server.memory.api.models_facts import FactsTraverseInput, FactsTraverseOutput
 from server.memory.app import facts as facts_handlers
+from server.memory.app import facts_closure
 from server.memory.app import identity as identity_app
 from server.memory.app.facts_closure import not_transitive_text
 from tests.unit.ch_fake import identity_answers_nothing
@@ -185,6 +186,27 @@ def test_the_memo_keys_a_closure_by_the_hops_it_walks() -> None:
     assert key() == key(max_hops=2) != key(closure="out", max_hops=2)
 
 
+def test_the_memo_keys_a_closure_without_the_fields_it_ignores() -> None:
+    # Fails when two closures that differ only in the per-hop top-K, the hub policy or the
+    # rank each walk again, or when a plain walk stops keying by them.
+    def key(**kw: Any) -> tuple[Any, ...]:
+        return facts_handlers._traverse_key(
+            FactsTraverseInput(**SCOPE, seed_entity="checkout", relations=["depends_on"], **kw)
+        )
+
+    ignored: list[dict[str, Any]] = [
+        {"top_k_per_hop": 3},
+        {"hub_degree": 5},
+        {"hub_share": 0.5},
+        {"rank_by": "specificity"},
+    ]
+    for kw in ignored:
+        assert key(closure="out", **kw) == key(closure="out")
+        assert key(**kw) != key()
+    assert key(closure="out", min_co_occur=2) != key(closure="out")
+    assert key(closure="out", max_nodes=10) != key(closure="out")
+
+
 @pytest.mark.asyncio
 async def test_max_nodes_bounds_the_closure_and_flags_it(monkeypatch: pytest.MonkeyPatch) -> None:
     ch = ClosureCH({"s": [(f"n{i}", 10 - i) for i in range(6)]})
@@ -231,6 +253,35 @@ async def test_a_full_hop_whose_names_make_room_nodes_or_fewer_is_read_again(
         out = await _closure(monkeypatch, ch, seed_entity="s", max_nodes=2)
         assert [n.entity for n in out.nodes] == ["a", "b"] and out.truncated is truncated
         assert [h["cap"] for h in ch.hops()][:2] == [3, 6]
+
+
+@pytest.mark.asyncio
+async def test_only_a_full_chunk_whose_names_make_room_nodes_or_fewer_is_read_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Fails when the hop decides on the names of every chunk at once: chunk A's first read
+    # holds one node (h1 and h2 are hidden) and cuts a2, chunk B adds b1 and b2, and the
+    # three would end the hop with a and b1 kept in place of a and a2.
+    async def hide_h(identity: Any, names: Any, **_kw: Any) -> frozenset[str]:
+        return frozenset(n for n in names if n.startswith("h"))
+
+    monkeypatch.setattr(identity_app, "hidden_among", hide_h)
+    monkeypatch.setattr(facts_closure, "chunks", lambda names: ([n] for n in names))
+    ch = ClosureCH(
+        {
+            "s": [("A", 2), ("B", 1)],
+            "A": [("h1", 9), ("h2", 8), ("a", 7), ("a2", 6)],
+            "B": [("b1", 5), ("b2", 4)],
+        }
+    )
+    out = await _closure(monkeypatch, ch, seed_entity="s", max_nodes=4)
+    assert [n.entity for n in out.nodes] == ["A", "B", "a", "a2"] and out.truncated
+    # Hop 2 reads each chunk at cap 3 (room 2), then A alone at cap 6; B is not read again.
+    assert [(h["frontier"], h["cap"]) for h in ch.hops()[1:]] == [
+        (["A"], 3),
+        (["B"], 3),
+        (["A"], 6),
+    ]
 
 
 @pytest.mark.asyncio
