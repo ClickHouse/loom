@@ -1164,7 +1164,8 @@ def unclassified_fields(
     table: str, old: Mapping[str, Any] | None, new: Mapping[str, Any] | None
 ) -> list[str]:
     """The committed fields in neither list, and the write-once columns a stored and a
-    committed row differ in (a column the committed row omits reads as its default)."""
+    committed row differ in. With a stored row, `new` is the committed row (`_committed`),
+    which holds every write-once column the stored one does."""
     out = [
         name
         for name in new or ()
@@ -1175,7 +1176,7 @@ def unclassified_fields(
             name
             for name, value in old.items()
             if ORDINARY_FIELDS.get((table, name)) == WRITE_ONCE
-            and canon(new.get(name, _column_default(table, name, value))) != canon(value)
+            and canon(new.get(name)) != canon(value)
         ]
     return sorted(set(out))
 

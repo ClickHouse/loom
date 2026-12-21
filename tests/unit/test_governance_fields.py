@@ -274,6 +274,15 @@ def test_a_new_private_namespace_records_nothing() -> None:
     assert not found.restrictive and not found.widening
 
 
+def test_a_namespace_written_without_its_visibility_is_private() -> None:
+    """A namespace written again without `visibility` commits its DEFAULT, 'private', not
+    the empty text: over a public one that is a restrictive change."""
+    rewritten = {k: v for k, v in _namespace().items() if k != "visibility"}
+    found = classify("loom.namespaces", _namespace(visibility="public"), rewritten)
+    assert found.restrictive == {"visibility": {"old": "public", "new": "private"}}
+    assert not (found.widening or found.unclassified or found.unlisted)
+
+
 def _hold(**kw: Any) -> dict[str, Any]:
     return {
         "org": "acme",

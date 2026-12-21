@@ -733,7 +733,7 @@ _LONE_SURROGATE: Final = re.compile("[\ud800-\udfff]")
 
 def _dumps(value: Any) -> str:
     """`value` as JSON text: sorted keys, no spaces, UTF-8. A lone surrogate is written as
-    its JSON escape, as a control character is, which reads back as the same text."""
+    its JSON escape, as a control character is, and reads back as itself."""
     text = json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
     return _LONE_SURROGATE.sub(lambda m: f"\\u{ord(m[0]):04x}", text)
 
