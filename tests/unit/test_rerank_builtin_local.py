@@ -2117,8 +2117,8 @@ def test_a_model_that_reads_past_its_batch_runs_to_the_end(
             until = clock.t + 1.5
             assert local_rerank.score(_ReadsAhead(), "q", passages, 1, until) == [1.0, 2.0, 3.0]
     assert _warned(caplog) == [
-        "builtin:local's fastembed read passages past the batch it scored; its inferences run"
-        " to their end instead of stopping before a batch that would end past the timeout"
+        "builtin:local's fastembed read passages past the batch it scored; each inference runs"
+        " every batch instead of stopping before one that would end past its end"
     ]
     local_rerank._warn_read_ahead.cache_clear()
 

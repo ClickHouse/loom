@@ -142,8 +142,8 @@ class ScoreCount(ValueError):
 def _warn_read_ahead() -> None:
     """Logged once per process: the model read passages past the batch it scored."""
     log.warning(
-        "builtin:local's fastembed read passages past the batch it scored; its inferences "
-        "run to their end instead of stopping before a batch that would end past the timeout"
+        "builtin:local's fastembed read passages past the batch it scored; each inference "
+        "runs every batch instead of stopping before one that would end past its end"
     )
 
 

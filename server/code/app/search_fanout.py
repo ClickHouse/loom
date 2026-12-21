@@ -255,7 +255,8 @@ async def run_all(
     # budget, it is already each member's own deadline (`budget_left`), which the slot
     # judges by and whose cut names what it shortens (`partial_reason`).
     own = request_budget is None or timeout_ms < request_budget.left_ms()
-    with stops_when_cut(), cut_deadline.cut_at(ends) if own else nullcontext():
+    cut = cut_deadline.cut_at(ends) if own else nullcontext()
+    with stops_when_cut(), cut:
         tasks = {
             ns: asyncio.ensure_future(bounded(slots, partial(search, ns))) for ns in namespaces
         }
