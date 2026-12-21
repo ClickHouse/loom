@@ -1046,9 +1046,9 @@ conflicts and writes `memory.ask` answers. Both default to fakes that need no ne
   left too little for even that, where the time from the rerank's call to its end would
   have been enough; it then names
   `rerank:local: input_order_kept (timeout spent before inference)` in `degraded`, or
-  `cut spent before inference` when its caller's cut set the end, and, when
-  `code.search`'s deadline set the end, `rerank scored no candidate in the time left` in
-  `partial_reason`. None of these counts a provider failure. To have searches score more
+  `cut spent before inference` when its caller's cut set the end, or, when
+  `code.search`'s deadline set the end, only `rerank scored no candidate in the time left`
+  in `partial_reason`. None of these counts a provider failure. To have searches score more
   of their candidates, give each web process more CPUs (memory and CPU, above), or raise
   `LOOM_MEMORY_SEARCH_RERANK_TIMEOUT_S` (`LOOM_KNOWLEDGE_SEARCH_RERANK_TIMEOUT_S` for
   `knowledge.search`) or, for a `code.search` over several namespaces,
