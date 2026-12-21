@@ -9,8 +9,8 @@ two views of the cache:
   transport's rate-limit check runs BEFORE authorization (an anonymous
   request must 401 without touching a tenant's bucket), so it may not read
   the registry; it takes what the cache holds, and the request's hint
-  otherwise. From a namespace's second request that carries a principal on, the
-  class is the row's; a request without one only reads the cache.
+  otherwise. Only a request with a principal fills it (`classify`), the assistant
+  route's auth-off stand-in among them; an op call without a token only reads it.
 * `registry_class(org, namespace)` — the point read, after authorization,
   filling the cache. Best-effort: a registry failure yields '' (no row) and
   is retried on the next request. Never raises.
@@ -106,9 +106,10 @@ def note_registered(org: str, namespace: str, row: dict[str, Any]) -> None:
     (it may have begun before the write); under ClickHouse-only then cache the row's class,
     so the next request does not re-read a row we have in hand. Under the Postgres authority
     the drop alone: another write's notice may have arrived since, and an
-    autoregistration's row may have lost to an explicit one. For a call without a token,
-    the drop alone too: such calls read only this cache and never fill it, so a class cached
-    from their registration would hold for the cache's lifetime and then fall back."""
+    autoregistration's row may have lost to an explicit one. For a call without a
+    principal, the drop alone too: such calls read only this cache and never fill it, so a
+    class cached from their registration would hold for the cache's lifetime and then fall
+    back."""
     from server.auth.context import current_auth
 
     if not org or not namespace:
