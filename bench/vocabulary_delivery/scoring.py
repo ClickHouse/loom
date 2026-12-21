@@ -521,7 +521,8 @@ def gate_requests(events: Sequence[Event], failure_limit: float) -> Gate:
             continue
         failed = [e for e in rows if e.error]
         shares[arm] = f"{len(failed)}/{len(rows)}"
-        if len(failed) > failure_limit * len(rows):
+        # The share, as the paid arm's gate reads it: 0.29 * 100 is 28.999999999999996.
+        if len(failed) / len(rows) > failure_limit:
             receipts.append(
                 f"{arm}: {len(failed)} of {len(rows)} events failed, first "
                 f"{failed[0].label}: {failed[0].error}"
@@ -567,7 +568,7 @@ def drift_scores(steps: Sequence[DriftStep]) -> dict[str, dict[str, Any]]:
     """Per lane: precision (flagged steps that expected a flag, over flagged steps), recall
     per expected state, false positives (flagged quiet steps), flagged steps whose ref
     did not list their `members_before`, flagged steps the worklist did not list, and
-    errors."""
+    each step not read with its error."""
     lanes: dict[str, list[DriftStep]] = defaultdict(list)
     for s in steps:
         lanes[s.lane].append(s)
@@ -582,7 +583,7 @@ def drift_scores(steps: Sequence[DriftStep]) -> dict[str, dict[str, Any]]:
                 recall[state] = round(sum(s.hit for s in expected) / len(expected), 3)
         out[lane] = {
             "steps": len(rows),
-            "errors": len(rows) - len(scored),
+            "errors": {s.case: s.error for s in rows if s.error},
             "precision": round(sum(s.hit for s in flagged) / len(flagged), 3) if flagged else None,
             "recall": recall,
             "false_positives": [s.case for s in flagged if not s.hit],
@@ -607,7 +608,8 @@ def gate_drift(steps: Sequence[DriftStep]) -> Gate:
         if s["precision"] is not None and s["precision"] < DRIFT_PRECISION:
             receipts.append(f"{lane}: precision {s['precision']}, flagged {s['false_positives']}")
         if s["errors"]:
-            receipts.append(f"{lane}: {s['errors']} step(s) not read")
+            case, error = next(iter(s["errors"].items()))
+            receipts.append(f"{lane}: {len(s['errors'])} step(s) not read, first {case}: {error}")
     scored = [s for s in steps if not s.error]
     for state in ("missing", "renamed"):
         expected = [s for s in scored if s.expect == state]

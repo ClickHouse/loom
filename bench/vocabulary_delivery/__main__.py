@@ -65,7 +65,7 @@ from urllib.parse import urlsplit
 
 import httpx
 
-from bench._gate import GATE_EXIT, add_gate_arguments
+from bench._gate import GATE_EXIT, add_gate_arguments, parse_calibration
 from bench.bench_namespaces import erase_on_exit_sync
 from bench.code_shunt_tokens import tokenizer_name
 from bench.knowledge_retrieval import require_real_embedder
@@ -308,6 +308,12 @@ def main(argv: list[str] | None = None) -> int:
         p.error("--repeats must be at least 1")
     if not 0 <= args.gate_failure_limit <= 1:
         p.error("--gate-failure-limit must be a share between 0 and 1")
+    # The paid arm's gate parses it after every reader and judge call is paid for, so a
+    # value it cannot read is refused before the run.
+    try:
+        parse_calibration(args.judge_calibration)
+    except (ValueError, KeyError, TypeError, OSError) as e:
+        p.error(f"--judge-calibration: {type(e).__name__}: {e}")
     fixture = load_fixture()
     if args.prepare_repo:
         prepare_repo(fixture.repo, args.repo_dir)

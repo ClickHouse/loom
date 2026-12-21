@@ -237,6 +237,13 @@ def test_the_request_gate_allows_an_arms_failed_share_up_to_the_limit() -> None:
     assert scoring.gate_requests(events, 0.05).detail.startswith(
         "failed events per arm {'on': '2/40'}"
     )
+    # A share at the limit passes where the limit times the count falls short of it:
+    # 0.29 * 100 is 28.999999999999996.
+    hundred = [
+        Event("on", 0, f"q{i}", error="context.pack: 503" if i < 29 else "") for i in range(100)
+    ]
+    assert scoring.gate_requests(hundred, 0.29).passed
+    assert not scoring.gate_requests(hundred[:99], 0.29).passed
 
 
 # --- metrics -------------------------------------------------------------------------------
@@ -590,16 +597,24 @@ def test_the_drift_plan_scores_each_step_of_a_confirm_case() -> None:
     assert steps[-1].members_before == ("pause_billing", "renew")
 
 
-def test_usage_errors_exit_2(capsys: pytest.CaptureFixture[str]) -> None:
+def test_usage_errors_exit_2(capsys: pytest.CaptureFixture[str], tmp_path: Path) -> None:
+    no_tpr = tmp_path / "calibration.json"
+    no_tpr.write_text('{"fpr": 0.1, "n_pos": 50, "n_neg": 50}', encoding="utf-8")
     for argv in (
         ["--base-url", "http://10.0.0.5:7777"],
         ["--repeats", "0", "--dry"],
         ["--agent"],
         ["--dry", "--gate-failure-limit", "1.5"],
+        # A calibration the paid arm's gate could not read: not a spec, a file without
+        # `tpr`, a directory.
+        ["--dry", "--judge-calibration", "nope"],
+        ["--dry", "--judge-calibration", str(no_tpr)],
+        ["--dry", "--judge-calibration", str(tmp_path)],
     ):
         with pytest.raises(SystemExit) as e:
             cli.main(argv)
         assert e.value.code == 2
+    assert "--judge-calibration: IsADirectoryError" in capsys.readouterr().err
 
 
 def test_the_paid_arm_plans_without_a_server(capsys: pytest.CaptureFixture[str]) -> None:
@@ -909,6 +924,9 @@ def test_the_drift_lane_registers_once_confirms_in_order_and_records_failed_step
         DriftStep(
             "unapplied", "python", "changed", "", error="a.py: 'return 9' is not there exactly once"
         ),
+        DriftStep(
+            "after", "python", "changed", "", error="not run: the drift lane stopped at unapplied"
+        ),
     ]
     # Each case's entry is registered once, at the head before its first edit, and a
     # confirm comes after the edit before it and before the edit after it.
@@ -964,11 +982,23 @@ def test_a_wait_that_times_out_ends_the_drift_lane(
         code_namespace="c",
         index=lambda: None,
     )
-    # The lane stops at the first wait that times out: no later case waits out its own.
-    assert steps[-1].error.startswith(error)
-    assert [s.case for s in steps] == (["slow"] if wait == "wait_checked" else ["slow", "after"])
+    # The lane stops at the first wait that times out: no later case waits out its own,
+    # and each is recorded as not run.
+    recorded = [s.case for s in steps]
+    assert recorded == ["slow", "after", "never"]
     assert "never" not in {name for _op, name, _subject in loom.log}
-    assert not scoring.gate_drift(steps).passed
+    stop = "slow" if wait == "wait_checked" else "after"
+    errors = scoring.drift_scores(steps)["go"]["errors"]
+    assert errors[stop].startswith(error)
+    unrun = recorded[recorded.index(stop) + 1 :]
+    assert {case: errors[case] for case in unrun} == {
+        case: f"not run: the drift lane stopped at {stop}" for case in unrun
+    }
+    gate = scoring.gate_drift(steps)
+    assert not gate.passed
+    assert gate.receipts[-1].startswith(
+        f"go: {len(errors)} step(s) not read, first {stop}: {error}"
+    )
 
 
 # --- the paid arm ---------------------------------------------------------------------------------
@@ -1048,6 +1078,10 @@ def test_the_paid_arm_reports_correctness_and_the_readers_tokens_per_arm(
     gate = summary["gate"]
     assert (gate["verdict"], gate["delta_pp"], gate["lb_pp"]) == ("pass", 100.0, 100.0)
     assert gate["health_a"]["expected"] == gate["health_b"]["expected"] == asked
+    # Fewer clusters than FEW_CLUSTERS: the pass stands because the sign-flip test confirms it.
+    small = gate["small_sample"]
+    assert small["clusters"] == len({q.gold[0] for q in FIXTURE.questions if q.gold})
+    assert (small["side"], small["confirms"]) == ("greater", True)
     assert summary["judge_errors"] == {"off": 0, "on": 0}
 
 

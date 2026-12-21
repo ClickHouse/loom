@@ -96,11 +96,13 @@ def run(
     fails is recorded with its error. Two failures also end the lane: a fixture edit that
     does not apply, since the edits after it were written against the tree it makes, and
     a wait that times out, since a refs worker that checked nothing in its wait (one that
-    is off, say) would make every later step wait out its own."""
+    is off, say) would make every later step wait out its own. Each step after the one
+    that ended it is recorded as not run, so the report counts it in its lane."""
     index = index or (lambda: backfill(loom.org, code_namespace))
     out = []
     registered = ""
-    for step in planned_steps(cases):
+    steps = planned_steps(cases)
+    for i, step in enumerate(steps):
         name = entry_name(step.case)
         try:
             # A case's entry is registered at its first step, whatever that step's number.
@@ -115,6 +117,8 @@ def run(
         except (FixtureError, TimeoutError) as e:
             out.append(DriftStep(step.case, step.lane, step.expect, "", error=str(e)))
             print(f"drift lane stopped at {step.case}: {e}", file=sys.stderr)
+            stopped = f"not run: the drift lane stopped at {step.case}"
+            out += [DriftStep(s.case, s.lane, s.expect, "", error=stopped) for s in steps[i + 1 :]]
             break
         except Exception as e:  # noqa: BLE001 — a step that fails is counted, not fatal
             out.append(DriftStep(step.case, step.lane, step.expect, "", error=str(e)))

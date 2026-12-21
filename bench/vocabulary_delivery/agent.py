@@ -7,15 +7,16 @@ answer CORRECT or WRONG against the term's description, notes and refs. A reply 
 the item's other repeats outvote it, and an item judged only ERROR is a broken run. The
 pair goes through the shared gate (`gate_from_args`, clustered by the question's first
 term), with its run-health receipts, and the report records the gate in every state. The
-reader has no tools: the arm measures what the delivered text changes in an answer, and
-counting tool calls would need an agent loop over the code plane, which this harness does
-not run. Every request is priced before it is sent and refused past `--max-usd`; a run
-whose planned worst case the cap does not cover is refused before it starts, and one the
-cap or a provider error stops keeps the labels it has, which the gate withholds as
-unfinished. A question whose free-tier request failed in every repeat of an arm is a
-broken run of that arm, which `--gate-failure-limit` governs. `--dry-run` prints the
-calls and the worst-case spend and sends none. Run it only on the owner's request
-(`loom-bench`).
+fixture's 24 terms are fewer clusters than `FEW_CLUSTERS`, so a pass or fail stands only
+when the gate's sign-flip test confirms it. The reader has no tools: the arm measures
+what the delivered text changes in an answer, and counting tool calls would need an
+agent loop over the code plane, which this harness does not run. Every request is priced
+before it is sent and refused past `--max-usd`; a run whose planned worst case the cap
+does not cover is refused before it starts, and one the cap or a provider error stops
+keeps the labels it has, which the gate withholds as unfinished. A question whose
+free-tier request failed in every repeat of an arm is a broken run of that arm, which
+`--gate-failure-limit` governs. `--dry-run` prints the calls and the worst-case spend
+and sends none. Run it only on the owner's request (`loom-bench`).
 """
 
 from __future__ import annotations
@@ -28,7 +29,14 @@ from typing import Any
 
 import httpx
 
-from bench._gate import JUDGED, GateResult, gate_from_args, normalize_label, printed_lines
+from bench._gate import (
+    FEW_CLUSTERS,
+    JUDGED,
+    GateResult,
+    gate_from_args,
+    normalize_label,
+    printed_lines,
+)
 from bench.design_rationale.llm import (
     CHARS_PER_TOKEN_WORST,
     CapReached,
@@ -186,6 +194,7 @@ def run(
         expected=keys,
         broken_a=request_errors(items, "off"),
         broken_b=request_errors(items, "on"),
+        confirm_few_clusters=FEW_CLUSTERS,
     )
     summary = {
         "reader": READER,
