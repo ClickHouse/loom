@@ -461,7 +461,7 @@ async def ref_view(org: str, refs: Sequence[str], *, admin: bool = False) -> Ref
     readable = await code_refs.readable_repo_ids(org, (split_stored(r)[0] for r in refs))
     unread = answered_unverified()
     if unread:
-        degradations.partial("identity", "repo_access_unverified")
+        degradations.partial("identity", "repo_gate_unverified")
     return RefView(readable, names, admin, unread)
 
 

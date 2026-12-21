@@ -234,8 +234,9 @@ export interface OntologyEntry extends Partial<RelationFields> {
   code_refs_declared: string[];
   /** How many refs point into repositories the caller cannot read (never named). */
   code_refs_hidden: number;
-  /** Set by `listOntology`, not the server: the listing could not read every repository
-   *  or grant, so the hidden count may hold refs a save would read and, unsent, drop. */
+  /** Set by `marked()` on both listing reads, not the server: the listing could not read
+   *  every repository or grant, so the hidden count may hold refs a save would read and,
+   *  unsent, drop. */
   code_refs_unread: boolean;
   /** A relation verb followed as a closure. */
   transitive: boolean;

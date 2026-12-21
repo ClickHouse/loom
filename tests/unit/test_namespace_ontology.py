@@ -1092,7 +1092,7 @@ async def test_a_grant_read_that_failed_lists_its_ref_as_hidden_and_says_so(
     with request_work.bind(request_work.begin()):
         [entry] = await _list(kind="entity_type")
     assert (entry.code_refs, entry.code_refs_hidden) == ([], 1)
-    assert degradations.current() == ["identity: repo_access_unverified"]
+    assert degradations.current() == ["identity: repo_gate_unverified"]
 
 
 async def test_the_audit_digests_the_refs_without_naming_them(
