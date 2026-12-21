@@ -2819,44 +2819,64 @@ def test_without_a_budget_an_answer_records_at_once(written: list[list[dict[str,
     assert _receipts(written) == [_receipt(MEMORY, "n", "a", 1, SHA)]
 
 
-def test_a_flush_commits_only_its_own_scope(written: list[list[dict[str, Any]]]) -> None:
-    first, second = _memory_op("a"), _memory_op("b")
-
-    async def go() -> None:
-        with bind_budget(ReplyBudget(1_000, "call")):
-            with rr.deferring() as outer:
-                await first(_INPUT)
-                with rr.deferring():
-                    await second(_INPUT)
-                    await rr.flush_deferred({"results": []}, scope=outer)
-        await after_write.drain()
-
-    asyncio.run(go())
-    assert _receipts(written) == [_receipt(MEMORY, "n", "a", 1, SHA)]
-
-
-def test_a_held_and_a_direct_answer_commit_through_one_step(
-    written: list[list[dict[str, Any]]], monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("private", [False, True])
+def test_a_held_answer_writes_the_receipts_a_direct_one_writes(
+    written: list[list[dict[str, Any]]],
+    private_written: list[list[dict[str, Any]]],
+    private: bool,
 ) -> None:
-    committed: list[str] = []
-    real = rr._commit_answer
+    """A held answer and a direct one commit through one step: the same rows at the same
+    revisions for the same reader, and under private work to the private store, naming
+    no one from the transport's identity."""
+    from server.core.logging_config import request_id_var
+    from server.observability import genai
 
-    async def spy(name: str, *args: Any, **kwargs: Any) -> None:
-        committed.append(name)
-        await real(name, *args, **kwargs)
+    stored = private_written if private else written
+    op = _memory_op("a", "b")
 
-    monkeypatch.setattr(rr, "_commit_answer", spy)
-    op = _memory_op("a")
-    _run(op)
+    async def answer(held: bool) -> int:
+        """Answer once, held under a reply budget or not: the inserts made before the
+        flush."""
+        before = len(stored)
+        request_id_var.set("req-1")
+        genai.set_identity(
+            org="o",
+            namespace="n",
+            agent="planner",
+            user_id="carol",
+            session_id="s1",
+            operation="memory.get",
+        )
+        with contextlib.ExitStack() as budgeted:
+            if held:
+                budgeted.enter_context(bind_budget(ReplyBudget(1_000, "call")))
+                budgeted.enter_context(rr.deferring())
+            with private_work() if private else contextlib.nullcontext():
+                await op(SimpleNamespace(org="o", namespace="n"))  # its input names no reader
+            await after_write.drain()
+            at_once = len(stored) - before
+            await rr.flush_deferred({"results": [{"memory_key": "a"}, {"memory_key": "b"}]})
+        await after_write.drain()
+        return at_once
 
-    async def go() -> None:
-        await op(_INPUT)
-        assert len(committed) == 1, "a held answer commits at the flush"
-        await rr.flush_deferred({"results": [{"memory_key": "a"}]})
+    assert asyncio.run(answer(held=False)) == 1
+    assert asyncio.run(answer(held=True)) == 0, "a held answer is written at the flush"
+    assert (written if private else private_written) == []
+    direct, held = stored
+    sha = "" if private else SHA  # the private store keeps no content hash
+    assert _receipts([direct]) == [
+        _receipt(MEMORY, "n", "a", 1, sha),
+        _receipt(MEMORY, "n", "b", 2, sha),
+    ]
+    named = ("-", "-", "-") if private else ("planner", "carol", "s1")
+    reader = ("operation", "request_id", "agent", "user_id", "session_id")
+    assert {tuple(row[c] for c in reader) for row in direct} == {("memory.get", "req-1", *named)}
+    own = {"receipt_id", "ts"}  # each row's id, and the second it was built in
 
-    _budgeted(go)
-    assert committed == ["handler", "handler"]
-    assert len(_receipts(written)) == 2
+    def common(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        return [{c: v for c, v in row.items() if c not in own} for row in rows]
+
+    assert common(held) == common(direct)
 
 
 def test_a_note_made_after_a_held_answer_is_not_the_answers(

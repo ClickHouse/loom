@@ -48,13 +48,6 @@ Two things meet when a receipted op returns (`records_receipts` in
   search that abstains are items: `memory.search` returns them and a context pack prints
   them, so each has its receipt, although the pack does not count them as served.
 
-Under a reply budget ([reply budget](../reference/read-envelope.md#reply-budget)) the
-receipts of an answer are held until the transport has fitted the reply, and written
-then for the items the fitted reply keeps (`deferring` and `flush_deferred`). A receipt
-held from an answer made under private work is written under private work again, so its
-reader names no one from the transport's identity, as a receipt written with the answer
-does. A refused reply, or one that ends in an error, writes none.
-
 | Op                                                  | Items of the answer                                                                               | Where the revision is noted                                                              |
 | --------------------------------------------------- | ------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
 | `memory.search`                                     | the hits returned                                                                                 | the fact leg, the term leg, a whole-body read                                            |
@@ -87,6 +80,16 @@ writes nothing itself, so one answer has one set of receipts.
 An answer that names a row and leaves its value out (`fields` on `memory.get`,
 `omit_high_value` on `memory.get_by_id`) still gets the row's receipt: the read held
 that revision.
+
+### Under a reply budget
+
+The transport can cut a reply to its budget after the op has answered
+([reply budget](../reference/read-envelope.md#reply-budget)), so the receipts of an
+answer are held until the transport has fitted the reply, and written then for the items
+the fitted reply keeps (`deferring` and `flush_deferred`). A receipt held from an answer
+made under private work is written under private work again, so its reader names no one
+from the transport's identity, as a receipt written with the answer does. A refused
+reply, or one that ends in an error, writes none.
 
 ### Kinds
 
@@ -1334,13 +1337,13 @@ groups by the set of the two revisions each label was served.
   recent reads; `version` and `redacted_at` in the file read; `version` in the
   governed-definition read. No read is added. While `read_receipts_enabled` is off,
   nothing is noted either.
-- **After the answer**, or under a reply budget after the reply is fitted, the op
-  queues its rows in the process's read batch
+- **After the answer**, or under a reply budget once the transport has fitted the reply
+  (`flush_deferred`), the answer's rows are queued in the process's read batch
   (`server/memory/app/read_batch.py`), which the exposure ledger's rows join. One sender
   per process waits half a second and sends what each table has queued in one insert (a
   waited async insert, [batched inserts](clickhouse.md#batched-inserts)), one table after
-  the other. Receipts therefore share one pooled connection with the exposure rows and send
-  at most two inserts a second whatever the read rate; the batch grows with the rate
+  the other. Receipts therefore share one pooled connection with the exposure rows and
+  send at most two inserts a second whatever the read rate; the batch grows with the rate
   instead. A receipt can be read about a second after its answer.
 - **CPU.** An insert costs the process about two milliseconds whatever it carries, which
   is why the answers of half a second share one. Measured in one process against a local

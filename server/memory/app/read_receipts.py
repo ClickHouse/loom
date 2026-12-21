@@ -22,8 +22,8 @@ declared:
   fitted (`flush_deferred`): an item the cut left out has no row, and a refused reply
   records nothing. The answer's items are read from it with each list cut as the reply
   cut it (`_kept_view`), and an item only a dropped entry names is left out too. A
-  direct answer and a held one commit through the same step (`_commit_answer`), a held
-  one under the private work it was made in.
+  direct answer and a held one commit through the same synchronous step (`_record`), a
+  held one under the private work it was made in.
 
 The write is gated: `read_receipts_enabled`, and every live replica on the migration that
 added the private table and the reader columns or later (an older one's erasure knows
@@ -163,14 +163,14 @@ _deferred: ContextVar[Deferred | None] = ContextVar("loom_deferred_receipts", de
 
 
 @contextmanager
-def deferring() -> Iterator[Deferred]:
+def deferring() -> Iterator[None]:
     """Hold the receipts of the answers made in the block under a reply budget until
     `flush_deferred`. An answer still held when the block ends, as under a refused reply or
     an error, records nothing."""
     scope = Deferred()
     token = _deferred.set(scope)
     try:
-        yield scope
+        yield
     finally:
         _deferred.reset(token)
         scope.answers.clear()
@@ -181,23 +181,22 @@ async def flush_deferred(
     *,
     dropped: Sequence[Any] = (),
     kept: Mapping[str, tuple[int, int]] | None = None,
-    scope: Deferred | None = None,
 ) -> None:
-    """Commit the receipts of the held answers of `scope` (None: the request's), less the
-    items a cut left out. `kept` names each list the cut shortened by its path in the
-    reply, with the items it kept of those it held: an answer's items are read with its
-    own list at each path cut as the reply's was (`_kept_view`), so a receipt follows the
-    reply's items by position, whatever fields a row carries. `dropped` (the items the
-    fitter dropped, as sent) covers items an answer reads from elsewhere: one a dropped
-    entry names and `kept_payload`, the reply as sent, does not has no receipt."""
-    scope = scope if scope is not None else _deferred.get()
+    """Commit the receipts of the request's held answers, less the items a cut left out.
+    `kept` names each list the cut shortened by its path in the reply, with the items it
+    kept of those it held: an answer's items are read with its own list at each path cut
+    as the reply's was (`_kept_view`), so a receipt follows the reply's items by position,
+    whatever fields a row carries. `dropped` (the items the fitter dropped, as sent)
+    covers items an answer reads from elsewhere: one a dropped entry names and
+    `kept_payload`, the reply as sent, does not has no receipt."""
+    scope = _deferred.get()
     if scope is None:
         return
     answers, scope.answers = scope.answers, []
     keep = _not_left_out(dropped, kept_payload) if dropped else None
     for answer in answers:
         with private_work() if answer.private else nullcontext():
-            await _commit_answer(
+            _record(
                 answer.name,
                 answer.input,
                 answer.out,
@@ -425,7 +424,7 @@ def records_receipts(items_of: ItemsOf | None = None) -> _KeepsSignature:
                 )
                 scope.answers.append(held)
             else:
-                await _commit_answer(handler.__name__, input, out, items_of, bag)
+                _record(handler.__name__, input, out, items_of, bag)
             return out
 
         return handle
@@ -476,7 +475,7 @@ def is_private_answer(served: Sequence[tuple[Item, Noted]], *, noted_private: bo
     )
 
 
-async def _commit_answer(
+def _record(
     name: str,
     input: Any,
     out: Any,
@@ -487,21 +486,8 @@ async def _commit_answer(
     kept: Mapping[str, tuple[int, int]] | None = None,
 ) -> None:
     """The one step after a receipted answer, held or not: queue its receipts, those of
-    the items `keep` accepts, read from `out` cut as `kept` names (`_kept_view`). It runs
-    no await before the receipts are queued."""
-    _record(name, input, out, items_of, bag, keep, kept)
-
-
-def _record(
-    name: str,
-    input: Any,
-    out: Any,
-    items_of: ItemsOf | None,
-    bag: _Bag,
-    keep: Callable[[Item], bool] | None = None,
-    kept: Mapping[str, tuple[int, int]] | None = None,
-) -> None:
-    """Queue the receipts of one answer. Never raises: a receipt must not fail a read."""
+    the items `keep` accepts, read from `out` cut as `kept` names (`_kept_view`). Never
+    raises: a receipt must not fail a read."""
     global _raised
     try:
         if kept:
