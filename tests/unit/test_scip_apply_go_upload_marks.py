@@ -930,6 +930,39 @@ async def test_a_go_link_read_that_fails_makes_the_batch_wait(
         await scip_delta.go_links_changed("o", "n", E, C)
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("read", ["probe", "rows", "no-mirror"])
+async def test_a_deletion_whose_restoration_read_is_inconclusive_waits(
+    monkeypatch: pytest.MonkeyPatch, read: str
+) -> None:
+    """`web/app.ts`, deleted at `C`, holds a fast-tier row of a later commit. Where the
+    mirror's probe for `C` or its read of the row's commit fails, the deletion waits for a
+    read that works (`OrderUnread`) before it retires a row: retired, the file would read
+    current with no row a later mark could find. Where no mirror here holds `C`, the
+    deletion retires the rows."""
+    from server.code.app.index import gitrepo
+    from server.code.app.index.entry_lock import OrderUnread
+
+    async def mirror(org: str, ns: str, commit: str) -> str:
+        if read == "probe":
+            raise gitrepo.GitTimedOut("git cat-file timed out")
+        return "" if read == "no-mirror" else "mirror.git"
+
+    async def fails(*args: object, **kw: object) -> set[str]:
+        raise gitrepo.GitError("git rev-list rc=128")
+
+    monkeypatch.setattr(scip_delta, "_mirror_here", mirror)
+    monkeypatch.setattr(gitrepo, "not_contained", fails)
+    repo = _Uploads([], rows={"web/app.ts"})
+    repo.revisions = {"web/app.ts": (LATER, "blob")}
+    restored = scip_delta._restored(repo, "o", "n", "typescript", C, {"web/app.ts"})  # type: ignore[arg-type]
+    if read == "no-mirror":
+        assert await restored == set()
+    else:
+        with pytest.raises(OrderUnread):
+            await restored
+
+
 class _Behind(_Uploads):
     """`_Uploads` whose Go watermark holds `E`, a commit before the batches'."""
 

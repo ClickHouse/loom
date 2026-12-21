@@ -372,13 +372,10 @@ async def _linked_module_files(
 ) -> list[str]:
     """The module and workspace files the builds of the checkout's modules `dirs` read
     (each module's `go.mod` and `go.sum`, and each `go.work` and `go.work.sum` in its
-    directory or above it) that are links `changed` leaves out and whose read reaches a
-    path it holds, a directory or a link on the way or the file it ends at
-    (`_link_reads`): `a/go.mod` linking to `a/module.txt` changes with an edit of
+    directory or above it) that are links `changed` leaves out and whose read can have
+    moved (`_read_moved`): `a/go.mod` linking to `a/module.txt` changes with an edit of
     `module.txt` alone, which git reports as a change of that file only, and so does the
-    build that reads it. One whose read
-    leaves the checkout, loops or ends at no file counts too, as no diff of the checkout
-    shows what it reads. Each costs a look at the checkout, in a thread."""
+    build that reads it. Each costs a look at the checkout, in a thread."""
     if not changed:
         return []
     asked = set(changed)
@@ -391,25 +388,42 @@ async def _linked_module_files(
         return [
             p
             for p in sorted(read - asked)
-            if os.path.islink(checkout / p)
-            and ((reads := _link_reads(checkout, p)) is None or not reads.isdisjoint(asked))
+            if os.path.islink(checkout / p) and _read_moved(checkout, p, asked)
         ]
 
     return await asyncio.to_thread(linked)
 
 
-def _link_reads(checkout: Path, path: str) -> set[str] | None:
-    """The checkout-relative names a read of `path` passes: each name on the way, a
-    directory, a link or the file it ends at, walked a name at a time as the kernel walks
-    them, a link's target read from the directory that holds the link. A directory counts
-    as a link does: `a/go.mod` leading to `config/../module.txt` reads `v1/module.txt`
-    while `a/config` links to `../v1/dir`, and `a/module.txt` once a directory replaces
-    that link, a window git reports as changes of `a/config` and the files below it. None
-    where the walk leaves the checkout (an absolute target, a `..` past its root), passes
-    more links than the kernel follows or ends at no file."""
+def _read_moved(checkout: Path, path: str, changed: set[str]) -> bool:
+    """Whether a window that changes `changed` can move what a read of the link `path`
+    leads to (`_link_reads`): it changes a name the read passes, a directory, a link or
+    the file it ends at, or a path at or below a directory the read enters and leaves by
+    `..`, which can be one the window adds or removes, as no name of the read shows; or
+    the read leaves the checkout, loops or ends at no file, as no diff of the checkout
+    shows what it reads."""
+    if (read := _link_reads(checkout, path)) is None:
+        return True
+    names, left = read
+    if not names.isdisjoint(changed):
+        return True
+    return bool(left) and any(d in left for p in changed for d in _dirs_up(p)[:-1])
+
+
+def _link_reads(checkout: Path, path: str) -> tuple[set[str], set[str]] | None:
+    """The checkout-relative names a read of `path` passes, each name on the way, a
+    directory, a link or the file it ends at, and the directories it enters and leaves by
+    `..`, walked a name at a time as the kernel walks them, a link's target read from the
+    directory that holds the link. A directory counts as a link does: `a/go.mod` leading
+    to `config/../module.txt` reads `v1/module.txt` while `a/config` links to
+    `../v1/dir`, and `a/module.txt` once a directory replaces that link, a window git
+    reports as changes of `a/config` and the files below it. None where the walk leaves
+    the checkout (an absolute target, a `..` past its root), passes more links than the
+    kernel follows, passes a name that is no directory before another name, or ends at
+    no file."""
     rest = path.split("/")
     at: list[str] = []  # the names walked so far, none of them a link
     names: set[str] = set()
+    left: set[str] = set()
     hops = 0
     while rest:
         name = rest.pop(0)
@@ -418,6 +432,7 @@ def _link_reads(checkout: Path, path: str) -> set[str] | None:
         if name == "..":
             if not at:
                 return None
+            left.add("/".join(at))
             at.pop()
             continue
         step = "/".join([*at, name])
@@ -428,10 +443,12 @@ def _link_reads(checkout: Path, path: str) -> set[str] | None:
                 return None
             rest = [*target.split("/"), *rest]
             continue
+        if rest and not os.path.isdir(checkout / step):  # the kernel's ENOENT or ENOTDIR
+            return None
         at.append(name)
     if not os.path.isfile(checkout / "/".join(at)):
         return None
-    return names
+    return names, left
 
 
 async def _tracked_files(checkout: Path, modules: set[str]) -> list[str]:

@@ -16,6 +16,7 @@ from server.code.app.index import scip_delta as sd
 
 class _Cfg:
     path_prefixes = ("src/",)
+    git_dir = ""  # no mirror here
 
 
 def _delta(n: int) -> sd.ScipDelta:

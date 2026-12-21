@@ -934,7 +934,9 @@ def test_a_go_window_reads_a_linked_module_file_through_what_it_leads_to(
         assert [f["path"] for f in delta["files"]] == ["a/x.go"], w.output
 
 
-@pytest.mark.parametrize("change", ["link-to-directory", "inside-directory"])
+@pytest.mark.parametrize(
+    "change", ["link-to-directory", "inside-directory", "directory-removed", "directory-added"]
+)
 def test_a_go_window_reads_a_directory_on_a_linked_module_file_s_way(
     tmp_path: Path, change: str
 ) -> None:
@@ -943,7 +945,9 @@ def test_a_go_window_reads_a_directory_on_a_linked_module_file_s_way(
     a directory holding `.keep` makes it read `a/module.txt`, whose `replace` differs, and
     `a` builds whole: the walk passes a directory the base held as a link
     (`link_reads`), though the window changes none of the links on the way nor the file it
-    ends at. Adding a file in that directory once it is one leaves the read as it was."""
+    ends at. Adding a file in that directory once it is one leaves the read as it was.
+    Where `a/config` holds only `.keep`, deleting it takes the directory away and the read
+    ends at no file, and adding it back makes the read work: `a` builds whole either way."""
     w = _Window(tmp_path, "go")
     for d in ("a", "v1/dir"):
         (w.repo / d).mkdir(parents=True)
@@ -962,10 +966,20 @@ def test_a_go_window_reads_a_directory_on_a_linked_module_file_s_way(
         w.base = head
         (w.repo / "a" / "config" / "note.txt").write_text("a note\n")
         head = _commit(w.repo, "add a file to the directory")
+    elif change.startswith("directory-"):
+        w.base = head
+        (w.repo / "a" / "config" / ".keep").unlink()
+        (w.repo / "a" / "config").rmdir()
+        head = _commit(w.repo, "remove the directory")
+    if change == "directory-added":
+        w.base = head
+        (w.repo / "a" / "config").mkdir()
+        (w.repo / "a" / "config" / ".keep").write_text("")
+        head = _commit(w.repo, "add the directory back")
     w.env["MODULES"] = "a"
     w.run(head, ["x.go"])
     out = tmp_path / "out" / "a.json"
-    assert out.exists() == (change == "link-to-directory"), w.output
+    assert out.exists() == (change != "inside-directory"), w.output
     if out.exists():
         delta = json.loads(out.read_text())
         assert [f["path"] for f in delta["files"]] == ["a/x.go"], w.output

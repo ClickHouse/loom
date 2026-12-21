@@ -450,13 +450,17 @@ async def _restored(
     compiler rows stay, marked as those of a file the build did not compile
     (`_mark_stale`): retired, the file would read current with none, and no later mark
     could find it (`mark_uncovered` marks a file with rows). Empty for a tier dated by
-    indexed_at, and where no mirror here reads `commit` (`_mirror_for`): the deletion
-    retires the rows. `OrderUnread` where the mirror holds it but the read of the rows'
-    commits or blobs in it fails (`_untied`), before any row of the round is retired: the
-    apply waits for a read that works."""
+    indexed_at, and where no mirror here holds `commit`: the deletion retires the rows.
+    `OrderUnread` where a read of the mirror fails, its probe for `commit` or the read of
+    the rows' commits or blobs in it (`_untied`), before any row of the round is retired:
+    the apply waits for a read that works."""
     if not deleted or tier in INDEXED_AT_TIERS:
         return set()
-    if not (git_dir := await _mirror_for(org, ns, commit)):
+    try:
+        git_dir = await _mirror_here(org, ns, commit)
+    except _unread_mirror() as e:
+        raise OrderUnread(f"no mirror read for {commit[:12]}: {caller_text(e)}") from e
+    if not git_dir:
         return set()
     with own_write_reads():
         revisions = await repo.file_revisions(org, ns, sorted(deleted))
@@ -738,7 +742,7 @@ async def _untied(
         if not asked:
             return set()
         (blobs,) = (await gitrepo.blob_ids_at(git_dir, (commit,), set(asked))).values()
-    except Exception as e:  # noqa: BLE001 — a check that cannot read the mirror marks
+    except Exception as e:  # noqa: BLE001 — a caller that cannot read the mirror marks or waits
         logger.warning("compiler tier: rows not tied to %s: %s", commit[:12], e)
         return None
     return {p for p, (_, blob) in asked.items() if not blob or blob != blobs.get(p)}
@@ -1202,8 +1206,8 @@ async def input_links(git_dir: str, commit: str, tier: str) -> set[str]:
     """The build inputs of `tier` at `commit` (`build_input`) that are links, by the modes
     of a diff from the empty tree over their pathspecs (`build_input_specs`): a Go module
     or workspace file, or a TypeScript `package.json`, tsconfig or lockfile, each of which
-    changes with what it leads to, with no change of its own path (`_changed_links`). None
-    for another tier."""
+    changes with what it leads to, with no change of its own path (`_changed_links`).
+    Empty for another tier."""
     from server.code.app.index import gitrepo
 
     if not (specs := build_input_specs(tier)):

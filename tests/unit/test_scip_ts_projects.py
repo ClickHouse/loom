@@ -3114,6 +3114,25 @@ def test_exports_moved_reads_a_reordered_condition_and_not_a_version_bump(tmp_pa
     assert _MOD.exports_moved(tmp_path, base, changed) is True
 
 
+@pytest.mark.parametrize(
+    "field",
+    [{"typings": "./src/two.ts"}, {"typesVersions": {"*": {"*": ["./src/two.ts"]}}}],
+    ids=["typings", "typesVersions"],
+)
+def test_exports_moved_reads_the_fields_the_compiler_resolves_a_package_by(
+    tmp_path: Path, field: dict[str, Any]
+) -> None:
+    """Where the compiler resolves `@x/lib` itself, through the workspace's link in
+    node_modules, it reads `typings` and `typesVersions` beside `exports` and `types`:
+    retargeting either moves an import of the package."""
+    path = tmp_path / "packages/lib/package.json"
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps({"name": "@x/lib", "typings": "./src/index.ts"}))
+    base = _commit(tmp_path, "base")
+    path.write_text(json.dumps({"name": "@x/lib", "typings": "./src/index.ts", **field}))
+    assert _MOD.exports_moved(tmp_path, base, ["packages/lib/package.json"]) is True
+
+
 def test_exports_moved_reads_a_linked_manifest_at_the_base_through_its_link(
     tmp_path: Path,
 ) -> None:

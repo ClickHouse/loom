@@ -6,6 +6,7 @@ delta is applied in-process, and fresh checkouts prepare dependencies automatica
 from __future__ import annotations
 
 import json
+import subprocess
 import sys
 from pathlib import Path
 from typing import Any
@@ -16,6 +17,11 @@ import pytest
 from server.code.workers import scip_ts_delta as w
 from tests.unit.code_fixtures import repo_config
 from tests.unit.git_repo import git
+
+
+def _empty_mirror(path: Path) -> None:
+    """A bare mirror that holds no commit, which git reads as a native pass's mirror is."""
+    subprocess.run(["git", "init", "-q", "--bare", str(path)], check=True)
 
 
 @pytest.fixture(autouse=True)
@@ -89,7 +95,7 @@ async def test_uninstalled_checkout_is_prepared_before_indexing(monkeypatch, tmp
     checkout = tmp_path / "checkout"
     checkout.mkdir()
     bare = tmp_path / "repo.git"
-    bare.mkdir()
+    _empty_mirror(bare)
     monkeypatch.setattr(w.settings, "code_scip_checkout_dir", str(checkout))
     monkeypatch.setattr(w.settings, "code_git_dir", str(bare))
     steps = []
@@ -121,7 +127,7 @@ async def test_first_run_is_full_and_the_delta_is_applied(
 ):
     (checkout / "node_modules").mkdir(parents=True)
     bare = tmp_path / "repo.git"
-    bare.mkdir()
+    _empty_mirror(bare)
     monkeypatch.setattr(w.settings, "code_scip_checkout_dir", str(checkout))
     monkeypatch.setattr(w.settings, "code_git_dir", str(bare))
     monkeypatch.setattr(w.settings, "code_git_fetch_timeout_s", 7777.0)
@@ -186,7 +192,7 @@ async def test_no_typescript_change_in_window_advances_the_watermark(
 ):
     (checkout / "node_modules").mkdir(parents=True)
     bare = tmp_path / "repo.git"
-    bare.mkdir()
+    _empty_mirror(bare)
     monkeypatch.setattr(w.settings, "code_scip_checkout_dir", str(checkout))
     monkeypatch.setattr(w.settings, "code_git_dir", str(bare))
 
@@ -223,7 +229,7 @@ async def test_a_lockfile_change_in_the_window_is_named(
     """Changed lockfiles refresh dependencies before the compiler watermark moves."""
     (checkout / "node_modules").mkdir(parents=True)
     bare = tmp_path / "repo.git"
-    bare.mkdir()
+    _empty_mirror(bare)
     monkeypatch.setattr(w.settings, "code_scip_checkout_dir", str(checkout))
     monkeypatch.setattr(w.settings, "code_git_dir", str(bare))
 
@@ -290,7 +296,7 @@ async def test_a_full_run_keeps_a_skipped_documents_rows_and_marks_the_file_stal
     TypeScript tier; the watermark moves."""
     (checkout / "node_modules").mkdir(parents=True)
     bare = tmp_path / "repo.git"
-    bare.mkdir()
+    _empty_mirror(bare)
     monkeypatch.setattr(w.settings, "code_scip_checkout_dir", str(checkout))
     monkeypatch.setattr(w.settings, "code_git_dir", str(bare))
 
@@ -343,7 +349,7 @@ async def test_a_full_run_retires_a_document_that_holds_compiler_edges_alone(
     a full Go run does."""
     (checkout / "node_modules").mkdir(parents=True)
     bare = tmp_path / "repo.git"
-    bare.mkdir()
+    _empty_mirror(bare)
     monkeypatch.setattr(w.settings, "code_scip_checkout_dir", str(checkout))
     monkeypatch.setattr(w.settings, "code_git_dir", str(bare))
 
@@ -386,7 +392,7 @@ async def test_a_window_retires_the_files_its_rebuild_no_longer_compiles_first(
     wrote it, and moves the watermark after the apply."""
     (checkout / "node_modules").mkdir(parents=True)
     bare = tmp_path / "repo.git"
-    bare.mkdir()
+    _empty_mirror(bare)
     monkeypatch.setattr(w.settings, "code_scip_checkout_dir", str(checkout))
     monkeypatch.setattr(w.settings, "code_git_dir", str(bare))
 
@@ -449,7 +455,7 @@ async def test_a_pass_that_reindexed_every_member_retires_gone_documents(
     emits is retired, while a failed member's skipped file keeps its rows."""
     (checkout / "node_modules").mkdir(parents=True)
     bare = tmp_path / "repo.git"
-    bare.mkdir()
+    _empty_mirror(bare)
     monkeypatch.setattr(w.settings, "code_scip_checkout_dir", str(checkout))
     monkeypatch.setattr(w.settings, "code_git_dir", str(bare))
 

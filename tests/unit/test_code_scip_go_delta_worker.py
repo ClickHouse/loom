@@ -241,6 +241,26 @@ async def test_a_window_that_turns_a_link_on_a_module_file_s_way_into_a_director
     assert await w._linked_module_files(co, ["v1/dir/.keep"], ["a"]) == []
 
 
+@pytest.mark.asyncio
+async def test_a_window_that_adds_or_removes_a_directory_a_link_s_read_leaves_selects_it(
+    tmp_path: Path,
+) -> None:
+    """`a/go.mod` leads to `config/../module.txt`, so the go command reads it only while
+    `a/config` is a directory. A window that deletes `a/config/.keep`, its one file, takes
+    the directory away and the read ends at no file; one that adds it makes the read work.
+    Each selects `a`, as a change below a directory the read enters and leaves by `..`
+    counts; a change of another directory does not."""
+    co = tmp_path / "co"
+    (co / "a").mkdir(parents=True)
+    (co / "a" / "module.txt").write_text("module example.com/a\n")
+    (co / "a" / "go.mod").symlink_to("config/../module.txt")
+    assert await w._linked_module_files(co, ["a/config/.keep"], ["a"]) == ["a/go.mod"]
+    (co / "a" / "config").mkdir()
+    (co / "a" / "config" / ".keep").write_text("")
+    assert await w._linked_module_files(co, ["a/config/.keep"], ["a"]) == ["a/go.mod"]
+    assert await w._linked_module_files(co, ["a/other/.keep"], ["a"]) == []
+
+
 def test_module_files_names_the_go_files_of_the_modules_asked_for() -> None:
     mods = ["", "svc", "svc/internal/tool", "lib"]
     paths = [

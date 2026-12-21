@@ -2063,16 +2063,18 @@ def _with_links(paths: list[str], links: dict[str, frozenset[str]]) -> list[str]
     return [*paths, *(name for p in paths for name in sorted(links.get(posix_path(p), ())))]
 
 
-# The fields the workspace rewrite reads a package's aliases from (`scip_ts_paths.py`
-# `workspace_packages`, `paths_for`)
-_ALIAS_FIELDS = ("name", "exports", "types", "module", "main")
+# The fields an import of a package resolves by: those the workspace rewrite reads a
+# package's aliases from (`scip_ts_paths.py` `workspace_packages`, `paths_for`), and those
+# the compiler reads beside them where it resolves the package itself (`typings`,
+# `typesVersions`)
+_ALIAS_FIELDS = ("name", "exports", "types", "typings", "typesVersions", "module", "main")
 
 
 def _alias_fields(data: object) -> tuple[str, ...] | None:
     """A manifest's `_ALIAS_FIELDS`, each as its JSON text, None when the rewrite lists no
     package for it: no JSON object, or no name. The text keeps the order of an object's
-    keys, which the rewrite reads: a condition no standard one matches takes the first
-    target (`scip_ts_paths._pick`)."""
+    keys, which the rewrite and the compiler read: a condition no standard one matches
+    takes the first target (`scip_ts_paths._pick`)."""
     if not isinstance(data, dict) or not isinstance(data.get("name"), str) or not data["name"]:
         return None
     return tuple(json.dumps(data.get(field)) for field in _ALIAS_FIELDS)
@@ -2091,11 +2093,12 @@ def exports_moved(checkout: Path, base: str | None, paths: Iterable[str]) -> boo
     """Whether a window that changes `paths` moves an import of a member through a
     package's manifest: one changes, adds or deletes a `package.json` the workspace
     rewrite reads (`scip_ts_paths.py`), outside node_modules and dot-directories, whose
-    name or export targets (`_ALIAS_FIELDS`) differ at `base`. The rewrite maps each
-    package's name to the source of the file those name in each other member's config,
-    and without it the compiler resolves the import through the workspace's link in
-    node_modules by the same fields, so the window moves an import of a member whose
-    files it does not change, whether the rewrite runs or not. A manifest the base holds
+    name or targets (`_ALIAS_FIELDS`) differ at `base`. The rewrite maps each package's
+    name to the source of the file those name in each other member's config, and without
+    it the compiler follows the workspace's link in node_modules to the package and
+    resolves the import by its `exports`, `types`, `typings`, `typesVersions` and `main`,
+    so the window moves an import of a member whose files it does not change, whether
+    the rewrite runs or not. A manifest the base holds
     as a link, or below a link to a directory, is read through it to the file it leads to
     in the tree, as TypeScript reads it (`_followed_at`). Without `base`, or where the
     base's link leads out of the tree or to nothing, or its manifest is past the read
