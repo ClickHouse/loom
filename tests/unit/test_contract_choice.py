@@ -353,12 +353,16 @@ def test_flag_is_refused_where_the_copies_always_withhold() -> None:
     assert "deletion_lag_action" not in columns_of(kept, native)
 
 
-# Fails when a stored action this build cannot read serves the source's documents.
+# Fails when a stored action this build cannot read, '' included, reads as anything but the
+# `withhold` the read that leaves documents out takes it for, or when a row with no action
+# column reads as anything but the column's default.
 @pytest.mark.parametrize(
-    ("raw", "action"), [("withhold", "withhold"), ("", "flag"), ("hide", "withhold")]
+    ("raw", "action"),
+    [("withhold", "withhold"), ("flag", "flag"), ("", "withhold"), ("hide", "withhold")],
 )
 def test_an_unknown_stored_action_reads_as_withhold(raw: str, action: str) -> None:
     assert card_contract({"deletion_lag_action": raw}).deletion_lag_action == action
+    assert card_contract({}).deletion_lag_action == "flag"
 
 
 # Fails when a stored value this build cannot read raises a data set above `none`, or is

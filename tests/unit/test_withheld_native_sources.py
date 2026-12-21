@@ -6,9 +6,10 @@ native withhold missing from `namespaces`; a statement term that names a column 
 table besides `namespace` and `source_uri`, or binds no org; a native term that does not
 mark its task's statements as decision statements, or a copy term that does; a tags read
 for a namespace with no native withhold, or one per address; a failed tags read that
-serves an address; a counted statement that serves a withheld native document or counts it
-as a copy; and a hit page, a page of rows or a stored reference that keeps a withheld
-native document.
+serves an address; a strict reader that takes a source withheld because its registration
+or clock was not read for one past its bound; a counted statement that serves a withheld
+native document or counts it as a copy; and a hit page, a page of rows or a stored
+reference that keeps a withheld native document.
 """
 
 from __future__ import annotations
@@ -33,6 +34,8 @@ SID = "11111111-1111-4111-8111-111111111111"
 COPY = assigned_uri(SID, "page")
 TAGGED = Withheld(org=ORG, tagged=frozenset({(NS, "source:wiki")}))
 UNREAD = Withheld(org=ORG, unread_native=frozenset({NS}))
+# `wiki` withheld because its registration or clocks row was not read.
+CLOCKS = Withheld(org=ORG, tagged=frozenset({(NS, "source:wiki")}), unread_clocks=frozenset({NS}))
 TAGS = "groupUniqArrayArray(tags)"
 DOC_TAGS = {
     "kb/wiki.md": ["source:wiki", "team:docs"],
@@ -183,6 +186,21 @@ async def test_a_failed_tags_read_leaves_out_every_address_that_is_no_copy() -> 
     assert await copy_freshness.kept(UNREAD, ORG, NS, [COPY], strict=True) == [COPY]
 
 
+async def test_an_unread_clock_withholds_its_source_and_refuses_a_strict_reader() -> None:
+    tags = _Tags()
+    uris = [*DOC_TAGS, COPY]
+    assert await tags.kept(CLOCKS, uris) == ["kb/notes.md", "kb/own.md", COPY]
+    with pytest.raises(StampsUnread):
+        await tags.kept(CLOCKS, ["kb/notes.md"], strict=True)
+    assert await tags.kept(CLOCKS, [COPY], strict=True) == [COPY]
+    # Another namespace's clocks were read: its strict reader is answered.
+    assert await copy_freshness.kept(CLOCKS, ORG, OTHER, ["kb/wiki.md"], strict=True) == [
+        "kb/wiki.md"
+    ]
+    (statement,) = tags.ch.statements(TAGS)
+    assert statement.params["uris"] == sorted(DOC_TAGS)
+
+
 def _hit(uri: str, tags: list[str], namespace: str = NS) -> _SearchHit:
     return _SearchHit(
         source_uri=uri,
@@ -256,9 +274,10 @@ async def test_a_stored_reference_finds_no_withheld_native_document(
     states = await document_state.head_states(ORG, NS, ["kb/wiki.md", "kb/own.md"])
     assert sorted(states) == ["kb/own.md"] and found["asked"] == [["kb/own.md"]]
 
-    found["held"] = UNREAD
-    with pytest.raises(StampsUnread):
-        await document_state.head_states(ORG, NS, ["kb/own.md"])
+    for unread in (UNREAD, CLOCKS):
+        found["held"] = unread
+        with pytest.raises(StampsUnread):
+            await document_state.head_states(ORG, NS, ["kb/own.md"])
     found["held"], found["tags_fail"] = TAGGED, True
     with pytest.raises(StampsUnread):
         await document_state.head_states(ORG, NS, ["kb/own.md"])

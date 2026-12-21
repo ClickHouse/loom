@@ -7,13 +7,18 @@ repository set, of a removed registration, of a mirrored source or of a worker c
 counted; a card with no clocks row served; a statement without the cache off; a failed
 stamps read that hides a native document; a failed card read that hides documents a kept
 answer serves, or serves them with no kept answer, or trusts a kept answer past its 600 s;
-a failed clocks read that hides a `flag` source's documents or is kept; and a kept answer
-read again inside its fresh window, or never after it.
+a failed clocks read that hides a `flag`, mirrored, worker or removed source's documents or
+is kept; a failed registry or clocks read a strict reader cannot tell from a withheld
+source, or logged as the other; a kept answer read again inside its fresh window, or never
+after it; requests that miss a namespace at the same moment each sending a card read; and
+the card read waiting for the stamps.
 """
 
 from __future__ import annotations
 
+import asyncio
 import json
+import logging
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -200,25 +205,53 @@ async def test_a_failed_card_read_with_no_kept_answer_hides_that_namespace_alone
 
 
 async def test_a_failed_clocks_read_withholds_only_the_withhold_cards_and_keeps_nothing(
-    world: World,
+    world: World, caplog: pytest.LogCaptureFixture
 ) -> None:
+    """The live native card's source is withheld; a `flag` source, a mirrored source's
+    card, a worker copy's card and a removed source's card are not, and their namespace
+    is not read as withheld."""
     world.card("wiki", WIKI)
-    world.sources = [_source("wiki", WIKI), _source("notes", NOTES)]
+    world.card("shared", "s-shared", namespace=OTHER)
+    world.card("agent", "s-agent", namespace=OTHER)
+    world.card("old", "s-removed", namespace=OTHER)
+    world.sources = [
+        _source("wiki", WIKI),
+        _source("notes", NOTES),
+        _source("shared", "s-shared", namespace=OTHER, access=MIRRORED_ACCESS),
+        KnowledgeSource(ORG, OTHER, "agent", "mcp", "s-agent"),
+    ]
     world.clocks[NS, WIKI] = _clocks(age_s=10)
     world.fail.add("clocks")
-    held = await world.withheld()
-    assert held.tagged == {(NS, "source:wiki")} and not held.unread_native
+    with caplog.at_level(logging.WARNING, logger=copy_freshness.__name__):
+        held = await world.withheld(NS, OTHER)
+    assert held.tagged == {(NS, "source:wiki")} and held.namespaces == {NS}
+    assert held.unread_clocks == {NS} and not held.unread_native
     assert degradations.current() == ["knowledge: source_withhold_unread"]
-    # Nothing was kept: the next request reads again and serves the source.
+    assert [r.getMessage().split(" for ")[0] for r in caplog.records] == ["withhold clocks unread"]
+    # Nothing was kept of the namespace whose clocks were not read: the next request reads
+    # it again and serves the source. The other namespace's answer was whole, and is kept.
     world.fail.clear()
-    assert await world.withheld() == Withheld()
-    assert len(world.ch.statements(CARDS)) == 2
+    assert await world.withheld(NS, OTHER) == Withheld()
+    (_, again) = world.ch.statements(CARDS)
+    assert again.params["ns"] == [NS]
 
 
-async def test_a_failed_registry_read_withholds_the_withhold_cards(world: World) -> None:
+async def test_a_failed_registry_read_withholds_every_withhold_card(
+    world: World, caplog: pytest.LogCaptureFixture
+) -> None:
+    """With no registration read, no card can be told apart: each one's source is
+    withheld, the strict readers refuse, and the failure is logged as the registry's."""
     world.card("wiki", WIKI)
+    world.card("shared", "s-shared")
     world.fail.add("sources")
-    assert (await world.withheld()).tagged == {(NS, "source:wiki")}
+    with caplog.at_level(logging.WARNING, logger=copy_freshness.__name__):
+        held = await world.withheld()
+    assert held.tagged == {(NS, "source:wiki"), (NS, "source:shared")}
+    assert held.unread_clocks == {NS} and world.asked["clocks"] == []
+    assert [r.getMessage().split(" for ")[0] for r in caplog.records] == [
+        "withhold registry unread"
+    ]
+    assert degradations.current() == ["knowledge: source_withhold_unread"]
 
 
 async def test_more_cards_than_one_read_returns_fail_as_a_card_read(
@@ -237,7 +270,7 @@ async def test_a_kept_answer_is_read_again_after_its_fresh_window(
     world.sources = [_source("wiki", WIKI)]
     world.clocks[NS, WIKI] = _clocks(age_s=7_100)
     assert await world.withheld() == Withheld()
-    world.clock.advance(copy_freshness.WITHHOLD_FRESH_S)
+    world.clock.advance(copy_freshness.WITHHOLD_FRESH_S - 0.5)
     # The kept row is judged again at each read: the bound passed since it was read.
     monkeypatch.setattr(copy_freshness, "utc_now", lambda: NOW + timedelta(seconds=200))
     assert (await world.withheld()).tagged == {(NS, "source:wiki")}
@@ -245,6 +278,35 @@ async def test_a_kept_answer_is_read_again_after_its_fresh_window(
     world.clock.advance(0.5)
     await world.withheld()
     assert len(world.ch.statements(CARDS)) == 2
+
+
+async def test_requests_that_miss_a_namespace_at_once_share_one_card_read(world: World) -> None:
+    world.card("wiki", WIKI)
+    world.sources = [_source("wiki", WIKI)]
+    first, second = await asyncio.gather(world.withheld(), world.withheld())
+    assert first == second and first.tagged == {(NS, "source:wiki")}
+    assert len(world.ch.statements(CARDS)) == 1
+    assert len(world.asked["sources"]) == len(world.asked["clocks"]) == 1
+
+
+async def test_the_card_read_does_not_wait_for_the_stamps(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The card read holds until the stamps read has begun: a `withheld` that read one
+    after the other would never end."""
+    stamps_began = asyncio.Event()
+
+    async def stamps(org: str, namespaces: Any, **_: Any) -> dict[str, tuple[Any, ...]]:
+        stamps_began.set()
+        return dict.fromkeys(namespaces, ())
+
+    async def cards(org: str, namespaces: Any, **_: Any) -> list[tuple[str, str, str]]:
+        await stamps_began.wait()
+        return []
+
+    monkeypatch.setattr(copy_freshness, "stamps", stamps)
+    monkeypatch.setattr(copy_freshness.catalog_store, "withholding_cards", cards)
+    assert await asyncio.wait_for(world.withheld(), timeout=5) == Withheld()
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse not installed")

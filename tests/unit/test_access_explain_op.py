@@ -31,7 +31,7 @@ from server.knowledge.app import copy_freshness
 from server.knowledge.domain.access_list import AccessList, to_json
 from server.knowledge.domain.assigned_source import assigned_uri
 from server.knowledge.domain.serving import Serving
-from server.knowledge.domain.sources import mirror_uri
+from server.knowledge.domain.sources import KnowledgeSource, mirror_uri
 from server.operations.base import Role, grant_rank
 from tests.unit.code_fixtures import repo_config
 
@@ -948,3 +948,32 @@ async def test_unread_stamps_refuse_rather_than_answer_a_code(world, monkeypatch
     with pytest.raises(BackendUnavailableError) as raised:
         await explain("ana@example.com", item=COPY)
     assert "store down" not in str(raised.value)
+
+
+@pytest.mark.parametrize("unread", ["registry", "clocks"])
+async def test_an_unread_withhold_clock_refuses_rather_than_answer_copy_withheld(
+    world, monkeypatch, unread
+):
+    """A source whose card says withhold, with its registration or its clocks row unread:
+    reads leave its documents out, but nothing established that its clock is past its
+    bound. Fails when explain answers `copy_withheld`, or `reads: true`, rather than 503."""
+    world.doc(NS, ITEM)
+    world.copy(SHARED, AccessList(emails=("ana@example.com",)))
+    wiki = KnowledgeSource(ORG, NS, "wiki", "recording", "s-wiki")
+    down = AsyncMock(side_effect=RuntimeError("store down"))
+    monkeypatch.setattr(
+        copy_freshness.catalog_store,
+        "withholding_cards",
+        AsyncMock(return_value=[(NS, "wiki", "s-wiki")]),
+    )
+    monkeypatch.setattr(
+        copy_freshness.store,
+        "coverage_sources_in",
+        down if unread == "registry" else AsyncMock(return_value=[wiki]),
+    )
+    monkeypatch.setattr(copy_freshness.catalog_store, "newest_clocks_of", down)
+
+    with pytest.raises(BackendUnavailableError) as raised:
+        await explain("ana@example.com")
+    assert "store down" not in str(raised.value)
+    assert "deletion clocks" in str(raised.value)

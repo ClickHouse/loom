@@ -397,25 +397,32 @@ With `flag`, the default, the clock shows `behind` and the documents are served.
 mirrored source or a worker copy follows its own rule, and the action leaves it out.
 
 A process reads a namespace's withhold cards, with their sources and the sources' newest
-clocks rows, at most once in 30 s, apart from the copy stamps, and judges each clock on
-every request. A card written on another process applies there within 30 s. While a
-withhold applies in a namespace, a statement over its documents leaves the source out by
-a subquery over the documents table, and a read of named addresses reads their tags once
-for the list. A search of the namespace scans instead of reading the vector index, and the
-vector leg names it in `skipped` as `filtered`, which costs more CPU for each search.
+clocks rows, beside the copy stamps but apart from them, keeps the answer for 30 s, and
+judges each clock on every request. Requests that miss the same namespace at the same
+moment share one read. A card applies on every process, the one that wrote it included,
+within 30 s. While a withhold applies in a namespace, a statement over its documents
+leaves the source out by a subquery over the documents table, and a read of named
+addresses reads their tags once for the list. A search of the namespace scans instead of
+reading the vector index, and the vector leg names it in `skipped` as `filtered`, which
+costs more CPU for each search.
 
 A read that cannot learn what is withheld leaves documents out rather than serve them,
-and its `degraded` notes say `knowledge: source_withhold_unread`:
+keeps nothing of it, and its `degraded` notes say `knowledge: source_withhold_unread`:
 
 - **Cards.** A card read that fails answers a namespace from its last answer up to 600 s
   old; a namespace with none leaves out every document that carries a `source:` tag.
-- **Sources and clocks.** A registry or clocks read that fails withholds every source
-  whose card says `withhold`, and keeps nothing.
+- **Sources.** A registry read that fails withholds every source whose card says
+  `withhold`.
+- **Clocks.** A clocks read that fails withholds every live native source whose card says
+  `withhold`; a mirrored source, a worker copy and a removed source stay out of it.
 - **Tags.** A tags read that fails leaves out every address it asked that is no copy
-  address. A reader to which a missing address means a deleted document, such as
-  `knowledge.access.explain` or the head read of a stored reference, refuses instead.
+  address.
 
-Copy stamps that cannot be read leave out copy addresses alone, as they always do.
+A reader to which a missing address means a deleted document, such as
+`knowledge.access.explain` or the head read of a stored reference, refuses instead for an
+address that is no copy address in a namespace whose card read failed with no last answer,
+or whose registry, clocks or tags read failed. Copy stamps that cannot be read leave out
+copy addresses alone, as they always do.
 
 ## A source a worker syncs for an agent
 

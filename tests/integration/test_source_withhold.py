@@ -10,8 +10,7 @@ again under the same name is served.
 
 A defect these fail on: a read that serves a withheld source's document, or one that
 leaves out another source's; a withhold judged from the age of the clocks row rather than
-its deletion time; `flag` that withholds; a withheld namespace read through its index; and
-a card of a removed source that withholds the source added again under its name.
+its deletion time; `flag` that withholds; and a withheld namespace read through its index.
 
 The clocks rows are written as the governance refresh writes them, and this process's
 withhold answers are dropped after each write, so the next read sees it.

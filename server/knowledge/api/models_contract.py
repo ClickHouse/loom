@@ -163,12 +163,10 @@ DeletionLagActionField = Annotated[
     DeletionAction | None,
     Field(
         description="Namespace admins only: what reads do once the source's deletion clock "
-        "is past its bound: flag shows the clock behind, withhold leaves the source's "
-        "documents out. While this source's deletion clock is past its bound, its documents "
-        "are left out of every read, and searches of its namespace scan instead of reading "
-        "the vector index, which costs more CPU for each search. A mirrored source or a "
-        "worker copy always withholds, so flag is refused for it; null keeps the stored "
-        "action.",
+        "is past its bound: flag shows the clock behind; withhold leaves the source's "
+        "documents out of every read and makes searches of its namespace scan instead of "
+        "reading the vector index, which costs more CPU; flag is refused for a mirrored "
+        "source or a worker copy, and null keeps the stored action.",
     ),
 ]
 

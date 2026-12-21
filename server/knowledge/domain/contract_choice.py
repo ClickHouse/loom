@@ -149,7 +149,9 @@ def parse_terms(raw: str) -> Terms | None:
 
 
 def parse_action(raw: str) -> DeletionAction:
-    """The stored deletion action; `withhold` for a value this build cannot read."""
+    """The stored deletion action; `withhold` for a value this build cannot read, '' as
+    well, as the card read that withholds documents (`store.catalog.withholding_cards`)
+    takes every value but `flag`."""
     return next((a for a in _ACTIONS if a == raw), "withhold")
 
 
@@ -165,7 +167,7 @@ def card_contract(columns: Mapping[str, Any] | None) -> CardContract:
         lag_bounds=parse_bounds(str(columns.get("lag_bounds") or "{}")),
         terms=_FORBIDDEN if unread else terms,
         terms_unread=unread,
-        deletion_lag_action=parse_action(str(columns.get("deletion_lag_action") or "flag")),
+        deletion_lag_action=parse_action(str(columns.get("deletion_lag_action", "flag"))),
     )
 
 

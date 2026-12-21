@@ -18,7 +18,7 @@ from server.knowledge.app.copy_freshness import Withheld
 SERVER = Path(__file__).resolve().parents[2] / "server"
 HOME = "server/knowledge/app/copy_freshness.py"
 # The fields of a withhold; `unread` is a common word, so only on a name that holds one.
-FIELDS = {"pairs", "tagged", "unread_native"}
+FIELDS = {"pairs", "tagged", "unread_native", "unread_clocks"}
 HOLDERS = {"held", "withheld"}
 
 

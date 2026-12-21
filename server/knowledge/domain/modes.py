@@ -280,21 +280,25 @@ class Clocks:
 _CLOCK_NAMES: Final[tuple[ClockName, ...]] = get_args(ClockName)
 
 
-def clocks_from_body(body: str) -> Clocks | None:
-    """The clocks a clocks row's body holds (`catalog_stats.clocks_body` writes it); None
-    for a body this build cannot read."""
+def _clocks_in(body: str, names: Iterable[ClockName]) -> dict[ClockName, Clock] | None:
+    """The clocks `names` of a clocks row's body (`catalog_stats.clocks_body` writes it);
+    None when the body, or one of those clocks, is one this build cannot read."""
     try:
         raw = json.loads(body)["clocks"]
-        return Clocks(
-            **{
-                name: Clock(
-                    parse_iso_aware(raw[name]["at"]), int(raw[name]["bound_s"]), raw[name]["state"]
-                )
-                for name in _CLOCK_NAMES
-            }
-        )
+        return {
+            name: Clock(
+                parse_iso_aware(raw[name]["at"]), int(raw[name]["bound_s"]), raw[name]["state"]
+            )
+            for name in names
+        }
     except (KeyError, TypeError, ValueError):
         return None
+
+
+def clocks_from_body(body: str) -> Clocks | None:
+    """The four clocks a clocks row's body holds; None for a body this build cannot read."""
+    found = _clocks_in(body, _CLOCK_NAMES)
+    return None if found is None else Clocks(**found)
 
 
 def _utc(moment: datetime) -> datetime:
@@ -350,12 +354,12 @@ def native_withheld(body: str | None, computed_at: datetime | None, now: datetim
     (the clock is unknown), or a deletion time past its bound at `now`. Decided from the
     stored time and bound, never the row's stored state, which was judged when the row
     was written: the stored time only moves forward, so a row within its bound serves the
-    source until the bound passes, however late the next refresh. A body this build
-    cannot read is no row."""
-    clocks = clocks_from_body(body or "")
-    if clocks is None or computed_at is None:
+    source until the bound passes, however late the next refresh. Only the deletion clock
+    is read: a body whose deletion clock this build cannot read is no row."""
+    found = _clocks_in(body or "", ("deletion",))
+    if found is None or computed_at is None:
         return True
-    deletion = clocks.deletion
+    deletion = found["deletion"]
     if (_utc(now) - _utc(computed_at)).total_seconds() > max(CLOCKS_KNOWN_MIN_S, deletion.bound_s):
         return True
     state = clock_state(

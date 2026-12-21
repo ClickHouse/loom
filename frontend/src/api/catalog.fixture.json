@@ -152,6 +152,7 @@
               }
             }
           ],
+          "deletion_lag_action": "flag",
           "qualification": null
         },
         "items": [
@@ -356,6 +357,7 @@
               }
             }
           ],
+          "deletion_lag_action": "flag",
           "qualification": null
         },
         "items": [],
@@ -571,6 +573,7 @@
               }
             }
           ],
+          "deletion_lag_action": "flag",
           "qualification": {
             "stage": "live",
             "api_version": "v2",
@@ -810,6 +813,7 @@
               }
             }
           ],
+          "deletion_lag_action": "flag",
           "qualification": null
         },
         "items": [

@@ -2391,12 +2391,12 @@ with `knowledge.source.update` once every server is upgraded.
 
 `deletion_lag_action` says what reads do once a source's deletion clock is past its
 bound: `flag`, the default, shows the clock `behind`; `withhold` leaves the source's
-documents out of every read until a full listing brings the clock within its bound
+documents out of every read, and makes searches of its namespace scan instead of reading
+the vector index, which costs more CPU for each search, until a full listing brings the
+clock within its bound
 ([a source past its deletion bound](../architecture/document-sources.md#a-source-past-its-deletion-bound)).
-While this source's deletion clock is past its bound, its documents are left out of every
-read, and searches of its namespace scan instead of reading the vector index, which costs
-more CPU for each search. A mirrored source or a worker copy always withholds, so `flag`
-is refused for it with `deletion_always_withheld`.
+A mirrored source or a worker copy always withholds, so `flag` is refused for it with
+`deletion_always_withheld`.
 
 ```bash
 loom call knowledge.source.update namespace=eng name=team-wiki deletion_lag_action=withhold

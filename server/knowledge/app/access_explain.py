@@ -62,8 +62,9 @@ from server.operations.base import Role
 from server.settings import settings
 
 _UNREAD = (
-    "The grants, roles, access lists, memberships or source verification times that decide "
-    "this answer could not be read; resend the call."
+    "The grants, roles, access lists, memberships, source verification times, deletion "
+    "actions, deletion clocks or document tags that decide this answer could not be read; "
+    "resend the call."
 )
 # Whom no list entry names: only a list open to anyone admits them.
 _NOBODY = ReaderIdentity("", frozenset(), frozenset())
@@ -217,7 +218,8 @@ async def _withheld(org: str, docs: dict[Pair, dict[str, Any]]) -> set[Pair]:
     for all their namespaces (`copy_freshness.kept_at`). A mirror holds no stamp and no
     native withhold, so a mirrored copy is judged by its own list alone. What decides it,
     unread, raises `StampsUnread`, answered 503: a read leaves those documents out too,
-    but an unread stamp is no evidence that the source went unverified."""
+    but an unread stamp or clock is no evidence that the source went unverified or past
+    its bound."""
     return set(docs) - set(await copy_freshness.kept_at(org, docs, strict=True))
 
 

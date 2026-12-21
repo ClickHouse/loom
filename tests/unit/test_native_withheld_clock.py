@@ -4,8 +4,9 @@ of reads now, decided at each read from its newest clocks row.
 A defect these fail on: a source with no clocks row, or no deletion time, served; a row
 within its bound withheld because a refresh ran late; a row past its bound served because
 it was not refreshed; a row too old to say anything of the clock served; a body this build
-cannot read served; the state the row was written with trusted over its time and bound;
-and the unknown floor out of step with the refresh's cadence.
+cannot read served; a source withheld because another clock than the deletion clock is in
+a shape this build cannot read; the state the row was written with trusted over its time
+and bound; and the unknown floor out of step with the refresh's cadence.
 """
 
 from __future__ import annotations
@@ -87,6 +88,16 @@ def test_a_row_older_than_the_floor_and_its_bound_says_the_clock_is_unknown() ->
 )
 def test_a_body_this_build_cannot_read_is_no_row(body: str) -> None:
     assert native_withheld(body, WRITTEN, WRITTEN)
+
+
+def test_only_the_deletion_clock_decides() -> None:
+    """A later build's other clocks, in a shape this build cannot read, leave the source
+    served while its deletion clock is within its bound."""
+    body = json.loads(_body(WRITTEN - timedelta(seconds=100)))
+    body["clocks"]["content"]["bound_s"] = None
+    del body["clocks"]["permissions"]
+    assert modes.clocks_from_body(json.dumps(body)) is None
+    assert not native_withheld(json.dumps(body), WRITTEN, WRITTEN)
 
 
 def test_the_stored_state_is_never_read() -> None:

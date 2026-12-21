@@ -34,13 +34,16 @@ its bound or unknown (`modes.native_withheld`, decided on every request from its
 clocks row): a read leaves out every address of the namespace whose stored row carries
 the source's `source:<name>` tag (`Withheld.tagged`), each statement through a subquery
 over the documents table (`documents.held_addresses_sql`). The withhold cards and their
-clocks rows are read apart from the stamps and kept by a cache of their own, with a rule
-of their own: a card read that fails serves the namespace's last good answer for up to
-`WITHHOLD_CARDS_STALE_S`, and a namespace with none leaves out every document there that
-carries a `source:` tag (`Withheld.unread_native`); a clocks read that fails withholds
-only the sources whose cards say withhold. A failed stamps read never adds a native part.
-What a native withhold leaves out decides what a reader sees, so a statement that carries
-it, and its task's later ones, runs with the decision settings.
+clocks rows are read apart from the stamps, as the stamps are (`NamespaceReads`), and kept
+for `WITHHOLD_FRESH_S`, with a failure rule of their own: a card read that fails serves
+the namespace's last good answer for up to `WITHHOLD_CARDS_STALE_S`, and a namespace with
+none leaves out every document there that carries a `source:` tag
+(`Withheld.unread_native`); a registry or clocks read that fails withholds only the
+sources whose cards say withhold (`Withheld.unread_clocks`) and keeps nothing of their
+namespaces. A reader to which a missing address means a deleted document refuses instead
+of either (`kept` with `strict`). A failed stamps read never adds a native part. What a
+native withhold leaves out decides what a reader sees, so a statement that carries it, and
+its task's later ones, runs with the decision settings.
 
 An answer that reports coverage counts the copies its ranked statements withheld
 (`counted_rows`): the statement selects the withheld term's positive form as a column in
@@ -116,8 +119,11 @@ class SourceStamp(NamedTuple):
 
 
 class StampsUnread(RuntimeError):
-    """A namespace's stamps were not read: one read found more assigned sources than
-    it may return, or a reader that cannot answer without them found them unread."""
+    """What a read of a namespace leaves out could not be learned: one read of its copy
+    stamps, withhold cards or registrations found more rows than it may return, or a
+    reader that cannot answer without them (`kept` with `strict`) found its stamps, its
+    withhold cards, their sources' registrations or clocks rows, or its documents' tags
+    unread."""
 
 
 def bound_seconds() -> int:
@@ -182,15 +188,33 @@ class WithholdRow(NamedTuple):
     computed_at: datetime | None
 
 
-# How long a kept answer of a namespace's withhold cards is served before it is read again.
+class _Withholding(NamedTuple):
+    """A namespace's withhold cards of live native sources, each with its newest clocks
+    row, as one read answered them. `whole` is False when their registrations or clocks
+    rows were not read: each card is then answered with no clocks row, which withholds its
+    source, and the answer is not kept."""
+
+    rows: tuple[WithholdRow, ...] = ()
+    whole: bool = True
+
+
+# How long a process answers a namespace's withhold cards from the read it kept.
 WITHHOLD_FRESH_S: Final = STAMP_CACHE_SECONDS
 # not a setting: how long a card read that fails serves the namespace's last good answer,
 # as revocation keeps its last good snapshot
 WITHHOLD_CARDS_STALE_S: Final = 600.0
-# Each namespace's withhold cards with their newest clocks rows, and when that read began
-# (`time.monotonic()`), kept WITHHOLD_CARDS_STALE_S from then.
-_withholding: TtlCache[tuple[str, str], tuple[float, tuple[WithholdRow, ...]]] = TtlCache(
-    WITHHOLD_CARDS_STALE_S, name="knowledge.withholding_sources", maxsize=10_000
+# Each namespace's whole withhold answer, kept WITHHOLD_FRESH_S from the start of its read,
+# and the reads in flight, which requests that miss a namespace at the same moment share.
+_withholding: TtlCache[tuple[str, str], _Withholding] = TtlCache(
+    WITHHOLD_FRESH_S, name="knowledge.withholding_sources", maxsize=10_000
+)
+_withholding_reads = NamespaceReads(
+    _withholding, name="knowledge.withholding_sources", keep=lambda answer: answer.whole
+)
+# Each namespace's last whole answer, kept WITHHOLD_CARDS_STALE_S from the start of its
+# read: what a card read that fails answers.
+_last_good: TtlCache[tuple[str, str], tuple[WithholdRow, ...]] = TtlCache(
+    WITHHOLD_CARDS_STALE_S, name="knowledge.withholding_sources_last_good", maxsize=10_000
 )
 
 
@@ -206,7 +230,8 @@ def reset() -> None:
     """Tests only."""
     _reads.clear()
     _changed.clear()
-    _withholding.clear()
+    _withholding_reads.clear()
+    _last_good.clear()
 
 
 async def _read(org: str, namespaces: list[str], ch: Any) -> _Stamps:
@@ -289,6 +314,10 @@ class Withheld:
     # WITHHOLD_CARDS_STALE_S: every document there that carries a `source:` tag is left
     # out. Never filled by a failed stamps read.
     unread_native: frozenset[str] = frozenset()
+    # The namespaces whose withhold cards were read but not their sources' registrations or
+    # clocks rows: each card's source there is in `tagged`, as a clock that cannot be read
+    # counts as past its bound, and a strict reader refuses their addresses (`kept`).
+    unread_clocks: frozenset[str] = frozenset()
 
     def __bool__(self) -> bool:
         """Whether anything is left out."""
@@ -432,14 +461,13 @@ async def counted_rows(
     return rows
 
 
-def _withhold_unread(org: str, e: BaseException, *, what: str) -> None:
+def _log_unread(org: str, e: BaseException, *, what: str) -> None:
     log.warning(
         "withhold %s unread for org %s; native sources are withheld by the failure rule: %s",
         what,
         log_value(org),
         error_summary(e),
     )
-    degradations.partial("knowledge", "source_withhold_unread")
 
 
 async def _live_native(
@@ -457,96 +485,126 @@ async def _live_native(
     return [card for card in cards if card in live]
 
 
-def _by_namespace(
-    cards: Iterable[tuple[str, str, str]], clocks: Mapping[tuple[str, str], tuple[datetime, str]]
-) -> dict[str, tuple[WithholdRow, ...]]:
+def _answers(
+    cards: Iterable[tuple[str, str, str]],
+    clocks: Mapping[tuple[str, str], tuple[datetime, str]],
+    *,
+    whole: bool,
+) -> dict[str, _Withholding]:
+    """`cards` by namespace, each with its source's clocks row in `clocks`, none when
+    absent."""
     found: dict[str, list[WithholdRow]] = {}
     for namespace, name, source_id in sorted(cards):
         at, body = clocks.get((namespace, source_id), (None, None))
         found.setdefault(namespace, []).append(WithholdRow(name, body, at))
-    return {namespace: tuple(rows) for namespace, rows in found.items()}
+    return {namespace: _Withholding(tuple(rows), whole) for namespace, rows in found.items()}
 
 
-async def _read_withholding(
-    org: str, namespaces: list[str], ch: Any
-) -> tuple[dict[str, tuple[WithholdRow, ...]], bool]:
-    """The withhold cards of `namespaces` with their newest clocks rows, by namespace,
-    and whether every read answered. The cards are read first, and the registrations and
-    clocks only for a namespace with one. A card read that fails raises; a registration or
-    clocks read that fails answers every card found with no clocks row, which withholds
-    its source. More cards than STAMP_READ_ROWS fail as a card read does. Decision
-    statements, under their own query tag in the request's task."""
-    with query_tag("copy_withheld_sources"), decision_reads():
-        cards = await catalog_store.withholding_cards(
-            org, namespaces, limit=STAMP_READ_ROWS + 1, ch=ch
+async def _with_clocks(
+    org: str, cards: Sequence[tuple[str, str, str]], ch: Any
+) -> dict[str, _Withholding]:
+    """The `cards` of live native registrations (`_live_native`) by namespace, each with
+    its source's newest clocks row. A registry read that fails answers every card with no
+    clocks row, and a clocks read that fails every live card, so each withholds its
+    source, and neither answer is whole."""
+    try:
+        live = await _live_native(org, cards, ch)
+    except Exception as e:  # noqa: BLE001 — a registration that cannot be read withholds every card's source
+        _log_unread(org, e, what="registry")
+        return _answers(cards, {}, whole=False)
+    if not live:
+        return {}
+    try:
+        clocks = await catalog_store.newest_clocks_of(
+            org,
+            sorted({namespace for namespace, _, _ in live}),
+            sorted({source_id for _, _, source_id in live}),
+            ch=ch,
         )
-        if len(cards) > STAMP_READ_ROWS:
-            raise StampsUnread("withhold cards over the read's bound")
-        if not cards:
-            return {}, True
-        try:
-            live = await _live_native(org, cards, ch)
-            clocks = (
-                await catalog_store.newest_clocks_of(
-                    org,
-                    sorted({namespace for namespace, _, _ in live}),
-                    sorted({source_id for _, _, source_id in live}),
-                    ch=ch,
-                )
-                if live
-                else {}
-            )
-        except Exception as e:  # noqa: BLE001 — a clock that cannot be read counts as past its bound
-            _withhold_unread(org, e, what="clocks")
-            return _by_namespace(cards, {}), False
-    return _by_namespace(live, clocks), True
+    except Exception as e:  # noqa: BLE001 — a clock that cannot be read counts as past its bound
+        _log_unread(org, e, what="clocks")
+        return _answers(live, {}, whole=False)
+    return _answers(live, clocks, whole=True)
 
 
-async def _native(
-    org: str, namespaces: Sequence[str], ch: Any
-) -> tuple[frozenset[tuple[str, str]], frozenset[str]]:
-    """`Withheld.tagged` and `Withheld.unread_native` of `namespaces` now. A reserved
-    name is answered empty with no read. A namespace whose kept answer began at most
-    WITHHOLD_FRESH_S ago is answered from it; the others are read together and kept when
-    every read answered. A card read that fails answers a namespace from its kept answer,
-    at most WITHHOLD_CARDS_STALE_S old, and puts one with none in `unread_native`.
-    `native_withheld` is decided on every call against the rows."""
+async def _read_withholding(org: str, namespaces: list[str], ch: Any) -> dict[str, _Withholding]:
+    """Each of `namespaces` and its withhold answer: the cards first, then their
+    registrations and clocks rows only for a namespace with one (`_with_clocks`). A card
+    read that fails, or finds more than STAMP_READ_ROWS cards, raises. A whole answer is
+    kept as the namespace's last good one. Decision statements under their own query tag;
+    a failure is logged here, once for every request that waits for the read."""
     began = time.monotonic()
-    rows: dict[str, tuple[WithholdRow, ...]] = {}
-    # The namespaces read now, and the kept answer of those that hold one past its window.
-    missed: list[str] = []
-    stale: dict[str, tuple[WithholdRow, ...]] = {}
-    for ns in dict.fromkeys(namespaces):
-        if is_reserved_name(ns):
-            continue
-        entry = _withholding.get((org, ns))
-        if entry is not None and began - entry[0] <= WITHHOLD_FRESH_S:
-            rows[ns] = entry[1]
-            continue
-        missed.append(ns)
-        if entry is not None:
-            stale[ns] = entry[1]
-    unread: set[str] = set()
-    if missed:
+    with query_tag("copy_withheld_sources"), decision_reads():
         try:
-            found, whole = await _read_withholding(org, missed, ch)
-        except Exception as e:  # noqa: BLE001 — a card read that fails serves the kept answer, else withholds
-            _withhold_unread(org, e, what="cards")
-            rows |= stale
-            unread = {ns for ns in missed if ns not in stale}
-        else:
-            for ns in missed:
-                rows[ns] = found.get(ns, ())
-                if whole:
-                    _withholding.put((org, ns), (began, rows[ns]), started=began)
+            cards = await catalog_store.withholding_cards(
+                org, namespaces, limit=STAMP_READ_ROWS + 1, ch=ch
+            )
+            if len(cards) > STAMP_READ_ROWS:
+                raise StampsUnread("withhold cards over the read's bound")
+        except Exception as e:
+            _log_unread(org, e, what="cards")
+            raise
+        found = await _with_clocks(org, cards, ch) if cards else {}
+    answers = {namespace: found.get(namespace, _Withholding()) for namespace in namespaces}
+    for namespace, answer in answers.items():
+        if answer.whole:
+            _last_good.put((org, namespace), answer.rows, started=began)
+    return answers
+
+
+async def _native(org: str, namespaces: Sequence[str], ch: Any) -> Withheld:
+    """The native part of `withheld` for `namespaces` now: `tagged`, `unread_native` and
+    `unread_clocks`. A reserved name is answered empty with no read. The others are
+    answered from this process's cache; the namespaces that miss are read together, and
+    requests that miss one at the same moment share one read (`NamespaceReads`). A card
+    read that fails answers each namespace from its last good answer, at most
+    WITHHOLD_CARDS_STALE_S old, and puts one with none in `unread_native`; a registry or
+    clocks read that fails puts the namespaces of the cards it answered in
+    `unread_clocks`. Either notes `source_withhold_unread`. `native_withheld` is decided
+    on every call against the rows."""
+    asked = [ns for ns in dict.fromkeys(namespaces) if not is_reserved_name(ns)]
+    unread: frozenset[str] = frozenset()
+    try:
+        found = await _withholding_reads.get(
+            org, asked, lambda org, missed: _read_withholding(org, sorted(missed), ch)
+        )
+    except Exception:  # noqa: BLE001 — logged by the read; the last good answer serves, else withholds
+        found = {
+            ns: _Withholding(rows)
+            for ns in asked
+            if (rows := _last_good.get((org, ns))) is not None
+        }
+        unread = frozenset(ns for ns in asked if ns not in found)
+        degradations.partial("knowledge", "source_withhold_unread")
+    unread_clocks = frozenset(ns for ns, answer in found.items() if not answer.whole)
+    if unread_clocks:
+        degradations.partial("knowledge", "source_withhold_unread")
     now = utc_now()
     tagged = frozenset(
         (ns, source_tag(row.name))
-        for ns, held in rows.items()
-        for row in held
+        for ns, answer in found.items()
+        for row in answer.rows
         if native_withheld(row.body, row.computed_at, now)
     )
-    return tagged, frozenset(unread)
+    if not (tagged or unread):
+        # The org is kept only for a native part to bind: two answers with none compare equal.
+        return Withheld()
+    return Withheld(org=org, tagged=tagged, unread_native=unread, unread_clocks=unread_clocks)
+
+
+async def _stamps_or_none(org: str, namespaces: list[str], ch: Any) -> _Stamps | None:
+    """`stamps` of `namespaces`; None, logged and noted `copy_stamps_unread`, for stamps
+    that cannot be read."""
+    try:
+        return await stamps(org, namespaces, ch=ch)
+    except Exception as e:  # noqa: BLE001 — an unread freshness withholds, it must not fail the read
+        log.warning(
+            "copy stamps unread for org %s; its copy addresses are withheld: %s",
+            log_value(org),
+            error_summary(e),
+        )
+        degradations.partial("knowledge", "copy_stamps_unread")
+        return None
 
 
 async def withheld(
@@ -562,27 +620,18 @@ async def withheld(
     to withhold whose deletion clock is past its bound (`_native`). Each comparison is
     made on every call against the kept rows. The stamps are read for the namespaces of
     `copies`, every one of `namespaces` when None: a reader that holds addresses alone
-    asks for those that hold a copy address (`withheld_for`). Never raises: stamps that
-    cannot be read leave out every copy address of the namespaces they were read for, and
-    the request is noted `copy_stamps_unread`; withhold cards that cannot be read follow
-    `_native`'s rule and note `source_withhold_unread`."""
-    tagged, unread_native = await _native(org, namespaces, ch)
-    # The org is kept only for a native part to bind: two answers with none compare equal.
-    native = Withheld(
-        org=org if tagged or unread_native else "", tagged=tagged, unread_native=unread_native
-    )
+    asks for those that hold a copy address (`withheld_for`). The stamps and the withhold
+    cards are read at once. Never raises: stamps that cannot be read leave out every copy
+    address of the namespaces they were read for, and the request is noted
+    `copy_stamps_unread`; withhold cards that cannot be read follow `_native`'s rule and
+    note `source_withhold_unread`."""
     stamped = list(namespaces) if copies is None else [ns for ns in namespaces if ns in copies]
     if not stamped:
-        return native
-    try:
-        found = await stamps(org, stamped, ch=ch)
-    except Exception as e:  # noqa: BLE001 — an unread freshness withholds, it must not fail the read
-        log.warning(
-            "copy stamps unread for org %s; its copy addresses are withheld: %s",
-            log_value(org),
-            error_summary(e),
-        )
-        degradations.partial("knowledge", "copy_stamps_unread")
+        return await _native(org, namespaces, ch)
+    native, found = await asyncio.gather(
+        _native(org, namespaces, ch), _stamps_or_none(org, stamped, ch)
+    )
+    if found is None:
         unread = frozenset(ns for ns in stamped if not is_reserved_name(ns))
         return replace(native, unread=unread)
     bound = bound_seconds()
@@ -617,12 +666,13 @@ async def kept(
     address out and notes `source_withhold_unread`. With `strict`, for a caller to whom a
     missing address means a deleted document, an address left out because something was
     not read raises `StampsUnread` instead: a copy address where the stamps were not read,
-    any other where the withhold cards or the tags were not."""
+    any other where the withhold cards, their sources' registrations or clocks rows, or
+    the tags were not."""
     asked = list(uris)
     native = [uri for uri in asked if not is_copy_address(uri)]
     if strict and (
         (namespace in held.unread and len(native) < len(asked))
-        or (namespace in held.unread_native and native)
+        or (native and (namespace in held.unread_native or namespace in held.unread_clocks))
     ):
         raise StampsUnread("the namespace's withhold state was not read")
     tags: Mapping[str, Collection[str]] = {}
@@ -633,7 +683,8 @@ async def kept(
         except Exception as e:  # tags that cannot be read leave the addresses out, or refuse
             if strict:
                 raise StampsUnread("the documents' tags were not read") from e
-            _withhold_unread(org, e, what="tags")
+            _log_unread(org, e, what="tags")
+            degradations.partial("knowledge", "source_withhold_unread")
             return [
                 uri
                 for uri in asked
@@ -660,16 +711,22 @@ async def kept_at(
 ) -> list[tuple[str, str]]:
     """`pairs`, each the (namespace, address) a read checks, in order, without those a
     read leaves out: one `withheld_for` read for them, then one `kept` call for each
-    namespace's addresses."""
+    namespace's addresses, run at once."""
     asked = list(pairs)
     by_namespace: dict[str, list[str]] = {}
     for namespace, uri in asked:
         by_namespace.setdefault(namespace, []).append(uri)
     held = await withheld_for(org, asked, ch=ch)
+    lists = await asyncio.gather(
+        *(
+            kept(held, org, namespace, uris, strict=strict, ch=ch)
+            for namespace, uris in by_namespace.items()
+        )
+    )
     served = {
         (namespace, uri)
-        for namespace, uris in by_namespace.items()
-        for uri in await kept(held, org, namespace, uris, strict=strict, ch=ch)
+        for namespace, uris in zip(by_namespace, lists, strict=True)
+        for uri in uris
     }
     return [pair for pair in asked if pair in served]
 
