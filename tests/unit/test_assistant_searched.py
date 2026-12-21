@@ -24,6 +24,7 @@ from server.assistant.domain.searched import (
     searched,
 )
 from server.auth.context import set_current_auth
+from server.code.domain.index.repo_documents import ADDRESS_ROOT
 from server.core import request_work
 from server.core.errors import AssistantUpstreamError
 from server.core.read_envelope import (
@@ -34,6 +35,8 @@ from server.core.read_envelope import (
     SourceNote,
     present_coverage,
 )
+from server.knowledge.domain.card_tags import REPO_PREFIX
+from server.knowledge.domain.source_fields import REPO_FILE_KIND
 from server.llm import agent as model
 from server.observability.event_args import coverage_columns, request_work_columns
 from server.operations.toolsets import ASSISTANT_OP_INPUTS
@@ -185,6 +188,17 @@ def test_a_list_filter_is_named_by_its_distinct_values_in_order() -> None:
     assert searched(receipts) == ["a, b (tag x; tag y)"]
 
 
+def test_a_path_prefix_is_named_as_the_search_strips_it() -> None:
+    receipts = [
+        _Receipt("knowledge.search", uri_prefix=[" docs/", "docs/ "]),
+        _Receipt("knowledge.search", uri_prefix=["docs/"]),
+    ]
+    assert searched(receipts) == ["all sources (under docs/)"]
+    assert search_filters("knowledge.search", {"uri_prefix": [" docs/"]}) == {
+        "uri_prefix": ["docs/"]
+    }
+
+
 def test_a_search_is_named_by_the_filters_its_op_takes() -> None:
     receipt = _Receipt(
         "knowledge.grep", uri_prefix=["docs/"], kinds=["wiki"], since="2026-01-01T00:00:00Z"
@@ -315,6 +329,24 @@ def test_a_source_behind_in_one_block_leaves_the_union_incomplete() -> None:
     ]
     # The first block counted the source current without naming it, so the count stays.
     assert union.sources_current == 1
+
+
+def test_sources_of_one_name_in_several_namespaces_stay_apart() -> None:
+    """A source name is unique only in its namespace: one block's two `wiki` sources stay
+    two entries, worst first, and another block's one `wiki` joins the worst of them."""
+    leg = LegCoverage(leg="knowledge", state="searched", hits=1)
+    behind = SourceCoverage(name="wiki", kind="wiki", state="behind", lag_bound_s=600)
+    paused = SourceCoverage(name="wiki", kind="wiki", state="paused", lag_bound_s=60)
+    both = _search(_block(leg, sources=[behind, paused]))
+    union = coverage_union([both])
+    assert union is not None and [s.state for s in union.sources] == ["paused", "behind"]
+    later = SourceCoverage(name="wiki", kind="wiki", state="behind", lag_bound_s=900)
+    union = coverage_union([both, _search(_block(leg, sources=[later]))])
+    assert union is not None
+    assert [(s.state, s.lag_bound_s) for s in union.sources] == [
+        ("paused", 900),
+        ("behind", 600),
+    ]
 
 
 def test_withheld_counts_take_the_largest_never_the_sum() -> None:
@@ -533,6 +565,38 @@ def test_a_document_search_offers_exactly_its_row() -> None:
     assert not {"sources", "tags", "since", "date"} & set(
         _descriptor("loom_memory_search")["properties"]
     )
+
+
+def test_a_repository_file_is_narrowed_to_by_its_address_not_by_a_source(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A repository's file names no source: its hit's `synced_from.name` is `repo:<id>`,
+    which no registered source can have, so the description sends the model to the start
+    of the file's address in `uri_prefix`, which the search runs."""
+    (described,) = tools.Tools("acme", "acme-handbook", "t", "r").descriptors({"knowledge.search"})
+    description = described["function"]["description"]
+    for named in (f"`{REPO_FILE_KIND}`", f"`{REPO_PREFIX}<id>`", f"`{ADDRESS_ROOT}<id>:`"):
+        assert named in description
+    prefix = f"{ADDRESS_ROOT}abc123:"
+    repo_file = {
+        "source_uri": f"{prefix}docs/deploys.md",
+        "section": "Freezes",
+        "revision": 1,
+        "synced_from": {"name": f"{REPO_PREFIX}abc123", "kind": REPO_FILE_KIND},
+    }
+
+    def found(name: str, _arguments: dict[str, Any]) -> dict[str, Any]:
+        leg = LegCoverage(leg="knowledge" if name == SEARCH else "memory", state="searched")
+        return {"results": [repo_file] if name == SEARCH else [], "coverage": _block(leg)}
+
+    turns: list[Turn | str] = [
+        Turn(calls=[(SEARCH, {"query": "deploy freeze"})]),
+        Turn(calls=[(SEARCH, {"query": "deploy freeze", "uri_prefix": [prefix]})]),
+        ABSTAIN,
+    ]
+    answer, events = run_answer(monkeypatch, "hi", turns=turns, live=True, tools_answer=found)
+    assert _citations(events)["searched"] == answer.searched
+    assert answer.searched == [ALL_SOURCES, f"all sources (under {prefix})"]
 
 
 def _calls(monkeypatch: pytest.MonkeyPatch) -> tuple[tools.Tools, list[dict[str, Any]]]:

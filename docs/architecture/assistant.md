@@ -192,7 +192,10 @@ server accepted, never from the answer's text:
   when none returned one. A leg takes the entry that falls furthest short of a whole
   read, with its reason, the hits summed and the longest time; a skip the request
   narrowed falls short of nothing. A source takes its worst state, its earliest sync and
-  its largest lag bound. Withheld and trimmed counts take each reason's largest count,
+  its largest lag bound. A source name is unique only in its namespace, so a block that
+  reads several namespaces can list one name more than once: the name keeps as many
+  entries as the block that lists it most often, each block's worst joined with the
+  worst held. Withheld and trimmed counts take each reason's largest count,
   never the sum, as two searches can withhold the same item. The counts a block's
   summary view keeps in place of names, `sources_current`, `sources_more` and
   `source_notes_more`, take the largest count among the blocks, as the names are gone,
@@ -324,7 +327,10 @@ offered and may send, hidden ones included; an op without a row offers the commo
 inputs its schema shows. An input outside them is refused as outside the tool's schema.
 The search's description tells the model to name only a source a hit's
 `synced_from.name` gave: the search refuses any other as `unknown_source`, which ends the
-answer. A search repeats an earlier one, and is refused as a repeat, only with the same
+answer. A repository's file names no source: its hit's `synced_from` is `repo:<id>` of
+kind `repo_file`, a name no registered source can have, so the description sends the
+model to `uri_prefix` `repo-doc:<id>:`, the start of each of that repository's file
+addresses. A search repeats an earlier one, and is refused as a repeat, only with the same
 normalized query and the same filters, a list's values in any order: another `top_k`, a
 filter sent empty or a `date` without a window searches the same again. A page of its
 hits serves the search whose reply named it, whatever else the call carries, so a page

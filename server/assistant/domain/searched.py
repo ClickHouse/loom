@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping, Sequence
 from datetime import UTC
+from functools import reduce
 from typing import Any, Final, Protocol
 
 from pydantic import AwareDatetime, TypeAdapter
@@ -31,6 +32,7 @@ from server.core.read_envelope import (
     WithheldReason,
     coverage_notes,
     finish_coverage,
+    larger,
 )
 
 # What `searched` says for a search that names no source.
@@ -86,14 +88,18 @@ class ReceiptView(Protocol):
 
 def search_filters(op: str, arguments: Mapping[str, Any]) -> dict[str, Any]:
     """The filters of `op`'s `SEARCH_FILTERS` that `arguments` set, by name, each list as
-    its distinct strings in sorted order and `date` only when it is `created` beside a
-    window, the one case the search compares it, so two calls that select the same
-    documents hold the same filters; none for an op not in the table."""
+    its distinct strings in sorted order, each path prefix stripped as the search strips
+    it, and `date` only when it is `created` beside a window, the one case the search
+    compares it, so two calls that select the same documents hold the same filters; none
+    for an op not in the table."""
     out: dict[str, Any] = {}
     for name in SEARCH_FILTERS.get(op, ()):
         value = arguments.get(name)
         if isinstance(value, list):
-            value = sorted({v for v in value if isinstance(v, str) and v})
+            strings = (v for v in value if isinstance(v, str))
+            if name == "uri_prefix":
+                strings = (v.strip() for v in strings)
+            value = sorted({v for v in strings if v})
         if value not in (None, [], ""):
             out[name] = value
     if out.get("date") != "created" or not ("since" in out or "until" in out):
@@ -169,8 +175,11 @@ def coverage_union(receipts: Iterable[ReceiptView]) -> Coverage | None:
     A leg takes the entry that falls furthest short of a whole read (`_LEG_RANK`), with
     its reason and details, the hits summed, the longest time and the union of the
     namespaces. A source takes its worst state, the earliest sync and the largest lag
-    bound. The withheld and trimmed counts take each reason's largest count, never a
-    sum, since two searches can count one copy. Gaps and source notes are each kept once.
+    bound; a name is unique only in its namespace, so a block can list several sources
+    of one name, and the name keeps as many entries as the block that lists it most
+    often, each block's worst joined with the worst held. The withheld and trimmed
+    counts take each reason's largest count, never a sum, since two searches can count
+    one copy. Gaps and source notes are each kept once.
     The counts a summary view keeps in place of names (`sources_current`, `sources_more`,
     `source_notes_more`) take the largest count among the blocks, since the names they
     stand for are gone, so `sources_current` can overstate: a source one block counts as
@@ -181,7 +190,7 @@ def coverage_union(receipts: Iterable[ReceiptView]) -> Coverage | None:
     if not blocks:
         return None
     legs: dict[str, LegCoverage] = {}
-    sources: dict[str, SourceCoverage] = {}
+    sources: dict[str, list[SourceCoverage]] = {}
     withheld: dict[WithheldReason, int] = {}
     trimmed: dict[TrimmedReason, int] = {}
     gaps: dict[str, Gap] = {}
@@ -190,9 +199,8 @@ def coverage_union(receipts: Iterable[ReceiptView]) -> Coverage | None:
         for leg in block.legs:
             held = legs.get(leg.leg)
             legs[leg.leg] = leg if held is None else _leg(held, leg)
-        for source in block.sources:
-            known = sources.get(source.name)
-            sources[source.name] = source if known is None else _source(known, source)
+        for name, listed in _by_name(block.sources).items():
+            sources[name] = _sources(sources.get(name, []), listed)
         for reason, n in block.withheld.items():
             withheld[reason] = max(withheld.get(reason, 0), n)
         for why, n in block.trimmed.items():
@@ -203,7 +211,7 @@ def coverage_union(receipts: Iterable[ReceiptView]) -> Coverage | None:
     union = Coverage(
         complete=True,
         legs=list(legs.values()),
-        sources=list(sources.values()),
+        sources=[source for listed in sources.values() for source in listed],
         sources_current=_most(b.sources_current for b in blocks),
         sources_more=_most(b.sources_more for b in blocks),
         withheld=withheld,
@@ -249,10 +257,27 @@ def _leg(held: LegCoverage, more: LegCoverage) -> LegCoverage:
     return worse.model_copy(
         update={
             "hits": _sum(held.hits, more.hits),
-            "ms": _max(held.ms, more.ms),
+            "ms": larger(held.ms, more.ms),
             "namespaces": _union(held.namespaces, more.namespaces),
         }
     )
+
+
+def _by_name(sources: Iterable[SourceCoverage]) -> dict[str, list[SourceCoverage]]:
+    """One block's `sources` by name, each name's entries worst state first."""
+    out: dict[str, list[SourceCoverage]] = {}
+    for source in sources:
+        out.setdefault(source.name, []).append(source)
+    for listed in out.values():
+        listed.sort(key=lambda s: _SOURCE_RANK[s.state], reverse=True)
+    return out
+
+
+def _sources(held: list[SourceCoverage], more: list[SourceCoverage]) -> list[SourceCoverage]:
+    """One name's entries, worst first, joined with a block's: the worst of each with the
+    worst of the other and so on, then the longer list's rest, still worst first."""
+    joined = [_source(h, m) for h, m in zip(held, more, strict=False)]
+    return [*joined, *held[len(more) :], *more[len(held) :]]
 
 
 def _source(held: SourceCoverage, more: SourceCoverage) -> SourceCoverage:
@@ -261,7 +286,7 @@ def _source(held: SourceCoverage, more: SourceCoverage) -> SourceCoverage:
     return worse.model_copy(
         update={
             "last_synced_at": min(synced, default=None),
-            "lag_bound_s": _max(held.lag_bound_s, more.lag_bound_s),
+            "lag_bound_s": larger(held.lag_bound_s, more.lag_bound_s),
         }
     )
 
@@ -278,7 +303,7 @@ def _notes(block: Coverage) -> CoverageNotes:
 
 
 def _most(counts: Iterable[int | None]) -> int | None:
-    return max((n for n in counts if n is not None), default=None)
+    return reduce(larger, counts, None)
 
 
 def _agreed(values: Iterable[str | None]) -> str | None:
@@ -288,10 +313,6 @@ def _agreed(values: Iterable[str | None]) -> str | None:
 
 def _sum(a: int | None, b: int | None) -> int | None:
     return None if a is None and b is None else (a or 0) + (b or 0)
-
-
-def _max(a: int | None, b: int | None) -> int | None:
-    return a if b is None else b if a is None else max(a, b)
 
 
 def _union(a: Sequence[str] | None, b: Sequence[str] | None) -> list[str] | None:
