@@ -819,7 +819,9 @@ name is refused before it is authorized
 When `LOOM_IDENTITY_PROVIDER` is empty the server infers the mode: auth off gives
 `single-user`, auth on with `LOOM_SELF_SIGNUP=open` gives `trust-network`, auth on
 otherwise gives `gateway`. A non-loopback bind with sign-up open also needs `trust-network`
-set explicitly. [Deployment](../operations/deployment.md#identity-modes) lists
+set explicitly. With auth off and another mode set, nothing fills a call without a token: one
+that names a namespace but no org is refused with 400 `IDENTITY_INCOMPLETE`, so no row is
+written under an empty org. [Deployment](../operations/deployment.md#identity-modes) lists
 each mode's settings.
 
 ## Related

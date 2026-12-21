@@ -38,6 +38,7 @@ from server.code.domain.index.repos import (
 )
 from server.code.domain.index.repos import reset_for_tests as reset_snapshot_for_tests
 from server.core import governance_journal, pg, readiness
+from server.core.listed_names import quoted_name
 from server.core.secrets_at_rest import seal, unseal
 from server.observability import degradations
 from server.settings import settings
@@ -644,6 +645,20 @@ def parse_ls_remote(text: str) -> dict[str, Any]:
     return {"default_branch": default, "branches": branches}
 
 
+def _path_unread(repo: str, remote: str, returncode: int, said: str) -> ValueError:
+    """A failed read of the repository at a path on this host. git's words name the path,
+    which the operator configured and the caller did not name, so they go to the server
+    log, the operator's, and the sentence says whom to ask. No token and no proxy
+    password reaches the read of a path, so the words hold neither."""
+    logger.warning(
+        "git ls-remote of %s at %s exited %s: %s", repo, remote, returncode, said.strip()[-600:]
+    )
+    return ValueError(
+        f"could not read the repository {quoted_name(repo)} at its path (the server log "
+        "has git's reason); ask the operator who configured it"
+    )
+
+
 async def _ls_remote(
     repo: str,
     token: str,
@@ -656,16 +671,31 @@ async def _ls_remote(
     """`git ls-remote <flag> <remote> <refs>` against the repository's remote: its
     stdout, or ValueError with a sentence a person can act on. Authenticates through the
     environment (the token never reaches argv); the child never outlives the call.
-    `proxy_identity` names the repository to an operator's git proxy: no row holds it yet."""
+    `proxy_identity` names the repository to an operator's git proxy: no row holds it yet.
+    A remote that is a path on this host (an operator entry's, or the copy of it a
+    branch's row holds) is named as the clone and the fetch name it (`job_remote`,
+    `upload_pack_args`), so the three read one repository."""
     from server.code.app.index.git_proxy import GitProxyRefused, refused_by_proxy
-    from server.code.app.index.gitrepo import auth_env, remote_access
+    from server.code.app.index.gitrepo import (
+        auth_env,
+        is_local_remote,
+        job_remote,
+        remote_access,
+        upload_pack_args,
+    )
     from server.code.app.index.sandbox import run_job
 
-    remote = git_remote or remote_for(repo)
-    provider = parse_remote(remote).provider
+    remote = job_remote(git_remote or remote_for(repo))
+    local = is_local_remote(remote)
+    # A path has no provider to name. Any other remote is parsed here for the provider
+    # the sentences below name. `code.repo.add_branch` asked this parse of the same text
+    # before it called. `code.repo.add` and `code.repo.remote_branches` pass the URL
+    # their own parse built, which this one refuses where the host is a bracketed IPv6
+    # address: the built URL has no brackets.
+    provider = "git" if local else parse_remote(remote).provider
     try:
         done = await run_job(
-            ["git", "ls-remote", flag, remote, *refs],
+            ["git", "ls-remote", *upload_pack_args(remote), flag, remote, *refs],
             env=auth_env(token, remote),
             timeout_s=timeout_s,
             keep_stdout=True,
@@ -678,6 +708,8 @@ async def _ls_remote(
     out, err = done.stdout, done.stderr
     if done.returncode != 0:
         said = err.decode(errors="replace")
+        if local:
+            raise _path_unread(repo, remote, done.returncode, said)
         # An add's first contact with the remote: the operator's git proxy is named when
         # it is what refused.
         if refused := refused_by_proxy(said):

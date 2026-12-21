@@ -2035,7 +2035,8 @@ Otherwise:
   ports a job connects to. The ingest pass note and `workers.status` name the skip; the
   entry resumes once the sandbox is available;
 - self-registered repositories on a local path keep the parser tier and the static
-  compiler tiers but get no build-based tier (C/C++);
+  compiler tiers but get no build-based tier
+  ([which tiers](../features/code-index/repositories.md#self-service-repositories));
 - adding a repository or a branch from the page is refused with `SANDBOX_UNAVAILABLE`.
 
 **Self-registered repositories without the sandbox.**
