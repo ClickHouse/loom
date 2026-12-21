@@ -1,6 +1,6 @@
 """Every reader and writer of a memory revision reads and writes the journal
-(`loom.memory_journal`): no statement names `loom.memory_revisions`, which migration 137
-emptied (storage-authority.md, "The journal and the vector stage"). And every statement
+(`loom.memory_journal`): no statement names `loom.memory_revisions`, which migration 138
+drops (storage-authority.md, "The journal and the vector stage"). And every statement
 that points a delivery at a commit time writes the journal row it points at in the same
 statement, the premise of the partition drop's check (`pg_journal.drop_past`)."""
 
@@ -14,14 +14,8 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 
-# The maps that still name the emptied table, each listing every Postgres table: the
-# authority migration's classes, the erasure census's tables without memory content and the
-# tables an org's deletion leaves.
-_CLASSIFIED = {
-    ("server/core/authority_copy.py", "TABLE_CLASSES"),
-    ("server/erasure/store/steps_pg.py", "PG_NO_MEMORY_CONTENT"),
-    ("server/erasure/store/org_scope.py", "PG_ORG_KEPT"),
-}
+# Where a statement can name a table: the server and the operator tools.
+_SOURCES = ("server", "scripts", "bench", "dev")
 
 
 def _definitions(tree: ast.Module) -> list[tuple[int, int, str]]:
@@ -38,9 +32,9 @@ def _definitions(tree: ast.Module) -> list[tuple[int, int, str]]:
 
 
 def _naming() -> set[tuple[str, str]]:
-    """Each file and top-level definition of `server/` with a string naming the table."""
+    """Each file and top-level definition of `_SOURCES` with a string naming the table."""
     found = set()
-    for path in sorted((ROOT / "server").rglob("*.py")):
+    for path in sorted(p for d in _SOURCES for p in (ROOT / d).rglob("*.py")):
         text = path.read_text()
         if "memory_revisions" not in text:
             continue
@@ -56,9 +50,9 @@ def _naming() -> set[tuple[str, str]]:
 
 
 def test_no_statement_names_the_revisions_table(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Only the maps that classify every Postgres table name it; no statement does, and the
-    payload clearing pass that nulled its payloads is gone with its setting."""
-    assert _naming() == _CLASSIFIED
+    """Nothing in the server or the operator tools names it, and the payload clearing pass
+    that nulled its payloads is gone with its setting."""
+    assert _naming() == set()
     assert not (ROOT / "server/memory/workers/pg_payload_clear.py").exists()
     from server.settings import Settings
     from server.settings._env import unknown_env_keys

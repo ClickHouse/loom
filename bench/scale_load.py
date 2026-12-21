@@ -4,9 +4,9 @@ Offline and free: no provider call, the fake embedder's dimensions. `load-ch` wr
 shaped like a `memory.set` into ClickHouse `loom.memory` (whose materialized view fills
 `loom.memory_versions`) and `loom.memory_embeddings`, generated inside ClickHouse by
 `INSERT…SELECT` from `numbers()`, so a load of millions takes minutes and no client memory.
-`load-pg` copies those rows into the Postgres authority's `loom.memory_current` and
-`loom.memory_revisions`, streamed from ClickHouse in the shape
-`server.memory.store.pg_memory.encode_row` writes. `measure` then drives the real ops
+`load-pg` copies each key's head into the Postgres authority's `loom.memory_current`,
+streamed from ClickHouse in the shape a commit stores, with each namespace's journal floor
+above them, as the authority mover leaves a namespace. `measure` then drives the real ops
 through a running server and reads what the stores report: parts, part-log rates, the vector
 read's bytes against its part count, table and index sizes. `erase` times a user erasure and
 an org erasure; `pg` times a vacuum and a `COPY` of one org's rows; `optimize` merges the
@@ -308,12 +308,14 @@ def load_pg(args: argparse.Namespace, ch: Any = None, dsn: str = "") -> None:
 
 
 async def _load_pg(args: argparse.Namespace, ch: Any = None, dsn: str = "") -> None:
-    """Every version (`loom.memory_versions`) into memory_revisions, per (org,
-    namespace), numbered by version as commits would have numbered them; each key's
-    newest revision into memory_current; then the scope generations."""
+    """Each key's newest version (`loom.memory_versions`) into memory_current, per (org,
+    namespace), numbered 1..n by version, as the authority mover numbers the heads it
+    copies; then the namespace's journal floor at the highest of them and its newest
+    version's time, since Postgres keeps none of the older versions, and the scope
+    generations."""
     import asyncpg
 
-    from server.memory.store.pg_memory import encode_row
+    from server.memory.store.pg_memory import encode_row, slim_row
 
     env = {} if ch is not None and dsn else _env(args.env)
     ch = ch or ch_client(env)
@@ -329,74 +331,68 @@ async def _load_pg(args: argparse.Namespace, ch: Any = None, dsn: str = "") -> N
     cols = (
         "org",
         "namespace",
-        "seq",
+        "agent",
         "user_id",
+        "session_id",
+        "memory_key",
         "memory_id",
         "version",
+        "seq",
         "content_sha256",
-        "actor",
-        "source_class",
-        "request_id",
-        "committed_at",
         "row",
-        "audit",
     )
     for org, namespace in scopes:
         seq = 0
+        newest = None
         batch: list[tuple[Any, ...]] = []
-        head_seq: dict[tuple[str, str, str, str], int] = {}
         async with pg.transaction():
             for r in _rows_from_ch(
                 ch,
-                "SELECT * EXCEPT (value_preview, value_len) FROM loom.memory_versions "
-                "WHERE org = {o:String} AND namespace = {n:String} ORDER BY version",
+                "SELECT * FROM (SELECT * EXCEPT (value_preview, value_len) "
+                "FROM loom.memory_versions WHERE org = {o:String} AND namespace = {n:String} "
+                "ORDER BY version DESC LIMIT 1 BY agent, user_id, session_id, memory_key) "
+                "ORDER BY version",
                 {"o": org, "n": namespace},
             ):
                 seq += 1
                 stored = encode_row(_json_ready(r))
-                head_seq[
-                    (stored["agent"], stored["user_id"], stored["session_id"], stored["memory_key"])
-                ] = seq
+                at = r["updated_at"].replace(tzinfo=UTC)
+                newest = at if newest is None else max(newest, at)
                 batch.append(
                     (
                         org,
                         namespace,
-                        seq,
+                        stored["agent"],
                         stored["user_id"],
+                        stored["session_id"],
+                        stored["memory_key"],
                         uuid.UUID(stored["memory_id"]),
                         stored["version"],
+                        seq,
                         stored["content_sha256"],
-                        "",
-                        "asserted",
-                        "",
-                        r["updated_at"].replace(tzinfo=UTC),
-                        json.dumps(stored),
-                        json.dumps(_audit(stored)),
+                        json.dumps(slim_row(stored)),
                     )
                 )
                 if len(batch) >= 20_000:
                     await pg.copy_records_to_table(
-                        "memory_revisions", schema_name="loom", records=batch, columns=cols
+                        "memory_current", schema_name="loom", records=batch, columns=cols
                     )
                     done += len(batch)
                     batch = []
             if batch:
                 await pg.copy_records_to_table(
-                    "memory_revisions", schema_name="loom", records=batch, columns=cols
+                    "memory_current", schema_name="loom", records=batch, columns=cols
                 )
                 done += len(batch)
+            # A key's head is its newest version, so the newest head's time is the
+            # namespace's newest version's.
             await pg.execute(
-                """
-                INSERT INTO loom.memory_current (org, namespace, agent, user_id, session_id,
-                    memory_key, memory_id, version, seq, content_sha256, row)
-                SELECT org, namespace, row->>'agent', user_id, row->>'session_id',
-                    row->>'memory_key', memory_id, version, seq, content_sha256, row
-                FROM loom.memory_revisions
-                WHERE org = $1 AND namespace = $2 AND seq = ANY($3::bigint[])
-                """,
+                "INSERT INTO loom.memory_journal_floor (org, namespace, through_seq, "
+                "through_committed_at) VALUES ($1, $2, $3, $4)",
                 org,
                 namespace,
-                list(head_seq.values()),
+                seq,
+                newest,
             )
             await pg.execute(
                 "INSERT INTO loom.scope_generations (org, scope, generation) VALUES ($1, $2, $3) "
@@ -407,13 +403,11 @@ async def _load_pg(args: argparse.Namespace, ch: Any = None, dsn: str = "") -> N
             )
         if seq >= 100_000 or len(scopes) < 50:
             print(
-                f"{org}/{namespace}: {seq:,} revisions ({done / (time.monotonic() - t0):,.0f}/s)",
+                f"{org}/{namespace}: {seq:,} heads ({done / (time.monotonic() - t0):,.0f}/s)",
                 flush=True,
             )
     await pg.close()
-    print(
-        f"loaded {done:,} revisions of {len(scopes):,} namespaces in {time.monotonic() - t0:,.0f} s"
-    )
+    print(f"loaded {done:,} heads of {len(scopes):,} namespaces in {time.monotonic() - t0:,.0f} s")
 
 
 def _json_ready(r: dict[str, Any]) -> dict[str, Any]:
@@ -422,25 +416,6 @@ def _json_ready(r: dict[str, Any]) -> dict[str, Any]:
     if isinstance(out.get("content_sha256"), bytes):
         out["content_sha256"] = out["content_sha256"].decode()
     return out
-
-
-def _audit(stored: dict[str, Any]) -> dict[str, Any]:
-    """A hash-only audit row like a commit's (`memory.revision`)."""
-    return {
-        "event_id": str(uuid.uuid4()),
-        "ts": stored["updated_at"],
-        "org": stored["org"],
-        "namespace": stored["namespace"],
-        "agent": stored["agent"],
-        "actor": "",
-        "operation": "memory.set",
-        "memory_key": stored["memory_key"],
-        "memory_id": stored["memory_id"],
-        "content_sha256": stored["content_sha256"],
-        "version": stored["version"],
-        "user_id": stored["user_id"],
-        "session_id": stored["session_id"],
-    }
 
 
 # --- measure ---------------------------------------------------------------------------
@@ -778,7 +753,7 @@ def _pg_run[T](env: dict[str, str], fn: Callable[[Any], Awaitable[T]]) -> T:
 def pg_sizes(env: dict[str, str]) -> dict[str, Any]:
     async def go(pg: Any) -> dict[str, Any]:
         out: dict[str, Any] = {}
-        for t in ("memory_current", "memory_revisions", "memory_deliveries"):
+        for t in ("memory_current", "memory_deliveries"):
             heap, toast, idx = await pg.fetchrow(
                 "SELECT pg_relation_size(c.oid), "
                 "coalesce(pg_total_relation_size(c.reltoastrelid), 0), pg_indexes_size(c.oid) "
@@ -812,7 +787,7 @@ def pg_dump_org_s(env: dict[str, str], org: str) -> dict[str, float]:
     """A `COPY (… WHERE org = $1) TO STDOUT` of the org's rows of every memory table,
     the dump of one tenant out of a shared schema, streamed and counted: seconds and
     bytes."""
-    tables = ("memory_current", "memory_revisions", "scope_generations")
+    tables = ("memory_current", "memory_journal", "scope_generations")
 
     async def go(pg: Any) -> dict[str, float]:
         total = 0
@@ -1587,8 +1562,8 @@ def erase(args: argparse.Namespace) -> None:
 
 
 def pg_dead_rows(env: dict[str, str], fraction: float) -> dict[str, dict[str, int]]:
-    """Rewrite about `fraction` of the harness's heads and revisions in place, leaving
-    that many dead tuples for a vacuum to reclaim; the dead and live counts after."""
+    """Rewrite about `fraction` of the harness's heads in place, leaving that many dead
+    tuples for a vacuum to reclaim; the dead and live counts after."""
 
     async def go(pg: Any) -> dict[str, dict[str, int]]:
         every = max(1, round(1 / fraction))
@@ -1597,15 +1572,10 @@ def pg_dead_rows(env: dict[str, str], fraction: float) -> dict[str, dict[str, in
             "WHERE starts_with(org, 'scale-') AND hashtext(memory_key) % $1 = 0",
             every,
         )
-        await pg.execute(
-            "UPDATE loom.memory_revisions SET request_id = request_id "
-            "WHERE starts_with(org, 'scale-') AND seq % $1 = 0",
-            every,
-        )
         await pg.execute("SELECT pg_stat_force_next_flush()")
         rows = await pg.fetch(
             "SELECT relname, n_dead_tup, n_live_tup FROM pg_stat_user_tables "
-            "WHERE schemaname = 'loom' AND relname IN ('memory_current', 'memory_revisions')"
+            "WHERE schemaname = 'loom' AND relname = 'memory_current'"
         )
         return {r["relname"]: {"dead": r["n_dead_tup"], "live": r["n_live_tup"]} for r in rows}
 
@@ -1618,7 +1588,7 @@ def pg_ops(args: argparse.Namespace) -> None:
     if args.dead_fraction:
         out["dead_rows"] = pg_dead_rows(env, args.dead_fraction)
         out["sizes_with_dead_rows"] = pg_sizes(env)  # the heap the vacuum below scans
-    out["vacuum_s"] = {t: pg_vacuum_s(env, t) for t in ("memory_current", "memory_revisions")}
+    out["vacuum_s"] = {"memory_current": pg_vacuum_s(env, "memory_current")}
     if args.dump_org:
         out["dump_org"] = {"org": args.dump_org, **pg_dump_org_s(env, args.dump_org)}
     print(json.dumps(out, indent=2))

@@ -210,7 +210,6 @@ that moves it.
 | `loom.authority_mover_copy`             | one row                                                    | the id of the pre-copy this Postgres holds, which ClickHouse's `loom.authority_copy` marker names ([authority migration](authority-migration.md))                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | `loom.scope_generations`                | `(org, scope)`                                             | the last revision number of a namespace, or a policy generation (`scope = '*'`, org `''` for the global one)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | `loom.memory_current`                   | `(org, namespace, agent, user_id, session_id, memory_key)` | the head of each key: its `loom.memory` row as JSON, without its default fields and its typed columns' fields, with its identity, `memory_id`, `version`, `seq`, `content_sha256` in typed columns                                                                                                                                                                                                                                                                                                                                                                                            |
-| `loom.memory_revisions`                 | `(org, namespace, seq)`                                    | empty: the committed rows an older build wrote, which migration 137 emptied once each of their deliveries pointed at a journal copy ([revision metadata](#revision-metadata)); no build reads or writes it, and a later migration drops it                                                                                                                                                                                                                                                                                                                                                    |
 | `loom.memory_deliveries`                | `(org, namespace, seq)`                                    | the targets a revision still owes ClickHouse (bits: 1 memory row, 2 search document, 4 audit row, 8 a deleted decision's record, 16 the old vectors), its lease and fencing token, and the commit time naming its journal row; deleted when the last target lands                                                                                                                                                                                                                                                                                                                             |
 | `loom.memory_unconfirmed`               | `(org, namespace, id)`                                     | on a replicated ClickHouse, the rows ClickHouse acknowledged that no confirm has seen on every replica: a table, a witness row's key and version, and the revision (`seq`, `committed_at`) of a delivery's marker; keys and versions, no values ([confirmed publication](#confirmed-publication))                                                                                                                                                                                                                                                                                             |
 | `loom.content_deliveries`               | `(org, namespace, token)`                                  | a ClickHouse send of evidence, chunks, a user correction or a search document no delivery owes that may still land: a random token and its lease end, no content ([content deliveries](#content-deliveries))                                                                                                                                                                                                                                                                                                                                                                                  |
@@ -354,17 +353,17 @@ removed, locking them in key order as the fold does. A fold that raced the erasu
 one back after it; the sweep of the id's deletion evidence deletes that row
 (`pg_memory.sweep_erasure_evidence`).
 
-### Revision metadata
+### Older versions
 
-`loom.memory_revisions` held the revisions older builds committed. Migration 137 empties it
-once the journal and the audit trail hold what its rows still owed: it points each delivery
-an older build wrote at a journal copy of its revision
+Postgres keeps no table of the revisions older builds committed. Migration 137 takes what
+the journal and the audit trail still need from `loom.memory_revisions`: it points each
+delivery an older build wrote at a journal copy of its revision
 ([the journal](#the-journal-and-the-vector-stage)), hands the audit row a delivery that
 points at no row still owes to the audit outbox, and raises each namespace's floor to the
-highest seq and newest commit time of its revisions, so the journal counts each of them as
-one it may lack. No statement names the table (`tests/unit/test_journal_readers.py`), and a
-later migration drops it. A version past the journal's horizon, those revisions included, is
-ClickHouse's `memory_versions` row of the same key:
+highest seq and newest commit time of those revisions, so the journal counts each of them as
+one it may lack. Migration 138 then drops the table with its metadata trigger and function,
+and nothing names it (`tests/unit/test_journal_readers.py`). A version past the journal's
+horizon, those revisions included, is ClickHouse's `memory_versions` row of the same key:
 
 - an old version (`namespace.rollback`'s reinstated rows, `revisions_at`) is served from
   ClickHouse, scrubbed when `memory_redactions` holds its redaction, so a redaction
@@ -400,7 +399,7 @@ republication after a ClickHouse restore reads on the partial index `memory_jour
 the row without the fields its typed columns hold (`pg_memory.slim_row`), as a head does.
 
 Every reader of a revision reads the journal, and no statement names `memory_revisions`,
-which migration 137 empties ([revision metadata](#revision-metadata)). A delivery points at
+which migration 138 drops ([older versions](#older-versions)). A delivery points at
 its journal row by `(org, namespace, seq, committed_at)` (`pg_memory._POINTED`): a lane's
 claim, a parked head and a republish join on it. A read by range (an admission's gap,
 `memory.history`, a redaction's reach) takes the newest copy of each seq, since a drop's
@@ -430,8 +429,7 @@ or a boot with `LOOM_BOOT_MIGRATE` on, then makes `committed_at` NOT NULL
 write, then `SET NOT NULL`, which the validated CHECK spares its scan, then the CHECK
 dropped. Each step waits `lock_timeout = '100ms'` at most for its lock, so a commit queued
 behind it waits no longer, and is tried five times; a step still refused is left to the next
-process that migrates, since every writer sets the column. Migration 081 drops the
-deliveries' foreign key to `memory_revisions`.
+process that migrates, since every writer sets the column.
 
 The journal holds each commit's payload, which only a redaction rewrites, partitioned by
 the hour of `committed_at` (`memory_journal_YYYYMMDDHH`, UTC) with no default partition,
@@ -2392,7 +2390,7 @@ that head's retirement.
 deletes the staged vectors of every version it scrubs, in one transaction
 (`pg_memory.redact`). It records the named version and each later copy it reaches in
 `memory_redactions`, whether Postgres or only ClickHouse's history holds it, so a read of
-that history serves it scrubbed ([revision metadata](#revision-metadata)); a copy recorded
+that history serves it scrubbed ([older versions](#older-versions)); a copy recorded
 before keeps its first time and reason. The same transaction locks the deliveries of the
 scrubbed revisions, reads how long their leases have left, and fences them: a new token and
 an ended lease, so a publisher still holding one can neither renew nor complete it, and the

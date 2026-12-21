@@ -504,7 +504,7 @@ def test_every_foreign_key_has_an_index_led_by_its_referencing_columns() -> None
 
 def test_the_shared_heads_migration_leaves_the_memory_journal_alone() -> None:
     text = (PG_MIGRATIONS_DIR / "099_shared_heads.sql").read_text()
-    for table in ("memory_revisions", "memory_deliveries", "memory_journal"):
+    for table in ("memory_deliveries", "memory_journal"):
         assert table not in text
 
 
@@ -8539,8 +8539,7 @@ async def test_a_commit_takes_its_namespaces_generation_only_in_its_last_stateme
     row lock; the last, its one write statement, locks the generation row and advances it
     beside the heads, the journal, the staged vectors, their deliveries, the idempotency
     key's state and the usage counters, so the COMMIT is the only round trip made holding
-    the row, and no statement writes `memory_revisions`. Fails when the generation is
-    locked or advanced by a statement of its own."""
+    the row. Fails when the generation is locked or advanced by a statement of its own."""
     conn = _JudgedConn([5], [True])
     await _commit_on(monkeypatch, conn, idempotency=("o", "h", 1))
     sent = [sql for sql, _ in conn.sent]
@@ -8556,7 +8555,6 @@ async def test_a_commit_takes_its_namespaces_generation_only_in_its_last_stateme
     writes = re.compile(rf"(INTO|UPDATE) loom\.({tables})\b")
     assert [sql for sql in sent if writes.search(sql)] == [pg_memory._WRITE]
     assert {m[1] for m in writes.findall(pg_memory._WRITE)} == set(tables.split("|"))
-    assert not [sql for sql in sent if "loom.memory_revisions" in sql]
     [args] = conn.writes()
     assert (args.judged, args.seqs) == ([5], [6])
 

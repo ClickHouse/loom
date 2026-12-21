@@ -408,10 +408,6 @@ PG_ORG_KEPT: dict[str, str] = {
     "loom.erased_messages": "deletion evidence, no content; goes with its erasure_ledger row.",
     "loom.authority_mover_scopes": "counts and hashes, truncated at the authority switch.",
     "loom.org_deletions": "the deletion's own record, kept with the tombstone.",
-    "loom.memory_revisions": (
-        "empty since migration 137, which copied what its rows still owed into the journal "
-        "and the audit outbox; no build writes it, and a later migration drops it."
-    ),
     "loom.code_repos_changes": (
         "the repository registry's last change number per org, no content; kept so a "
         "process that reads after the deletion still drops the org's entries."
