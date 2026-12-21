@@ -29,7 +29,7 @@ def test_release_branch_names_parse_to_their_version() -> None:
 
 def _repos():
     mk = lambda ns, repo, br: SimpleNamespace(  # noqa: E731
-        org="clickhouse", namespace=ns, repo=repo, git_branch=br, trunk=False
+        org="clickhouse", namespace=ns, repo=repo, git_branch=br, trunk=False, source="config"
     )
     return [
         mk("code-clickhouse", "ClickHouse/ClickHouse", "master"),
@@ -81,6 +81,7 @@ def test_another_orgs_entries_never_join_the_branch_set() -> None:
             git_branch="master",
             git_dir="/acme/mirror",
             trunk=False,
+            source="config",
         ),
         SimpleNamespace(
             org="acme",
@@ -89,6 +90,7 @@ def test_another_orgs_entries_never_join_the_branch_set() -> None:
             git_branch="26.3",
             git_dir="/acme/mirror",
             trunk=False,
+            source="config",
         ),
     ]
     ours = [SimpleNamespace(**{**vars(r), "git_dir": "/ours/mirror"}) for r in _repos()]

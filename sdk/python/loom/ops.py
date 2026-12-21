@@ -13161,7 +13161,14 @@ class CodeRepoSummary(TypedDict, total=False):
     inheritance: NotRequired[Literal["", "inherits", "from_upgrade", "off"]]
     inheritance_blocked_by: NotRequired[
         Literal[
-            "", "field", "undecided", "classification", "join_policy", "unknown", "several_trunks"
+            "",
+            "field",
+            "undecided",
+            "classification",
+            "join_policy",
+            "unknown",
+            "several_trunks",
+            "newer_trunk",
         ]
     ]
     docs_namespace: NotRequired[str]

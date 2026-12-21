@@ -482,6 +482,9 @@ describe("inheritanceLine", () => {
     expect(inheritanceLine({ inheritance: "off", inheritance_blocked_by: "several_trunks" })).toBe(
       "Keeps its own readers: more than one entry could be the repository's trunk",
     );
+    expect(inheritanceLine({ inheritance: "off", inheritance_blocked_by: "newer_trunk" })).toBe(
+      "Keeps its own readers: its trunk was added after it",
+    );
     expect(inheritanceLine({ inheritance: "off", inheritance_blocked_by: "join_policy" })).toBe(
       "Keeps its own readers: stricter join rule",
     );

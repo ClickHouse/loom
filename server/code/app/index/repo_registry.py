@@ -234,6 +234,7 @@ def row_to_config(r: dict[str, Any]) -> RepoConfig:
         inherits_trunk_access=inheritance.field_of(
             int(r.get("inherits_trunk_access", inheritance.UNDECIDED))
         ),
+        created_at=r.get("created_at"),
         **_indexing(r),
     )
 

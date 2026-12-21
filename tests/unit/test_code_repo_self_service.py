@@ -1131,6 +1131,31 @@ async def test_a_branch_is_stored_taking_its_trunks_readers_unless_the_call_says
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(("inherits", "column"), [(True, 2), (False, 0)])
+async def test_a_branch_of_a_repository_with_no_trunk_is_stored_undecided_unless_the_call_says_not(
+    plane, inherits: bool, column: int
+) -> None:
+    """With no trunk yet, true is set for no trunk: the branch is stored undecided, which
+    the refresher decides by the rule against the trunk a writer adds later."""
+    await admin.handle_code_repo_add(
+        CodeRepoAddInput(org=ORG, repo="acme/widgets", branch="develop", join_policy="open")
+    )
+    await admin.handle_code_repo_add_branch(
+        CodeRepoAddBranchInput(
+            org=ORG,
+            namespace="code-widgets-develop",
+            branch="release/1.2",
+            inherits_trunk_access=inherits,
+        )
+    )
+    _, branch = _registered(plane)
+    assert (branch["namespace"], branch["inherits_trunk_access"]) == (
+        "code-widgets-release-1-2",
+        column,
+    )
+
+
+@pytest.mark.asyncio
 async def test_a_branch_of_a_self_service_source_ignores_an_operator_entry_of_its_name(
     plane, links, monkeypatch
 ) -> None:

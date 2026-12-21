@@ -5,6 +5,7 @@ the index that gives each entry its repository's trunk."""
 from __future__ import annotations
 
 import json
+from datetime import datetime, timedelta
 from typing import Any
 
 import pytest
@@ -17,6 +18,8 @@ from server.settings import settings
 from tests.unit.code_fixtures import repo_config
 
 ORG = "acme"
+# When the registry rows of a test were created, unless it says otherwise.
+ADDED = datetime(2026, 1, 5, 9, 30)
 
 
 @pytest.fixture(autouse=True)
@@ -41,6 +44,7 @@ def _row(**kw: Any) -> dict[str, Any]:
         "classification": "standard",
         "join_policy": "open",
         "github_token_enc": "",
+        "created_at": ADDED,
         **kw,
     }
 
@@ -155,8 +159,12 @@ def _operator(namespace: str, branch: str, **kw: Any) -> repos.RepoConfig:
     return repo_config(org=ORG, namespace=namespace, repo="acme/api", git_branch=branch, **kw)
 
 
-def _page(namespace: str, branch: str) -> repos.RepoConfig:
-    return reg.row_to_config(_row(namespace=namespace, git_branch=branch))
+def _page(namespace: str, branch: str, **kw: Any) -> repos.RepoConfig:
+    return reg.row_to_config(_row(namespace=namespace, git_branch=branch, **kw))
+
+
+def _later(minutes: int) -> datetime:
+    return ADDED + timedelta(minutes=minutes)
 
 
 def test_a_trunk_added_from_the_page_never_displaces_the_operators(
@@ -173,7 +181,7 @@ def test_a_trunk_added_from_the_page_never_displaces_the_operators(
     assert index.entries[(ORG, "code-r-release-1")] == (release, marked)
     assert index.entries[(ORG, "code-r")] == (added, None)
     assert index.branches == {(ORG, "code-r-develop"): (release,)}
-    assert index.contested == frozenset()
+    assert index.kept_own == {}
 
     master = _operator("code-z", "master")
     _serve(monkeypatch, [master, release, added])
@@ -184,7 +192,7 @@ def test_a_trunk_added_from_the_page_never_displaces_the_operators(
     _serve(monkeypatch, [develop, release, added])
     index = repos.entry_index()
     assert index.entries[(ORG, "code-r-release-1")] == (release, None)
-    assert index.branches == {} and index.contested == frozenset()
+    assert index.branches == {} and index.kept_own == {}
 
 
 def test_a_repository_added_from_the_page_takes_its_trunk_from_there(
@@ -193,6 +201,57 @@ def test_a_repository_added_from_the_page_takes_its_trunk_from_there(
     trunk, release = _page("code-r", "main"), _page("code-r-release-1", "release-1")
     _serve(monkeypatch, [trunk, release])
     assert repos.entry_index().entries[(ORG, "code-r-release-1")] == (release, trunk)
+
+
+def test_a_trunk_added_from_the_page_after_a_branch_never_takes_its_readers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Any writer may add `main` to a repository registered on another branch, and becomes
+    its admin. A branch registered before that trunk set its value for no trunk, so the
+    trunk's readers never read it; a branch registered with or after the trunk takes them,
+    and the first trunk registered keeps them when a writer adds another."""
+    develop = _page("code-r-develop", "develop")
+    old = _page("code-r-release-1", "release-1", inherits_trunk_access=inheritance.YES)
+    trunk = _page("code-r", "main", created_at=_later(5))
+    new = _page("code-r-release-2", "release-2", created_at=_later(5))
+    _serve(monkeypatch, [develop, old, trunk, new])
+    index = repos.entry_index()
+    assert index.entries[(ORG, "code-r-release-1")] == (old, None)
+    assert index.entries[(ORG, "code-r-develop")] == (develop, None)
+    assert index.entries[(ORG, "code-r-release-2")] == (new, trunk)
+    assert index.branches == {(ORG, "code-r"): (new,)}
+    assert index.kept_own == {
+        (ORG, "code-r-release-1"): "newer_trunk",
+        (ORG, "code-r-develop"): "newer_trunk",
+    }
+
+    master = _page("code-r-master", "master", created_at=_later(10))
+    _serve(monkeypatch, [develop, old, trunk, new, master])
+    index = repos.entry_index()
+    assert index.entries[(ORG, "code-r-release-2")] == (new, trunk)
+    assert index.entries[(ORG, "code-r-master")] == (master, None)
+    assert (ORG, "code-r-release-2") not in index.kept_own
+    assert repos.repository_trunk(master, [develop, old, trunk, new, master]) is trunk
+
+
+def test_a_trunk_configured_by_the_operator_counts_for_every_branch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    release = _page("code-r-release-1", "release-1", created_at=_later(-60))
+    trunk = _operator("code-r", "main")
+    _serve(monkeypatch, [trunk, release])
+    assert repos.entry_index().entries[(ORG, "code-r-release-1")] == (release, trunk)
+
+
+def test_a_repository_whose_registry_times_are_unknown_has_no_trunk_for_its_branches(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A time not known is never read as the older: the branch keeps its own readers."""
+    trunk = _page("code-r", "main", created_at=None)
+    release = _page("code-r-release-1", "release-1")
+    _serve(monkeypatch, [trunk, release])
+    assert repos.entry_index().entries[(ORG, "code-r-release-1")] == (release, None)
+    assert repos.entry_index().kept_own == {(ORG, "code-r-release-1"): "newer_trunk"}
 
 
 @pytest.mark.parametrize(
@@ -207,13 +266,41 @@ def test_a_repository_added_from_the_page_takes_its_trunk_from_there(
 def test_a_repository_with_several_candidate_trunks_has_none(
     monkeypatch: pytest.MonkeyPatch, candidates: list[repos.RepoConfig]
 ) -> None:
-    """Its branches keep their own readers, and `code.repos` says why."""
+    """Its branches keep their own readers, and `code.repos` says why. Entries added from
+    the page are candidates when registered at the same time."""
     release = _page("code-r-release-1", "release-1")
     _serve(monkeypatch, [*candidates, release])
     index = repos.entry_index()
     assert index.entries[(ORG, "code-r-release-1")] == (release, None)
     assert index.branches == {}
-    assert index.contested == {(ORG, "code-r-release-1")}
+    assert index.kept_own == {(ORG, "code-r-release-1"): "several_trunks"}
+    assert repos.repository_trunk(release, [*candidates, release]) is None
+
+
+@pytest.mark.parametrize(
+    ("entries", "first"),
+    [
+        # Marked, beside a `master` whose namespace comes first.
+        ([_operator("code-a", "master"), _operator("code-z", "develop", trunk=True)], "code-z"),
+        # The operator's `master`, beside a `main` added from the page that comes first.
+        ([_operator("zz-api", "master"), _page("code-api", "main")], "zz-api"),
+        # The first trunk added from the page, beside a later one that comes first.
+        (
+            [_page("code-b", "master"), _page("code-a", "main", created_at=_later(1))],
+            "code-b",
+        ),
+    ],
+    ids=["marked", "operator", "registered-first"],
+)
+def test_the_trunk_whose_readers_its_branches_take_holds_the_documents(
+    entries: list[repos.RepoConfig], first: str
+) -> None:
+    """`repo_members` lists the repository's trunk first, so the documents namespace and
+    `code.repos`' `primary_namespace` are the trunk the branches take their readers from."""
+    release = _page("code-r-release-1", "release-1", created_at=_later(2))
+    members = repos.repo_members(ORG, "acme/api", [*entries, release])
+    assert members[0].namespace == first
+    assert members[-1] is release
 
 
 def test_the_index_is_built_once_per_registry_snapshot_and_configuration(

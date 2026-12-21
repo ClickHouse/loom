@@ -28,10 +28,17 @@ UNDECIDED: Final = 2
 # A join rule's strictness, least first.
 _JOIN_RANK: Final[Mapping[str, int]] = {"open": 0, "approval": 1, "closed": 2}
 
-# Why a branch keeps its own readers, as `code.repos` names it. `several_trunks` is the
-# entry index's (`repos.entry_index`), never `blocked_by`'s.
+# Why a branch keeps its own readers, as `code.repos` names it. `several_trunks` and
+# `newer_trunk` are the entry index's (`repos.entry_index`), never `blocked_by`'s.
 Blocked = Literal[
-    "", "field", "undecided", "classification", "join_policy", "unknown", "several_trunks"
+    "",
+    "field",
+    "undecided",
+    "classification",
+    "join_policy",
+    "unknown",
+    "several_trunks",
+    "newer_trunk",
 ]
 
 

@@ -265,9 +265,17 @@ class CodeRepoSummary(ProjectedRow):
     # `undecided` (decided at the next registry refresh), `classification` (classified
     # otherwise than its trunk), `join_policy` (a stricter join rule than its trunk's),
     # `unknown` (a classification or join rule could not be read), `several_trunks` (more
-    # than one entry could be the repository's trunk, so it has none).
+    # than one entry could be the repository's trunk, so it has none), `newer_trunk` (the
+    # trunk was added from the page after this branch, so it never takes its readers).
     inheritance_blocked_by: Literal[
-        "", "field", "undecided", "classification", "join_policy", "unknown", "several_trunks"
+        "",
+        "field",
+        "undecided",
+        "classification",
+        "join_policy",
+        "unknown",
+        "several_trunks",
+        "newer_trunk",
     ] = ""
     # The namespace the repository's documents live in (its trunk branch's); the same on
     # every branch row of the repository.
@@ -459,7 +467,8 @@ class CodeRepoAddBranchInput(BaseModel):
     branch: str
     # Whether the new branch takes its trunk's readers (it must also be classified as the
     # trunk is, with a join rule no stricter); false closes the new branch to the trunk's
-    # readers from creation.
+    # readers from creation. True on a repository with no trunk yet stores the branch
+    # undecided, decided by the rule once a trunk is added.
     inherits_trunk_access: bool = True
 
 

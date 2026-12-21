@@ -5,6 +5,7 @@ of readable namespaces each inheriting branch joins (`context._with_branches`)."
 from __future__ import annotations
 
 from collections.abc import Iterator
+from datetime import datetime, timedelta
 from typing import Any
 
 import pytest
@@ -25,7 +26,7 @@ ORG, TRUNK = "acme", "code-api"
 DEV, OLD, SHUT = "code-api-dev", "code-api-old", "code-api-shut"
 
 
-def _branch(namespace: str, branch: str, column: int = inheritance.YES) -> RepoConfig:
+def _branch(namespace: str, branch: str, column: int = inheritance.YES, **kw: Any) -> RepoConfig:
     return reg.row_to_config(
         {
             "org": ORG,
@@ -35,6 +36,7 @@ def _branch(namespace: str, branch: str, column: int = inheritance.YES) -> RepoC
             "classification": "standard",
             "join_policy": "open",
             "inherits_trunk_access": column,
+            **kw,
         }
     )
 
@@ -147,6 +149,30 @@ async def test_a_repository_with_several_trunks_lists_its_branches_as_keeping_th
     assert await state(ORG, DEV) == BranchInheritance(True, "off", "several_trunks")
     assert await state(ORG, TRUNK) == BranchInheritance()
     assert await IdentityDirectory().trunk_of(ORG, DEV) == ""
+
+
+async def test_a_trunk_added_from_the_page_after_a_branch_gives_it_none_of_its_readers(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A writer who adds `main` to a repository registered on another branch is its admin:
+    a branch stored to take its trunk's readers before that is not read through it, and
+    `code.repos` says why; a branch added after it is."""
+    added = datetime(2026, 1, 5, 9, 30)
+    new = "code-api-new"
+    world.entries = [
+        _branch(DEV, "dev", created_at=added),
+        _branch(TRUNK, "main", inheritance.UNDECIDED, created_at=added + timedelta(minutes=5)),
+        _branch(new, "new", created_at=added + timedelta(minutes=6)),
+    ]
+    world.policies[new] = "open"
+    monkeypatch.setattr(repos, "_index", None)
+    directory = IdentityDirectory()
+    assert await identity_directory.branch_inheritance(ORG, DEV) == BranchInheritance(
+        True, "off", "newer_trunk"
+    )
+    assert await directory.trunk_of(ORG, DEV) == ""
+    assert await directory.trunk_of(ORG, new) == TRUNK
+    assert directory.inheriting_branches(ORG, [TRUNK]) == {TRUNK: (new,)}
 
 
 class _Gate:

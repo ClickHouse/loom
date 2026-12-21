@@ -20,23 +20,32 @@ The trunk is chosen by who configured it, never by name order
 1. An operator entry configured with `"trunk": true`.
 2. Else, when the repository has operator entries, the operator's entry on `master` or
    `main`.
-3. Else the registry's entry on `master` or `main`: a repository added from the
-   Repositories page.
+3. Else the registry's entry on `master` or `main` registered first: a repository added
+   from the Repositories page.
 
-A writer may add any repository's `main` from the page, so a registry row is never the
-trunk of a repository the operator configured. Where a step finds two candidates the
-repository has no trunk: its branches keep their own readers, and `code.repos` names
-`several_trunks`. A repository with no candidate has no trunk either, and none of its
-branches takes any readers but its own. An entry on `master` or `main` that is not the
-trunk is no branch of it.
+A writer may add any repository's `main` from the page and is the admin of what they add,
+so a registry row is never the trunk of a repository the operator configured, and never
+displaces a registry trunk registered before it. Where a step finds two candidates (two
+registry entries registered in the same second) the repository has no trunk: its branches
+keep their own readers, and `code.repos` names `several_trunks`. A repository with no
+candidate has no trunk either, and none of its branches takes any readers but its own. An
+entry on `master` or `main` that is not the trunk is no branch of it.
 
-`repos.entry_index()` holds each entry with its repository's trunk and each trunk's
-branches. It is built again only when what the entries derive from changes: a registry
-read that replaces the snapshot, or the operator's configuration. A lookup compares those
-and reads a dictionary, with no parse of the configuration and no `stat` of a clone
-directory. An entry marked `trunk` also comes first among its repository's entries
-(`repo_members`), so its namespace holds the repository's documents and is the
-`primary_namespace` `code.repos` names.
+A branch registered before its registry trunk takes none of that trunk's readers, and
+`code.repos` names `newer_trunk`: its value was set while the repository had no trunk, or
+another one, so a writer who adds `main` to a repository registered on another branch
+reads none of the branches already there. A registry row's `created_at` gives the order;
+an operator's trunk counts for every branch.
+
+`repos.entry_index()` holds each entry with the trunk whose readers it may take, and each
+trunk's branches. It is built again only when what the entries derive from changes: a
+registry read that replaces the snapshot, or the operator's configuration. A lookup
+compares those and reads a dictionary, with no parse of the configuration and no `stat` of
+a clone directory. The trunk also comes first among the entries that share its `repo`
+name (`repo_members`), so its namespace holds the repository's documents and is the
+`primary_namespace` `code.repos` names. Where those entries give no single trunk, as two
+forks on other hosts that share the name may, the first entry on `master` or `main` by
+namespace holds the documents.
 
 ## When a branch takes its trunk's readers
 
@@ -58,6 +67,7 @@ A branch takes its trunk's readers when all three hold (`inheritance.blocked_by`
 | Reason           | Meaning                                                                                       |
 | ---------------- | --------------------------------------------------------------------------------------------- |
 | `several_trunks` | more than one entry could be the repository's trunk, so it has none                           |
+| `newer_trunk`    | the trunk was added from the page after the branch                                            |
 | `classification` | the branch and its trunk are classified differently                                           |
 | `unknown`        | a join rule or the org's classification snapshot could not be read                            |
 | `join_policy`    | the branch's join rule is stricter than the trunk's                                           |
@@ -75,7 +85,9 @@ ClickHouse and in the Postgres head. A row written before the column existed, or
 build that does not know it, reads 2.
 
 - `code.repo.add_branch` stores the call's `inherits_trunk_access`, true unless the call
-  says otherwise. False closes the new branch to the trunk's readers from creation.
+  says otherwise. False closes the new branch to the trunk's readers from creation. True on
+  a repository with no trunk stores 2: the value is decided by the rule below once a trunk
+  is added, not set for a trunk that does not exist yet.
 - `code.repo.add` stores 2.
 - An operator entry takes its `inherits_trunk_access` key. An entry without the key takes
   the rule below at each read. A maintainer's access row whose value is decided wins over
@@ -94,9 +106,9 @@ kept; a branch whose claim another writer holds is left for the next pass. The v
 decided on the branch's registry row and directory row as read under that claim, and the
 trunk's directory row read then, not on the snapshot: a branch restricted, or given a
 stricter join rule, since the snapshot was read gets 0. A branch is left undecided, with no
-lease taken for it, while its repository has no trunk, and while either join rule is not in
-the org's snapshot: a directory row not registered yet, or not of kind `code`, would
-otherwise close the branch for good.
+lease taken for it, while its repository has no trunk, when its trunk was registered after
+it, and while either join rule is not in the org's snapshot: a directory row not registered
+yet, or not of kind `code`, would otherwise close the branch for good.
 
 Each decision goes through the governance journal (`governed_write`), as the writer
 `process:code_inheritance`. A 0 is a restrictive record written before the change, and a 1
@@ -146,6 +158,14 @@ While builds N-1 and N serve side by side ([rolling upgrades](rolling-upgrades.m
 it changes its access or removes it, so a value N decided survives. A row N-1 writes anew
 reads 2 and is decided again. The mixed-version gate checks each of these
 (`branch_inheritance_waits_for_the_fleet`).
+
+N lists a repository's trunk first among its entries, where N-1 lists the first by
+namespace of its entries on `master` and `main`. The two differ for a repository with an
+operator entry on one of those branches and an entry added from the page on the other,
+whose namespace comes first. N reads that repository's documents option and pull request
+decision switches from the operator's entry, whose readers its branches take, and retires
+the documents written into the page entry, which N-1 writes again until it stops. A
+maintainer sets the option and the switches on the operator's entry.
 
 A rollback to a build without migration 324 stops inheritance at the next registry read
 of each process that still runs N. The column stays, and readers apply it again once

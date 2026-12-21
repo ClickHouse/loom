@@ -46,10 +46,10 @@ _PER_PASS: Final = 32
 async def _pending() -> list[tuple[RepoConfig, RepoConfig]]:
     """Each registry branch the snapshot holds undecided, with its trunk, where the org's
     classification snapshot holds both join rules. A trunk, a branch whose repository has
-    none, and a branch whose rule or trunk's rule is not read (the org's classification
-    cannot be read, or a directory row is not of kind `code`) wait and take no lease:
-    deciding them now would fix a value before a trunk exists, or close the branch for
-    good."""
+    none, one registered before its registry trunk (which it never takes the readers of),
+    and a branch whose rule or trunk's rule is not read (the org's classification cannot
+    be read, or a directory row is not of kind `code`) wait and take no lease: deciding
+    them now would fix a value before a trunk exists, or close the branch for good."""
     pending: list[tuple[RepoConfig, RepoConfig]] = []
     for cfg, trunk in repos.entry_index().entries.values():
         if cfg.source != "registry" or cfg.inherits_trunk_access is not None or trunk is None:

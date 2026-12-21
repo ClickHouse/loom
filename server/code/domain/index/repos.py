@@ -48,8 +48,10 @@ from collections.abc import Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
+from datetime import datetime
 from typing import Any, Final
 
+from server.code.domain.inheritance import Blocked
 from server.core.diagnostics import public_diagnostics
 from server.core.errors import BackendUnavailableError, ValidationError
 from server.settings import Settings, settings
@@ -167,6 +169,9 @@ class RepoConfig:
     inherits_trunk_access: bool | None = None
     # The operator marked the entry its repository's trunk (`trunk_entry`, `entry_index`).
     trunk: bool = False
+    # When the registry row was created; None for an operator entry. A registry trunk
+    # counts only for the branches registered with or after it (`entry_index`).
+    created_at: datetime | None = None
 
     @property
     def label(self) -> str:
@@ -517,19 +522,20 @@ def config_entry(org: str, namespace: str) -> RepoConfig | None:
 
 @dataclass(frozen=True)
 class EntryIndex:
-    """`config_entries()` by (org, namespace), each with its repository's trunk (None for
-    an entry `is_trunk` names, and for one whose repository has no trunk), and each trunk's
-    other entries: a lookup finds an entry's trunk or a trunk's branches with no walk over
-    the entries.
+    """`config_entries()` by (org, namespace), each with the trunk whose readers it may take
+    (None for an entry `is_trunk` names, for one whose repository has no trunk, and for a
+    branch registered before its registry trunk), and each trunk's branches: a lookup finds
+    an entry's trunk or a trunk's branches with no walk over the entries.
     One repository is one org and one `repo_key`, whatever mirror each entry fetches into:
     a branch added from the page beside an operator's entry has a mirror of its own, and a
     fork is another repository."""
 
     entries: Mapping[tuple[str, str], tuple[RepoConfig, RepoConfig | None]]
     branches: Mapping[tuple[str, str], tuple[RepoConfig, ...]]
-    # The branches of a repository with several candidate trunks (`_repository_trunk`),
-    # which has none.
-    contested: frozenset[tuple[str, str]] = frozenset()
+    # Why a branch takes no trunk's readers although its repository has trunk entries:
+    # `several_trunks` (`_repository_trunk` found more than one, so it has none) or
+    # `newer_trunk` (`_registered_before`).
+    kept_own: Mapping[tuple[str, str], Blocked]
 
 
 # The last index built, with what it was built from (`entry_index`).
@@ -567,35 +573,72 @@ def _indexed(entries: Sequence[RepoConfig]) -> EntryIndex:
         repositories.setdefault((c.org, repo_key(c.repo, c.git_remote)), []).append(c)
     pairs: dict[tuple[str, str], tuple[RepoConfig, RepoConfig | None]] = {}
     branches: dict[tuple[str, str], list[RepoConfig]] = {}
-    contested: set[tuple[str, str]] = set()
+    kept_own: dict[tuple[str, str], Blocked] = {}
     for members in repositories.values():
         trunk, several = _repository_trunk(members)
         for c in members:
+            key = (c.org, c.namespace)
             of = None if trunk is None or is_trunk(c) else trunk
-            pairs.setdefault((c.org, c.namespace), (c, of))
+            if of is not None and _registered_before(c, of):
+                kept_own[key] = "newer_trunk"
+                of = None
+            elif several and not is_trunk(c):
+                kept_own[key] = "several_trunks"
+            pairs.setdefault(key, (c, of))
             if of is not None:
                 branches.setdefault((of.org, of.namespace), []).append(c)
-            elif several and not is_trunk(c):
-                contested.add((c.org, c.namespace))
-    return EntryIndex(
-        pairs, {key: tuple(found) for key, found in branches.items()}, frozenset(contested)
-    )
+    return EntryIndex(pairs, {key: tuple(found) for key, found in branches.items()}, kept_own)
 
 
 def _repository_trunk(members: Sequence[RepoConfig]) -> tuple[RepoConfig | None, bool]:
     """The trunk of one repository's entries, chosen by who configured it and never by
-    name order: the entry the operator marked `trunk`; else, of the operator's entries
-    when the repository has any and else of the registry's, the one on `master` or
-    `main`. A registry row, which a writer may add, so never displaces an operator's
-    trunk. With several candidates the repository has no trunk, and the second value is
-    True: its branches keep their own readers until one is left."""
+    name order: the entry the operator marked `trunk`; else, when the repository has
+    operator entries, the operator's one on `master` or `main`; else the registry's one on
+    `master` or `main` registered first. A registry row, which a writer may add, so never
+    displaces an operator's trunk or one registered before it. With several candidates
+    the repository has no trunk, and the second value is True: its branches keep their
+    own readers until one is left."""
     candidates = [c for c in members if c.trunk]
     if not candidates:
         operator = [c for c in members if c.source == "config"]
         candidates = [c for c in operator or members if c.git_branch in TRUNK_BRANCHES]
+        if not operator:
+            candidates = _first_registered(candidates)
     if len(candidates) == 1:
         return candidates[0], False
     return None, len(candidates) > 1
+
+
+def _first_registered(entries: list[RepoConfig]) -> list[RepoConfig]:
+    """The registry entries registered first; all of them while one's time is unknown."""
+    times = {c.created_at for c in entries}
+    if len(times) < 2 or None in times:
+        return entries
+    first = min(t for t in times if t is not None)
+    return [c for c in entries if c.created_at == first]
+
+
+def _registered_before(branch: RepoConfig, trunk: RepoConfig) -> bool:
+    """Whether `branch` was registered before its registry trunk, whose readers it then
+    never takes: its value was set while the repository had no trunk, or another one, so
+    a writer who adds a trunk later reads none of its branches. An operator's trunk counts
+    for every branch; a time not known counts as before."""
+    if trunk.source == "config":
+        return False
+    if branch.created_at is None or trunk.created_at is None:
+        return True
+    return branch.created_at < trunk.created_at
+
+
+def repository_trunk(cfg: RepoConfig, entries: Iterable[RepoConfig]) -> RepoConfig | None:
+    """The trunk of `cfg`'s repository among `entries` (`_repository_trunk`): `cfg` itself
+    when it is the trunk, None when the repository has none."""
+    from server.code.domain.index.remote import repo_key
+
+    key = repo_key(cfg.repo, cfg.git_remote)
+    return _repository_trunk(
+        [c for c in entries if c.org == cfg.org and repo_key(c.repo, c.git_remote) == key]
+    )[0]
 
 
 def _with_registry(env_repos: list[RepoConfig]) -> list[RepoConfig]:
@@ -1105,16 +1148,17 @@ def repo_members(
     Repositories page's branch order: the trunk first, then the release branches newest
     first, then the rest by name. The first is the repository's trunk, whose namespace
     holds its documents, so every branch reads the same docs under the repository's own
-    access rules. An entry that fetches the repository from another remote (a fork) is
-    one of them. `entries` is one snapshot to read, default the configured entries."""
-    return sorted(
-        (
-            c
-            for c in (configured_repos() if entries is None else entries)
-            if c.org == org and c.repo == repo
-        ),
-        key=_member_rank,
-    )
+    access rules: the trunk whose readers its branches take (`_repository_trunk`) where
+    one is chosen, which a `main` a writer adds later never displaces. An entry that
+    fetches the repository from another remote (a fork) is one of them. `entries` is one
+    snapshot to read, default the configured entries."""
+    members = [
+        c
+        for c in (configured_repos() if entries is None else entries)
+        if c.org == org and c.repo == repo
+    ]
+    trunk, _ = _repository_trunk(members)
+    return sorted(members, key=lambda c: (c is not trunk, _member_rank(c)))
 
 
 def _member_rank(cfg: RepoConfig) -> tuple[tuple[int, Any], str]:

@@ -110,7 +110,8 @@ export type InheritanceBlockedBy =
   | "classification"
   | "join_policy"
   | "unknown"
-  | "several_trunks";
+  | "several_trunks"
+  | "newer_trunk";
 
 /** Each PR decision switch's effect sentence, worded by the server for the repository's forge;
  *  `read_back` is absent from a server without the read-back switch. */

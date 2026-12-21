@@ -168,7 +168,7 @@ SELECT org, namespace,
        CASE WHEN active THEN scip_ts_projects ELSE '{}' END AS scip_ts_projects,
        include_contrib,
        CASE WHEN active THEN include_contrib_paths ELSE '{}' END AS include_contrib_paths,
-       ignore_file, indexer, row_kind, active, inherits_trunk_access
+       ignore_file, indexer, row_kind, active, inherits_trunk_access, created_at
 FROM loom.code_repos
 WHERE (active OR row_kind = 'page')"""
 

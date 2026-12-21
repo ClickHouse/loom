@@ -14072,9 +14072,15 @@ in ClickHouse as before.
      lists such a branch `from_upgrade`. N-1's writers of an existing row copy it whole
      (`upsert_access`, `deactivate_code_repo`'s `INSERT … SELECT *`, the Postgres head's
      update of named columns), so a value N stored survives them; a branch N-1 adds reads
-     2, and N decides it. A rollback to N-1 turns inheritance off at each N process's next
-     registry read, which is narrower, and the stored values apply again at the next
-     upgrade ([branch inheritance](branch-inheritance.md)).
+     2, and N decides it. Under the Postgres authority only the head is read for the
+     column: an N-1 mirror sender delivers a row without it, so the ClickHouse mirror holds
+     2 for that row until its next delivery. N lists a repository's trunk first among its
+     entries (`repo_members`), where N-1 lists the first by namespace of its entries on
+     `master` and `main`: for a repository with an operator entry and a page entry on
+     those branches whose page entry's namespace comes first, N retires the documents the
+     page entry holds and N-1 writes them again until it stops. A rollback to N-1 turns
+     inheritance off at each N process's next registry read, which is narrower, and the
+     stored values apply again at the next upgrade ([branch inheritance](branch-inheritance.md)).
      `tests/unit/test_inheritance_decide.py`, `tests/unit/test_branch_inheritance_directory.py`
      and `tests/integration/test_branch_inheritance.py` check N's side; the mixed-version
      gate checks the refusal while N-1 serves, N-1's copy, N's decision and the read once

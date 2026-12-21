@@ -954,16 +954,20 @@ and survives restarts. `code.refresh` (writer) and the admin ops always need a g
 
 A branch is read by whoever reads its repository's trunk: an operator entry with
 `"trunk": true`, else the entry on `master` or `main`, where an operator's entry wins over
-one added from the page. A repository with more than one such entry has no trunk, and
-`code.repos` lists its branches with `inheritance_blocked_by: several_trunks`. A grant on
-the trunk, a token claim that names it, a join, an org-readable entry and a delegated read
-within its ceiling all read the branch too, with no grant on the branch. This holds only
-while the branch is classified as its trunk is, its join rule is no stricter than the
-trunk's, and its `inherits_trunk_access` is true. Writes and admin ops on a branch keep
-their own grants, and so does a member's team row there.
+one added from the page, and of those added from the page the first wins. A repository
+with two entries marked `trunk`, or two operator entries on `master` and `main`, has no
+trunk, and `code.repos` lists its branches with `inheritance_blocked_by: several_trunks`.
+A branch added before a trunk added from the page takes none of that trunk's readers
+(`newer_trunk`). A grant on the trunk, a token claim that names it, a join, an
+org-readable entry and a delegated read within its ceiling all read the branch too, with
+no grant on the branch. This holds only while the branch is classified as its trunk is,
+its join rule is no stricter than the trunk's, and its `inherits_trunk_access` is true.
+Writes and admin ops on a branch keep their own grants, and so does a member's team row
+there.
 
 - `code.repo.add_branch` takes `inherits_trunk_access`, true by default. Send false to
-  keep the new branch's readers its own from creation.
+  keep the new branch's readers its own from creation. On a repository with no trunk yet,
+  true leaves the branch undecided until a trunk is added.
 - An operator entry takes `"inherits_trunk_access": true` or `false`. An entry that
   leaves it out takes its trunk's readers unless it is restricted or its join rule is
   stricter.

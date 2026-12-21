@@ -353,6 +353,7 @@ const KEEPS_OWN_BECAUSE: Record<Exclude<InheritanceBlockedBy, "">, string> = {
   join_policy: "stricter join rule",
   unknown: "could not be read; reload",
   several_trunks: "more than one entry could be the repository's trunk",
+  newer_trunk: "its trunk was added after it",
 };
 
 /** `field` with no value set: a restricted operator entry the rule gives false. */

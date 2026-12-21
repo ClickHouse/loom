@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 from collections.abc import AsyncIterator, Iterator
+from datetime import datetime, timedelta
 from typing import Any
 
 import pytest
@@ -282,6 +283,18 @@ async def test_a_trunk_a_decided_branch_and_a_branch_with_no_trunk_take_no_lease
         _registry(namespace="code-api-main", branch="main"),
         _registry(namespace="code-api-old", inherits_trunk_access=inheritance.NO),
         _registry(namespace="code-lone-dev", repo="acme/lone"),
+    )
+    assert await inheritance_decide.run() == 0
+    assert world.leases == [] and world.store.decided == []
+
+
+async def test_a_branch_registered_before_its_trunk_is_left_undecided(world: _World) -> None:
+    """A trunk added from the page after the branch is none of its: deciding the branch
+    against it would fix a value for a trunk a writer added later."""
+    added = datetime(2026, 1, 5, 9, 30)
+    world.branches(
+        _registry(namespace=TRUNK, branch="main", created_at=added + timedelta(minutes=5)),
+        _registry(created_at=added),
     )
     assert await inheritance_decide.run() == 0
     assert world.leases == [] and world.store.decided == []

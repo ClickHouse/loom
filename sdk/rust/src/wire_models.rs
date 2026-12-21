@@ -27524,6 +27524,8 @@ pub enum CodeRepoSummaryInheritanceBlockedBy {
     Unknown,
     #[serde(rename = "several_trunks")]
     SeveralTrunks,
+    #[serde(rename = "newer_trunk")]
+    NewerTrunk,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

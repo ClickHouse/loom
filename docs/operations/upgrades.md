@@ -606,6 +606,13 @@ A value other than true or false for either key skips the entry, logged and coun
 inheritance at each process's next registry read; the column and the decided values stay
 for the next upgrade.
 
+The trunk whose readers the branches take also holds the repository's documents and pull
+request decision switches. For a repository with an operator entry on `master` or `main`
+and an entry added from the page on the other, that is the operator's entry from this
+release, where an older release took the first by namespace. If the page entry held them,
+its documents are retired: set the documents option and the switches on the operator's
+entry again.
+
 ## Tracker bindings per org
 
 Each tracker namespace of `LOOM_TRACKER_SOURCES_JSON` names the org it belongs to

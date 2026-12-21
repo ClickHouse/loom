@@ -14,11 +14,13 @@ repository's undecided branches. On a standard repository it closes a stricter b
 opens an equal one and keeps a maintainer's value, and `code.repos` lists the open one as
 inheriting once the fleet gate opens. An org member reads a branch added under an
 org-readable entry until the branch is restricted, and not an operator's branch entry set
-not to take the trunk's readers. An unreadable classification refuses the branch, marked
-unverified. Runs under each memory authority."""
+not to take the trunk's readers. The admin of a trunk added after a branch reads none of
+it. An unreadable classification refuses the branch, marked unverified. Runs under each
+memory authority."""
 
 from __future__ import annotations
 
+import asyncio
 import dataclasses
 import json
 import uuid
@@ -98,12 +100,14 @@ def _directory_row(org: str, namespace: str, classification: str, join: str) -> 
     }
 
 
-def _grant(org: str, namespace: str, subject: str, *, revoked: bool = False) -> dict[str, Any]:
+def _grant(
+    org: str, namespace: str, subject: str, *, revoked: bool = False, role: str = "viewer"
+) -> dict[str, Any]:
     return {
         "org": org,
         "namespace": namespace,
         "subject": subject,
-        "role": "viewer",
+        "role": role,
         "granted_at": _now(),
         "granted_by": "ops",
         "revoked_at": _now() if revoked else None,
@@ -401,6 +405,42 @@ async def test_an_org_member_reads_a_branch_of_an_org_readable_entry_until_it_is
     )
     await _snapshot()
     await _refused_as_unknown(member, org, branch)
+
+
+async def test_the_admin_of_a_trunk_added_after_a_branch_reads_none_of_it(stores: Any) -> None:
+    """A writer adds `main` to a restricted repository registered on another branch and
+    is the new trunk's admin. A branch stored to take its trunk's readers before that is
+    refused to them as a namespace the org does not hold; one added after it is read."""
+    tag = uuid.uuid4().hex[:6]
+    org = unique_org("inherit-late")
+    repo = _Repo(org, f"acme/late-{tag}", f"code-late-{tag}", {})
+    develop, old, new = (f"code-late-{tag}-{n}" for n in ("develop", "1-0", "1-1"))
+
+    async def register(namespace: str, branch: str, inherits: int) -> None:
+        await _register(
+            stores,
+            repo,
+            namespace,
+            branch,
+            classification="restricted",
+            join="approval",
+            inherits=inherits,
+        )
+
+    await register(develop, "develop", inheritance.UNDECIDED)
+    await register(old, "1.0", inheritance.YES)
+    await asyncio.sleep(1.1)  # the next second: a row's time is in whole seconds
+    await register(repo.trunk, "main", inheritance.UNDECIDED)
+    await register(new, "1.1", inheritance.YES)
+    await _snapshot()
+    await grant_rows(stores, [_grant(org, repo.trunk, "wes", role="admin")])
+    wes = _person(org, repo.trunk, subject="wes")
+    assert await _reads(wes, org, repo.trunk)
+    assert await _reads(wes, org, new)
+    await _refused_as_unknown(wes, org, old)
+    assert await identity_directory.branch_inheritance(org, old) == (
+        identity_directory.BranchInheritance(True, "off", "newer_trunk")
+    )
 
 
 async def test_unreadable_directory_refuses(stores: Any, monkeypatch: pytest.MonkeyPatch) -> None:
