@@ -1380,8 +1380,8 @@ export function okBody(res) {
 }
 
 /** Whether `status` refuses the request's token: unknown, expired or revoked (401), or
- *  without the op's role (403). Each later request of the token is refused too; a
- *  refusal that may pass (a revocation list not loaded yet) is a 503. */
+ *  without the op's role (403). A server that cannot decide yet (its revocation list
+ *  not loaded) answers 503 instead. */
 export const refusedToken = (status) => status === 401 || status === 403;
 
 /** postBounded's answer with its status: 0 for no token (code NO_TOKEN), a

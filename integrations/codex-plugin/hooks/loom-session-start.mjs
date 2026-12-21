@@ -398,9 +398,11 @@ async function main() {
 
   const result = okBody(started);
   // The prompt and file hooks match the session's team vocabulary from these files.
+  // A pack refused for the token leaves none (not a stub), so no prompt of the
+  // session is sent to `namespace.try_ontology` to be refused again.
   if (memory) {
-    const on = vocabularyMode() !== "off";
-    startVocabulary(payload.session_id, result, { on, refused: refusedToken(started.status) });
+    const on = vocabularyMode() !== "off" && !refusedToken(started.status);
+    startVocabulary(payload.session_id, result, { on });
   }
   // A user-scope MCP entry duplicating this plugin's mount.
   const dup = client === "claude-code" ? duplicateNotice({ serverUrl }) : "";

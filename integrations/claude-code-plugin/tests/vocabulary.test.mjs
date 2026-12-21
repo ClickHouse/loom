@@ -140,13 +140,11 @@ test("a start that could not decide leaves a stub, and one that decided nothing 
   };
   // An older server names the field in ignored_args and answers no manifest: no stub.
   const older = { ignored_args: ["vocabulary_manifest"], section_meta: {} };
-  // A pack the server refused the token (`refused`) is no answer it may give later: no stub.
   for (const [res, options] of [
     [none, {}],
     [older, {}],
     [{ vocabulary_manifest: MANIFEST }, { on: false }],
     [null, { on: false }],
-    [null, { refused: true }],
   ]) {
     startVocabulary(id, { vocabulary_manifest: MANIFEST });
     startVocabulary(id, res, options);

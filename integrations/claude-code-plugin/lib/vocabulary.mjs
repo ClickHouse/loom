@@ -363,15 +363,15 @@ export function forgetSeen(sessionId) {
  *  could not decide (no answer, a manifest this plugin cannot read, or a vocabulary the
  *  server could not read: `dropped`) a stub stands in. Otherwise the namespace delivers
  *  no term here, or the server does not know the field (an older one names it in
- *  `ignored_args`): no file. Off (`on` false), or a pack the server refused the token
- *  (`refused`, refusedToken), which it refuses on every later request too: no file
- *  either. Every start forgets what the agent contexts were told and given. */
-export function startVocabulary(sessionId, res, { on = true, refused = false } = {}) {
+ *  `ignored_args`): no file. Off (`on` false: the mode is off, or the server refused
+ *  the pack's token): no file either. Every start forgets what the agent contexts were
+ *  told and given. */
+export function startVocabulary(sessionId, res, { on = true } = {}) {
   forgetSeen(sessionId);
   const manifest = on ? res?.vocabulary_manifest : null;
   if (manifest?.version === 1 && Array.isArray(manifest.entries) && manifest.first) {
     writeVocabulary(sessionId, manifest);
-  } else if (on && !refused && (!res || manifest || res.section_meta?.vocabulary?.dropped === true)) {
+  } else if (on && (!res || manifest || res.section_meta?.vocabulary?.dropped === true)) {
     writeVocabularyStub(sessionId);
   } else {
     forgetVocabulary(sessionId);
@@ -492,9 +492,10 @@ export function reconcileShadowed(decided, held) {
  *  context now holds (the served ones and the shadowed ones it holds the definition of),
  *  `forget` that the session gets no more vocabulary: the namespace delivers nothing here
  *  (`none`, `entries: 0`, or `gone` to a stub), or the server refused the token
- *  (`refused`), as it will every later ask of the session: no file is left, as after a
- *  refused start. `gone` beside a manifest is no answer: a 404 came from an older
- *  replica, and a newer one answered the start. */
+ *  (`refused`): no file is left, as after a refused start, so no later prompt is sent
+ *  to be refused again, and the vocabulary stays off until the next start even if a
+ *  grant approved meanwhile would admit the token. `gone` beside a manifest is no
+ *  answer: a 404 came from an older replica, and a newer one answered the start. */
 export async function promptVocabulary({ local = null, res, held = new Set(), ask = null, isStub = () => false } = {}) {
   const decided = serverVocabulary(res);
   if (decided?.none) return { block: null, seenIds: [], asked: false, forget: true };

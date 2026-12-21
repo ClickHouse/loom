@@ -795,10 +795,10 @@ in.
   or `dropped` writes a stub match file (no term, not complete), which leaves
   each prompt to the server. `none`, an answer with no manifest (a server
   that names the field in `ignored_args`), a pack refused for the token (401
-  or 403, which every later request of the session gets too) and
-  `vocabulary` off remove both files. Every start also removes
-  `vocabulary-seen`, the ids of the terms each agent context was told, and
-  `vocabulary-held`, the records the prompt recall gave it whole.
+  or 403: off until the next session start, even if a grant approved later
+  would admit it) and `vocabulary` off remove both files. Every start also
+  removes `vocabulary-seen`, the ids of the terms each agent context was told,
+  and `vocabulary-held`, the records the prompt recall gave it whole.
 - **loom-session-start, repository rules sync.** Before the pack asks,
   `memory.instructions_sync` sends the Loom markers
   (`<!-- loom:<12 hex>.<8 hex> -->`) of the instruction files on the
@@ -1682,18 +1682,17 @@ in.
   for a stub, a cut manifest (`complete: false`) or a matched term without
   its line, one `namespace.try_ontology` with the same text and seen ids is
   asked within the recall's bound; not after a recall the server did not
-  answer. Its `entries: 0` and a refusal of the token (401 or 403, which
-  every later ask of the session gets too) remove the files, and a 404 a
-  stub's; beside a manifest a 404 is an older replica's, and the local block
-  is printed. Each read of
-  the match file touches both files, as the file hook's read of the paths
+  answer. Its `entries: 0` and a refusal of the token (401 or 403: off until
+  the next session start) remove the files, and a 404 a stub's; beside a
+  manifest a 404 is an older replica's, and the local block is printed. Each
+  read of the match file touches both files, as the file hook's read of the paths
   file does, so the start's sweep of state untouched for 24 hours leaves an
   open session's vocabulary in place. The block comes before the
   recall, in its own recalled-data block with `<` and `>` escaped, and the
   ids served, and the shadowed ones withheld, join the agent context's seen
-  list (`vocabulary-seen`, the last 200), and the recall's whole records its
-  `vocabulary-held`. An answer the launcher no longer waits for marks none
-  told and none given.
+  list (`vocabulary-seen`, the last 200), and the citations of the records
+  the recall gave whole join its `vocabulary-held`. An answer the launcher no
+  longer waits for marks none told and none given.
 - **loom-subagent-recall, team vocabulary.** Where the session holds a match
   file (checked, and read only after a 404), the subagent's recall pack
   carries `include_vocabulary`, with no seen ids, and its decision is
