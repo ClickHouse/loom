@@ -24,6 +24,7 @@ which restricts. Every read is a decision statement with sequential consistency.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import secrets
 from collections.abc import Awaitable, Callable, Iterator, Mapping
@@ -157,7 +158,7 @@ def _unavailable(what: str) -> Iterator[None]:
         yield
     except LoomServerError:
         raise
-    except Exception as e:
+    except Exception as e:  # any store failure answers a retryable 503, never a 500
         log.warning("delegation consent: %s failed: %s", what, type(e).__name__)
         raise ConsentUnavailable(f"Loom could not {what} now; retry", retryable=True) from e
 
@@ -512,8 +513,9 @@ async def offered(m: machines.Machine, person: AuthInfo) -> list[tuple[str, str]
     collection they may not read, is left out, named and counted nowhere. The view reads the
     bound caller: bind `person` first. ConsentUnavailable when the view cannot be told."""
     with _unavailable("read the bot's namespaces"):
-        roles = await machines.live_roles(m)
-        view = await org_view.org_wide_view(person, m["org"])
+        roles, view = await asyncio.gather(
+            machines.live_roles(m), org_view.org_wide_view(person, m["org"])
+        )
     if view is None:
         raise ConsentUnavailable("Loom could not tell what you may read; retry", retryable=True)
     read_only = bot_flags.from_row(m).read_only

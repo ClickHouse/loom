@@ -423,7 +423,8 @@ def _stored_bots(monkeypatch, saved: dict[str, Any]) -> list[Any]:
     writes: list[Any] = []
 
     async def get(name: str, *, active_only: bool = True) -> Any:
-        return saved.get(name)
+        row = saved.get(name)
+        return None if row is None or (active_only and not row.get("active", True)) else row
 
     async def save(m: machines.Machine, *, by: str, active: bool = True) -> None:
         writes.append(m)
@@ -460,6 +461,23 @@ def test_a_replace_of_a_delegating_bot_names_what_it_must_send_again(
     assert bots._cmd_create(again) == 0
     assert writes[0]["delegation"] == "consented"
     assert writes[0]["redirect_uris"] == ["https://helpdesk.example.com/other"]
+
+
+def test_a_disabled_delegating_bot_is_created_again_without_delegation(
+    monkeypatch, tmp_path, capsys
+) -> None:
+    """Fails when a disabled bot that read as people cannot be created again without
+    delegation, or drops it unasked: --clear-flags drops it, as it drops any flag."""
+    held: dict[str, Any] = {"name": "triage", "org": "acme", "ns_roles": [("triage", "writer")]}
+    held |= {"delegation": "consented", "redirect_uris": [_CALLBACK], "public_keys": "k"}
+    held |= {"active": False}
+    writes = _stored_bots(monkeypatch, {"triage": held})
+    args = _args(tmp_path / "bot.pem")
+    assert bots._cmd_create(args) == 2
+    assert "would drop --delegation consented" in capsys.readouterr().err and writes == []
+    args.clear_flags = True
+    assert bots._cmd_create(args) == 0
+    assert (writes[0]["delegation"], writes[0]["redirect_uris"]) == ("", [])
 
 
 def test_bot_list_says_a_bot_reads_as_consenting_people(monkeypatch, capsys) -> None:
