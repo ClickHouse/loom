@@ -1081,7 +1081,7 @@ def _init_auth_instruments(meter: Any) -> None:
         description=(
             "Security events a transmitter pushed, by outcome: applied (a session-revoked"
             " event revoked the person's earlier tokens), ignored (another event type or"
-            " subject format, or an email no listed org held here has verified),"
+            " subject format, an email no listed org held here has verified, or a replay),"
             " unverifiable (refused 400) or unavailable (keys or stores unreadable; answered"
             " 503, which the transmitter retries)"
         ),

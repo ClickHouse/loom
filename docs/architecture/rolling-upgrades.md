@@ -14056,7 +14056,9 @@ in ClickHouse as before.
      30 s); until then it ignores the DPoP header and answers a bearer token. N-1 reads
      `Authorization: DPoP` as a malformed header and refuses it, which only a bound token
      sends. N-1 answers 404 to `POST /v1/auth/security-events`, which a transmitter retries.
-     A rollback first turns `auth_sender_constrained_tokens` off and waits until every bound
+     N remembers each session-revoked event it handled under a `security-event:` key of the
+     sign-in state, which N-1 neither writes nor reads; the key expires a day after the
+     event and is swept as any other. A rollback first turns `auth_sender_constrained_tokens` off and waits until every bound
      token has expired (the longest of the bots' `max_access_token_s`, at most a day, and
      `auth_delegation_token_ttl_s`), as `docs/operations/upgrades.md` says.
      `tests/unit/test_oauth_dpop.py` checks the gate; the mixed-version gate does not check

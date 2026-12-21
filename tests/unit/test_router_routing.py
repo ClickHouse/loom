@@ -86,6 +86,11 @@ def test_a_token_on_the_shared_host_goes_by_its_issuer() -> None:
     assert _to(_table(), host=SHARED, authorization=auth) == "http://eu-2.internal:7777"
 
 
+def test_a_cell_or_operator_credential_is_read_as_bearer_only() -> None:
+    assert routing.bearer("Bearer lcr_abc") == "lcr_abc"
+    assert routing.bearer("DPoP lcr_abc") == routing.bearer("DPoP lco_abc") == ""
+
+
 def test_an_issuer_no_cell_accepts_answers_401() -> None:
     auth = f"Bearer {_jwt('https://stranger.example')}"
     assert _to(_table(), host=SHARED, authorization=auth) == 401

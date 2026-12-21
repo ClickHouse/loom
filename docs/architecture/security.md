@@ -305,10 +305,12 @@ tokens everywhere.
 An event that fails a check answers 400 with its RFC 8935 code (`invalid_request`,
 `invalid_issuer`, `invalid_key`, `invalid_audience`); keys or stores that cannot be read
 answer 503 with `Retry-After: 30`, which the transmitter retries, and the setting unset
-answers 404. An `event_timestamp` later than the event's `iat` (with `jwt_leeway_seconds`)
-is refused, so an event's cutoff never passes its own time: a replay, within the day-long
-`iat` bound, ends nothing issued after the event, and audits the revocation again as kept.
-The receiver reads no bearer and acts on no caller's org, and logs no subject or event:
+answers 404. A session-revoked event naming an email is remembered by its issuer and `jti`
+once handled, for the day its `iat` lets it verify, in the sign-in state every replica
+shares: a replay answers 202 `ignored` and reads and audits nothing. A delivery that failed
+is not remembered, so the transmitter's retry finishes it. An `event_timestamp` later than
+the event's `iat` (with `jwt_leeway_seconds`) is refused, so even a redelivery's cutoff
+never passes the event's own time. The receiver reads no bearer and acts on no caller's org, and logs no subject or event:
 `loom.auth.security_events` counts each outcome. Each cell revokes only for the orgs it
 holds, so a deployment of several cells registers the receiver of each cell with the
 transmitter.

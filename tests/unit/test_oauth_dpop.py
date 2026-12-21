@@ -170,10 +170,16 @@ def test_a_delegation_code_and_its_refresh_grant_are_bound(bed: Bed, monkeypatch
 
 
 @pytest.mark.parametrize(("setting", "listed"), [("on", True), ("off", False)])
-def test_the_metadata_names_the_proof_algorithms_while_binding_is_open(
+def test_the_metadata_names_the_proof_algorithms_while_the_setting_is_on(
     monkeypatch, setting: str, listed: bool
 ) -> None:
-    _binding(monkeypatch, setting=setting)
+    """Without reading the fleet: until every replica binds, a proof gets a bearer token."""
+
+    async def unread(migration: int) -> bool:
+        raise AssertionError("the public metadata reads no store")
+
+    monkeypatch.setattr(settings, "auth_sender_constrained_tokens", setting)
+    monkeypatch.setattr(machines, "fleet_at_cached", unread)
     meta = TestClient(oauth_app()).get("/.well-known/oauth-authorization-server").json()
     if listed:
         assert meta["dpop_signing_alg_values_supported"] == ["ES256", "EdDSA", "RS256", "PS256"]

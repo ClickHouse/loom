@@ -21,9 +21,7 @@ can therefore be replayed within the window, for the same method, URL and token.
 
 from __future__ import annotations
 
-import base64
 import contextvars
-import hashlib
 import hmac
 import json
 import time
@@ -37,6 +35,8 @@ from starlette.requests import Request
 
 from server.auth.jwt import AuthorizationClaims, TokenError
 from server.auth.keyring import MIN_RSA_BITS
+from server.auth.public_url import DEFAULT_PORTS, origin_parts, own_origin
+from server.core.hashing import sha256_b64url
 from server.settings import settings
 
 if TYPE_CHECKING:
@@ -45,7 +45,15 @@ if TYPE_CHECKING:
 # schemas/migrations/337_sender_constrained_gate.sql: tokens are bound only once every live
 # process runs it, since an older one ignores `cnf` and would serve a bound token as bearer.
 SENDER_CONSTRAINED_MIGRATION: Final = 337
-ALGORITHMS: Final = ("ES256", "EdDSA", "RS256", "PS256")
+# The key type and curve each proof algorithm takes; RSA keys are held to MIN_RSA_BITS to
+# MAX_RSA_BITS.
+_KEY_SHAPE: Final = {
+    "ES256": ("EC", "P-256"),
+    "EdDSA": ("OKP", "Ed25519"),
+    "RS256": ("RSA", None),
+    "PS256": ("RSA", None),
+}
+ALGORITHMS: Final = tuple(_KEY_SHAPE)
 # RFC 9449 section 11.1: a proof is accepted for a limited time after it was made.
 PROOF_WINDOW_S: Final = 60  # not a setting: the replay bound the docs state
 MAX_PROOF_BYTES: Final = 8192  # not a setting: a proof with an RSA key of 4096 bits fits
@@ -64,17 +72,8 @@ _THUMBPRINT_MEMBERS: Final = {
     "RSA": ("e", "kty", "n"),
     "OKP": ("crv", "kty", "x"),
 }
-# The key type and curve each proof algorithm takes; RSA keys are held to MIN_RSA_BITS to
-# MAX_RSA_BITS.
-_KEY_SHAPE: Final = {
-    "ES256": ("EC", "P-256"),
-    "EdDSA": ("OKP", "Ed25519"),
-    "RS256": ("RSA", None),
-    "PS256": ("RSA", None),
-}
 # A JWK member only a private or symmetric key holds.
 _SECRET_MEMBERS: Final = frozenset({"d", "p", "q", "dp", "dq", "qi", "oth", "k"})
-_DEFAULT_PORTS: Final = {"http": 80, "https": 443}
 
 
 class ProofError(Exception):
@@ -86,34 +85,26 @@ def thumbprint(jwk: Mapping[str, Any]) -> str:
     required members as JSON with sorted keys and no whitespace."""
     members = _THUMBPRINT_MEMBERS[jwk["kty"]]
     canonical = json.dumps({m: jwk[m] for m in members}, separators=(",", ":"), sort_keys=True)
-    return _b64url(hashlib.sha256(canonical.encode()).digest())
+    return sha256_b64url(canonical.encode())
 
 
 def ath_of(access_token: str) -> str:
     """The `ath` a proof sent with `access_token` carries: the SHA-256 of the token as
     sent (ASCII, as every JWT is), base64url."""
-    return _b64url(hashlib.sha256(access_token.encode()).digest())
-
-
-def _b64url(raw: bytes) -> str:
-    return base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
+    return sha256_b64url(access_token.encode())
 
 
 def normalized_url(url: str) -> str | None:
     """`url` as a proof's `htu` is compared: scheme and host in lower case, the default
     port dropped, no user, query or fragment; None for one that is not an http(s) URL."""
-    try:
-        parts = urlsplit(url)
-        port = parts.port
-    except ValueError:
+    origin = origin_parts(url)
+    if origin is None or origin[0] not in DEFAULT_PORTS:
         return None
-    scheme, host = parts.scheme.lower(), parts.hostname
-    if scheme not in _DEFAULT_PORTS or not host:
-        return None
+    scheme, host, port = origin
     if ":" in host:  # an IPv6 address, which urlsplit gives without its brackets
         host = f"[{host}]"
-    netloc = host if port in (None, _DEFAULT_PORTS[scheme]) else f"{host}:{port}"
-    return f"{scheme}://{netloc}{parts.path or '/'}"
+    netloc = host if port == DEFAULT_PORTS[scheme] else f"{host}:{port}"
+    return f"{scheme}://{netloc}{urlsplit(url.strip()).path or '/'}"
 
 
 def verify_proof(
@@ -203,7 +194,9 @@ def _check_claims(
         raise ProofError(f"the proof was made {when}")
     if access_token is not None:
         ath = claims.get("ath")
-        if not isinstance(ath, str) or not hmac.compare_digest(ath, ath_of(access_token)):
+        # compare_digest raises on text that is not ASCII, which no token's hash is.
+        sent = ath if isinstance(ath, str) and ath.isascii() else ""
+        if not hmac.compare_digest(sent, ath_of(access_token)):
             raise ProofError("the proof's ath is not the hash of the token it is sent with")
 
 
@@ -248,7 +241,6 @@ def targets(request: Request) -> frozenset[str]:
     client reaching Loom by an internal URL signs the public one. The path is the one the
     client sent (`raw_path`), still percent-encoded as the client signs it."""
     from server.auth.oauth import issuer
-    from server.auth.public_url import own_origin
 
     raw = request.scope.get("raw_path")
     path = raw.decode("latin-1") if raw else request.url.path

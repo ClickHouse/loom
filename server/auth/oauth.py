@@ -15,8 +15,6 @@ model are in docs/architecture/security.md ("OIDC and OAuth").
 from __future__ import annotations
 
 import asyncio
-import base64
-import hashlib
 import html
 import json
 import logging
@@ -69,6 +67,7 @@ from server.core.errors import (
     OrgNotFoundError,
     OrgSuspendedError,
 )
+from server.core.hashing import sha256_b64url
 from server.core.listed_names import quoted_name
 from server.core.secrets_at_rest import open_sealed, seal, unseal
 from server.core.ttl_cache import RECENT_USE_S, TtlCache
@@ -129,15 +128,11 @@ store: OAuthStore = ClickHouseStore()
 # --------------------------------------------------------------------------
 # Pure helpers (unit-tested)
 # --------------------------------------------------------------------------
-def _b64url(b: bytes) -> str:
-    return base64.urlsafe_b64encode(b).rstrip(b"=").decode("ascii")
-
-
 def verify_pkce_s256(verifier: str, challenge: str) -> bool:
     """S256: challenge == base64url(sha256(verifier)), no padding."""
     if not verifier or not challenge:
         return False
-    expected = _b64url(hashlib.sha256(verifier.encode("ascii")).digest())
+    expected = sha256_b64url(verifier.encode("ascii"))
     return secrets.compare_digest(expected, challenge)
 
 
@@ -188,11 +183,13 @@ async def form_body(request: Request) -> dict[str, str]:
     return {k: v[-1] for k, v in parse_qs(raw, keep_blank_values=True).items()}
 
 
-def authorization_server_metadata(issuer: str, *, binds_proofs: bool = False) -> dict[str, Any]:
+def authorization_server_metadata(issuer: str) -> dict[str, Any]:
     """Authorization-server metadata — what the client needs to drive the flow.
     The authorize and registration endpoints exist only with MCP connect on; the
     `authorization_code` grant also with delegation on, whose bots redeem a code; and the
-    DPoP proof algorithms only while the token endpoint binds tokens (`binds_proofs`)."""
+    DPoP proof algorithms only with `auth_sender_constrained_tokens` on, whether or not
+    every replica binds yet (`dpop.binding_open`): until then a proof gets a bearer token,
+    which RFC 9449 lets a server answer, and this public page reads no store."""
     from server.auth.device import DEVICE_GRANT
 
     grants = [DEVICE_GRANT, "refresh_token", "client_credentials", machines.TOKEN_EXCHANGE]
@@ -218,7 +215,7 @@ def authorization_server_metadata(issuer: str, *, binds_proofs: bool = False) ->
             "code_challenge_methods_supported": ["S256"],
             "authorization_response_iss_parameter_supported": True,
         }
-    if binds_proofs:
+    if settings.auth_sender_constrained_tokens == "on":
         meta["dpop_signing_alg_values_supported"] = list(dpop.ALGORITHMS)
     return meta
 
@@ -303,8 +300,7 @@ def protected_resource_metadata(issuer: str, resource: str) -> dict[str, Any]:
 # --------------------------------------------------------------------------
 @router.get("/.well-known/oauth-authorization-server")
 async def as_metadata(request: Request) -> JSONResponse:
-    meta = authorization_server_metadata(issuer(request), binds_proofs=await dpop.binding_open())
-    return JSONResponse(meta)
+    return JSONResponse(authorization_server_metadata(issuer(request)))
 
 
 @connect_router.get("/.well-known/oauth-protected-resource")
@@ -709,7 +705,7 @@ async def start_oidc_login(
         redirect_uri=callback,
         state=oidc_state,
         nonce=nonce,
-        code_challenge=_b64url(hashlib.sha256(verifier.encode("ascii")).digest()),
+        code_challenge=sha256_b64url(verifier.encode("ascii")),
         offline=refreshes(kind, data),
         provider=connection.provider() if connection else oidc.env(),
         prompt=prompt,

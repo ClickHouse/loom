@@ -20,7 +20,9 @@ from fastapi.testclient import TestClient
 
 from server.auth import (
     aliases,
+    claims,
     issuer_keys,
+    oauth,
     revocation,
     security_events,
     subject_revocation,
@@ -48,7 +50,10 @@ class World:
         self.directory_down = False
         self.store_down = False
         self.keys_down = False
+        self.marks_down = False
         self.revoked: list[tuple[str, str, str, datetime | None]] = []
+        # The sign-in state's single-use marks: key -> when it expires.
+        self.marks: dict[str, int] = {}
         self.outcomes: list[str] = []
 
 
@@ -88,6 +93,18 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     def counted(*, outcome: str) -> None:
         w.outcomes.append(outcome)
 
+    async def used(key: str) -> bool:
+        if w.marks_down:
+            raise claims.Busy("down")
+        return key in w.marks
+
+    async def use_once(key: str, expires_at: int) -> bool:
+        if w.marks_down:
+            raise claims.Busy("down")
+        return w.marks.setdefault(key, expires_at) == expires_at
+
+    monkeypatch.setattr(oauth.store, "used", used)
+    monkeypatch.setattr(oauth.store, "use_once", use_once)
     monkeypatch.setattr(issuer_keys, "key_for", key_for)
     monkeypatch.setattr(tenancy, "is_held", is_held)
     monkeypatch.setattr(aliases, "verified_tie", verified_tie)
@@ -208,27 +225,48 @@ def test_an_event_for_orgs_no_cell_here_holds_is_ignored(world: World) -> None:
     assert world.revoked == [] and world.outcomes == ["ignored"]
 
 
-def test_a_replayed_event_revokes_with_the_same_cutoff(world: World) -> None:
-    token = _event(world)
+def test_a_replayed_event_is_ignored_while_it_verifies(world: World) -> None:
+    iat = _now() - 60
+    token = world.transmitter.session_revoked(EMAIL, iat - 30, iat=iat)
     assert _push(token).status_code == _push(token).status_code == 202
-    first, again = world.revoked
-    assert first == again
+    assert len(world.revoked) == 1 and world.outcomes == ["applied", "ignored"]
+    # Remembered until the event no longer verifies, and by issuer and jti alone.
+    [until] = world.marks.values()
+    assert until == iat + security_events.MAX_AGE_S + settings.jwt_leeway_seconds + 1
+    assert _push(world.transmitter.session_revoked(EMAIL, iat - 30, iat=iat)).status_code == 202
+    assert len(world.revoked) == 2
 
 
-def test_a_replay_of_an_event_stamped_ahead_ends_nothing_past_its_own_time(
+def test_a_replay_of_an_ignored_event_reads_no_directory(world: World) -> None:
+    token = world.transmitter.session_revoked("bob@initech.example")
+    _push(token)
+    world.directory_down = True
+    assert _push(token).status_code == 202 and world.outcomes == ["ignored", "ignored"]
+
+
+def test_a_redelivery_of_an_event_stamped_ahead_ends_nothing_past_its_own_time(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """An event stamped as late as its `iat` allows is cut off at now when it lands, and a
-    replay of it later moves the cutoff no further than the event's own time."""
+    """An event stamped as late as its `iat` allows is cut off at now when it lands. Its
+    mark not written, the transmitter delivers it again later, and the cutoff moves no
+    further than the event's own time."""
     ahead = _now() + settings.jwt_leeway_seconds
     token = world.transmitter.session_revoked(EMAIL, ahead)
-    assert _push(token).status_code == 202
+    real_use_once = oauth.store.use_once
+
+    async def mark_lost(key: str, expires_at: int) -> bool:
+        raise claims.Busy("down")
+
+    monkeypatch.setattr(oauth.store, "use_once", mark_lost)
+    assert _push(token).status_code == 503
+    monkeypatch.setattr(oauth.store, "use_once", real_use_once)
     an_hour_on = revocation.from_now_on() + timedelta(hours=1)
     monkeypatch.setattr(revocation, "from_now_on", lambda: an_hour_on)
     assert _push(token).status_code == 202
-    first, replayed = (r[3] for r in world.revoked)
+    first, redelivered = (r[3] for r in world.revoked)
     own_time = revocation.past_every_token_before(datetime.fromtimestamp(ahead, UTC))
-    assert first is not None and first <= replayed == own_time < an_hour_on
+    assert first is not None and first <= redelivered == own_time < an_hour_on
+    assert world.outcomes == ["unavailable", "applied"]
 
 
 def _refused(r: Any, err: str) -> None:
@@ -335,12 +373,14 @@ def test_a_body_past_the_bound_is_refused_unread(world: World) -> None:
     assert r.status_code == 413 and world.outcomes == ["unverifiable"]
 
 
-@pytest.mark.parametrize("down", ["keys_down", "unread_tenancy", "directory_down", "store_down"])
+@pytest.mark.parametrize(
+    "down", ["keys_down", "unread_tenancy", "directory_down", "store_down", "marks_down"]
+)
 def test_keys_or_stores_that_cannot_be_read_answer_a_retryable_503(world: World, down: str) -> None:
     setattr(world, down, True)
     r = _push(_event(world))
     assert (r.status_code, r.headers["Retry-After"]) == (503, "30")
-    assert world.outcomes == ["unavailable"]
+    assert world.outcomes == ["unavailable"] and world.marks == {}
 
 
 def test_unset_the_receiver_is_not_there(world: World, monkeypatch: pytest.MonkeyPatch) -> None:

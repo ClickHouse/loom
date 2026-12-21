@@ -761,10 +761,12 @@ LOOM_CLIENT_ID=deploy LOOM_WORKLOAD_AUDIENCE=loom LOOM_DPOP=1 python deploy.py
 
 The SDKs then make a key for the process, never written down, and send a proof of it with
 the token request. Loom answers `token_type: DPoP` with a token bound to that key, and the
-SDK sends every request as `Authorization: DPoP <token>` with a fresh proof. This works for
-keyed bots, CI jobs and agents of a trust, and for a bot that reads as a person. Another
-client sends a `DPoP` header to `/oauth/token` and to each request itself; the metadata
-lists the proof algorithms in `dpop_signing_alg_values_supported` while binding is on.
+SDK sends every request as `Authorization: DPoP <token>` with a fresh proof. The SDKs do
+this for keyed bots, CI jobs and agents of a trust. Loom binds the code redemption and the
+refresh exchange of a bot that reads as a person too, when the bot's own client sends the
+`DPoP` header, as any other client does: to `/oauth/token` and with each request. The
+metadata lists the proof algorithms in `dpop_signing_alg_values_supported` while the
+setting is on.
 
 A bound token is refused without its proof (401, reason `dpop_proof_required` or
 `dpop_proof_invalid`, with a `WWW-Authenticate: DPoP` challenge), even after the setting is
@@ -1325,9 +1327,10 @@ Loom answers 202 to an event it took, 400 with the RFC 8935 error code (`invalid
 `invalid_key`, `invalid_audience`, `invalid_request`) to one that does not verify, 503 with
 `Retry-After` while it cannot read the provider's keys or its stores (the provider
 retries), and 404 while the setting is unset. An event older than a day is refused, and so
-is one whose `event_timestamp` is later than its `iat`. A replay of an event revokes
-nothing issued after the event. `loom.auth.security_events` counts events by `outcome`; a
-rising `unverifiable` count usually means the provider's keys URL or audience changed.
+is one whose `event_timestamp` is later than its `iat`. Loom remembers each event it
+handled for that day, by its issuer and `jti`, so a replay changes nothing.
+`loom.auth.security_events` counts events by `outcome`; a rising `unverifiable` count
+usually means the provider's keys URL or audience changed.
 
 With several cells, each cell revokes only for the orgs it holds: register the receiver of
 every cell with the provider, with the same setting on each.

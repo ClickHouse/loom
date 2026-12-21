@@ -15,17 +15,21 @@ every org, not only the listed one. Every replica reloads revocations within
 `jwt_revocation_cache_ttl_seconds`. Other event types, subject formats and emails are
 accepted and ignored.
 
-An event's cutoff is never later than the one its own `event_timestamp` gives, and that
-time may not be later than its `iat`, so a replay ends nothing issued after the event: it
-finds the revocation in force and audits it again as kept. A stale event revokes only what
-was issued before it. The receiver acts on no caller's org and reads no bearer. It logs no
-subject and no event: it counts outcomes in `loom.auth.security_events`. An unset setting
-answers 404; keys or stores that cannot be read answer 503 with `Retry-After`, which a
-transmitter retries.
+A session-revoked event naming an email is remembered, once handled, by its issuer and
+`jti` for as long as it verifies (`MAX_AGE_S`), in the sign-in state every replica shares
+(`oauth.store`): a replay answers `ignored`, and reads and audits nothing more. A delivery
+that failed is not remembered, so the transmitter's retry finishes it. An event's cutoff is
+never later than the one its own `event_timestamp` gives, and that time may not be later
+than its `iat`, so even a redelivery ends nothing issued after the event, and a stale event
+revokes only what was issued before it. The receiver acts on no caller's org and reads no
+bearer. It logs no subject and no event: it counts outcomes in `loom.auth.security_events`.
+An unset setting answers 404; keys or stores that cannot be read answer 503 with
+`Retry-After`, which a transmitter retries.
 """
 
 from __future__ import annotations
 
+import json
 import logging
 import time
 from collections.abc import Mapping
@@ -38,6 +42,8 @@ from fastapi import APIRouter, Request, Response
 from fastapi.responses import JSONResponse
 
 from server.auth import aliases, issuer_keys, subject_revocation, tenancy
+from server.auth.claims import Busy
+from server.auth.oauth_store import token_id
 from server.core.ch import set_query_tag
 from server.core.errors import BackendUnavailableError
 from server.core.principals import revocation_refusal
@@ -172,11 +178,18 @@ def _email_of(subject: object) -> str | None:
 async def apply(issuer: str, claims: Mapping[str, Any], t: Transmitter) -> str:
     """What a verified event does, as its outcome: `applied` when a session-revoked event
     revoked its person's earlier tokens in at least one of `t.orgs` this cell holds and
-    whose directory has an account with the email verified, `ignored` otherwise. Raises
-    BackendUnavailableError when whether an org is held, its directory or the revocations
-    cannot be read or written, revoking what it could."""
+    whose directory has an account with the email verified, `ignored` otherwise and for
+    one handled before. Raises BackendUnavailableError when whether an org is held, its
+    directory or the revocations cannot be read or written, revoking what it could, and
+    Busy when the mark of handled events cannot."""
+    from server.auth.oauth import store
+
     event = session_revoked(claims)
     if event is None:
+        return "ignored"
+    # The issuer and jti as JSON: unambiguous, and ASCII whatever text they hold.
+    seen = f"security-event:{token_id(json.dumps([issuer, claims['jti']]))}"
+    if await store.used(seen):
         return "ignored"
     reason = f"session revoked at the identity provider ({issuer})"
     applied = False
@@ -191,6 +204,9 @@ async def apply(issuer: str, claims: Mapping[str, Any], t: Transmitter) -> str:
             org, event.email, by=f"security-event:{issuer}", reason=reason, at=event.at
         )
         applied = True
+    # Kept while the event verifies; written last, so a failed delivery is retried in full.
+    until = int(claims["iat"]) + MAX_AGE_S + settings.jwt_leeway_seconds + 1
+    await store.use_once(seen, until)
     return "applied" if applied else "ignored"
 
 
@@ -226,7 +242,7 @@ async def receive(request: Request) -> Response:
         metrics.record_security_event(outcome="unverifiable")
         log.info("security event refused: %s", e.err)  # never the subject or the token
         return _refusal(400, e.err, e.description)
-    except (issuer_keys.KeysUnavailable, BackendUnavailableError) as e:
+    except (issuer_keys.KeysUnavailable, BackendUnavailableError, Busy) as e:
         metrics.record_security_event(outcome="unavailable")
         log.warning("security event not applied, the transmitter retries: %s", type(e).__name__)
         return Response(status_code=503, headers={"Retry-After": "30"})

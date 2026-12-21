@@ -321,7 +321,7 @@
         "auth_security_event_transmitters_json": {
           "default": "",
           "type": "string",
-          "description": "Security event transmitters whose session-revoked events (OpenID CAEP) revoke a person's tokens issued before the event: JSON (or base64 JSON) {issuer: {\"jwks_url\": \"https://…\", \"audience\": \"<this receiver's aud>\", \"orgs\": [\"acme\", …]}}. An event names a person only where a listed org has an account with the email verified, and revokes their earlier tokens in every org; `orgs` names orgs, with no `*`. Empty: POST /v1/auth/security-events answers 404."
+          "description": "Transmitters whose session-revoked events end a person's earlier tokens: JSON or base64 {issuer: {\"jwks_url\", \"audience\", \"orgs\"}}. Empty: /v1/auth/security-events answers 404."
         },
         "auth_sender_constrained_tokens": {
           "default": "off",
@@ -330,7 +330,7 @@
             "on"
           ],
           "type": "string",
-          "description": "Binds a bot's token to its proof key (RFC 9449, DPoP) when the bot sends a DPoP proof to /oauth/token for client credentials, a workload exchange or a delegation grant. A bound token is served only with `Authorization: DPoP` and a fresh proof for each request, whatever this setting says later. `off`: no new token is bound, and a DPoP header at the token endpoint is ignored. Binding starts once every replica checks it."
+          "description": "`on`: a bot that sends a DPoP proof to /oauth/token gets a token bound to its key (RFC 9449); `off` binds no new token (a bound one still needs its proof)."
         },
         "background_workers": {
           "default": "auto",

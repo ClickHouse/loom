@@ -161,6 +161,8 @@ def test_another_method_host_or_path_is_refused() -> None:
     _refused(_proof(), "for 'POST', not 'GET'", method="GET")
     _refused(_proof(htu="https://other.example/v1/memory.search"), "htu")
     _refused(_proof(htu="https://loom.example/v1/memory.set"), "htu")
+    for not_a_url in ("https://[loom.example/v1/memory.search", "loom.example/v1/memory.search"):
+        _refused(_proof(htu=not_a_url), "htu")
 
 
 def test_a_proof_older_than_the_window_or_from_the_future_is_refused() -> None:
@@ -201,6 +203,9 @@ def test_a_percent_encoded_path_is_compared_as_the_client_sent_it() -> None:
 def test_a_proof_for_another_token_is_refused() -> None:
     _refused(_proof(ath=dpop.ath_of("another.token.here")), "ath", token=TOKEN)
     _refused(_proof(), "ath", token=TOKEN)
+    # Text compare_digest cannot take is refused as any other hash, never raised past it.
+    for ath in ("é", "\ud800", 7):
+        _refused(_proof(ath=ath), "ath", token=TOKEN)
 
 
 def test_a_proof_past_its_size_bound_is_refused() -> None:
