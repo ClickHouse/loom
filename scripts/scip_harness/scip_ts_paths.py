@@ -279,7 +279,10 @@ def resolution_candidates(
     (`base`, such as a window's base), as the rewrite expands the pattern there
     (`_expand_pattern`), and the compiler can take any entry below it. A subpath import of
     a package with no `exports` names no entry. Where `keys` is given, only the entries of
-    those keys (`export_entries`): `.` takes the fields and the `index` too."""
+    those keys (`export_entries`), `.` with the fields and the `index`, and each by the
+    target's own form alone, as the compiler reads it through a link in node_modules from
+    a config the rewrite patches: a source of another form there moves the alias the
+    rewrite writes instead (`_source_for`)."""
     named = [
         leaf
         for key, target in export_entries(data)
@@ -299,7 +302,7 @@ def resolution_candidates(
         stem = head.rpartition("/")[0] if star else _MODULE_EXT.sub("", rel)
         segs = stem.split("/") if stem else []
         forms = [stem]
-        if segs and segs[0] in _BUILD_DIRS:
+        if keys is None and segs and segs[0] in _BUILD_DIRS:
             forms += ["/".join(["src", *segs[1:]]), "/".join(segs[1:])]
         if star:
             held = [form for form in forms if any(t.is_dir(pkg_dir / form) for t in trees)]

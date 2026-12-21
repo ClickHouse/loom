@@ -3967,8 +3967,9 @@ _CONDITIONS = {".": {"import": "./src/import.js", "require": "./src/index.js"}}
         (_CONDITIONS, "src/index.d.ts", False),
         ({".": "./src/index.js", "./extra": "./src/extra.js"}, "src/extra.d.ts", True),
         ({"./*": "./src/*.js"}, "src/deep/nested.ts", True),
+        ({"./*": "./dist/*.js"}, "src/deep/nested.ts", False),
     ],
-    ids=["aliased", "aliased-condition", "unaliased", "nested-pattern"],
+    ids=["aliased", "aliased-condition", "unaliased", "nested-pattern", "build-pattern"],
 )
 def test_sources_moved_under_the_rewrite_reads_through_a_link_only_the_entries_it_leaves(
     tmp_path: Path, exports: dict[str, Any], added: str, moved: bool
@@ -3978,7 +3979,8 @@ def test_sources_moved_under_the_rewrite_reads_through_a_link_only_the_entries_i
     which it names, or for the `require` export where it names the `import` one, moves
     nothing. The rewrite writes no alias for `./extra`, which has no source, nor for a
     subpath below an entry of a pattern, and the compiler resolves those through the
-    link: `src/extra.d.ts` and `src/deep/nested.ts` move them."""
+    link: `src/extra.d.ts` and `src/deep/nested.ts` move them. Through the link it reads
+    a target as written, so `src/deep/nested.ts` is no entry of an unbuilt `./dist/*`."""
     node = {"module": "NodeNext", "moduleResolution": "NodeNext"}
     app = {"tsconfig.json": {"compilerOptions": node, "include": ["src"]}}
     _suffixed_workspace(tmp_path, {"exports": exports}, app)

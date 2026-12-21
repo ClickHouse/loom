@@ -1019,7 +1019,8 @@ memory the workers process has. The full index of such a tree takes about an hou
   directory counts as it does without the rewrite. So does a package a config the rewrite
   patches reaches through a link, for an entry it does not alias at both ends of the
   window: one with no source, or a subpath below an entry of a pattern export, which it
-  never aliases; the alias of any other entry resolves before the link. With the
+  never aliases, each by its target as written, `dist/` for `./dist/*.js`; the alias of
+  any other entry resolves before the link. With the
   rewrite or without it, the compiler tries each `moduleSuffixes` entry of the config
   that takes the package on each of those names and on the file an alias names, as text
   joined before the extension: `src/index.native.ts` under `.native`, or
