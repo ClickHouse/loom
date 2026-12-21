@@ -276,7 +276,7 @@ one, and no person kind's record is written yet.
 A build that predates identity decisions ignores `loom.entity_decisions` and answers both ops with
 `UNKNOWN_OP`, which the dashboard reads as the rollout. A build that predates entity kinds ignores
 `entity_spec` and the two entity tables; no spec or record is written until every live replica
-runs migration 325 ([rule 603](rolling-upgrades.md#the-rules)). What it does with decisions, and what an
+runs migration 325 ([rule 605](rolling-upgrades.md#the-rules)). What it does with decisions, and what an
 erasure it runs leaves, while it serves beside this one is in
 [rolling upgrades](rolling-upgrades.md).
 

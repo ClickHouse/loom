@@ -13272,7 +13272,7 @@ in ClickHouse as before.
      and the mixed-version gate checks N-1's answers to `sources`, to an empty `query`, to
      a hybrid search by date and to both pages (`search_filters_across`).
 
-603. **Entity kinds and their records** (`325_entity_records.sql`: the tables
+605. **Entity kinds and their records** (`325_entity_records.sql`: the tables
      `loom.entity_records` and `loom.entity_hash_key` and the column
      `loom.namespace_ontology.entity_spec`; `entity_kinds.ENTITY_RECORDS_MIGRATION`): N
      stores an entity type's spec in `entity_spec`, the records of each entity kind, and
