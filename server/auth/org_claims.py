@@ -721,7 +721,7 @@ async def _redeem_for_email(
     the org it names, so only the claimed org's accounts are read: one elsewhere does not
     block the redeem."""
     from server.auth import identity_index, jit, scim, sso_links
-    from server.auth.login import resolve_identity_for_email
+    from server.auth.login import handle_refusal, resolve_identity_for_email
     from server.auth.revocation import subjects_revoked
     from server.core.ch import own_write_reads
 
@@ -748,8 +748,10 @@ async def _redeem_for_email(
             )
         # The checks a sign-in makes: an offboarded person's account can still be active,
         # and a subject that cannot sign in gets no org admin row either.
-        if await subjects_revoked([subject], issued_at=int(time.time()), org=org) or (
-            await scim.refuses_subject(subject, org=org, verified_email=ident)
+        if (
+            handle_refusal(subject)
+            or await subjects_revoked([subject], issued_at=int(time.time()), org=org)
+            or await scim.refuses_subject(subject, org=org, verified_email=ident)
         ):
             return _page(
                 "<h2>This account cannot sign in</h2><p>Nothing was spent: the claim still "

@@ -2246,6 +2246,13 @@ words, name the proxy and the status it answered (`the operator's git proxy
 (LOOM_CODE_GIT_PROXY_URL) refused the connection (407)`). A `407` means the proxy did
 not take the identity or the token, any other answer is the proxy's own rule for them.
 
+**The outbound host check.** Under `outbound_hosts_mode` `report` or `enforce` a git job
+asks the [outbound host check](../architecture/security.md#outbound-hosts) for the
+proxy's host as well as its remote's. The proxy's host is listed as every endpoint
+setting's host is; with `outbound_hosts_implicit` false it needs an entry of its own in
+`outbound_hosts_allowlist`, and under `enforce` a job without one is refused before git
+starts, as kind `egress` on the tier.
+
 **What does not use it.** A compiler tier's dependency download (the TypeScript package
 install, the Go tier's `go mod download`) runs repository code, so it gets neither the
 proxy nor its password and connects as before. Loom's HTTP clients (the GitHub API for
@@ -2366,7 +2373,12 @@ namespace, as for the first index.
 
 A branch added from the Repositories page (`code.repo.add_branch`) needs none of this: its
 registry row records the namespace it was added from (`base_namespace`), which is its
-`embed_reuse_from`. A branch whose row records no base namespace embeds every chunk.
+`embed_reuse_from`. The first index of the branch takes its vectors from the indexed
+sibling of the same repository whose files differ least from the branch's head (one on this
+worker, no stricter than the branch), and from the namespace it was added from when that
+cannot be told or two are as near. A vector is reused only for the same text under the same
+model, so the source changes the cost of the first index and never its rows. A branch whose
+row records no base namespace and has no such sibling embeds every chunk.
 
 ## Repairs
 

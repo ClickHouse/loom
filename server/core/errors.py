@@ -140,6 +140,12 @@ class ValidationError(LoomServerError):
     `item_id_missing` for a release or a purge with no `item_id`, `held_item_purged` for a
     release of a purged item and `held_item_released` for a purge of a released one;
     nothing was written.
+    `grants.create`, `grants.approve`, `grants.invite` and an invitation's accept, a
+    namespace adoption, `namespace.join` (a join over a row held under `public`) and
+    `namespace.register` answer it with `reason` `public_reserved` for the reserved
+    subject `public`: no grant is written under it, which includes a grant to an email
+    whose account signs in under the handle `public`, and no new account takes it as its
+    owner or its name (self-signup and an org claim too); nothing was written.
     Every read op, and `erasure.speaker_preview`, answers it with `reason`
     `reply_budget_too_small` (`ReplyBudgetTooSmallError`) when the reply does not fit its
     reply budget with one item kept, clipped where it can be, or one character of its
@@ -368,27 +374,27 @@ class TooManyTokensError(ValidationError):
 
 
 class CursorInvalidError(ValidationError):
-    """422 — the `cursor` of a paged read (`knowledge.search`, `code.agent_sessions`,
-    `code.session_timeline`, `entity.history`) cannot be read as one this op issued: start
-    again without a cursor."""
+    """422 — the `cursor` of a paged read (`knowledge.search`, `knowledge.catalog`,
+    `code.agent_sessions`, `code.session_timeline`, `entity.history`) cannot be read as one
+    this op issued: start again without a cursor."""
 
     code = "CURSOR_INVALID"
     status_code = 422
 
 
 class CursorVersionUnknownError(ValidationError):
-    """422 — the `cursor` of a paged read (`knowledge.search`, `code.agent_sessions`,
-    `code.session_timeline`, `entity.history`) was issued in a form this build does not
-    read: start again without a cursor."""
+    """422 — the `cursor` of a paged read (`knowledge.search`, `knowledge.catalog`,
+    `code.agent_sessions`, `code.session_timeline`, `entity.history`) was issued in a form
+    this build does not read: start again without a cursor."""
 
     code = "CURSOR_VERSION_UNKNOWN"
     status_code = 422
 
 
 class CursorFiltersChangedError(ValidationError):
-    """422 — the `cursor` of a paged read (`knowledge.search`, `code.agent_sessions`,
-    `code.session_timeline`, `entity.history`) was made for another query or filters:
-    send those, or start again without it."""
+    """422 — the `cursor` of a paged read (`knowledge.search`, `knowledge.catalog`,
+    `code.agent_sessions`, `code.session_timeline`, `entity.history`) was made for another
+    query or filters, or for another caller: send those, or start again without it."""
 
     code = "CURSOR_FILTERS_CHANGED"
     status_code = 422
@@ -733,8 +739,10 @@ class PreconditionFailedError(LoomServerError):
     longer needed, or have a platform admin raise the setting, then erase again.
     `/v1/admin/settings.set` answers it with `reason: "fleet_not_ready"` and `setting`
     for a value that waits for every live process to run the release that applies it
-    (`outbound_hosts_mode=enforce`, `knowledge_source_max_documents` above 200,000,
-    `erasure_keep_out_max_entries` above 10,000): set it once the rollout ends.
+    (`outbound_hosts_mode=enforce`, `outbound_hosts_implicit=false`, a save or a reset of
+    an outbound host setting that leaves `enforce` with no allowlist entry,
+    `knowledge_source_max_documents` above 200,000, `erasure_keep_out_max_entries` above
+    10,000): set or reset it once the rollout ends.
     A confirmed widening (`knowledge.source.worker_assign` from `mirrored` to
     `namespace`) answers it with `reason: "preview_required"` when sent without the
     `preview_sha256` of its dry run, and with `reason: "preview_changed"` when that hash
@@ -1491,10 +1499,11 @@ class OverloadedError(LoomServerError):
     worker subject, its preview and a pause, a resume or a `discover_org_wide` change of
     an assigned source (`knowledge.source.worker_assign`, `.worker_assign_preview`,
     `.update`), an assignment or its preview with `access: mirrored`, a
-    `knowledge.ingest` of an audio or video upload, and a live source's add, rotate
-    or remove while a live replica lacks the live source tables; a live source's add,
-    rotate or remove while another change of the namespace's live sources holds their
-    claim (`retry_after_s` 1; nothing was written); an archive import while the
+    `knowledge.ingest` of an audio or video upload, an explicit declaration of an item's
+    links or aliases before every live replica runs the link writers, and a live source's
+    add, rotate or remove while a live replica lacks the live source tables; a live
+    source's add, rotate or remove while another change of the namespace's live sources
+    holds their claim (`retry_after_s` 1; nothing was written); an archive import while the
     org already runs `knowledge_source_archive_jobs_max_per_org` jobs (`reason: "busy"`,
     `retry_after_s` 60; nothing was written); a `cost.summary` grouped by `idp_group` under
     the Postgres authority while the process's `cost_group_reads_max_concurrent` slots for
@@ -1511,7 +1520,10 @@ class OverloadedError(LoomServerError):
     namespace holds `WAITING_BATCHES_MAX` batches that wait to be applied, or that would
     take the stored parts of its org's waiting batches past
     `code_paths_org_waiting_max_bytes` (`retry_after_s` 60; nothing was stored), or a part
-    whose start or part lease another upload holds (`retry_after_s` 1).
+    whose start or part lease another upload holds (`retry_after_s` 1); a result a code
+    op builds at one indexed head (a map, a drafted document, a bundle, a diagram, a rename
+    plan) while a shipped index is half applied to an entry another Loom instance indexes
+    (`reason: "shipment_unfinished"`, `retry_after_s` 60; nothing was built).
     Safe to resend on an idempotent op, or when it came before the handler ran;
     `retry_after_s` is the wait."""
 
@@ -1618,8 +1630,9 @@ class BackendUnavailableError(LoomServerError):
     session-protection proof was not read. The router's lookup and operator API send the
     code for their directory. `retry_after_s` is the wait: 1 s, unless the router named
     one, the mirror read asks for half of `LOOM_CODE_BOOTSTRAP_MIRROR_RETRY_S` (at most
-    60 s either way), a credit retraction's mutation check or a session-protection proof
-    that was not read asks for 5 s, a brief save whose insert was not confirmed asks for
+    60 s either way), a credit retraction's mutation check, a session-protection proof
+    that was not read or a source removal whose links could not be retracted (the source
+    is not removed) asks for 5 s, a brief save whose insert was not confirmed asks for
     30 s, or a memory deletion met a write fence left to expire, when it is the seconds
     until that fence expires (1 to 60). A knowledge report or a correction answers it
     when the directory that names the token's person could not be read, or when its
@@ -1650,7 +1663,8 @@ class BackendUnavailableError(LoomServerError):
     org.update answers it, with a 30 s wait, for a suspension while a live replica runs a
     build that would still serve the org: resend once the rollout ends.
     `live.source.check` answers it, with a 30 s wait, under `outbound_hosts_mode=enforce`
-    while its process has not read the approved live source hosts: nothing was checked.
+    with `outbound_hosts_implicit` true while its process has not read the approved live
+    source hosts: nothing was checked.
     `knowledge.access.explain` answers it when a grant, an org admin row, an access list, a
     membership or a directory row that decides its answer could not be read: resend the call.
     `namespace.try_ontology` answers it with `reason: "vocabulary_unread"` and a 10 s wait

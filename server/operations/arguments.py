@@ -3,15 +3,21 @@
 Two readers need one answer. The transports name a key the op's model has no field for
 (`server.transport.arg_check`), and `skill.check` reports an example call that passes
 one (`server.identity.app.skills`). The definition lives here, below both, because an
-`app` module may not import the transport.
+`app` module may not import the transport. `PerItemInput` is the field every content
+read but a rendered block takes (`server.operations.content.CENSUS`).
 """
 
 from __future__ import annotations
 
 from functools import lru_cache
-from typing import Any
+from typing import Any, Literal
 
-from pydantic import AliasChoices, AliasPath, BaseModel
+from pydantic import AliasChoices, AliasPath, BaseModel, Field, GetJsonSchemaHandler
+from pydantic.json_schema import JsonSchemaValue
+from pydantic_core import CoreSchema
+
+from server.core.per_item_scope import FIELD
+from server.operations.base import MCP_HIDDEN
 
 # Keys the transports read off the raw arguments themselves (consumer,
 # traffic class, explain for the MCP lean shape, and the idempotency key MCP
@@ -58,3 +64,26 @@ def known_fields(
         names.update(_alias_names(info.alias))
         names.update(_alias_names(info.validation_alias))
     return frozenset(names)
+
+
+class PerItemInput(BaseModel):
+    # Per-item content (a mirrored document, a row derived from one): false serves none,
+    # "own" the rows you wrote, true all your access admits; unset, your own rows on a
+    # bulk read, none on a recall read, all your access admits on any other. The document
+    # searches of `knowledge.search`, `search.query` and `context.pack` count what they
+    # leave out in `applied`.
+    include_per_item: bool | Literal["own"] | None = Field(
+        default=None, json_schema_extra=MCP_HIDDEN
+    )
+
+    @classmethod
+    def __get_pydantic_json_schema__(
+        cls, core_schema: CoreSchema, handler: GetJsonSchemaHandler
+    ) -> JsonSchemaValue:
+        """The input's schema with the field after the op's own, where the SDKs list it:
+        pydantic puts a base class's fields first."""
+        schema = handler(core_schema)
+        properties = handler.resolve_ref_schema(schema).get("properties", {})
+        if FIELD in properties:
+            properties[FIELD] = properties.pop(FIELD)
+        return schema

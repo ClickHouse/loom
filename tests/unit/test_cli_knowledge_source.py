@@ -1130,6 +1130,36 @@ def test_a_slack_dry_run_prints_the_answer_the_notice_and_the_command(
     assert "--members-notified" in shlex.split(lines[-1]) and "--dry-run" not in lines[-1]
 
 
+def test_the_private_channel_flags_send_the_kind_options(tmp_path: Path, calls: list[Any]) -> None:
+    """Fails when `--private-channels` or `--audience-attested` is not sent as the
+    `kind_options` the server reads, or drops a `--kind-option` given beside them."""
+    extra = ["--members-notified", "--private-channels", "members"]
+    assert cli._cmd_add(_slack_args(tmp_path, extra=extra)) == 0
+    extra = ["--members-notified", "--private-channels", "namespace", "--audience-attested"]
+    extra += ["--kind-option", "author_tags=true"]
+    assert cli._cmd_add(_slack_args(tmp_path, extra=extra)) == 0
+    assert [body["kind_options"] for _, body in calls] == [
+        {"private_channels": {"access": "members"}},
+        {
+            "author_tags": True,
+            "private_channels": {"access": "namespace"},
+            "audience_attested": True,
+        },
+    ]
+    with pytest.raises(SystemExit):
+        _slack_args(tmp_path, extra=["--private-channels", "all"])
+
+
+def test_the_slack_add_command_printed_again_keeps_the_private_channel_flags(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _slack_server(monkeypatch, 200, {"notice": NOTICE, "backfill_days": 30})
+    extra = ["--private-channels", "namespace", "--audience-attested"]
+    assert cli._cmd_add(_slack_args(tmp_path, extra=extra)) == 2
+    again = _command(shlex.split(capsys.readouterr().err.strip().split("\n")[-1])[1:])
+    assert (again.private_channels, again.audience_attested) == ("namespace", True)
+
+
 def test_the_slack_add_command_printed_again_keeps_the_retention_flags(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -1615,6 +1645,30 @@ def test_list_says_until_when_a_source_is_rate_limited(
     # An older server's answer names a Slack source's next request time in next_due_at.
     older = {"status": "rate_limited", "next_due_at": due.isoformat()}
     assert _list_lines(monkeypatch, capsys, _slack_source(older, [])) == [""]
+
+
+def test_list_says_what_a_source_s_last_pass_did_to_its_links(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    at = "2026-01-02T00:00:00+00:00"
+    sync = {
+        "last_synced_at": at,
+        "links_written": 3,
+        "links_retracted": 0,
+        "links_invalid": 0,
+        "links_capped": 0,
+        "links_refused": {"self_link": 1, "relation_unknown": 0},
+    }
+    lines = _list_lines(monkeypatch, capsys, {"name": "tickets", "kind": "gdrive", "sync": sync})
+    assert lines == [
+        f"tickets: links last pass ({at}): 3 written, 0 retracted, 1 refused (self_link 1), "
+        "0 invalid, 0 capped"
+    ]
+    # Nothing counted, or an older server's answer without the fields: no line.
+    quiet = {**sync, "links_written": 0, "links_refused": {}}
+    for counts in (quiet, {"last_synced_at": at}):
+        source = {"name": "tickets", "kind": "gdrive", "sync": counts}
+        assert _list_lines(monkeypatch, capsys, source) == [""]
 
 
 def test_list_says_when_a_revoked_token_s_copies_are_deleted_and_how_to_stop_it(
@@ -2369,7 +2423,8 @@ def test_a_kind_option_is_typed_as_loom_call_types_the_field(
         ("include_comments=on", "include_comments: expected true or false, got 'on'"),
         (
             "later_option=1",
-            "later_option: not a kind option; known: author_tags, include_comments",
+            "later_option: not a kind option; known: audience_attested, author_tags, "
+            "include_comments, private_channels",
         ),
     ],
 )

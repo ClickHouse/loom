@@ -47,6 +47,7 @@ server/code/app/index/bootstrap.py::clone_mirror::timeout::1                    
 server/code/app/index/bootstrap.py::index_slice._one::1                                logged_only_nonanswer
 server/code/app/index/bootstrap.py::mirror_job::1                                      noted_by_caller  # mirrors.history_dir notes git_mirror: clone_failed from job_state
 server/code/app/index/bootstrap.py::mirror_job::timeout::1                             noted_by_caller  # history_dir answers the gap no_git_mirror: cloning; a failed clone is noted
+server/code/app/index/bootstrap.py::reuse_source::1                                  full_answer_fallback  # the vector source is the entry the branch was added from; the rows are the same
 server/code/app/index/denylist.py::_show_text::1                                       logged_only_nonanswer  # the denylist the ingest and the code-link pass load
 server/code/app/index/egress.py::EgressProxy._tunnel::timeout::1                       logged_only_nonanswer  # a job's egress proxy drops a silent CONNECT; the git job fails, its caller reports it
 server/code/app/index/egress.py::EgressProxy._tunnel::timeout::2                       logged_only_nonanswer  # a job's egress proxy answers 502 to the job; the git job fails, its caller reports it
@@ -220,9 +221,9 @@ server/knowledge/app/slack_release.py::_heads_checked::1                        
 server/knowledge/app/slack_release.py::channel_change::1                               logged_only_nonanswer  # the release leg's Slack evaluator: an unread sync state keeps the records deferred, asked again next pass
 server/knowledge/app/slack_release.py::credential_revoked::1                           logged_only_nonanswer  # the release leg's Slack evaluator: an unread sync state keeps the records deferred, asked again next pass
 server/knowledge/app/slack_sources.py::_title::1                                       noted_by_caller  # _attested_title refuses an attested add or update without the title; a read answers notice '', which the wire field says means it could not be built
+server/knowledge/app/source_access.py::ReadPlan._counted::1                            fail_closed  # a count's candidate read, of a stale listing's or a left-out source's copies: its failure invalidates the plan as a failed check does, so no copy is served or counted from it, and a left-out count names no number
 server/knowledge/app/source_access.py::ReadPlan.admits::1                              fail_closed  # an access-set read: its failure fails the plan and admits no set, so no mirrored count is shown and the catalogue notes mirror_unread
 server/knowledge/app/source_access.py::ReadPlan.check::1                               fail_closed  # a candidate read: its failure drops mirrored results unmarked, so degraded says nothing of what matched (document-sources.md)
-server/knowledge/app/source_access.py::ReadPlan.count_stale::1                         fail_closed  # a stale listing's count read: its failure invalidates the plan as a failed check does, so no copy is served or counted from it
 server/knowledge/app/source_access.py::_assigned_mirror_eligible::1                    fail_closed  # an unverifiable assignment admits no mirror leg, as a refused one
 server/knowledge/app/source_access.py::_connected_eligible::1                          fail_closed  # an unverifiable connection admits no private leg, as a refused one
 server/knowledge/app/source_access.py::_eligible_sources::1                            fail_closed  # an unverifiable crawl authority admits no mirror leg, as a refused one
@@ -244,6 +245,7 @@ server/knowledge/app/source_governance.py::rule_verdicts::1                     
 server/knowledge/app/source_governance.py::run_once::1                                 logged_only_nonanswer  # the governance worker's pass; one namespace's failure is noted on the pass
 server/knowledge/app/source_governance.py::run_once::2                                 logged_only_nonanswer  # the governance worker's pass; one orphan row's failure is noted on the pass and the row settled at a later one
 server/knowledge/app/source_governance.py::store_deleted_verdicts::1                   logged_only_nonanswer  # the release leg's store-deleted evaluator: unread controls, changes or heads keep the records deferred for the next pass
+server/knowledge/app/source_health.py::_budgets::1                                     noted_by_caller  # returns the error: _synced_page notes knowledge.source.list_org: rate_unread if a row of the page would have shown its rate
 server/knowledge/app/source_listing.py::_Selection.flush::1                            fail_closed  # a candidate read: its failure drops mirrored results unmarked, so degraded says nothing of what matched (document-sources.md)
 server/knowledge/app/source_listing.py::_Selection.stage::1                            fail_closed  # a candidate read: its failure drops mirrored results unmarked, so degraded says nothing of what matched (document-sources.md)
 server/knowledge/app/source_listing.py::_Selection.take::1                             fail_closed  # a candidate read: its failure drops mirrored results unmarked, so degraded says nothing of what matched (document-sources.md)
@@ -259,6 +261,7 @@ server/knowledge/app/source_retirements.py::_judge::1                           
 server/knowledge/app/source_retirements.py::_run_once::1                               logged_only_nonanswer  # the source-retirement worker's pass; one source's failure is counted
 server/knowledge/app/source_retirements.py::_stale_lists::1                            logged_only_nonanswer  # the source-retirement worker's copy age scan; a failed count is counted and finds no stale source
 server/knowledge/app/source_revocation.py::_receipt::1                                 write  # the sync turn's purge receipt; an unwritten one is written by the next turn
+server/knowledge/app/source_search.py::count_left_out::1                               fail_closed  # a left-out source's count read: its failure invalidates the plan, which serves no copy, and the answer's include_per_item entry names no count
 server/knowledge/app/source_search.py::hydrate::1                                      fail_closed  # an admitted document's re-read: unmarked like a candidate read, so degraded says nothing of what matched (document-sources.md)
 server/knowledge/app/source_search_passes.py::SearchPasses.collect::1                  fail_closed  # a candidate read: its failure drops mirrored results unmarked, so degraded says nothing of what matched (document-sources.md)
 server/knowledge/app/source_search_passes.py::SearchPasses.finish::1                   fail_closed  # an admitted document's re-read: unmarked like a candidate read, so degraded says nothing of what matched (document-sources.md)

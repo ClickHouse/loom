@@ -15,17 +15,20 @@ from __future__ import annotations
 
 import inspect
 import re
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 import pytest
 
+from server.core import governance_journal
 from server.erasure.app import hold_waits, speaker_entries, speaker_saga
 from server.erasure.domain import speaker_match as sm
 from server.erasure.domain.person_hash import person_hash
 from server.erasure.store.speaker_items import key_text
-from server.knowledge.app import removal_requests
+from server.knowledge.app import removal_requests, speaker_documents
 from server.knowledge.app.removal_audit import address_sha256
 from server.knowledge.domain.speaker_text import PLACEHOLDER
+from server.knowledge.store.document_purge import PurgeResult
 from tests.unit import speaker_world as sw
 from tests.unit.speaker_world import BEN, DEMO, NS, ORG, SHIP, World
 
@@ -236,6 +239,34 @@ async def test_a_deleted_document_is_removed_for_good_unless_a_hold_defers_it(
     assert [c for c in world.calls if c.startswith("purge_deleted")] == [
         "purge_deleted:" + PLANNING
     ]
+
+
+def _guarded(
+    purge: Callable[..., Awaitable[PurgeResult]],
+) -> Callable[..., Awaitable[PurgeResult]]:
+    """`purge`, handing the guard a delete from a content table first, as a purge sends."""
+
+    async def send(*args: Any, **kw: Any) -> PurgeResult:
+        governance_journal.observe_statement("DELETE FROM loom.chunks WHERE org = {org:String}")
+        return await purge(*args, **kw)
+
+    return send
+
+
+async def test_the_leg_runs_the_release_purges_inside_the_erasures_journal_path(
+    world: World, monkeypatch: pytest.MonkeyPatch, census_guard: Callable[[Any], None]
+) -> None:
+    """Run as the release leg runs it (`hold_waits._attempt`), the runner purges inside
+    the erasure's journal path: the strict guard lets the purge below a rewritten head and
+    the whole purge of a deleted document through, and neither row waits."""
+    _entry(monkeypatch, sw.entry_of(_scope()))
+    world.add(sw.meeting(PLANNING, [("Ana Ruiz", SHIP), ("Ben Ode", DEMO)]))
+    world.add(sw.meeting(STANDUP, [("Ana Ruiz", SHIP)]), deleted=True)
+    for name in ("purge_older_versions", "purge_deleted"):
+        monkeypatch.setattr(speaker_documents, name, _guarded(getattr(speaker_documents, name)))
+    runner, rows = hold_waits.RELEASE_RUNNERS["speaker"], world.rows([PLANNING, STANDUP], ENTRY)
+    assert await hold_waits._attempt(ORG, NS, runner, sw.ERASURE_ID, rows) == (set(), False)
+    assert {f"purge_below:{PLANNING}", f"purge_deleted:{STANDUP}"} <= set(world.calls)
 
 
 async def test_document_residue_flags_a_returned_turn_and_a_row_below_the_head(

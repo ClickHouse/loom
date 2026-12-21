@@ -5075,8 +5075,8 @@ async def test_a_copy_of_a_version_redacted_since_its_read_answers_contended(
     """A rollback copies an old revision's text: a redaction of that revision committed
     after the copy read it refuses the copy, so its text never comes back as a head."""
     from server.core import pg
-    from server.memory.domain.content_keys import key_sql
     from server.memory.domain.head_row import TYPED_HEAD_FIELDS
+    from server.memory.domain.sealed_memory import key_sql
     from server.memory.store import lifecycle, pg_memory, rows
 
     ns = f"pg-{uuid.uuid4().hex[:8]}"
@@ -6367,6 +6367,93 @@ async def test_a_redaction_fences_the_claim_still_sending_the_old_text(
             parameters={"o": org, "n": ns},
         ).result_rows
         assert values and not any("hunter2" in str(v) for (v,) in values), table
+
+
+async def test_a_verifier_rewrite_fences_the_claim_still_sending_the_old_attestation(
+    call: Any, pg_conn: Any, org: str, ch_client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A delivery claimed before a user erasure rewrites the user as a verifier
+    (`pg_verified_by.scrub`) is fenced by the rewrite: the step waits out the holder's
+    lease as it read it, the holder can no longer renew it, so it sends nothing past that
+    lease, and the next claim publishes the row with `<erased>` as its verifier."""
+    from server.core import pg
+    from server.erasure.store import steps_pg
+    from server.memory.store import pg_memory
+
+    ns = f"pg-{uuid.uuid4().hex[:8]}"
+    assert (await call("memory.set", _set(ns, "k", "Runners use ubuntu."))).status_code == 200
+    head = (await call("memory.get", {"namespace": ns, "agent": "a", "memory_key": "k"})).json()
+    checked = await call(
+        "memory.verify",
+        {
+            "namespace": ns,
+            "memory_id": head["memory_id"],
+            "if_match_sha256": head["content_sha256"],
+        },
+    )
+    # The suite's token is a service account's: its check is a process check.
+    assert checked.status_code == 200, checked.text
+    assert checked.json()["verified_by"] == "process:test-suite", checked.text
+    await _published(pg_conn, org)
+    seq = await pg_conn.fetchval(
+        "SELECT seq FROM loom.memory_journal WHERE org = $1 AND namespace = $2 "
+        "AND payload->'row'->>'verified_by' = 'process:test-suite'",
+        org,
+        ns,
+    )
+    # A lane's claim of the checked revision, read before the rewrite, its lease running
+    # past the test's checks, so no other lane takes it meanwhile: its holder (a slow
+    # publish) would renew it under the same token and send the row naming the account.
+    await pg_conn.execute(
+        "INSERT INTO loom.memory_deliveries (org, namespace, seq, committed_at, targets, "
+        f"lease_token, lease_until) VALUES ($1, $2, $3, {_POINTED}, $4, 2, now() + interval "
+        f"'60 seconds'){_OVER_SETTLED}",
+        org,
+        ns,
+        seq,
+        pg_memory.MEMORY_ROW,
+    )
+    claim = pg_memory.Claimed(
+        org=org,
+        namespace=ns,
+        seq=seq,
+        targets=pg_memory.MEMORY_ROW,
+        lease_token=2,
+        attempts=0,
+        row={},
+        audit={},
+        deadline=0.0,
+    )
+    waited: list[list[float]] = []
+
+    async def wait_out(leases: list[float]) -> None:
+        waited.append(leases)  # recorded, not slept: the checks below run inside the lease
+
+    monkeypatch.setattr(pg, "wait_out", wait_out)
+    try:
+        assert await steps_pg.scrub_pg_verifier(org, ["test-suite"]) >= 2
+        # The holder's lease as the step read it, which its wait covers.
+        assert len(waited) == 1 and max(waited[0]) > 30, waited
+        fenced = await pg_conn.fetchval(
+            "SELECT lease_token FROM loom.memory_deliveries "
+            "WHERE org = $1 AND namespace = $2 AND seq = $3",
+            org,
+            ns,
+            seq,
+        )
+        assert fenced > 2  # past the holder's, and past any lane's claim since
+        assert await pg_memory.renew([claim]) == []
+    finally:
+        await pg.close_pool()
+    # The lanes publish the delivery under a new claim, which reads the rewritten row: no
+    # ClickHouse step ran here, so only that send writes `<erased>`.
+    await _published(pg_conn, org, ns)
+    rows = ch_client.query(
+        "SELECT verified_by FROM loom.memory WHERE org = {o:String} AND namespace = {n:String}",
+        settings=_SEQUENTIAL,
+        parameters={"o": org, "n": ns},
+    ).result_rows
+    assert "process:<erased>" in {v for (v,) in rows}, rows
 
 
 @pytest.mark.parametrize("lease", ["live", "parked"])
@@ -8614,8 +8701,8 @@ async def _live_head(pg_conn: Any, org: str, ns: str) -> tuple[str, int] | None:
 async def _head_row(pg_conn: Any, org: str, ns: str, key: str | None = None) -> dict[str, Any]:
     """The namespace's one head, or the head of `key`, with its typed columns laid over
     its stored row as every reader lays them, opened with its content key."""
-    from server.memory.domain.content_keys import key_sql
     from server.memory.domain.head_row import TYPED_HEAD_FIELDS
+    from server.memory.domain.sealed_memory import key_sql
     from server.memory.store import pg_memory
 
     head = await pg_conn.fetchrow(

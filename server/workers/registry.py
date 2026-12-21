@@ -1372,7 +1372,7 @@ ORG_PICKS: dict[str, OrgPicks] = {
     ),
     "knowledge_transcribe": _picks(
         ("server.knowledge.store.pg_jobs.due", "server.knowledge.store.ingestions.due"),
-        "server.knowledge.workers.transcribe.run_pass",
+        "server.knowledge.workers.transcribe._fill",
     ),
     "projection_repair": _picks(
         (

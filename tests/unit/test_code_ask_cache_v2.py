@@ -1204,6 +1204,42 @@ def test_an_abstain_is_cached_for_its_exact_text_under_the_index_head(env: dict[
     assert _ask(repo, q, head="b" * 40).cache != "negative" and env["searches"] == 3
 
 
+def test_an_abstain_of_a_shipped_entry_is_kept_under_its_last_shipment(
+    env: dict[str, Any],
+) -> None:
+    """The abstain of the index before a shipment is not the answer of the index after
+    it, though a snapshot of the head's own commit leaves the head where it was. The row
+    keeps the real head in `indexed_commit` and the shipment in `cache_key`."""
+    from server.code.app.common import AsOfAcross
+    from server.code.app.shipments import ShipmentWatch
+
+    repo = env["repo"]
+    env["abstain"] = True
+    q = "how does the server encrypt data at rest?"
+
+    def ask(applied: str) -> answers_entry.AskResult:
+        across = AsOfAcross(repo, ORG, NS, ShipmentWatch(head=HEAD, applied=applied))
+        return asyncio.run(
+            ca.ask(
+                repo,
+                ORG,
+                NS,
+                question=q,
+                embedder=_Embedder(),  # type: ignore[arg-type]
+                llm=_LLM(),
+                search_kwargs={"top_k": 10, "token_budget": 4000},
+                index_head=HEAD,
+                across=across,
+            )
+        )
+
+    assert ask("s1").cache == "miss"
+    row = repo.inserts[-1]
+    assert row["indexed_commit"] == HEAD and row["cache_key"].endswith("/s1")
+    assert ask("s1").cache == "negative" and env["searches"] == 1
+    assert ask("s2").cache != "negative" and env["searches"] == 2
+
+
 def test_a_recalled_abstain_is_not_served_after_a_calibration(env: dict[str, Any]) -> None:
     # the negative entry holds the abstain verdict computed under the old
     # `abstain_threshold`: a lower one from a new row must re-run retrieval

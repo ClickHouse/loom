@@ -35,6 +35,7 @@ _NONE = "none"  # it sends nothing that draws
 _SCOPED: dict[str, tuple[str, str]] = {
     "server.clients.connected_oauth": (_NONE, "imports a constant; sends to token endpoints"),
     "server.clients.linear_feed": (_NONE, "the operator's feed: linear.graphql_undrawn"),
+    "server.knowledge.app.catalog_stats": (_NONE, "a notice's digest: namespace title, controls"),
     "server.knowledge.app.connected_accounts": (_NONE, "account sign-in: connected_oauth"),
     "server.knowledge.app.connected_sources": (_OPENS, "_add; check, rotate, update: sources'"),
     "server.knowledge.app.connection_routes": (_NONE, "account sign-in: connected_oauth"),

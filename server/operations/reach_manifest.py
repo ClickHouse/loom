@@ -240,6 +240,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     ),
     "code.search": (
         "sdk_method",
+        "sdk_example",
         "plugin_hook",
         "dashboard",
     ),
@@ -471,6 +472,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     ),
     "erasure.status": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "erasure.suppressions_list": (
@@ -528,6 +530,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     ),
     "grants.create": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "grants.invite": (
@@ -630,7 +633,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
-    "knowledge.catalog": ("sdk_method",),
+    "knowledge.catalog": (
+        "sdk_method",
+        "sdk_example",
+    ),
     "knowledge.citations.check": (
         "sdk_method",
         "dashboard",
@@ -1514,7 +1520,11 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
-    "namespace.try_ontology": ("sdk_method",),
+    "namespace.try_ontology": (
+        "sdk_method",
+        "plugin_hook",
+        "dashboard",
+    ),
     "namespace.tune": (
         "sdk_method",
         "dashboard",
@@ -1964,6 +1974,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     ),
     "webhook.register": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "webhook.remove": (

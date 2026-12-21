@@ -32,6 +32,7 @@ from functools import partial
 from typing import TYPE_CHECKING, Any, Literal
 
 from server.code.api.models_search import CodeSearchInput, CodeSearchOutput
+from server.code.app import shipments
 from server.code.app.search_legs import resolve_deadline_ms
 from server.code.domain import deadline as code_deadline
 from server.code.domain.repo_groups import MAX_GROUP_MEMBERS
@@ -92,9 +93,14 @@ async def fan_out(
         inp = inp.model_copy(update={"rerank": "none"})
     request_budget = code_deadline.start(resolve_deadline_ms(inp.deadline_ms))
     timeout_ms = fanout_timeout_ms(request_budget)
-    answered, dropped = await run_all(
-        inp, namespaces, single, timeout_ms=timeout_ms, request_budget=request_budget
-    )
+    from server.code.store.index import CodeRepo
+
+    # one state read before the members' first index read, one after the last (shipments)
+    async with shipments.fan_out_round(CodeRepo(), org, namespaces) as rnd:
+        answered, dropped = await run_all(
+            inp, namespaces, single, timeout_ms=timeout_ms, request_budget=request_budget
+        )
+        await settle(rnd, answered)
     # The per-namespace searches noted their shape in their own tasks; the fan-out is
     # priced as the hybrid it runs, a group's as the waves its members may take
     from server.observability.budget_shape import note_budget_shape
@@ -124,6 +130,21 @@ async def fan_out(
         consumer=inp.consumer,
     )
     return out
+
+
+async def settle(rnd: shipments.Round | None, answered: Answered) -> None:
+    """The fan-out's read after, in one statement for every member another Loom instance
+    indexes, and each such member's block and coverage note made from it. A member's own
+    block was made from the read before; it is replaced here."""
+    from server.code.app.common import embedding_coverage_note, fan_out_blocks, rebased_as_of
+
+    if rnd is None:
+        return
+    for ns, block in (await fan_out_blocks(rnd, list(answered))).items():
+        out = answered[ns][0]
+        out.as_of = rebased_as_of(out.as_of, block)
+        note = await embedding_coverage_note(rnd.repo, rnd.org, ns)
+        out.note = "; ".join(n for n in (out.note, note) if n)
 
 
 async def authorize(org: str, namespaces: list[str], *, op: str = "code.search") -> None:
@@ -360,6 +381,14 @@ def _partial_disclosure(
     }
 
 
+def _lead_as_of(lead: CodeSearchOutput | None, answered: Answered) -> dict[str, Any]:
+    as_of = dict(lead.as_of) if lead is not None else {}
+    unfinished = shipments.SHIPMENT_UNFINISHED
+    if as_of and any(out.as_of.get("stale_reason") == unfinished for out, _ in answered.values()):
+        as_of.update(stale=True, stale_reason=unfinished, status="stale")
+    return as_of
+
+
 def assemble(
     inp: CodeSearchInput,
     namespaces: list[str],
@@ -374,7 +403,9 @@ def assemble(
 ) -> CodeSearchOutput:
     """One response from the per-namespace ones: the first namespace that
     answered leads (route, as_of, calibration text, trace id); the risk is
-    the best among those that returned; abstain only when none did."""
+    the best among those that returned; abstain only when none did. The lead's
+    `as_of` is marked stale when any namespace was read while a shipment was applied
+    (`shipment_unfinished`): its rows are interleaved with the lead's."""
     first = next((answered[ns][0] for ns in namespaces if ns in answered), None)
     returned = [ns for ns in namespaces if ns in answered and not answered[ns][0].abstain]
     lead = answered[returned[0]][0] if returned else first
@@ -403,7 +434,7 @@ def assemble(
         has_more=False,
         route=(lead.route if lead is not None else "hybrid") + "+fanout",
         abstain=not returned,
-        as_of=dict(lead.as_of) if lead is not None else {},
+        as_of=_lead_as_of(lead, answered),
         abstain_code=(lead.abstain_code if lead is not None and not returned else ""),
         abstain_reason=abstain_reason,
         retrieval_risk=risk,

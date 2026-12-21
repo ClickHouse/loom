@@ -15,6 +15,7 @@ from typing import Any
 import pytest
 
 from server.auth import (
+    bot_flags,
     grant_claims,
     machines,
     namespace_rows,
@@ -386,6 +387,7 @@ def _bot(updated_by: str) -> Any:
         "max_agents": 0,
         "max_access_token_s": 3600,
         "platform_admin": False,
+        **bot_flags.to_row(bot_flags.NO_FLAGS),
         "updated_by": updated_by,
     }
 

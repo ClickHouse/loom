@@ -41,6 +41,7 @@ from uuid import UUID
 import numpy as np
 
 from server.core import (
+    content_keys,
     election_fence,
     governance_journal,
     jobs,
@@ -62,16 +63,10 @@ from server.core.hashing import hash_text, served_row_value
 from server.core.naming import named
 from server.core.numbers import FLOAT32_MAX, float32
 from server.core.pg_lease import lease_deadline
+from server.core.seal import SEALED
 from server.identity.domain.read_scope import ReadFilters, pg_scope_and
 from server.memory.domain import lock as _lock
 from server.memory.domain.admission import admit
-from server.memory.domain.content_keys import (
-    SEALED,
-    VALUE_LEN,
-    fields_sql,
-    key_sql,
-    open_row,
-)
 from server.memory.domain.head_row import TYPED_HEAD_FIELDS, head_row
 from server.memory.domain.memory_types import KIND_TYPES, is_embedded, is_namespace_definition
 from server.memory.domain.pg_followers import (
@@ -79,6 +74,7 @@ from server.memory.domain.pg_followers import (
     delete_deliveries_sql,
     delete_followers_sql,
     evidence_cte,
+    fence_deliveries_sql,
     lock_late_sql,
     lock_markers_sql,
 )
@@ -90,9 +86,17 @@ from server.memory.domain.redaction_lineage import (
     later_copies,
 )
 from server.memory.domain.review_policy import Rules
+from server.memory.domain.sealed_memory import (
+    VALUE_LEN,
+    fields_sql,
+    key_ref,
+    key_sql,
+    open_row,
+    sealed_rows,
+)
 from server.memory.domain.search_types import RowKey
 from server.memory.domain.temporal_sql import SERVED_STATUSES
-from server.memory.store import dedup, pg_content_keys, suite_gate
+from server.memory.store import dedup, suite_gate
 from server.memory.store.rows import (
     FIRST_VERSION_DEFAULTS,
     LIVE_HEADS_IDS_MAX,
@@ -1683,7 +1687,11 @@ async def commit_versions(
                 judged=judged,
                 per_scope=per_scope,
                 stored=stored,
-                slim=await pg_content_keys.sealed_rows(conn, stored, [slim_row(r) for r in stored]),
+                slim=sealed_rows(
+                    stored,
+                    [slim_row(r) for r in stored],
+                    await content_keys.keys_for(conn, map(key_ref, stored)),
+                ),
                 audits=audits,
                 heads=heads,
                 keys=keys,
@@ -4998,18 +5006,11 @@ async def redact(
         # Matched by seq, not by the journal row each points at: a carry-forward that
         # repoints one while this waits for its lock leaves it matched.
         leases = await conn.fetch(
-            "WITH locked AS ("
-            f"  SELECT d.org, d.namespace, d.seq, {pg.LEASE_LEFT_S} AS left_s "
-            "  FROM loom.memory_deliveries d WHERE (d.org, d.namespace, d.seq) IN ("
-            f"    SELECT org, namespace, seq FROM loom.memory_journal WHERE {_REDACTED_EVER}) "
-            "  ORDER BY d.org, d.namespace, d.seq FOR UPDATE OF d), "
-            "fenced AS ("
-            "  UPDATE loom.memory_deliveries d SET lease_token = d.lease_token + 1, held = false, "
-            "    fenced_until = GREATEST(d.fenced_until, NULLIF(d.lease_until, 'infinity')), "
-            "    lease_until = CASE WHEN d.lease_until = 'infinity' THEN d.lease_until "
-            "    ELSE LEAST(d.lease_until, now()) END FROM locked "
-            "  WHERE (d.org, d.namespace, d.seq) = (locked.org, locked.namespace, locked.seq)) "
-            "SELECT left_s FROM locked",
+            fence_deliveries_sql(
+                "(d.org, d.namespace, d.seq) IN (SELECT org, namespace, seq "
+                f"FROM loom.memory_journal WHERE {_REDACTED_EVER})",
+                lease_left=pg.LEASE_LEFT_S,
+            ),
             *redacted_args,
         )
         # Then the markers of its revisions, before the journal, as a drop's carry-forward

@@ -271,6 +271,7 @@ def test_uses_match_what_a_separate_grep_returns():
         with (
             patch.object(grep_mod, "CodeRepo", return_value=_GrepRepo()),
             patch.object(grep_mod, "index_as_of", new=_empty),
+            patch("server.code.app.common.index_as_of", new=_empty),
         ):
             return await grep_mod.handle_code_grep(
                 CodeGrepInput(org="o", namespace="n", pattern="bar", limit=200)

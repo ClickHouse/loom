@@ -246,6 +246,29 @@ def test_error_row_names_its_exception_bounded(emitter: _Emitter) -> None:
     assert ev.success is False and ev.error_code == "INTERNAL_ERROR"
 
 
+def test_a_refusal_with_a_label_of_its_own_names_it(emitter: _Emitter) -> None:
+    """Fails when a grants-only bot's refused read leaves no trace of why on its row: the
+    row names the refusal's own bounded label beside its class."""
+    from server.auth.bot_flags import BotFlagRefusal
+
+    identity = {k: _ASK_ARGS[k] for k in ("org", "namespace", "agent", "user_id", "session_id")}
+    for error in (BotFlagRefusal("no", reason="grants_only_read"), PermissionError("no")):
+        ledger.emit_agent_event(
+            op_name="code.search",
+            identity=identity,
+            request_id="r3",
+            latency_ms=1,
+            success=False,
+            error_code="AUTH_INSUFFICIENT",
+            raw_args={},
+            error=error,
+        )
+    refused, plain = emitter.events
+    assert refused.args["error_class"] == "BotFlagRefusal"
+    assert refused.args["refusal"] == "grants_only_read"
+    assert "refusal" not in plain.args
+
+
 def test_error_message_is_first_line_redacted_and_bounded() -> None:
     from server.observability.event_args import bounded_error
 

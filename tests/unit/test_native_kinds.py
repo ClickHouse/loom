@@ -21,7 +21,12 @@ from server.knowledge.domain.sources import KINDS, KnowledgeSource
 from server.transport import mcp_op
 
 # Each option key as a row stores it; a slice that declares an option adds its sample.
-STORED_SAMPLES: dict[str, Any] = {"author_tags": True, "include_comments": True}
+STORED_SAMPLES: dict[str, Any] = {
+    "author_tags": True,
+    "include_comments": True,
+    "private_channels": {"access": "members"},
+    "audience_attested": {"at": "2026-12-01T00:00:00+00:00", "sha256": "0" * 64},
+}
 
 MINUTE, HOUR = 60, 3600
 LAG = {

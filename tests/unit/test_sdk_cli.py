@@ -926,7 +926,7 @@ def test_one_reader_of_standard_input(wire, capsys, monkeypatch) -> None:
     monkeypatch.setattr("sys.stdin", io.StringIO("a note\n"))
     assert _sent(wire, "memory.set", "memory_key=k", "value=@-")["value"] == "a note"
     wire.seen.clear()
-    once = "standard input can be read once: by --data - or by one field"
+    once = "standard input can be read once: by one option given - or by one field"
     monkeypatch.setattr("sys.stdin", io.StringIO("{}"))
     assert once in _refused(wire, capsys, "memory.set", "--data", "-", "value=@-")
     monkeypatch.setattr("sys.stdin", io.StringIO("k"))

@@ -459,21 +459,22 @@ _INSTEAD: dict[str, str] = {
         "page, or with `loom knowledge query-history add`, which reads the password from "
         "standard input or from the variable --password-env names"
     ),
-    # `loom call --data -` reads the body, credential included, from standard input, so
-    # the credential is never an argument.
+    # The command reads the credential from a file, standard input or a variable, never
+    # from an argument.
     "live.source.add": _credential_instead(
-        "a namespace admin registers the source through the API, an SDK or the CLI's "
-        "`loom call` with this operation and `--data -`, which reads the body from standard "
-        "input"
+        "a namespace admin registers the source through the API, an SDK or "
+        "`loom live source add --namespace <namespace> --name <name>` with --credential-file "
+        "(a path, or - for standard input) or --credential-env"
     ),
     "live.source.rotate": _credential_instead(
-        "a namespace admin replaces it through the API, an SDK or the CLI's `loom call` "
-        "with this operation and `--data -`, which reads the body from standard input"
+        "a namespace admin replaces it through the API, an SDK or "
+        "`loom live source rotate --namespace <namespace> --name <name>` with "
+        "--credential-file (a path, or - for standard input) or --credential-env"
     ),
     "live.source.remove": person_decision(
         "over HTTP or an SDK, where a namespace admin removes a live source and its stored "
         "credential",
-        "the CLI's `loom call` with this operation",
+        "`loom live source remove --namespace <namespace> --name <name> --confirm <name>`",
     ),
     "live.source.approve": person_decision(APPROVE_PLACE, APPROVE_COMMAND),
     "tracker.source.add": _TRACKER_CREDENTIAL,
@@ -591,6 +592,16 @@ _PERSON_FIELD_INSTEAD = {
         "`loom knowledge source update --namespace <ns> --name <source>` with the change's "
         "flags and `--members-notified`. Show the person the notice the same "
         f"call answers without members_notified and ask them. {_NO_WORKAROUND}"
+    ),
+    "audience_attested": (
+        "A person states that a namespace's readers are its private channels' intended "
+        "audience, in the dashboard (Add a source, Private channels) or with `loom knowledge "
+        "source add --namespace <ns> --name <source> --private-channels namespace "
+        f"--audience-attested`. {_NO_WORKAROUND}"
+    ),
+    "classification": (
+        "A person restricts a namespace over HTTP, with `loom namespace set <namespace> "
+        f"classification=restricted --apply`. {_NO_WORKAROUND}"
     ),
     "optout_reaction": (
         "A person sets the opt-out reaction, in the dashboard (Privacy and retention… → "
