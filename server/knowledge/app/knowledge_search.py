@@ -278,7 +278,7 @@ class _SearchRenderer:
         top, position = _page(input, ordered, edge)
         no_created_at = _uncreated_skipped(input, uncreated, top, len(ordered), position)
         if recent:
-            top = hit_copies.serve(input, top, replaced={}, lifecycles=None)
+            top = hit_copies.serve_page(input, top)
         return top, position, no_created_at
 
     async def _head(

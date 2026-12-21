@@ -454,7 +454,8 @@ class _SearchHit(Evidence):
     siblings_folded: int = 0
     # The copies of this passage the search folded into the hit (`dedupe`), in rank
     # order, each one you read: the same text, the same link at its source at the same
-    # chunk, or a document this one replaces and its copies. The hit is served in the
+    # chunk, or a document this one replaces and its copies; under `collapse_documents`
+    # also those of the document's other passages it folded. The hit is served in the
     # best-ranked copy's place, with that copy's ranking (`similarity`, `distance`,
     # `score`, `lexical_score`, `matched_by`, `rerank_score`, `ranked_by`) when its text
     # is the hit's, else with its own. Absent when none was.

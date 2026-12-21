@@ -7,8 +7,10 @@ the page (`knowledge_search.page_rows`), so the page still fills.
 Only hits the search admitted take part: a copy the caller cannot read was never a
 candidate, so it is neither listed nor counted. The copies are told from what the head
 already read (`hit_documents.fill`, the archives' grades) and from one read of the
-replaces links among its documents (`replaced_among_hits`). What an answer serves of
-them is counted from its served hits (`folds`, `record_folds`).
+replaces links among its documents (`replaced_among_hits`). Two searches whose hits one
+answer serves together, a code scope's repository documents beside the search, fold the
+copies across them too (`serve_joined`). What an answer serves of them is counted from
+its served hits (`folds`, `record_folds`).
 """
 
 from __future__ import annotations
@@ -19,7 +21,7 @@ from contextlib import suppress
 from datetime import datetime
 from typing import Any
 
-from server.core.evidence import Alternate, FoldReason, clean_time
+from server.core.evidence import Alternate, Authority, FoldReason, clean_time
 from server.core.hashing import sha256_document_text
 from server.knowledge.api.models_knowledge import KnowledgeSearchInput, _SearchHit
 from server.knowledge.app import links_read
@@ -27,6 +29,7 @@ from server.knowledge.app.hit_documents import stored_at
 from server.knowledge.app.hit_evidence import authority_of
 from server.knowledge.domain.hit_folding import (
     AUTHORITY_RANK,
+    CopyRank,
     Document,
     FoldItem,
     canonical_link,
@@ -54,24 +57,70 @@ def serve(
     lifecycles: LifecycleMap | None,
     takes_part: Callable[[_SearchHit], bool] | None = None,
 ) -> list[_SearchHit]:
-    """`hits`, in served order, as `input`'s `dedupe`, `exclude` and `collapse_documents`
-    serve them. `replaced` names the replacer among `hits` of each replaced document
-    (`replaced_among_hits`), and `lifecycles` the sources' grades; a hit `takes_part`
-    refuses is no copy of another. In an order by date the newest copy is kept in its
-    place and only the same text and the same link fold."""
+    """`hits`, ranked and in served order, as `input`'s `dedupe`, `exclude` and
+    `collapse_documents` serve them. `replaced` names the replacer among `hits` of each
+    replaced document (`replaced_among_hits`), and `lifecycles` the sources' grades; a
+    hit `takes_part` refuses is no copy of another."""
     if input.dedupe:
         hits = fold_copies(
-            hits,
-            replaced=replaced,
-            lifecycles=lifecycles,
-            ranked=input.order != "recent",
-            takes_part=takes_part,
+            hits, replaced=replaced, lifecycles=lifecycles, ranked=True, takes_part=takes_part
         )
     if input.exclude:
         hits = drop_seen(hits, input.exclude)
     if input.collapse_documents:
         hits = one_per_document(hits)
     return hits
+
+
+def serve_page(input: KnowledgeSearchInput, page: list[_SearchHit]) -> list[_SearchHit]:
+    """A page of a search ordered by date as `input`'s `dedupe` and `collapse_documents`
+    serve it, its seen refs dropped before the cut (`drop_seen`): the newest copy is kept
+    in its place, and only the same text and the same link fold."""
+    if input.dedupe:
+        page = fold_copies(page, replaced={}, lifecycles=None, ranked=False)
+    return one_per_document(page) if input.collapse_documents else page
+
+
+def serve_joined(
+    input: KnowledgeSearchInput, hits: list[_SearchHit]
+) -> tuple[list[_SearchHit], list[_SearchHit]]:
+    """The page of `input` that `hits` serve, the served hits of two of its searches in
+    one served order (a code scope's repository documents beside the search,
+    `repo_docs`), with the copies across the two searches served as `input` asks; and
+    the hits of `hits` the page serves: as a hit or an alternate, by the alternates they
+    list, or as a passage of a document served once.
+
+    Each search folded, excluded and collapsed its own hits. Here a hit that is a copy of
+    the other search's, by text or by link, folds into the hit kept with the alternates
+    it lists, by the grades the hits carry, and a document both serve is served once,
+    before the cut, so the page still fills. A replaced document folds within its own
+    search alone, which read the replaces links, and no seen ref is left to drop. The
+    hits it changes are copies: each search's answer keeps its hits as it served them."""
+    size = max(1, int(input.top_k))
+    if not (input.dedupe or input.collapse_documents):
+        return hits[:size], hits[:size]
+    copies = [hit.model_copy() for hit in hits]
+    origin = {id(copy): hit for copy, hit in zip(copies, hits, strict=True)}
+    if input.dedupe:
+        copies = fold_copies(copies, replaced={}, lifecycles=None, ranked=True)
+    if input.collapse_documents:
+        copies = one_per_document(copies)
+    page = copies[:size]
+    kept = {id(origin[id(hit)]) for hit in page}
+    listed = {alt.ref for hit in page for alt in hit.alternates}
+    documents: set[Document] = set()
+    if input.collapse_documents:
+        documents = {(hit.namespace, hit.source_uri) for hit in page}
+
+    def served(hit: _SearchHit) -> bool:
+        return (
+            id(hit) in kept
+            or hit.ref in listed
+            or not listed.isdisjoint(alt.ref for alt in hit.alternates)
+            or (hit.namespace, hit.source_uri) in documents
+        )
+
+    return page, [hit for hit in hits if served(hit)]
 
 
 def fold_copies(
@@ -83,22 +132,24 @@ def fold_copies(
     takes_part: Callable[[_SearchHit], bool] | None = None,
 ) -> list[_SearchHit]:
     """`hits` with each group of copies (`hit_folding.fold`) served as its keeper in the
-    group's best place, listing the others as `alternates` in served order. A keeper
-    whose text is that place's copy's takes its ranking (`_ranked_as`); one with other
-    text, such as a replacement, keeps its own, so its `matched_by` describes the text it
-    serves, and every copy's rank rides on it (`_copy_ranks`) for `search.query`'s
-    similarity floor. `ranked` false keeps the first copy and leaves the replaced rule
-    out. A rule promoted for some agents alone is no copy of another: the agent filter
-    after the search would take its whole group with it."""
+    group's best place, listing after its own `alternates` the others, in served order,
+    each followed by those it listed. A keeper whose text is that place's copy's takes
+    its ranking (`_ranked_as`); one with other text, such as a replacement, keeps its
+    own, so its `matched_by` describes the text it serves, and every copy's rank rides on
+    it (`_copy_ranks`) for `search.query`'s similarity floor. `lifecycles` grades the
+    sources, None for the grade each hit carries (`unrated` until `hit_evidence.fill`).
+    `ranked` false keeps the first copy and leaves the replaced rule out. A rule promoted
+    for some agents alone is no copy of another: the agent filter after the search would
+    take its whole group with it."""
     items = [
         FoldItem(
             position=i,
             document=(hit.namespace, hit.source_uri),
             chunk=hit.chunk_idx,
-            digest=sha256_document_text(hit.content) if hit.content.strip() else "",
+            digest=_text_digest(hit),
             link=canonical_link(hit.source_link),
             replaced_by=replaced.get((hit.namespace, hit.source_uri)) if ranked else None,
-            authority=AUTHORITY_RANK[authority_of(hit, lifecycles)] if ranked else 0,
+            authority=AUTHORITY_RANK[_authority(hit, lifecycles)] if ranked else 0,
             fresh_at=_fresh_at(hit) if ranked else None,
         )
         for i, hit in enumerate(hits)
@@ -114,15 +165,29 @@ def fold_copies(
     for i, hit in enumerate(hits):
         if (group := at.get(i)) is not None:
             keeper = hits[group.keeper]
-            members = (keeper, *(hits[p] for p, _ in group.others))
-            keeper._copy_ranks = tuple((h.similarity, tuple(h.matched_by)) for h in members)
+            others = [(hits[p], why) for p, why in group.others]
+            members = (keeper, *(other for other, _ in others))
+            keeper._copy_ranks = tuple(rank for h in members for rank in _ranks(h))
             if keeper is not hit and digests[group.keeper] == digests[i]:
                 _ranked_as(keeper, hit)
-            keeper.alternates = [alternate(hits[p], why) for p, why in group.others]
+            keeper.alternates = [
+                *keeper.alternates,
+                *(a for other, why in others for a in (alternate(other, why), *other.alternates)),
+            ]
             out.append(keeper)
         elif i not in gone:
             out.append(hit)
     return out
+
+
+def _ranks(hit: _SearchHit) -> tuple[CopyRank, ...]:
+    """The ranks of `hit` and of the copies an earlier fold folded into it."""
+    return hit._copy_ranks or ((hit.similarity, tuple(hit.matched_by)),)
+
+
+def _authority(hit: _SearchHit, lifecycles: LifecycleMap | None) -> Authority:
+    """The grade of `hit`'s source: its card's in `lifecycles`, else the one it carries."""
+    return hit.authority if lifecycles is None else authority_of(hit, lifecycles)
 
 
 def _ranked_as(keeper: _SearchHit, best: _SearchHit) -> None:
@@ -147,12 +212,37 @@ def drop_seen(hits: list[_SearchHit], refs: Iterable[str]) -> list[_SearchHit]:
 
 def one_per_document(hits: list[_SearchHit]) -> list[_SearchHit]:
     """The first of `hits` of each document, counting the others it folded in its
-    `siblings_folded` (and in `_documents_folded`, which the answer's count reads)."""
+    `siblings_folded` (and in `_documents_folded`, which the answer's count reads) and
+    listing their `alternates` after its own: a copy of any passage of the document
+    served is named, and counted, whichever passage the fold kept it with."""
     kept = collapse_per_document([(h.namespace, h.source_uri) for h in hits])
-    for position, n in kept:
-        hits[position].siblings_folded += n
-        hits[position]._documents_folded = n
+    for position, folded in kept:
+        first = hits[position]
+        first.siblings_folded += len(folded)
+        first._documents_folded += len(folded)
+        if copies := [alt for p in folded for alt in hits[p].alternates]:
+            first.alternates = [*first.alternates, *copies]
     return [hits[position] for position, _ in kept]
+
+
+def copy_keys(hit: _SearchHit) -> set[str | tuple[str, int]]:
+    """What `hit` shares with each of its copies (`fold_copies`): its text's digest and
+    its link with its chunk; none for a hit with neither, nor for a rule promoted for
+    some agents alone, which is no copy of another."""
+    if not serves_every_agent(hit.tags):
+        return set()
+    keys: set[str | tuple[str, int]] = set()
+    if digest := _text_digest(hit):
+        keys.add(digest)
+    if link := canonical_link(hit.source_link):
+        keys.add((link, hit.chunk_idx))
+    return keys
+
+
+def _text_digest(hit: _SearchHit) -> str:
+    """What two copies of one text share (`same_text`): the digest of the text as Loom
+    deduplicates documents; '' for a hit with no text, which is no copy."""
+    return sha256_document_text(hit.content) if hit.content.strip() else ""
 
 
 def alternate(hit: _SearchHit, why: FoldReason) -> Alternate:
@@ -197,6 +287,7 @@ def _fresh_at(hit: _SearchHit) -> datetime | None:
 
 __all__ = [
     "alternate",
+    "copy_keys",
     "drop_seen",
     "dumped_folds",
     "fold_copies",
@@ -205,4 +296,6 @@ __all__ = [
     "record_folds",
     "replaced_among_hits",
     "serve",
+    "serve_joined",
+    "serve_page",
 ]

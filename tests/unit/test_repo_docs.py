@@ -16,11 +16,13 @@ import server.code.app.repo_scope as repo_scope
 import server.knowledge.app.repo_docs as rd
 from server.code.domain.index import repos
 from server.code.domain.scope import reset_code_scope, set_code_scope
+from server.core.evidence import hit_ref
 from server.knowledge.api.models_knowledge import (
     KnowledgeSearchInput,
     KnowledgeSearchOutput,
     _SearchHit,
 )
+from server.knowledge.app import hit_copies
 from server.observability import degradations
 
 ORG = "acme"
@@ -250,7 +252,7 @@ def test_a_hit_both_legs_return_is_listed_once() -> None:
     a = _hit("doc://x", 0.8, "code-kj")
     b = _hit("doc://x", 0.7, "code-kj")
     c = _hit("doc://x", 0.6, "code-kj", chunk=1)
-    assert [(h.source_uri, h.chunk_idx, h.score) for h in rd.merge_hits([b], [a, c], 5)] == [
+    assert [(h.source_uri, h.chunk_idx, h.score) for h in rd.merge_hits([b], [a, c])] == [
         ("doc://x", 0, 0.8),
         ("doc://x", 1, 0.6),
     ]
@@ -448,3 +450,119 @@ async def test_a_search_under_the_repository_still_finds_a_file_document(monkeyp
     ]
     assert out.results[0].tags == [KIND_TAG, "repo:r1"]
     assert (legs["code-kj"].tags, legs["code-kj"].tags_every) == ([], False)
+
+
+def _passage(uri: str, text: str, score: float, ns: str, chunk: int = 0) -> _SearchHit:
+    """A hit of `text` with the ref a search gives it."""
+    hit = _hit(uri, score, ns, chunk)
+    hit.content, hit.ref = text, hit_ref(ns, uri, chunk, 1)
+    return hit
+
+
+def _serving(
+    results_by_ns: dict[str, list[_SearchHit]], answers: list[KnowledgeSearchOutput]
+) -> Any:
+    """A search that serves its namespace's hits as a render does (`hit_copies.serve`),
+    each answer listed in `answers`."""
+
+    async def handle_knowledge_search(inp: KnowledgeSearchInput) -> KnowledgeSearchOutput:
+        hits = [hit.model_copy() for hit in results_by_ns.get(inp.namespace, [])]
+        served = hit_copies.serve(inp, hits, replaced={}, lifecycles=None)[: inp.top_k]
+        answers.append(KnowledgeSearchOutput(results=served, embedding_model="fake"))
+        return answers[-1]
+
+    return handle_knowledge_search
+
+
+@pytest.mark.asyncio
+async def test_the_repositorys_documents_leave_out_what_the_caller_has_seen(
+    monkeypatch,
+) -> None:
+    """Fails when the repository's search is run without the request's `exclude`: a
+    repository document the caller has already read comes back in the merged answer."""
+    seen = _passage("doc://seen", "Seen.", 0.9, "code-kj")
+    hits = {
+        "me": [_passage("notes://a", "A.", 0.5, "me")],
+        "code-kj": [seen, _passage("doc://new", "New.", 0.8, "code-kj")],
+    }
+    monkeypatch.setattr(
+        "server.knowledge.app.knowledge_search.handle_knowledge_search", _serving(hits, [])
+    )
+    asked = BASE.model_copy(update={"exclude": [seen.ref]})
+    out = await rd.knowledge_with_repo_docs(asked, repo_namespace="code-kj")
+    assert [h.source_uri for h in out.results] == ["doc://new", "notes://a"]
+
+
+@pytest.mark.asyncio
+async def test_a_copy_one_search_finds_of_the_others_hit_folds_into_it(monkeypatch) -> None:
+    """Fails when a repository copy of a base hit's text is served beside it rather than
+    listed in its `alternates` with the copies it lists, when the page is not filled from
+    past the cut, or when the merge changes the hits of either search's own answer."""
+    base = _passage("notes://a", "Deploys run on Tuesdays.", 0.5, "me")
+    base.authority = "primary"  # the higher grade keeps the base copy
+    hits = {
+        "me": [base, _passage("notes://b", "B.", 0.4, "me")],
+        "code-kj": [
+            _passage("doc://copy", "Deploys run on Tuesdays.", 0.9, "code-kj"),
+            _passage("doc://copy", "Deploys  run on Tuesdays.", 0.85, "code-kj", chunk=4),
+            _passage("doc://c", "C.", 0.3, "code-kj"),
+        ],
+    }
+    answers: list[KnowledgeSearchOutput] = []
+    monkeypatch.setattr(
+        "server.knowledge.app.knowledge_search.handle_knowledge_search", _serving(hits, answers)
+    )
+    out = await rd.knowledge_with_repo_docs(
+        BASE.model_copy(update={"dedupe": True}), repo_namespace="code-kj"
+    )
+    assert [(h.source_uri, h.similarity) for h in out.results] == [
+        ("notes://a", 0.9),  # in the copy's place, with its ranking
+        ("notes://b", 0.4),
+        ("doc://c", 0.3),
+    ]
+    assert [(a.source_uri, a.why) for a in out.results[0].alternates] == [
+        ("doc://copy", "same_text"),
+        ("doc://copy", "same_text"),
+    ]
+    assert out.dedupe_collapsed == {"same_text": 2}
+    # Each search's answer is as it served it: the next read of the merge starts from it.
+    [own] = [a for a in answers if a.results and a.results[0].namespace == "me"]
+    assert [(h.similarity, h.alternates) for h in own.results] == [(0.5, []), (0.4, [])]
+
+
+@pytest.mark.asyncio
+async def test_a_document_both_searches_find_is_served_once(monkeypatch) -> None:
+    """Fails when, under `collapse_documents`, two passages of one document are served
+    because each search found one of them."""
+    hits = {
+        "me": [
+            _passage("doc://x", "Intro.", 0.5, "code-kj"),
+            _passage("notes://a", "A.", 0.4, "me"),
+        ],
+        "code-kj": [_passage("doc://x", "Eviction.", 0.9, "code-kj", chunk=2)],
+    }
+    monkeypatch.setattr(
+        "server.knowledge.app.knowledge_search.handle_knowledge_search", _serving(hits, [])
+    )
+    asked = BASE.model_copy(update={"collapse_documents": True})
+    out = await rd.knowledge_with_repo_docs(asked, repo_namespace="code-kj")
+    assert [(h.source_uri, h.chunk_idx, h.siblings_folded) for h in out.results] == [
+        ("doc://x", 2, 1),
+        ("notes://a", 0, 0),
+    ]
+
+
+def test_the_repository_search_takes_the_requests_exclude_and_fold_options() -> None:
+    asked = BASE.model_copy(
+        update={
+            "exclude": ["doc:3f9a0c2e7b1d4a55c0e1f2a3"],
+            "dedupe": True,
+            "collapse_documents": True,
+        }
+    )
+    repo = rd.repo_input(asked, "code-kj")
+    assert (repo.exclude, repo.dedupe, repo.collapse_documents) == (
+        ["doc:3f9a0c2e7b1d4a55c0e1f2a3"],
+        True,
+        True,
+    )

@@ -448,23 +448,12 @@ async def test_the_pass_reuses_the_query_vector(monkeypatch: pytest.MonkeyPatch)
     assert asked[0].query_vec == (0.1, 0.2) and asked[0].gaps is False
 
 
-async def test_the_pass_adds_no_copy_of_a_served_hit(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Fails when the pass, which folds copies in its own head, adds a hit a served hit
-    lists as a copy, or one that lists such a copy: the answer would serve its text
-    twice."""
-    from server.core.evidence import Alternate
+def _pass_finds(monkeypatch: pytest.MonkeyPatch, *hits: Any) -> None:
+    """The glossary's pass over the names finds `hits`."""
     from server.knowledge.app import knowledge_search
 
-    def hit(uri: str, *copies: str) -> Any:
-        found = _hit(f"{uri} annual")
-        found.ref = uri
-        found.alternates = [
-            Alternate(ref=c, namespace="n", source_uri=c, why="same_text") for c in copies
-        ]
-        return found
-
     class Checked:
-        output, proofs = _page(hit("copy"), hit("lists-copy", "copy"), hit("new")), None
+        output, proofs = _page(*hits), None
 
         def discard(self) -> None:
             pass
@@ -481,9 +470,61 @@ async def test_the_pass_adds_no_copy_of_a_served_hit(monkeypatch: pytest.MonkeyP
     monkeypatch.setattr(glossary_search, "resolve_search", resolve)
     monkeypatch.setattr(glossary_search, "prepare", prepare)
     monkeypatch.setattr(glossary_search, "run_checked_search", run)
+
+
+async def test_the_pass_adds_no_copy_of_a_served_hit(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when the pass, which folds copies in its own head, adds a hit a served hit
+    lists as a copy, or one that lists such a copy: the answer would serve its text
+    twice."""
+    from server.core.evidence import Alternate
+
+    def hit(uri: str, *copies: str) -> Any:
+        found = _hit(f"{uri} annual")
+        found.ref = uri
+        found.alternates = [
+            Alternate(ref=c, namespace="n", source_uri=c, why="same_text") for c in copies
+        ]
+        return found
+
+    _pass_finds(monkeypatch, hit("copy"), hit("lists-copy", "copy"), hit("new"))
     served = _page(hit("served", "copy"))
     added, _ = await glossary_search._added(_input(dedupe=True), served, ["annual"], 3)
     assert [h.ref for h in added] == ["new"]
+
+
+@pytest.mark.parametrize(
+    ("fields", "added"),
+    [
+        ({}, ["same-text", "same-link", "chunk-2", "new"]),
+        ({"dedupe": True}, ["chunk-2", "new"]),
+        ({"collapse_documents": True}, ["same-text", "same-link", "new"]),
+    ],
+    ids=["plain", "dedupe", "collapse_documents"],
+)
+async def test_the_pass_adds_no_passage_the_answer_serves_already(
+    monkeypatch: pytest.MonkeyPatch, fields: dict[str, Any], added: list[str]
+) -> None:
+    """Fails when, with `dedupe`, the pass adds a passage of a served hit's text or link
+    that neither lists, as when the two searches' heads ranked them apart, or when,
+    under `collapse_documents`, it adds another passage of a served hit's document: the
+    answer would serve the text, or the document, twice."""
+
+    def hit(ref: str, uri: str, text: str, *, chunk: int = 0, link: str | None = None) -> Any:
+        found = _hit(uri)
+        found.ref, found.content, found.chunk_idx, found.source_link = ref, text, chunk, link
+        return found
+
+    link = "https://wiki.example.com/arr"
+    _pass_finds(
+        monkeypatch,
+        hit("same-text", "copy", "The annual  figure."),
+        hit("same-link", "mirror", "The annual figure, as synced.", link=link + "/"),
+        hit("chunk-2", "served", "More annual detail.", chunk=2),
+        hit("new", "new", "Another annual note."),
+    )
+    served = _page(hit("served", "served", "The annual figure.", link=link))
+    found, _ = await glossary_search._added(_input(**fields), served, ["annual"], 4)
+    assert [h.ref for h in found] == added
 
 
 async def test_a_search_given_a_vector_does_not_embed(monkeypatch: pytest.MonkeyPatch) -> None:

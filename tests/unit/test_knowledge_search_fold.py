@@ -159,19 +159,15 @@ def test_the_kept_copy_is_the_fresher_at_its_source() -> None:
 
 def test_in_an_order_by_date_the_first_copy_stays_and_nothing_is_replaced() -> None:
     # Fails when a recent page is reordered by grade or freshness, which would move its
-    # cursor, or when the replaced rule folds a newer document into an older one.
-    served, folded = _serve(
-        [
-            _hit("newest", "Same.", modified="2026-01-01T00:00:00Z"),
-            _hit("old", "Other."),
-            _hit("older", "Same.", modified="2026-03-01T00:00:00Z"),
-        ],
-        replaced={("team", "old"): ("team", "newest")},
-        dedupe=True,
-        order="recent",
-    )
+    # cursor, or when a document folds into another as its replacement.
+    page = [
+        _hit("newest", "Same.", modified="2026-01-01T00:00:00Z"),
+        _hit("old", "Other."),
+        _hit("older", "Same.", modified="2026-03-01T00:00:00Z"),
+    ]
+    served = hit_copies.serve_page(_input(dedupe=True, order="recent"), page)
     assert _uris(served) == ["newest", "old"]
-    assert folded == {"same_text": 1}
+    assert hit_copies.folds(served) == {"same_text": 1}
 
 
 def test_a_hit_that_takes_no_part_is_no_copy() -> None:
@@ -296,6 +292,39 @@ def test_one_hit_per_document_counts_the_rest_on_it() -> None:
     ]
     assert [h._documents_folded for h in served] == [1, 0, 0]
     assert folded == {}
+
+
+def test_a_copy_folded_into_a_passage_one_per_document_leaves_out_stays_listed() -> None:
+    # Fails when the copies of a document's later passage go with it: another document's
+    # copy of that passage is then neither served, nor listed, nor counted.
+    hits = [
+        _hit("a", "Intro."),
+        _hit("a", "Steps.", chunk=3, modified="2026-03-01T00:00:00Z"),
+        _hit("b", "Steps.", modified="2026-01-01T00:00:00Z"),
+    ]
+    served, folded = _serve(hits, dedupe=True, collapse_documents=True)
+    assert [(h.source_uri, h.chunk_idx, h.siblings_folded) for h in served] == [("a", 0, 1)]
+    assert [(a.source_uri, a.why) for a in served[0].alternates] == [("b", "same_text")]
+    assert folded == {"same_text": 1}
+
+
+def test_a_joined_page_names_the_hits_it_serves_and_leaves_them_as_they_were() -> None:
+    # Fails when a hit folded into a served one is not named among those served, whose
+    # search's proofs the answer must hold, when a hit past the page is, or when joining
+    # changes a hit of either search's own answer.
+    hits = [
+        _hit("a", "Same."),
+        _hit("copy", "Same.", namespace="repo"),
+        _hit("b", "B."),
+        _hit("c", "C.", namespace="repo"),
+    ]
+    page, sources = hit_copies.serve_joined(_input(dedupe=True, top_k=2), hits)
+    assert _uris(page) == ["a", "b"]
+    assert [alt.source_uri for alt in page[0].alternates] == ["copy"]
+    assert _uris(sources) == ["a", "copy", "b"]
+    assert not hits[0].alternates
+    page, sources = hit_copies.serve_joined(_input(top_k=2), hits)
+    assert _uris(page) == _uris(sources) == ["a", "copy"]
 
 
 def test_the_folds_counted_are_those_of_the_hits_served(monkeypatch: pytest.MonkeyPatch) -> None:

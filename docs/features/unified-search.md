@@ -239,17 +239,20 @@ the others in `alternates`, and `knowledge.dedupe_collapsed` counts the alternat
 `why`. `collapse_documents: true` keeps one hit per document. A replaced document whose replacement is among the hits
 folds into it instead of ranking below it. The hit kept takes the place of the best-ranked copy, and its ranking when the
 two hold the same text, and the similarity floor keeps a hit when one of its copies clears it
-([copies, seen hits and one hit per document](./knowledge.md#copies-seen-hits-and-one-hit-per-document)).
+([copies, seen hits and one hit per document](./knowledge.md#copies-seen-hits-and-one-hit-per-document)). Under a code
+scope the repository's documents fold with the section's other hits: a hit of one search that holds the text or the link
+of the other's folds into it, and a document both find is served once.
 
 `exclude` names refs the caller has already seen, at most `search_exclude_max` (200 by default), and each goes to the
 section that serves it:
 
-- a document hit's `ref` (`doc:` and 24 hex digits) to the knowledge section, which also leaves out a hit one of whose
-  `alternates` is excluded;
+- a document hit's `ref` (`doc:` and 24 hex digits) to the knowledge section, the scoped repository's documents
+  included, which also leaves out a hit one of whose `alternates` is excluded;
 - a conversation turn's `ref` (`session:<id>#<n>`) to the conversation section, which asks for one more turn per
-  excluded one, up to its bound of 200, and serves at most `top_k`;
-- any other string to the memory section, as a key `memory.search` leaves out (`exclude_keys`), also at
-  [another time](#at-another-time), where the memory section alone answers.
+  excluded one, up to its bound of 200, and serves at most `top_k`; when every turn it finds is excluded, its
+  `empty_note` says so;
+- any other string to the memory section, the scoped repository's decisions included, as a key `memory.search` leaves
+  out (`exclude_keys`), also at [another time](#at-another-time), where the memory section alone answers.
 
 A server a release behind names `exclude` and `collapse_documents` in `ignored_args` and serves copies unfolded.
 

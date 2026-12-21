@@ -1,12 +1,13 @@
 """`search.query`'s `exclude` sends each ref to the section that serves it: a document
 hit's ref to the knowledge search, a conversation turn's ref to the conversation
-section, any other ref to the memory search as a key; and `dedupe` and
-`collapse_documents` reach the knowledge search."""
+section, any other ref to the memory search as a key, the scoped repository's searches
+included; and `dedupe` and `collapse_documents` reach the knowledge search."""
 
 from __future__ import annotations
 
 import dataclasses
 from datetime import UTC, datetime
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -16,8 +17,8 @@ from server.knowledge.api.models_conversations import CONVERSATION_TOP_K_MAX, _C
 from server.knowledge.api.models_docset import EXCLUDE_WIRE_MAX
 from server.knowledge.api.models_knowledge import KnowledgeSearchInput
 from server.memory.api.models_loom_search import SearchInput
-from server.memory.api.models_search import MemorySearchInput
-from server.memory.app.loom_search import fanout, handler
+from server.memory.api.models_search import MemorySearchInput, MemorySearchOutput
+from server.memory.app.loom_search import fanout, handler, repo_decisions
 from server.memory.app.loom_search import plan as loom_plan
 from server.memory.app.loom_search.sections import Seen
 from server.settings import Settings
@@ -31,9 +32,10 @@ def _input(**fields: Any) -> SearchInput:
     return SearchInput(org="acme", namespace="home", query="deploy day", **fields)
 
 
-def _plan(**fields: Any) -> Any:
+def _plan(repo_namespace: str = "", **fields: Any) -> Any:
     input = _input(**fields)
-    return dataclasses.replace(plan_of(input), exclude=loom_plan.seen_refs(input.exclude))
+    plan = plan_of(input, repo_namespace=repo_namespace)
+    return dataclasses.replace(plan, exclude=loom_plan.seen_refs(input.exclude))
 
 
 def _turn(ref: str) -> _ConversationHit:
@@ -136,6 +138,48 @@ async def test_a_search_at_another_time_leaves_out_the_excluded_keys(
     assert [i.exclude_keys for i in asked] == [["prefs/editor"]]
 
 
+async def test_the_scoped_repositorys_searches_leave_out_what_the_caller_has_seen(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Fails when the scoped repository's documents or decisions are searched without the
+    # refs `exclude` sends their section: a document or a decision the caller has already
+    # seen would come back through the repository's search.
+    from server.knowledge.app import repo_docs
+
+    plan = _plan(
+        repo_namespace="code-kj", exclude=[DOC, "prefs/editor", TURN], collapse_documents=True
+    )
+    documents: list[KnowledgeSearchInput] = []
+
+    async def resolve_search(inp: KnowledgeSearchInput, scope: Any = None) -> Any:
+        documents.append(inp)
+        return SimpleNamespace(namespaces=(inp.namespace,))
+
+    monkeypatch.setattr("server.knowledge.app.knowledge_search.resolve_search", resolve_search)
+    know = loom_plan.knowledge_input(
+        plan.input, "this", order="relevance", exclude=plan.exclude.documents
+    )
+    await repo_docs.resolve_repo_search(know, repo_namespace=plan.repo_namespace)
+    assert [(i.namespace, i.exclude, i.dedupe, i.collapse_documents) for i in documents] == [
+        ("home", [DOC], True, True),
+        ("code-kj", [DOC], True, True),
+    ]
+    memories: list[MemorySearchInput] = []
+
+    async def memory_search(inp: MemorySearchInput) -> MemorySearchOutput:
+        memories.append(inp)
+        return MemorySearchOutput(results=[], embedding_model="fake", abstain=True)
+
+    monkeypatch.setattr("server.memory.app.search.handle_memory_search", memory_search)
+    await repo_decisions.memory_with_repo_decisions(
+        fanout._memory_input(plan), repo_namespace=plan.repo_namespace
+    )
+    assert sorted((i.namespace, i.exclude_keys) for i in memories) == [
+        ("code-kj", ["prefs/editor"]),
+        ("home", ["prefs/editor"]),
+    ]
+
+
 def test_the_conversation_section_asks_for_a_turn_more_per_excluded_turn() -> None:
     assert fanout._conversation_input(_plan(top_k=5, exclude=[TURN, DOC])).top_k == 6
     assert fanout._conversation_input(_plan(top_k=5)).top_k == 5
@@ -155,6 +199,16 @@ def test_an_excluded_turn_is_left_out_and_the_section_is_cut_at_its_top_k() -> N
     ]
     more = turns_found([_turn(f"session:s-1#{n}") for n in (1, 2, 4)])
     assert len(fanout._unseen_turns(more, plan).hits) == 2
+
+
+def test_a_section_whose_every_turn_is_excluded_says_why_it_is_empty() -> None:
+    # Fails when the section comes back with no turn and no sentence saying why.
+    plan = _plan(exclude=[TURN])
+    left = fanout._unseen_turns(turns_found([_turn(TURN)]), plan)
+    assert (left.hits, left.empty_note) == ([], fanout.SEEN_TURNS_NOTE)
+    # A search that found nothing keeps its own sentence.
+    empty = turns_found([]).model_copy(update={"empty_note": "No past-session turn matched."})
+    assert fanout._unseen_turns(empty, plan).empty_note == "No past-session turn matched."
 
 
 def test_without_excluded_turns_the_section_is_served_as_found() -> None:

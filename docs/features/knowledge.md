@@ -4418,8 +4418,8 @@ caller who read one copy is not served another. A list holds at most
 `search_exclude_max` refs (200 by default); a longer one is refused with 422
 `VALIDATION_FAILED`, `reason` `limit_exceeded`, naming the setting.
 
-`collapse_documents: true` keeps each document's best-ranked hit and adds its other
-passages to `siblings_folded`.
+`collapse_documents: true` keeps each document's best-ranked hit, adds its other
+passages to `siblings_folded` and lists the copies folded into them in its `alternates`.
 
 The legs ask for three times `top_k` rows when any of these applies, and one more row
 for each ref `exclude` names, so the page still fills when copies fold. A

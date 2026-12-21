@@ -530,6 +530,8 @@ def _raise_fatal(results: Iterable[SectionResult], *, reviewed_only: bool) -> No
 # The literal filters the conversation section applies: `contains`, as its search's
 # word-bounded `phrase`.
 _CONVERSATION_FILTERS: frozenset[PlanFilter] = frozenset({"contains"})
+# Why the conversation section is empty when every turn its search found is excluded.
+SEEN_TURNS_NOTE = "No past-session turn matched but those exclude names."
 
 
 def _searched(
@@ -619,15 +621,18 @@ def _conversation_input(plan: SearchPlan) -> ConversationSearchInput:
 
 
 def _unseen_turns(found: ConversationSearchOutput, plan: SearchPlan) -> ConversationSearchOutput:
-    """`found` without the turns `exclude` names, cut at the section's `top_k`. The
-    conversation search takes no exclusion of its own, so the section asks it for as many
-    more turns (`_conversation_input`)."""
+    """`found` without the turns `exclude` names, cut at the section's `top_k`, saying why
+    when it leaves none (`SEEN_TURNS_NOTE`). The conversation search takes no exclusion
+    of its own, so the section asks it for as many more turns (`_conversation_input`)."""
     from server.knowledge.api.models_conversations import CONVERSATION_TOP_K_MAX
 
     if not plan.exclude.turns:
         return found
     hits = [hit for hit in found.hits if hit.ref not in plan.exclude.turns]
-    return found.model_copy(update={"hits": hits[: min(plan.top_k, CONVERSATION_TOP_K_MAX)]})
+    update: dict[str, Any] = {"hits": hits[: min(plan.top_k, CONVERSATION_TOP_K_MAX)]}
+    if found.hits and not hits:
+        update["empty_note"] = SEEN_TURNS_NOTE
+    return found.model_copy(update=update)
 
 
 class _MemorySection:

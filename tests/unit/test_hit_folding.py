@@ -259,7 +259,7 @@ def test_a_link_compares_without_case_in_its_host_a_fragment_or_a_trailing_slash
 
 def test_one_hit_per_document_keeps_the_first_and_counts_the_rest() -> None:
     documents = [("team", "a"), ("team", "b"), ("team", "a"), ("other", "a"), ("team", "a")]
-    assert collapse_per_document(documents) == [(0, 2), (1, 0), (3, 0)]
+    assert collapse_per_document(documents) == [(0, (2, 4)), (1, ()), (3, ())]
 
 
 def test_no_documents_keep_nothing() -> None:

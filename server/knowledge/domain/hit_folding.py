@@ -156,16 +156,16 @@ def _group(
     )
 
 
-def collapse_per_document(documents: Sequence[Document]) -> list[tuple[int, int]]:
+def collapse_per_document(documents: Sequence[Document]) -> list[tuple[int, tuple[int, ...]]]:
     """The positions of `documents`, given in served order, to keep: each document's
-    first, with how many of its later positions folded into it."""
-    kept: dict[Document, list[int]] = {}
+    first, with its later positions, which fold into it."""
+    kept: dict[Document, tuple[int, list[int]]] = {}
     for position, document in enumerate(documents):
         if (first := kept.get(document)) is None:
-            kept[document] = [position, 0]
+            kept[document] = (position, [])
         else:
-            first[1] += 1
-    return [(position, folded) for position, folded in kept.values()]
+            first[1].append(position)
+    return [(position, tuple(folded)) for position, folded in kept.values()]
 
 
 __all__ = [
