@@ -467,6 +467,47 @@ async def test_a_redaction_carried_across_a_restore_announces_nothing(monkeypatc
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 @pytest.mark.asyncio
+async def test_a_carried_redaction_bounds_the_shared_copies_by_the_record(monkeypatch) -> None:
+    """`loom restore-carry`'s call of a version the copy holds hands the shared scrub the
+    copies it takes and every copy of the key the record names, whose store's bound a copy
+    an earlier entry took keeps."""
+    import server.memory.store as memory_repo
+    from server.memory.app import curation
+
+    _redact_setup(monkeypatch)
+    seen: list[dict[str, Any]] = []
+
+    async def scrub(key: Any, sha: str, head: Any, **kwargs: Any) -> tuple[bool, set[str]]:
+        seen.append(kwargs)
+        return False, set()
+
+    async def no_chunks(key: Any, head: Any) -> list[str]:
+        return []
+
+    monkeypatch.setattr(curation, "_scrub_shared_copies", scrub)
+    monkeypatch.setattr(curation, "_copy_set_chunks", no_chunks)
+    target = await memory_repo.find_history_target("o", _SECRET, 1)
+    assert target is not None
+    await curation.redact_version_with_copies(
+        "o",
+        target,
+        1,
+        memory_id=_SECRET,
+        reason="pii",
+        redacted_by="human:erin",
+        gated=False,
+        announce=False,
+        restored=True,
+        shared_carried=[("s2", 2, 0)],
+        shared_bounds=[("s1", 3, 5), ("s2", 2, 0)],
+    )
+    ((kwargs),) = seen
+    assert kwargs["carried"] == [("s2", 2, 0)]
+    assert kwargs["bounds"] == [("s1", 3, 5), ("s2", 2, 0)]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.asyncio
 @pytest.mark.authority_copy
 async def test_a_redaction_reaches_a_pre_copy_after_its_announcement(monkeypatch) -> None:
     """While a `loom authority migrate` pre-copy exists, the redaction removes the

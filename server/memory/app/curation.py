@@ -887,7 +887,7 @@ async def redact_version_with_copies(
     judged by the copy's heads, not by the chunks it holds live, which a backup that copied
     the chunk table after the memory tables holds of a later write (`_copy_set_chunks`),
     `shared_carried` names shared copies of the key the copy may hold no row of and
-    `shared_bounds` those an earlier call took, each with the store's bound
+    `shared_bounds` every scrubbed copy of the key the record names, with the store's bound
     (`_scrub_shared_copies`, which puts in `shared_used` those it takes), and
     `kept_records` the typed records of the key the store's redaction kept, though the
     copy's history may lack the version they were written with (`_purge_kind_records`).
@@ -1295,9 +1295,10 @@ async def _scrub_shared_copies(
     shared version, the copies the store scrubbed, which a backup that copied the shared
     tables before their promotion holds no row of, and their search rows it may hold: each
     the copy holds no row of is taken as one scrubbed. A matched copy that `carried` or
-    `bounds` (those of the key's copies an earlier call took) names keeps the store's next
-    version as its bound, which a later promotion the copy lacks moved. `used` gets the
-    (key, version) of each copy of `carried` it takes either way."""
+    `bounds` (every scrubbed copy of the key the record names, those an earlier call took
+    included) names keeps the store's next version as its bound, which a later promotion
+    the copy lacks moved. `used` gets the (key, version) of each copy of `carried` it takes
+    either way."""
     import server.memory.store as memory_repo
     from server.memory.store.redaction import SharedCopy
 
@@ -1351,9 +1352,8 @@ async def scrub_absent_version(
     key that hold the version's text, and their search rows, those the store scrubbed
     (`shared_carried`, those taken put in `shared_used`) included, each bounded as the
     store bounds it (`shared_bounds` too) (`_scrub_shared_copies`); with `suggestions`, the
-    link
-    and kind suggestions bound to the version's text. The last two leave a text the head
-    holds too. Without `apply`, counted and left. Returns whether any held text, and the
+    link and kind suggestions bound to the version's text. The last two leave a text the
+    head holds too. Without `apply`, counted and left. Returns whether any held text, and the
     keys of the shared copies matched, whose cached answers and precedents the caller
     deletes with the key's own."""
     import server.memory.store as memory_repo

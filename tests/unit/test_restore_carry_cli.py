@@ -2915,6 +2915,46 @@ def test_the_shared_copies_the_store_scrubbed_are_taken_once_a_run(
         assert [f["shared_bounds"] for *_, f in copy.absent] == [[("s1", 3, 5)]] * 2
 
 
+def test_a_held_version_s_call_bounds_a_copy_an_earlier_entry_took_as_the_store_does(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The copy lacks v4 of k and holds v5. v4's scrub takes the shared copy the store
+    scrubbed; v5's redaction call takes none, and still bounds the copy, which it finds
+    scrubbed, by the store's next shared version, in the dry run as in the apply."""
+    import server.memory.store as memory_repo
+    from server.memory.app import curation
+
+    def versions(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        return [{"mid": m, "version": v, "redacted_at": None} for m, v in params["pairs"] if v == 5]
+
+    async def none(*_: Any, **__: Any) -> int:
+        return 0
+
+    calls: list[dict[str, Any]] = []
+
+    async def redact(*args: Any, **kwargs: Any) -> Any:
+        calls.append(kwargs)
+        return SimpleNamespace(redacted=True, refused_head=False, redacted_at=None), ()
+
+    ch = RecordingCH().on("FROM loom.memory FINAL", []).on("FROM loom.audit_log", [])
+    copy = _Copy(monkeypatch, _copy(ch.on("AND (memory_id, version) IN", versions)))
+    monkeypatch.setattr(curation, "redact_version_with_copies", redact)
+    for name in (
+        "delete_llm_response_cache_by_key",
+        "delete_code_answers_by_key",
+        "delete_ask_precedents_by_key",
+    ):
+        monkeypatch.setattr(memory_repo, name, none)
+    entry = _redaction(AFTER) | {"shared": [["s1", 3, 5]]}
+    path = _record(tmp_path, entry, _redaction(AFTER) | {"version": 5, "sha": "d" * 64})
+    for apply in (False, True):
+        copy.absent.clear()
+        assert _run(path, apply=apply, ch=copy.ch) == 0
+        assert [f["shared_carried"] for *_, f in copy.absent] == [[("s1", 3, 5)]]
+    (call,) = calls
+    assert (call["shared_carried"], call["shared_bounds"]) == ([], [("s1", 3, 5)])
+
+
 def test_a_redaction_of_a_decision_s_version_the_copy_lacks_deletes_the_records_it_ties(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

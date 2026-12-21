@@ -12859,6 +12859,7 @@ in ClickHouse as before.
      it moved to, and `source_worker/tests/test_mcp_client.py` and
      `source_worker/tests/test_main.py` that a resource profile without one keeps the
      digest a build without field profiles computes.
+
 590. **An erasure's audit rows around its ledger rows** (migration
      `318_erasure_receipts.sql`, no schema change: its number tells N's heartbeats
      from N-1's): N writes a session saga's `erasure.started` audit row before its
