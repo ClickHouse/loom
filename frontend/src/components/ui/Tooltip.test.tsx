@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef } from "react";
+import { StrictMode, useLayoutEffect, useRef } from "react";
 import { describe, expect, it, vi } from "vitest";
 import userEvent from "@testing-library/user-event";
 import { act, fireEvent, render, screen, waitFor } from "../../test/rtl";
@@ -195,6 +195,23 @@ describe("Tip, before it is first reached", () => {
     await delay();
     expect(screen.getByRole("tooltip")).toHaveTextContent("2 December 2026, 10:00");
     expect(button).toHaveAttribute("aria-describedby");
+  });
+
+  it("opens on the first pointer move under Strict Mode, as main.tsx renders it", async () => {
+    // Strict Mode unmounts and remounts the tooltip the first move draws; that unmount clears
+    // any open timer Radix started, so the move must reach Radix after it.
+    render(
+      <StrictMode>
+        <Tip content="2 December 2026, 10:00">
+          <button type="button">2h ago</button>
+        </Tip>
+      </StrictMode>,
+    );
+    const button = screen.getByRole("button", { name: "2h ago" });
+    fireEvent.pointerMove(button, { pointerType: "mouse" });
+    await delay();
+    expect(button).toHaveAttribute("data-state", "delayed-open");
+    expect(screen.getByRole("tooltip")).toHaveTextContent("2 December 2026, 10:00");
   });
 
   it("hands Radix the control, so a scroll under it closes the tooltip", async () => {

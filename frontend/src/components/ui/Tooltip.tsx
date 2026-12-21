@@ -60,6 +60,10 @@ export function Tip({ content, children, side = "top", disabled = false, describ
   // The event kept for Radix: handed over at once, unless it came while React was rendering
   // (a focus moved in an effect) and the draw waits for that render.
   const kept = useRef<[RadixHandler, SyntheticEvent]>();
+  // True while a handler draws the tooltip. The handler hands the event over itself once the
+  // draw is done: in development Strict Mode, React unmounts and remounts the new tooltip
+  // inside that draw, and the unmount clears an open timer Radix had already started.
+  const drawing = useRef(false);
   const deliver = () => {
     const event = kept.current;
     if (event && radix.current) {
@@ -68,7 +72,7 @@ export function Tip({ content, children, side = "top", disabled = false, describ
     }
   };
   useLayoutEffect(() => {
-    if (reached) deliver();
+    if (reached && !drawing.current) deliver();
   }, [reached]);
   const handlers = Object.fromEntries(
     HANDLERS.map((name, i) => [
@@ -78,7 +82,14 @@ export function Tip({ content, children, side = "top", disabled = false, describ
         // The latest event is kept: a pointer that left, a click or a focus that moved on
         // before the draw replaces the one that would have opened it.
         kept.current = [name, event];
-        if (!reached && i < 3) flushSync(() => setReached(true));
+        if (!reached && i < 3) {
+          drawing.current = true;
+          try {
+            flushSync(() => setReached(true));
+          } finally {
+            drawing.current = false;
+          }
+        }
         deliver();
       },
     ]),
