@@ -1030,6 +1030,44 @@ def test_past_one_filter_no_page_carries_an_unpublished_held_heads_original_or_a
     assert of_addresses.blobs == (((NS, own),),)
 
 
+def test_the_pages_of_a_held_namespace_go_on_past_the_held_addresses_a_full_page_lists(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """ClickHouse lists five addresses of a held namespace as erasable, two to a page.
+    Three of them are held documents of the scope, each through a head committed in
+    Postgres and not yet published: the last address of the first page and both of the
+    second. The walk goes on from the last address a page listed, held or not, and ends
+    on a short page: the document after the held ones is reached, no page carries a held
+    address, and three pages are listed."""
+    from server.erasure.domain.held_scope import HeldScope
+
+    first, last = (NS, "doc://a.md"), (NS, "doc://e.md")
+    held_addresses = [(NS, f"doc://{letter}.md") for letter in "bcd"]
+    listed = sorted([first, *held_addresses, last])
+    held = HeldScope(namespaces=(NS,), docs=tuple((ns, uri, "") for ns, uri in held_addresses))
+    keysets: list[tuple[str, str]] = []
+
+    def answer(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        if "LIMIT {page:UInt32}" in sql:
+            after = (params["a_ns"], params["a_uri"])
+            keysets.append(after)
+            assert len(keysets) <= len(listed), "the walk reads the same page again"
+            left = [a for a in listed if a > after][: params["page"]]
+            return [{"namespace": ns, "source_uri": uri} for ns, uri in left]
+        if "cityHash64(p.1, p.2)" in sql:
+            return [{"k": i} for i, _ in enumerate(params["pairs"], 1)]
+        return []
+
+    async def pages() -> list[Any]:
+        found = steps_held.erasable_pages(ORG, "namespace", NS, held, ch=_Recording(answer))  # type: ignore[arg-type]
+        return [f async for f in found]
+
+    monkeypatch.setattr(steps_held, "ERASABLE_PAGE", 2)
+    filters = asyncio.run(pages())
+    assert [f.docs for f in filters] == [(first,), (last,)]
+    assert keysets == [("", ""), held_addresses[0], held_addresses[2]]
+
+
 @pytest.mark.legal_holds  # the erasure's own hold reads, not the suite's stand-ins
 def test_a_release_keeps_what_a_held_head_not_yet_published_names(
     monkeypatch: pytest.MonkeyPatch,
