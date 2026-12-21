@@ -383,8 +383,10 @@ settings:
   # local_rerankers: "jina-v1-tiny"
 
   # Texts per local ONNX inference batch; smaller values reduce peak memory. Every input
-  # is still embedded, in order; this does not limit input count or length. `loom code
-  # backfill --embed` embeds one text per inference whatever this says. [restart]
+  # is still embedded, in order; this does not limit input count or length. A model with
+  # a pinned token budget (`local:qwen3-0.6b`) splits a batch to fit it. `loom code
+  # backfill --embed` embeds one text per inference whatever this says, except with such
+  # a model. [restart]
   # local_embedding_batch_size: 16
 
   # --- memory ---
@@ -6460,7 +6462,8 @@ settings:
   # search's query embed. After the retries a query embed answers 503 EMBED_TIMEOUT
   # (memory.ask drops its knowledge read), a side leg's embed (sub-query, set-expansion
   # phrase, date-difference operand) drops its leg, and an entity's embed drops that
-  # entity's boost. 0 = unbounded. [live]
+  # entity's boost. `local:qwen3-0.6b`'s query lane keeps a cancelled try's inference,
+  # and its vector, for the retry for one bound. 0 = unbounded. [live]
   # memory_search_embed_bound_s: 2.5
 
   # Retries of a search's embed after a timed-out first attempt, each bounded by

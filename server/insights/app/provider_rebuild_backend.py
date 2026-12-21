@@ -8,8 +8,7 @@ from server.core.repo_base import _CHClient
 from server.core.vectors.index import methods
 from server.core.vectors.index import state as index_state
 from server.core.vectors.index.domain import RESET_REEMBED
-from server.embedding.embedder import Embedder
-from server.insights.app.provider_rebuild_batch import PASSAGE_TABLES, TEXT_COLUMNS
+from server.insights.app.provider_rebuild_batch import PASSAGE_TABLES, TEXT_COLUMNS, RebuildTarget
 from server.insights.app.provider_rebuild_page import rebuild_snapshot_page
 from server.insights.app.provider_rebuild_runner import BatchCheckpoint
 from server.insights.app.provider_rebuild_snapshot import snapshot_rebuild_manifest
@@ -54,7 +53,7 @@ class ClickHouseRebuildBackend:
         self,
         job_id: UUID,
         fingerprint: str,
-        target: Embedder,
+        target: RebuildTarget,
         *,
         prefix_dimensions: tuple[int, ...],
         barrier: Callable[[UUID], Awaitable[bool]],
