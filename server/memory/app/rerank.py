@@ -222,8 +222,8 @@ async def rerank(
     provider failure, as the caller's own cut of any other reranker does. `left_s` is what
     a caller that cuts the call itself leaves it (code.search's stage); only builtin:local
     reads it, as its slot deadline when that is sooner. `budget_cut` hears what
-    builtin:local scored when the caller's own bound (`left_s`, or a fixed cut), not its
-    timeout, left it a shorter head (`_rerank_with_builtin_local`).
+    builtin:local scored when `left_s` set its end and left it a shorter head, or none
+    (`_rerank_with_builtin_local`).
 
     `org` is the org the search addresses: builtin:local takes its turn at the process's
     one inference as that org's (`_Turns`).
@@ -404,6 +404,10 @@ _LOCAL_UNSERVED_LOGGED = LogOnce()
 _LOCAL_UNSERVED_ROW_LOGGED = LogOnce()
 # The kept order's reason when the time before the inference leaves it too little.
 _SPENT_BEFORE_INFERENCE = "timeout spent before inference"
+# the caller's fixed cut, less CUT_RESERVE_S, set the inference's end and the checks took it
+_CUT_SPENT_BEFORE_INFERENCE = "cut spent before inference"
+# what code.search's budget names when the time its deadline leaves fits no candidate
+_NONE_SCORED = "scored no candidate in the time left"
 
 
 async def _rerank_with_builtin_local(
@@ -435,12 +439,15 @@ async def _rerank_with_builtin_local(
     (knowledge.search's); a cut at `left_s` is the caller's, whose timer, started first,
     cancels this call.
 
-    A head shorter than the candidates it read is named in `degraded` as
-    `partly_reranked` when the rerank timeout set the inference's end. When the caller's
-    own bound set it (`left_s`, or a fixed cut, `cut_deadline.cut_at`), the head is that
-    budget at work, not a fallback, and no `degraded` entry names it: `budget_cut`, when
-    given, hears what was scored, and the answer is kept out of caches either way
-    (`degradations.unkeepable`), as a later call may score more.
+    What the request's own deadline cut is that budget at work, not a fallback: when
+    `budget_cut` is given and `left_s` set the inference's end, sooner than the timeout
+    and the caller's fixed cut less CUT_RESERVE_S, `budget_cut` hears a head shorter than
+    the candidates it read, or that the time left fit none, no `degraded` entry names it,
+    and the answer is kept out of caches (`degradations.unkeepable`), as a later call may
+    score more. Every other short head is named `partly_reranked` in `degraded`, one a
+    deployment's cut shortened (a fan-out's deadline, a re-read's wall budget, an
+    assistant answer's end) included, and a search that starts none for want of the time
+    the checks took names what they spent: the timeout, or the caller's cut.
 
     Fail-open: an alias this install does not serve (`local_rerankers` does not list it, or
     fastembed is missing), a model still loading or that failed to load, a busy slot, a
@@ -463,10 +470,24 @@ async def _rerank_with_builtin_local(
     passages = [c.content_excerpt[:excerpt_chars] for c in head]
     timeout = settings.memory_search_rerank_timeout_s if timeout_s is None else timeout_s
     deadline = called + (timeout if left_s is None else min(timeout, left_s))
-    if deadline <= loop.time():
+    # What sets the inference's end (`local_rerank.inference_end`): the timeout, the caller's
+    # fixed cut less CUT_RESERVE_S, or `left_s`, the request's own deadline, whose cut alone
+    # is that request's budget at work.
+    end = local_rerank.inference_end(deadline)
+    budget = budget_cut if left_s is not None and left_s < timeout and end == deadline else None
+    spent = _SPENT_BEFORE_INFERENCE if end == called + timeout else _CUT_SPENT_BEFORE_INFERENCE
+
+    def _none_started() -> list[RerankCandidate]:
         # no provider was waited on: a kept order, not a failed call
-        _degradations.partial("rerank:local", "input_order_kept", _SPENT_BEFORE_INFERENCE)
+        if budget is not None:
+            _degradations.unkeepable()
+            budget(_NONE_SCORED)
+        else:
+            _degradations.partial("rerank:local", "input_order_kept", spent)
         return candidates
+
+    if deadline <= loop.time():
+        return _none_started()
     try:
         with traced("rerank.local", model=alias, candidates=len(head)) as span:
             # not provider_health.recording: it would count a loading model as a failure
@@ -487,8 +508,7 @@ async def _rerank_with_builtin_local(
                 _degradations.partial("rerank:local", "input_order_kept", "busy")
                 return candidates
             except local_rerank.Spent:
-                _degradations.partial("rerank:local", "input_order_kept", _SPENT_BEFORE_INFERENCE)
-                return candidates
+                return _none_started()
             except TimeoutError as cut:
                 if not own_deadline:
                     raise
@@ -503,10 +523,9 @@ async def _rerank_with_builtin_local(
     scored = len(scores)
     if scored < len(head):
         what = f"first {scored} of {len(head)} scored"
-        if local_rerank.inference_end(deadline) < called + timeout:
+        if budget is not None:
             _degradations.unkeepable()
-            if budget_cut is not None:
-                budget_cut(what)
+            budget(what)
         else:
             _degradations.partial("rerank:local", "partly_reranked", what)
     order = sorted(range(scored), key=lambda i: -scores[i])  # stable: ties keep order

@@ -1050,24 +1050,32 @@ conflicts and writes `memory.ask` answers. Both default to fakes that need no ne
   - **The rate.** Once an inference of the alias has finished in the process, a search
     scores only the run of first candidates that the last one's rate says, started when
     it takes the slot, ends 50 ms before its end (the cut, below), the time its scores
-    take to reach it; it keeps the rest after them in fused order. A head its rerank
-    timeout shortened is named `partly_reranked` with the count in `degraded`. One its
-    caller's cut shortened is that caller's budget at work, not a fallback: `code.search`
-    names it in `partial_reason` (`rerank first 12 of 30 scored`), other callers name
-    nothing, and neither answer is cached. A search that finds the slot free scores at
-    least its first candidate, so the finished inference keeps the rate current: an alias
-    slower than the rerank timeout fails as such, and a search whose earlier stages or
-    caller's cut left it less time than its first candidate takes at the rate starts all
-    the same, and its caller cuts it as it cuts any step. Only the checks it makes before
-    the inference stop it: when the rate fits its first candidate in the time from the
-    rerank's call to its end less 50 ms but none in the time left, it starts no inference
-    and names `rerank:local: input_order_kept (timeout spent before inference)` in
-    `degraded`, which counts no provider failure. One that finds the slot taken and fits
-    none, before its wait or after it, keeps its order as `busy`: it starts no inference,
-    which would run past its end and hold the slot from the next search. Before the wait,
-    what is left counts from when the running inference should end, so a search that
-    would fit were the running inference faster can still keep its order; waiting on that
-    chance, it would keep other searches from the wait.
+    take to reach it; it keeps the rest after them in fused order and names
+    `partly_reranked` with the count in `degraded`. One exception: a `code.search` head
+    that its request's `deadline_ms` shortened, the end it set before the rerank timeout
+    and any fixed cut, is that request's budget at work, named in `partial_reason`
+    (`rerank first 12 of 30 scored`) and not in `degraded`. A head a deployment's cut
+    shortened (a fan-out's deadline, a re-read's wall budget, an assistant answer's end)
+    is `partly_reranked`, as the deployment's own timeout would be. Neither answer is
+    cached. A search that finds the slot free scores at least its first candidate, so
+    the finished inference keeps the rate current: an alias slower than the rerank
+    timeout fails as such, and a search whose earlier stages or fixed cut left it less
+    time than its first candidate takes at the rate starts all the same, and its caller
+    cuts it as it cuts any step: a `code.search` stage, a `code.search` over several
+    namespaces, a `context.pack` section, memory search's re-read and retry, or an
+    assistant tool call. Only the checks it makes before the inference stop it: when the
+    rate fits its first candidate in the time from the rerank's call to its end less
+    50 ms but none in the time left, it starts no inference and names what the checks
+    spent in `degraded`, which counts no provider failure:
+    `rerank:local: input_order_kept (timeout spent before inference)` when its rerank
+    timeout set the end, `cut spent before inference` when its fixed cut did; in
+    `code.search`, when its `deadline_ms` set the end, `partial_reason` names
+    `rerank scored no candidate in the time left` instead. One that finds the slot taken
+    and fits none, before its wait or after it, keeps its order as `busy`: it starts no
+    inference, which would run past its end and hold the slot from the next search.
+    Before the wait, what is left counts from when the running inference should end, so
+    a search that would fit were the running inference faster can still keep its order;
+    waiting on that chance, it would keep other searches from the wait.
   - **The stop.** An inference that runs slower than the last rate, as on denser text or
     a busier CPU, or the first after a load, which has none, stops between batches
     before one that would end later than 50 ms before its end at the slowest seconds per

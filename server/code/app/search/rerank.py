@@ -69,9 +69,10 @@ async def _rerank_stage(
                         top=top,
                         excerpt_chars=chars,
                         left_s=left_s,
-                        # a builtin:local head this budget shortened is the budget's cut
-                        # (`partial_reason`: `rerank first 12 of 30 scored`), not a
-                        # fallback named in `degraded`
+                        # a builtin:local head this budget's deadline shortened, the end
+                        # it set before the rerank timeout and any fixed cut, is the
+                        # budget's cut (`partial_reason`: `rerank first 12 of 30 scored`);
+                        # a head another end shortened is `partly_reranked` in `degraded`
                         budget_cut=None
                         if budget is None
                         else (lambda scored: budget.drop(f"rerank {scored}")),
@@ -183,7 +184,7 @@ async def _rerank_units(
     counts only real rerank assists, and fewer than `top` when the reranker scored fewer,
     as builtin:local does past its first 30 or the head its time fits. `left_s` is what
     the request's budget leaves the stage, which cuts the call there, and `budget_cut`
-    hears a head that budget shortened (`rerank`)."""
+    hears a head that budget's deadline shortened, or none it fit (`rerank`)."""
     from server.memory.app.rerank import RerankCandidate, ordered_count, rerank
 
     head, tail = units[:top], units[top:]
