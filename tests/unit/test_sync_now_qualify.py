@@ -6,6 +6,7 @@ claim names it as the reason."""
 from __future__ import annotations
 
 import asyncio
+import json
 from typing import Any
 
 import pytest
@@ -15,6 +16,7 @@ from server.knowledge.api.models_sources import KnowledgeSourceSyncNowInput
 from server.knowledge.app import conformance, contract_view
 from server.knowledge.app import sources as source_ops
 from server.knowledge.domain.contract_choice import CardContract
+from server.knowledge.domain.source_worker_schedule import QUALIFY_REQUESTED_KEY
 from server.knowledge.domain.sources import KnowledgeSource
 from server.transport import arg_check
 from tests.unit.principals import acting_as, principal
@@ -56,7 +58,7 @@ def test_a_request_waits_until_the_turn_it_starts_reports(world: _World) -> None
     assert (answer.name, answer.enabled, answer.copies) == ("notes", True, "kept")
     detail = world.detail()
     stamp = world.now.isoformat(timespec="microseconds")
-    assert detail[conformance.REQUESTED_KEY] == stamp
+    assert detail[QUALIFY_REQUESTED_KEY] == stamp
     assert (detail["requested_at"], detail["full"]) == (stamp, False)
     admin = contract_view.view(src, detail, CardContract(), admin=True)
     reader = contract_view.view(src, detail, CardContract(), admin=False)
@@ -123,6 +125,41 @@ def test_a_request_made_while_a_requested_turn_runs_starts_the_next_turn(world: 
     assert _claim().status == "none"
 
 
+def test_a_request_that_lands_after_the_claim_took_its_lease_runs_once_at_the_next_claim(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a claim runs a request that landed after it took the source's turn
+    lease: its last commit dates the turn from that lease, so the request would still
+    wait and the next claim would run the qualification a second time."""
+    src = world.assign()
+    digest = conformance.spec_digest(src)
+    assert _done(_claim().claim, qualification=_qualification()).qualification == "stored"
+    world.tick(60)
+    _ask("writer")
+    read = source_ops._read_state
+
+    async def asked_once_leased(source: KnowledgeSource) -> dict[str, str]:
+        # The claim's first read of the state, a second after it took the lease.
+        monkeypatch.setattr(source_ops, "_read_state", read)
+        world.tick(1)
+        detail = world.detail() | {QUALIFY_REQUESTED_KEY: world.now.isoformat()}
+        world.states["notes"]["detail"] = json.dumps(detail)
+        return await read(source)
+
+    monkeypatch.setattr(source_ops, "_read_state", asked_once_leased)
+    plain = _claim()
+    assert plain.status == "claimed" and plain.source.qualify is None
+    world.tick(60)
+    _done(plain.claim)
+    assert conformance.requested(world.detail(), digest) is not None
+    again = _claim()
+    assert again.source.qualify is not None and again.source.qualify.reason == "request"
+    world.tick(60)
+    _done(again.claim, qualification=_qualification())
+    assert conformance.requested(world.detail(), digest) is None
+    assert _claim().status == "none"
+
+
 def test_a_second_request_keeps_the_sync_request_that_waits(world: _World) -> None:
     """Fails when a qualification request replaces a sync request that already waits, so
     a turn that started with that one could not tell it from this one."""
@@ -133,7 +170,7 @@ def test_a_second_request_keeps_the_sync_request_that_waits(world: _World) -> No
     _ask(qualify=True)
     detail = world.detail()
     assert (detail["requested_at"], detail["full"]) == (waiting, True)
-    assert detail[conformance.REQUESTED_KEY] != waiting
+    assert detail[QUALIFY_REQUESTED_KEY] != waiting
 
 
 def test_only_a_namespace_admin_asks_and_only_alone(world: _World) -> None:

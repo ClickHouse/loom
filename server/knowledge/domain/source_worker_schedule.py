@@ -79,7 +79,9 @@ _FIELD_COUNTS = {
     "redactions_drop": "drop",
 }
 EXPIRED_WEEK_SECONDS = 7 * 86_400  # not a setting: the week the source list counts expiries in
-# When a namespace admin asked for a qualification (`server.knowledge.app.conformance`).
+# When a namespace admin asked for a qualification (`knowledge.source.sync_now` with
+# `qualify`): it waits until a turn claimed after it reports on the assigned digest
+# (`server.knowledge.app.conformance.requested`).
 QUALIFY_REQUESTED_KEY = "qualify_requested_at"
 
 

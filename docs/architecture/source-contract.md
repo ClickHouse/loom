@@ -153,18 +153,19 @@ words stay unproven until the worker is upgraded.
 **Qualification turns.** Two more reasons name `qualify` on a claim. `request`: a
 namespace admin asked with `knowledge.source.sync_now` and `qualify: true`, and no turn
 claimed since has reported on the digest. A turn claimed before the request started
-without it, so its report leaves the request to the next turn. A request comes before
-every other rule, the day's wait and the stop after two timed-out runs included.
-`nightly`: the stored report ran live and the last turn reported on the digest a day ago
-or more, so a word the upstream stops meeting is found within a day. A qualification
-turn is an ordinary turn: the worker runs the harness, then lists, so no source loses a
-turn to it. The request waits in the source's sync state as `qualify_requested_at`, and
-the contract view shows it to a namespace admin until a turn claimed after it reports. A
-worker that runs no qualification turns leaves it there until it is upgraded. `sync_now`
-with `qualify` also asks for a turn, as a plain `sync_now` does, so the worker's next
-claim runs it. It refuses a source no worker is assigned (`qualify_not_applicable`: a
-native kind's release proves its words), a call that also sends `full` or
-`accept_absent` (`qualify_alone`), and a paused source.
+without it, so its report leaves the request to the next turn. The claim and the last
+commit both date a turn from when it took the source's turn lease, so they agree on which
+request it ran. A request comes before every other rule, the day's wait and the stop
+after two timed-out runs included. `nightly`: the stored report ran live and the last
+turn reported on the digest a day ago or more, so a word the upstream stops meeting is
+found within a day. A qualification turn is an ordinary turn: the worker runs the
+harness, then lists, so no source loses a turn to it. The request waits in the source's
+sync state as `qualify_requested_at`, and the contract view shows it to a namespace admin
+until a turn claimed after it reports. A worker that runs no qualification turns leaves
+it there until it is upgraded. `sync_now` with `qualify` also asks for a turn, as a plain
+`sync_now` does, so the worker's next claim runs it. It refuses a source no worker is
+assigned (`qualify_not_applicable`: a native kind's release proves its words), a call
+that also sends `full` or `accept_absent` (`qualify_alone`), and a paused source.
 
 **A native kind.** A native kind runs no turn of its own, so its release proves its
 words: CI runs the same harness over each kind's recorded client fixtures

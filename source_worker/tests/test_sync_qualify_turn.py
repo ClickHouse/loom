@@ -7,6 +7,7 @@ its `features`."""
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 from pathlib import Path
 from typing import Any
@@ -15,9 +16,12 @@ import httpx
 import jsonschema
 import pytest
 from loom_source_worker import sync
+from loom_source_worker.conformance.fake_upstream import NO_FAULTS
 from loom_source_worker.loom_client import HttpLoom, LoomError, RateLimited
 from loom_source_worker.service_backend import ServiceBackend
 from loom_source_worker.sync import SyncLimits, TurnReport, run_turn
+from loom_source_worker.sync_types import ReaderError
+from test_conformance_words import credentialed, credentialed_profile
 from test_sync_qualification import _backend
 from turn_fakes import Loom
 
@@ -34,18 +38,22 @@ _CANARY = {
 
 class _Mirrored(Loom):
     """A server that stores lists, with `team/wiki` assigned mirrored; it holds the copies
-    the turn put and those in `held`, and answers a put of the probe with `probe_answer`."""
+    the turn put and those in `held`, answers a put of the probe with `probe_answer`, and
+    a claim with the share `budget` when one is set."""
 
     def __init__(self, digest: str) -> None:
         super().__init__(digest=digest)
         self.held: list[str] = []
         self.probe_answer: dict[str, Any] | Exception = {"status": "stored"}
+        self.budget: dict[str, Any] | None = None
 
     async def claim(self, readers: list[str], digests: list[str]) -> dict[str, Any]:
         answer = await super().claim(readers, digests)
         if answer["status"] == "claimed":
             answer["source"] |= {"access": "mirrored", "permission_lag_bound_s": 7200}
             answer["source"]["selection"] = "listed"
+            if self.budget is not None:
+                answer["budget"] = self.budget
         return answer
 
     async def put(self, arguments: dict[str, Any]) -> dict[str, Any]:
@@ -63,8 +71,9 @@ class _Mirrored(Loom):
         return {"items": items, "next": ""}
 
 
-def _report(word: str = "proven") -> Any:
-    """A harness result whose report passes, or fails, `document_permissions`."""
+def _report(word: str = "proven", *, read_upstream: bool = False) -> Any:
+    """A harness result whose report passes, or fails, `document_permissions`; with
+    `read_upstream`, made after one read of the upstream itself, as a live check makes."""
 
     class _Result:
         def wire(self) -> dict[str, Any]:
@@ -80,7 +89,11 @@ def _report(word: str = "proven") -> Any:
                 "ran_at": "2026-03-10T12:00:00+00:00",
             }
 
-    async def qualify(*_: Any, **__: Any) -> Any:
+    async def qualify(subject: Any, **_: Any) -> Any:
+        if read_upstream:
+            reader = await subject.make_reader(None, NO_FAULTS)
+            with contextlib.suppress(ReaderError):
+                await reader.fetch("a", deadline=asyncio.get_running_loop().time() + 60)
         return _Result()
 
     return qualify
@@ -169,6 +182,33 @@ async def test_a_probe_put_that_may_pass_when_asked_again_sends_no_report(
     report = await _turn(loom, backend, digest)
     assert (report.outcome, report.error) == ("done", error)
     last = loom.sent("commit")[-1]
+    assert last["done"] and "qualification" not in last and last["canary_put"] is False
+
+
+@pytest.mark.parametrize("answer", [RateLimited("RATE_LIMITED", 30), LoomError("UNAVAILABLE")])
+async def test_an_upstream_rate_limit_a_live_check_met_outlasts_a_probe_put_that_failed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, answer: LoomError
+) -> None:
+    """Fails when a put of the probe that the server paced or did not answer hides the
+    upstream rate limit a live check met: the last commit must still end the turn
+    `rate_limited` with the upstream's answer, which the server shares with every process
+    on the source's credential, and carry no report."""
+
+    def origin(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(429, headers={"Retry-After": "30"})
+
+    monkeypatch.setattr(sync.harness, "qualify", _report(read_upstream=True))
+    profile = credentialed_profile(tmp_path, origin)
+    loom = _Mirrored(profile.digest)
+    loom.reader, loom.features = "items", _FEATURES
+    loom.qualify = {"stage": "live", "reason": "nightly", "canary": dict(_CANARY)}
+    loom.budget = {"rps": 1.0, "ends_in_s": 3600}
+    loom.probe_answer = answer
+    report = await _turn(loom, credentialed(profile), profile.digest)
+    assert (report.outcome, report.error) == ("done", "rate_limited")
+    assert [put["document_id"] for put in loom.sent("put")] == [_CANARY["document_id"]]
+    last = loom.sent("commit")[-1]
+    assert last["rate_limit_answers"] == [{"status": 429, "headers": {"retry-after": "30"}}]
     assert last["done"] and "qualification" not in last and last["canary_put"] is False
 
 

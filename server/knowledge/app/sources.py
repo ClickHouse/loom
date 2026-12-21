@@ -119,7 +119,6 @@ from server.knowledge.api.models_sources import (
 )
 from server.knowledge.app import (
     catalog_admin,
-    conformance,
     contract_admin,
     contract_view,
     copy_bounds,
@@ -3832,7 +3831,7 @@ async def _request_qualification(
     input: KnowledgeSourceSyncNowInput, src: KnowledgeSource
 ) -> KnowledgeSourceSyncNowOutput:
     """Record a namespace admin's request that the worker's next turn of `src`, a source
-    assigned to a worker subject, qualify its spec (`conformance.REQUESTED_KEY`): it
+    assigned to a worker subject, qualify its spec (`schedule.QUALIFY_REQUESTED_KEY`): it
     waits until a turn claimed after it reports on the assigned digest. A plain sync
     request is recorded beside it when none waits, and a turn that ends with the one that
     waits records another (`schedule.ended`), so the worker's next claim starts that
@@ -3859,7 +3858,7 @@ async def _request_qualification(
             raise _paused(fresh)
         state = await _read_state(fresh)
         stamp = _request_stamp()
-        asked: dict[str, Any] = {conformance.REQUESTED_KEY: stamp}
+        asked: dict[str, Any] = {schedule.QUALIFY_REQUESTED_KEY: stamp}
         if not domain.json_object(state.get("detail", "")).get("requested_at"):
             asked |= {"requested_at": stamp, "full": False}
         await _update_state(fresh, state, asked)

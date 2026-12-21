@@ -647,8 +647,8 @@ class _Turn:
         QUALIFY_BUDGET_S, for the turn's last commit to carry the report; a spec that
         claims no word gets none. A harness that cannot run fails every claimed word
         `harness_error`. What ended the turn at a live check's step, an upstream rate
-        limit included, is raised once the report is made, and ends the turn as at any
-        step."""
+        limit included, is raised once the report is made, in place of any failure of
+        the access probe's put but a lost claim, and ends the turn as at any step."""
         live = _Live(self._step)
         subject = None
         try:
@@ -667,7 +667,13 @@ class _Turn:
         self._qualification = result.wire()
         if self._canary is not None and _proves_permissions(self._qualification):
             if not isinstance(live.ended, ClaimLost):  # no last commit follows a lost claim
-                await self._put_canary(self._canary)
+                try:
+                    await self._put_canary(self._canary)
+                except LoomError as e:
+                    # What ended the turn at a live check still ends it, for the last
+                    # commit to report an upstream rate limit, unless no commit follows.
+                    if live.ended is None or isinstance(e, ClaimLost):
+                        raise
         if live.ended is not None:
             raise live.ended
 

@@ -558,9 +558,12 @@ async def _under_lease(
     excluded documents are retired, the upstream ids of the exclusion list read here,
     the share of `want_rps` reserved for the turn, and the qualification it runs, which
     the worker's `features` say whether to probe; None when that state is not
-    `claimable`, and for a source whose exclusion list cannot be read, which joins
-    `waiting`. A qualification with an access probe is recorded in the sync state
-    (`_qualify_noted`) before the count, which then holds no stale probe.
+    `claimable`, for a source whose exclusion list cannot be read, which joins
+    `waiting`, and once the claim no longer holds the lease. The qualification is judged
+    at the lease's taking, the instant the turn's last commit records as its claim, so a
+    request made since waits for the next turn there too. A qualification with an access
+    probe is recorded in the sync state (`_qualify_noted`) before the count, which then
+    holds no stale probe.
     Nobody was told the claim yet, so a read or a write that fails or is cancelled gives
     the lease back, to the end, before it raises."""
     src = found.src
@@ -586,7 +589,10 @@ async def _under_lease(
                 )
             )
             return None
-        qualify = _qualify_turn(src, found.config, detail, features)
+        claimed_at = await _lease_taken_at(src, claim)
+        if claimed_at is None:
+            return None
+        qualify = _qualify_turn(src, found.config, detail, features, claimed_at)
         canary = qualify.canary if qualify is not None else None
         if canary is not None or conformance.TURN_KEY in detail:
             await _qualify_noted(src, claim, detail.get(conformance.TURN_KEY), qualify)
@@ -606,15 +612,24 @@ async def _under_lease(
         raise
 
 
+async def _lease_taken_at(src: KnowledgeSource, claim: str) -> datetime | None:
+    """When the turn lease `claim` holds was taken, on the lease store's clock, as
+    `current` reads it for `Turn.claimed_at`; None once the claim no longer holds it."""
+    row = await store.turn_holder(domain.turn_lease_name(src.org, src.namespace, src.name))
+    return row.acquired_at if row is not None and row.holder == _holder(claim) else None
+
+
 def _qualify_turn(
     src: KnowledgeSource,
     config: AssignedSourceConfig,
     detail: Mapping[str, Any],
     features: Collection[str],
+    claimed_at: datetime,
 ) -> KnowledgeSourceWorkerQualify | None:
-    """The qualification a turn of `src` runs (`conformance.qualify_due`), with an access
-    probe for a mirrored source whose worker puts one; None when none is due."""
-    reason = conformance.qualify_due(detail, config.profile_digest, now=utc_now())
+    """The qualification a turn of `src` claimed at `claimed_at` runs
+    (`conformance.qualify_due`), with an access probe for a mirrored source whose worker
+    puts one; None when none is due."""
+    reason = conformance.qualify_due(detail, config.profile_digest, now=claimed_at)
     if reason is None:
         return None
     probed = src.access == MIRRORED_ACCESS and conformance.QUALIFY_CANARY in features
@@ -623,7 +638,7 @@ def _qualify_turn(
     )
 
 
-def _turn_qualify(detail: Mapping[str, Any], holder: str) -> Mapping[str, Any]:
+def _claimed_qualification(detail: Mapping[str, Any], holder: str) -> Mapping[str, Any]:
     """The qualification the claim of `holder` handed out, as its claim recorded it; empty
     for none and for another claim's."""
     held = detail.get(conformance.TURN_KEY)
@@ -639,7 +654,7 @@ def _canary_id(entry: object) -> str:
 
 def _probe_uri(turn: Turn) -> str:
     """The copy address of the access probe the turn's claim recorded; '' for none."""
-    document_id = _canary_id(_turn_qualify(turn.detail, turn.holder))
+    document_id = _canary_id(_claimed_qualification(turn.detail, turn.holder))
     return copy_uri(turn.src, document_id) if document_id else ""
 
 
@@ -992,7 +1007,7 @@ async def _commit(
             **_absent_state(absent, turn_id, listed_all=input.done and checked),
             **report,
         )
-        after, answer.qualification = _turn_qualified(
+        after, answer.qualification = _record_qualification(
             turn,
             input,
             after,
@@ -1010,7 +1025,7 @@ async def _commit(
             detail=after,
         )
         if answer.qualification == "stored":
-            _qualified(src, after, before=detail, digest=turn.config.profile_digest)
+            _count_qualification(src, after, before=detail, digest=turn.config.profile_digest)
         _count_field_profile(after["counts"], state.counts if same_turn else {})
         if input.done:
             _verified(src)
@@ -1033,7 +1048,7 @@ async def _canary_probed(
     It runs under the commit's sources lease, which every source write of the namespace
     waits for: three read plans and their checks, once a day for each mirrored source,
     so the probe's outcome lands in the same state write as the report it judges."""
-    qualified = _turn_qualify(turn.detail, turn.holder) if input.done else {}
+    qualified = _claimed_qualification(turn.detail, turn.holder) if input.done else {}
     document_id = _canary_id(qualified)
     if not document_id:
         return qualified, None
@@ -1050,7 +1065,7 @@ async def _canary_probed(
     return qualified, probe
 
 
-def _turn_qualified(
+def _record_qualification(
     turn: Turn,
     input: KnowledgeSourceWorkerCommitInput,
     after: dict[str, Any],
@@ -1091,9 +1106,9 @@ def _qualify_reason(
     detail: Mapping[str, Any], digest: str, claimed_at: datetime, qualified: Mapping[str, Any]
 ) -> str:
     """Why the turn claimed at `claimed_at` qualified: as its claim recorded it with an
-    access probe, or as the rule answers at its claim on its sync state, where a request
-    made since is the next turn's and every other key the rule reads only a last commit
-    writes."""
+    access probe, or as the rule its claim judged at that same instant answers on its
+    sync state, where a request made since is the next turn's and every other key the
+    rule reads only a last commit writes."""
     reason = qualified.get("reason")
     if isinstance(reason, str) and reason:
         return reason
@@ -1130,7 +1145,7 @@ def _count_field_profile(counts: dict[str, int], before: dict[str, int]) -> None
     )
 
 
-def _qualified(
+def _count_qualification(
     src: KnowledgeSource, after: Mapping[str, Any], *, before: Mapping[str, Any], digest: str
 ) -> None:
     """Count and log the results of the report `after` stores, a held

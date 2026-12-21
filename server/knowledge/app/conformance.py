@@ -101,9 +101,6 @@ TIMED_OUT_RUNS: Final = 2
 LEAK_PROBE_PENDING: Final = "leak_probe_pending"
 # The leak probe's failure when its own reads bound no source or failed.
 PROBE_UNREAD: Final = "leak_probe:unread"
-# When a namespace admin asked for a qualification (`knowledge.source.sync_now` with
-# `qualify`): it waits until a turn claimed after it reports on the assigned digest.
-REQUESTED_KEY: Final = QUALIFY_REQUESTED_KEY
 # {holder, reason, canary, issued_at}: the qualification a claim handed out, until that
 # turn's last commit or the source's next claim, which retires the canary it names.
 TURN_KEY: Final = "qualify_turn"
@@ -153,7 +150,7 @@ def requested(detail: Mapping[str, Any], profile_digest: str) -> datetime | None
     """When a namespace admin asked for a qualification that no turn claimed since has
     reported on under `profile_digest`; None when none waits. A turn claimed before the
     request started without it, so its report answers none."""
-    at = parsed_time(detail.get(REQUESTED_KEY))
+    at = parsed_time(detail.get(QUALIFY_REQUESTED_KEY))
     if at is None:
         return None
     claimed = parsed_time(_tried(detail, profile_digest).get("claimed_at"))

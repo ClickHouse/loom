@@ -15,6 +15,7 @@ from server.knowledge.app import conformance
 from server.knowledge.domain import modes
 from server.knowledge.domain.contract_choice import DEFAULT_DATA_SET
 from server.knowledge.domain.source_contract import WORDS, DataSet, Terms, WordResult
+from server.knowledge.domain.source_worker_schedule import QUALIFY_REQUESTED_KEY
 from server.knowledge.domain.sources import KnowledgeSource
 from tests.unit.test_source_conformance import _assigned
 
@@ -76,13 +77,13 @@ def test_a_request_comes_before_every_other_rule_until_a_turn_reports_after_it()
     runs, or when it is asked again once a turn reported after it."""
     stored = _run({}, _report(**_BOTH), NOW)
     assert conformance.qualify_due(stored, DIGEST, now=NOW + timedelta(hours=1)) is None
-    asked = {**stored, conformance.REQUESTED_KEY: (NOW + timedelta(minutes=5)).isoformat()}
+    asked = {**stored, QUALIFY_REQUESTED_KEY: (NOW + timedelta(minutes=5)).isoformat()}
     assert conformance.requested(asked, DIGEST) == NOW + timedelta(minutes=5)
     assert conformance.qualify_due(asked, DIGEST, now=NOW + timedelta(hours=1)) == "request"
     timed_out = _report(listing=("failed", "live:deadline"))
     stopped = _run(_run({}, timed_out, NOW), timed_out, NOW + DAY)
     assert conformance.qualify_due(stopped, DIGEST, now=NOW + 5 * DAY) is None
-    stopped[conformance.REQUESTED_KEY] = (NOW + 5 * DAY).isoformat()
+    stopped[QUALIFY_REQUESTED_KEY] = (NOW + 5 * DAY).isoformat()
     assert conformance.qualify_due(stopped, DIGEST, now=NOW + 5 * DAY) == "request"
     # The turn that ran it reports after the request: the request is answered.
     answered = _run(asked, _report(**_BOTH), NOW + timedelta(hours=1), reason="request")
@@ -97,7 +98,7 @@ def test_a_request_made_while_a_turn_runs_waits_for_the_next_turn() -> None:
     after the request, or when the rule read at that turn's claim names the request."""
     stored = _run({}, _report(**_BOTH), NOW)
     claimed = NOW + DAY
-    asked = {**stored, conformance.REQUESTED_KEY: (claimed + timedelta(minutes=5)).isoformat()}
+    asked = {**stored, QUALIFY_REQUESTED_KEY: (claimed + timedelta(minutes=5)).isoformat()}
     assert conformance.qualify_due(asked, DIGEST, now=claimed) == "nightly"
     ran = _run(asked, _report(**_BOTH), claimed + timedelta(minutes=10), claimed=claimed)
     assert conformance.requested(ran, DIGEST) == claimed + timedelta(minutes=5)
