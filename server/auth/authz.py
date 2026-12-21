@@ -953,7 +953,10 @@ async def _check_delegated(
     The subject's own grants do not widen it. A restricted namespace also
     needs its two-factor check; an org-readable code namespace is read by
     anyone in the org; on any other code namespace the creator's grant alone
-    admits a read (the join is the read). `_check_creator` has checked the
+    admits a read (the join is the read). A `ceiling_bound` token reads code within
+    its claim too: an org-readable repository inside it with no grant, any other with
+    the creator's grant, and its refusals carry no join hint, so a repository outside
+    its reach answers as a missing one. `_check_creator` has checked the
     org. `known_grant` is the creator's grant and `grants` the subject's map, when
     the caller already read them. `member_write` as for `check_authorized`."""
     from server.auth.delegation import ceiling_role
@@ -972,8 +975,10 @@ async def _check_delegated(
     if restricted:
         await _check_restricted(auth, required_role, org, namespace, grants)
     elif is_read and auth.org == org and await is_org_readable_code_namespace(org, namespace):
+        if auth.ceiling_bound and ceiling_role(auth, org, namespace) is None:
+            raise PermissionError(denied())
         return
-    elif not (is_read and _is_code_namespace(org, namespace)):
+    elif auth.ceiling_bound or not (is_read and _is_code_namespace(org, namespace)):
         ceiling = ceiling_role(auth, org, namespace, write=not is_read)
         if ceiling is None or ceiling.value < required_role.value:
             # The member rule admits a member's own write at any ceiling that reaches the
@@ -997,8 +1002,9 @@ async def _check_delegated(
     grant = await _grant()
     if grant is not None and grant.value >= required_role.value:
         return
-    # A restricted namespace's refusal stays generic.
-    if restricted:
+    # A restricted namespace's refusal stays generic, and so does a ceiling-bound
+    # token's: the creator's join would not show it a namespace outside its claim.
+    if restricted or (grant is None and auth.ceiling_bound):
         raise PermissionError(denied())
     if grant is None:
         # The token is admitted through its creator's grant, so the creator is who joins: as
@@ -1041,8 +1047,9 @@ def delegated_role(
     restricted namespace, which `LOOM_RESTRICTED_SERVE=false` closes to everyone, the claim
     must also be of the namespace's org and name it, and the token's own direct grant
     (`own`) reach the role (`_check_restricted`); nowhere else does the token's own grant
-    count. An org-readable repository's read, which needs no grant, is the listing's to
-    show."""
+    count. A `ceiling_bound` token's code read needs the claim's read ceiling too. An
+    org-readable repository's read, which needs no grant, is the listing's to show, and
+    the listing's gate refuses it outside a `ceiling_bound` token's claim."""
     from server.auth.delegation import ceiling_role
 
     if restricted and not settings.restricted_serve:
@@ -1054,7 +1061,7 @@ def delegated_role(
     if role is None:
         return None
     if ceiling_role(auth, org, namespace) is None and (
-        restricted or not _is_code_namespace(org, namespace)
+        restricted or auth.ceiling_bound or not _is_code_namespace(org, namespace)
     ):
         return None
     write = ceiling_role(auth, org, namespace, write=True)

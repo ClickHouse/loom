@@ -1,6 +1,7 @@
 """`authz.delegated_role` is the highest role `authz._check_delegated` admits a delegated
 token at, the role `code.repos`, `tracker.source.list` and `namespace.browse` report for
-it."""
+it. A `ceiling_bound` token (a strict bot acting for a person) reads code within its own
+claim too, and a repository outside its reach answers as a missing one."""
 
 from __future__ import annotations
 
@@ -38,6 +39,12 @@ TOKENS = {
     "an ns_roles token at writer": _token(namespaces=(NS,), ns_roles=((NS, "writer"),)),
     "an ns_roles token naming another": _token(
         namespaces=("other",), ns_roles=(("other", "admin"),)
+    ),
+    "a ceiling-bound ns_roles token at viewer": _token(
+        namespaces=(NS,), ns_roles=((NS, "viewer"),), ceiling_bound=True
+    ),
+    "a ceiling-bound ns_roles token naming another": _token(
+        namespaces=("other",), ns_roles=(("other", "admin"),), ceiling_bound=True
     ),
 }
 
@@ -112,3 +119,71 @@ async def test_on_a_restricted_namespace_the_listed_role_is_the_highest_the_gate
         admitted = role
     listed = authz.delegated_role(auth, ORG, NS, creator=creator, own=own, restricted=True)
     assert listed == admitted
+
+
+def _code_entry(monkeypatch: pytest.MonkeyPatch, *, org_readable: bool) -> None:
+    async def _no(*_a: Any, **_k: Any) -> bool:
+        return False
+
+    async def _readable(*_a: Any, **_k: Any) -> bool:
+        return org_readable
+
+    monkeypatch.setattr(authz, "may_be_restricted", _no)
+    monkeypatch.setattr(authz, "is_org_readable_code_namespace", _readable)
+    monkeypatch.setattr(authz, "_is_code_namespace", lambda _org, _ns: True)
+    monkeypatch.setattr(authz, "_access_hint", lambda *_a, **_k: " Join it with namespace.join.")
+
+
+def _strict(ns: str, **kw: Any) -> AuthInfo:
+    return _token(namespaces=(ns,), ns_roles=((ns, "viewer"),), **kw)
+
+
+async def _refusal(auth: AuthInfo, creator: Role | None) -> str | None:
+    try:
+        await authz._check_delegated(auth, Role.VIEWER, ORG, NS, creator)
+    except PermissionError as e:
+        return str(e)
+    return None
+
+
+@pytest.mark.asyncio
+async def test_a_ceiling_bound_token_reads_an_org_readable_repository_within_its_ceiling(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a strict bot acting for a person reads an org-readable repository its own
+    roles do not name, or is refused one they do: no grant is needed there."""
+    _code_entry(monkeypatch, org_readable=True)
+    assert await _refusal(_strict(NS, ceiling_bound=True), None) is None
+    outside = await _refusal(_strict("other", ceiling_bound=True), None)
+    assert outside == authz._denied_message(_strict("other"), ORG, NS)
+    # A token that is not ceiling-bound reads it as anyone in the org does.
+    assert await _refusal(_strict("other"), None) is None
+
+
+@pytest.mark.asyncio
+async def test_a_ceiling_bound_token_needs_the_creators_join_and_is_told_nothing_of_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a standard repository inside the ceiling is read without the person's
+    join, or refused with a join hint, which tells it apart from a missing repository."""
+    _code_entry(monkeypatch, org_readable=False)
+    missing = authz._denied_message(_strict(NS), ORG, NS)
+    assert await _refusal(_strict(NS, ceiling_bound=True), None) == missing
+    assert await _refusal(_strict(NS, ceiling_bound=True), Role.VIEWER) is None
+    assert await _refusal(_strict("other", ceiling_bound=True), Role.ADMIN) == missing
+    # A token that is not ceiling-bound reads through the join alone, and is told to join.
+    assert await _refusal(_strict("other"), Role.VIEWER) is None
+    hinted = await _refusal(_strict(NS), None)
+    assert hinted is not None and hinted.endswith("Join it with namespace.join.")
+
+
+def test_a_ceiling_bound_listing_shows_no_role_outside_the_ceiling(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(authz, "_is_code_namespace", lambda _org, _ns: True)
+    for ceiling_bound, listed in ((True, None), (False, Role.VIEWER)):
+        auth = _strict("other", ceiling_bound=ceiling_bound)
+        assert (
+            authz.delegated_role(auth, ORG, NS, creator=Role.WRITER, own=None, restricted=False)
+            == listed
+        )

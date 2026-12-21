@@ -1,14 +1,18 @@
-"""A bot's flags against a real server. No input sets a flag, so each bot is saved here
-with its flags through the store the server reads (`machines.save`, under either storage
-authority) and gets its token from `/oauth/token`, which copies the row's narrowing flags
-into the token's claim (`server/auth/bot_flags.py`):
+"""A bot's flags against a real server. A bot is saved here with its flags through the
+store the server reads (`machines.save`, under either storage authority) and gets its
+token from `/oauth/token`, which copies the row's narrowing flags into the token's claim
+(`server/auth/bot_flags.py`), or its token is signed with the secret this process and the
+server both read, carrying the claim a bot's row gives it:
 
 - a token carrying a flag this build does not enforce is refused 503 `bot_flags_pending`
   with a 30-second retry before anything is read or any ledger row written, on HTTP and
   MCP;
 - a grants-only bot's read of a restricted namespace it holds admin on is answered as one
   of a namespace that does not exist, its ledger row names the refusal, and it writes no
-  read receipt; every other call is refused 403 `grants_only`;
+  read receipt; it grants and revokes for persons up to its maximum role, and every other
+  call is refused 403 `grants_only`;
+- a strict bot acting for a person reads only what that person may read, within its own
+  roles;
 - `public` is no grant subject and no name self-signup gives, and a grant an older
   account of that handle holds stays its person's, through their verified email, until
   it is revoked.
@@ -40,6 +44,7 @@ from loom.machine import MachineLogin  # noqa: E402
 
 from server.auth import bot_flags, machines  # noqa: E402
 from server.auth.bot_flags import NO_FLAGS, BotFlags  # noqa: E402
+from server.auth.jwt import mint_token  # noqa: E402
 from server.identity.app.account_admin import bot_from  # noqa: E402
 from tests.integration._consolidation import process_stores  # noqa: E402
 from tests.integration._eventually import wait_until  # noqa: E402
@@ -53,10 +58,10 @@ from tests.integration._spawn import loom_server  # noqa: E402
 
 _FACT = "the launch moved to friday"
 Mint = Callable[..., str]  # the suite's `mint_test_token`
+# The flags this build does not enforce, alone and beside one it does.
 _PENDING = {
-    "read_only": BotFlags(read_only=True),
-    "strict": BotFlags(acting_for="strict"),
     "require_audience": BotFlags(require_audience=True),
+    "read_only_beside_it": BotFlags(read_only=True, require_audience=True),
 }
 
 
@@ -128,12 +133,21 @@ def _claim(token: str) -> object:
 
 
 def _post(
-    base: str, token: str, op: str, body: dict[str, Any], *, request_id: str = ""
+    base: str,
+    token: str,
+    op: str,
+    body: dict[str, Any],
+    *,
+    request_id: str = "",
+    acting_for: str = "",
 ) -> httpx.Response:
-    """`op` called with `token`; `request_id`, the id its ledger row would carry."""
+    """`op` called with `token`; `request_id`, the id its ledger row would carry;
+    `acting_for`, the subject a trusted caller acts for."""
     headers = {"Authorization": f"Bearer {token}"}
     if request_id:
         headers["X-Request-Id"] = request_id
+    if acting_for:
+        headers["X-Loom-On-Behalf-Of"] = acting_for
     with httpx.Client(base_url=base, timeout=30.0) as c:
         return c.post(f"/v1/{op}", json=body, headers=headers)
 
@@ -151,6 +165,51 @@ def _mcp(base: str, token: str, op: str, arguments: dict[str, Any]) -> httpx.Res
 def _whoami(base: str, token: str) -> httpx.Response:
     with httpx.Client(base_url=base, timeout=30.0) as c:
         return c.get("/v1/whoami", headers={"Authorization": f"Bearer {token}"})
+
+
+def _token(
+    org: str,
+    namespaces: list[str],
+    *,
+    role: str,
+    flags: dict[str, Any] | None,
+    subject: str = "",
+    ns_roles: dict[str, str] | None = None,
+) -> str:
+    return mint_token(
+        subject=subject or f"sa:flagged-{uuid.uuid4().hex[:6]}",
+        org=org,
+        namespaces=namespaces,
+        roles=[] if ns_roles else [role],
+        ns_roles=ns_roles,
+        ttl_seconds=600,
+        bot_flags=flags,
+    )
+
+
+def _forbidden(r: httpx.Response, reason: str = "grants_only") -> None:
+    assert r.status_code == 403, r.text[:300]
+    detail = r.json()["detail"]
+    assert (detail["code"], detail.get("reason")) == ("AUTH_INSUFFICIENT", reason), detail
+
+
+def _body(r: httpx.Response, *names: str) -> tuple[int, str]:
+    """The answer with each of `names` and the request id written alike."""
+    text = r.text
+    for name in names:
+        text = text.replace(name, "<name>")
+    detail = r.json().get("detail") or {}
+    if isinstance(detail, dict) and detail.get("request_id"):
+        text = text.replace(str(detail["request_id"]), "<id>")
+    return r.status_code, text
+
+
+def _written(base: str, org: str, ns: str) -> None:
+    """`ns` exists, holding one memory."""
+    writer = _token(org, [ns], role="writer", flags=None, subject="sa:bot-flags-writer")
+    body = {"org": org, "namespace": ns, "agent": "itest", "memory_key": "fact/1"}
+    r = _post(base, writer, "memory.set", {**body, "value": _FACT})
+    assert r.status_code == 200, r.text[:300]
 
 
 @pytest.mark.parametrize("flags", list(_PENDING.values()), ids=list(_PENDING))
@@ -212,7 +271,8 @@ def test_a_grants_only_bot_reads_nothing_and_calls_no_other_op(
     control_plane_url: str, mint_test_token: Mint, tmp_path: Path, ch_client: Any
 ) -> None:
     """Fails when a grants-only bot's read of a namespace it holds admin on is answered
-    apart from one of a namespace that does not exist, when it is served any other call,
+    apart from one of a namespace that does not exist, when it is served any call but the
+    grant ops,
     when its ledger row does not say why it was refused, or when it leaves a read receipt.
     Its twin, saved without the flag, writes and reads the namespace, so the refusal is the
     flag's."""
@@ -301,7 +361,6 @@ def test_a_grants_only_bot_reads_nothing_and_calls_no_other_op(
     assert receipted(list(refused)) == []
 
     for op, body in (
-        ("grants.create", {"org": org, "namespace": held, "subject": "bob", "role": "viewer"}),
         (
             "code.repo.set_access",
             {
@@ -326,8 +385,9 @@ def test_a_grants_only_bot_reads_nothing_and_calls_no_other_op(
     assert download.status_code == 403
     assert download.json()["detail"]["reason"] == "grants_only"
     who = _whoami(base, granter).json()
-    assert who["bot_flags"] == "pending"
+    assert who["bot_flags"] == "enforced"
     assert who["flags"] == bot_flags.flags_out(BotFlags(grants_only=True), row=False)
+    assert "acting_for_mode" not in who
 
     operator = mint_test_token(
         org=org, roles=["platform_admin"], subject="ops@example.com", is_service_account=False
@@ -341,11 +401,157 @@ def test_a_grants_only_bot_reads_nothing_and_calls_no_other_op(
     assert labels == {names[0]: "grants only (max viewer)", names[1]: ""}
 
 
-def test_the_fleet_reports_bot_flags_pending(control_plane_url: str, mint_test_token: Mint) -> None:
+def test_a_grants_only_bot_grants_and_revokes_for_persons_up_to_its_maximum(
+    control_plane_url: str,
+) -> None:
+    """Fails when a grants-only bot grants above its maximum, grants a principal that is no
+    person, or takes a grant wider than it may give, such as an admin's."""
+    org, ns = unique_org("bot-grants"), f"team-{uuid.uuid4().hex[:6]}"
+    _written(control_plane_url, org, ns)
+    person, owner = f"p-{uuid.uuid4().hex[:6]}@example.com", "owner@example.com"
+    admin = _token(org, [ns], role="admin", flags=None, subject="sa:bot-flags-admin")
+    granter = _token(
+        org, [ns], role="admin", flags={"grants_only": True}, subject="sa:bot-flags-granter"
+    )
+    at = {"org": org, "namespace": ns}
+    r = _post(control_plane_url, admin, "grants.create", {**at, "subject": owner, "role": "admin"})
+    assert r.status_code == 200, r.text[:300]
+
+    r = _post(
+        control_plane_url, granter, "grants.create", {**at, "subject": person, "role": "viewer"}
+    )
+    assert r.status_code == 200, r.text[:300]
+    listed = _post(control_plane_url, granter, "grants.list", at)
+    assert listed.status_code == 200, listed.text[:300]
+    assert person in {str(g.get("subject")) for g in listed.json()["rows"]}
+    r = _post(control_plane_url, granter, "grants.revoke", {**at, "subject": person})
+    assert r.status_code == 200 and r.json()["revoked"] is True, r.text[:300]
+
+    for subject, role in (
+        (person, "writer"),
+        ("group:eng", "viewer"),
+        ("everyone", "viewer"),
+        ("public", "viewer"),
+        ("agent:helper", "viewer"),
+        ("sa:other", "viewer"),
+    ):
+        body = {**at, "subject": subject, "role": role}
+        _forbidden(_post(control_plane_url, granter, "grants.create", body))
+    for subject in (owner, "group:eng"):
+        _forbidden(_post(control_plane_url, granter, "grants.revoke", {**at, "subject": subject}))
+    held = _post(control_plane_url, admin, "grants.list", at).json()["rows"]
+    assert {(g["subject"], g["role"]) for g in held if g["subject"] == owner} == {(owner, "admin")}
+
+
+def test_a_grants_only_bot_takes_no_part_in_the_person_erasure(control_plane_url: str) -> None:
+    """Fails when a grants-only bot previews, requests or exports a person's erasure, or is
+    refused in words that tell a namespace that exists from one that does not."""
+    org, ns = unique_org("bot-erasure"), f"team-{uuid.uuid4().hex[:6]}"
+    missing = f"nope-{uuid.uuid4().hex[:6]}"
+    _written(control_plane_url, org, ns)
+    granter = _token(org, ["*"], role="admin", flags={"grants_only": True})
+    admin = _token(org, [ns], role="admin", flags=None, subject="sa:bot-flags-admin")
+    before = _post(control_plane_url, admin, "erasure.list", {"org": org})
+    for name in (ns, missing):
+        calls = (
+            (
+                "erasure.speaker_preview",
+                {
+                    "org": org,
+                    "namespaces": [name],
+                    "identifiers": {"emails": ["p@example.com"]},
+                },
+            ),
+            (
+                "erasure.request",
+                {
+                    "org": org,
+                    "scope_type": "speaker",
+                    "scope_value": json.dumps(
+                        {"namespaces": [name], "identifiers": {"emails": ["p@example.com"]}}
+                    ),
+                    "preview_sha256": "0" * 64,
+                    "requester": "sa:granter",
+                },
+            ),
+            (
+                "erasure.export",
+                {"org": org, "scope_type": "namespace", "scope_value": name, "requester": "x"},
+            ),
+        )
+        for op, body in calls:
+            r = _post(control_plane_url, granter, op, body)
+            _forbidden(r)
+            assert r.json()["detail"]["message"] == f"{op} is not open to a grants-only bot"
+    after = _post(control_plane_url, admin, "erasure.list", {"org": org})
+    assert after.status_code == before.status_code
+    if after.status_code == 200:
+        assert after.json() == before.json()
+
+
+def test_a_strict_bot_reads_for_a_person_only_what_the_person_may_read(
+    control_plane_url: str,
+) -> None:
+    """Fails when a strict bot acting for a person reads a namespace its roles name but the
+    person holds no grant on, answers it apart from a missing namespace, or keeps reading
+    once the person's grant is revoked; an attribution bot reads it by its own roles."""
+    org = unique_org("bot-strict")
+    a, r_ns = f"a-{uuid.uuid4().hex[:6]}", f"r-{uuid.uuid4().hex[:6]}"
+    missing = f"nope-{uuid.uuid4().hex[:6]}"
+    for ns in (a, r_ns):
+        _written(control_plane_url, org, ns)
+    person = f"p-{uuid.uuid4().hex[:6]}@example.com"
+    admin = _token(org, [a], role="admin", flags=None, subject="sa:bot-flags-admin")
+    granted = {"org": org, "namespace": a, "subject": person, "role": "viewer"}
+    assert _post(control_plane_url, admin, "grants.create", granted).status_code == 200
+    ceiling = {a: "viewer", r_ns: "viewer"}
+    strict = _token(
+        org,
+        [a, r_ns],
+        role="viewer",
+        flags={"acting_for": "strict"},
+        subject="gateway",
+        ns_roles=ceiling,
+    )
+    attribution = _token(
+        org, [a, r_ns], role="viewer", flags=None, subject="gateway", ns_roles=ceiling
+    )
+    with httpx.Client(base_url=control_plane_url, timeout=30.0) as c:
+        who = c.get(
+            "/v1/whoami",
+            headers={"Authorization": f"Bearer {strict}", "X-Loom-On-Behalf-Of": person},
+        ).json()
+    if who.get("effective_subject") != person:
+        pytest.skip("the server under test does not trust `gateway` (LOOM_TRUSTED_CALLERS)")
+    assert who["acting_for_mode"] == "strict"
+    assert sorted(c["namespace"] for c in who["ceiling"]) == sorted(ceiling)
+    assert {c["role"] for c in who["ceiling"]} == {"viewer"}
+
+    def search(token: str, ns: str) -> httpx.Response:
+        body = {"org": org, "namespace": ns, "query": "launch"}
+        return _post(control_plane_url, token, "memory.search", body, acting_for=person)
+
+    assert search(strict, a).status_code == 200, search(strict, a).text[:300]
+    refused = search(strict, r_ns)
+    assert refused.status_code == 403 and "launch moved" not in refused.text
+    assert _body(refused, r_ns) == _body(search(strict, missing), missing)
+    assert search(attribution, r_ns).status_code == 200
+
+    revoked = {"org": org, "namespace": a, "subject": person}
+    assert _post(control_plane_url, admin, "grants.revoke", revoked).status_code == 200
+    deadline = time.monotonic() + 60
+    while search(strict, a).status_code == 200 and time.monotonic() < deadline:
+        time.sleep(2)  # until the person's grant read past its cache says it is gone
+    assert search(strict, a).status_code == 403
+
+
+def test_the_fleet_reports_bot_flags_enforced(
+    control_plane_url: str, mint_test_token: Mint
+) -> None:
     token = mint_test_token(org=unique_org("bot-caps"), roles=["viewer"])
     r = _post(control_plane_url, token, "ops.capabilities", {})
     assert r.status_code == 200, r.text[:300]
-    assert r.json()["bot_flags"] == "pending"
+    assert r.json()["bot_flags"] == "enforced"
 
 
 def test_public_is_no_grant_subject(control_plane_url: str, mint_test_token: Mint) -> None:

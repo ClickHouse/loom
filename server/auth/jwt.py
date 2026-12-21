@@ -227,6 +227,11 @@ class AuthorizationClaims:
     creator: str = ""
     # Explicit personal-agent or answer token; delegation never inherits this claim.
     reads_as_creator: bool = False
+    # `ceiling_bound` claim: the token's own roles bound every read of its creator's, a
+    # code repository's included, which a delegated token otherwise reads through its
+    # creator's grant alone (`authz._check_delegated`). Set for a strict bot acting for a
+    # person (`gateway.effective_auth`) and carried to the tokens it mints.
+    ceiling_bound: bool = False
     # The bridge fixes the caller's session-protection promise for one answer.
     session_protection: bool = False
     # A marked answer's fixed mirror admission, separate from its caller's promise.
@@ -387,6 +392,7 @@ def mint_token(
     saves_to: str | None = None,
     issued_at: int | None = None,
     bot_flags: Mapping[str, Any] | None = None,
+    ceiling_bound: bool = False,
 ) -> str:
     """Mint a JWT for service accounts, user onboarding, and tests.
 
@@ -412,6 +418,8 @@ def mint_token(
     a path that read the revocations before minting passes the time it took
     before that read, so a revocation that landed after it still postdates
     the token. `bot_flags` is a bot's claim (`bot_flags.to_claim`), left out when None.
+    `ceiling_bound`: the token's roles bound every read of its creator's
+    (`AuthorizationClaims.ceiling_bound`).
     """
     refused = subject_refusal(subject)
     if refused:
@@ -461,6 +469,7 @@ def mint_token(
     for name, value in (
         ("session_protection", session_protection),
         ("answer_mirrors", answer_mirrors),
+        ("ceiling_bound", ceiling_bound),
     ):
         if _bool_claim({name: value}, name):
             payload[name] = True
@@ -585,6 +594,7 @@ def verify_token(token: str, *, secret: str | None = None) -> AuthInfo:
         reads_as_creator=_bool_claim(decoded, "reads_as_creator"),
         session_protection=_bool_claim(decoded, "session_protection"),
         answer_mirrors=_bool_claim(decoded, "answer_mirrors"),
+        ceiling_bound=_bool_claim(decoded, "ceiling_bound"),
         saves_to=_optional_str_claim(decoded, "saves_to"),
         session_id=_optional_str_claim(decoded, "sid"),
         first_party=_bool_claim(decoded, "fps"),
@@ -741,6 +751,7 @@ _NOT_FOR_END_USERS = (
     "parents",
     "capture_origin",
     "bot_flags",
+    "ceiling_bound",
 )
 
 

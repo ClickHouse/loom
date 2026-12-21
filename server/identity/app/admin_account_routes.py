@@ -6,7 +6,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Iterable
 from datetime import datetime
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import Field
@@ -255,7 +255,17 @@ class BotInput(_Input):
     max_access_token_s: int = machines.TOKEN_TTL
     # Its tokens carry platform_admin, which spans every org.
     platform_admin: bool = False
+    # Every namespace role held at viewer.
+    read_only: bool = False
+    # Manages persons' grants up to grants_only_max_role and reads nothing.
+    grants_only: bool = False
+    grants_only_max_role: Literal["viewer", "writer"] = "viewer"
+    # strict: acting for a person reads only what that person may read, within its roles.
+    acting_for: Literal["attribution", "strict"] = "attribution"
     replace: bool = False
+    # With replace: drop the flags and attributes the saved bot carries that this body
+    # leaves out, which a replace otherwise refuses.
+    clear_flags: bool = False
 
 
 @router.post("/v1/admin/bots.create")
@@ -275,7 +285,14 @@ async def bots_create(input: BotInput, info: Admin) -> dict[str, Any]:
     answers 403 `AUTH_INSUFFICIENT`, the same for every body whose org admits the caller,
     before a key is generated or anything is saved, and the orgs or a decision that
     cannot be read answer 503. A bot without the role is decided in the org its body
-    names and the org of a bot that holds its name."""
+    names and the org of a bot that holds its name.
+
+    A read-only, grants-only or strict bot is registered once every replica enforces
+    those flags (`ops.capabilities.bot_flags` reads `enforced`), and answers 422 before.
+    A replace is the one way to change a bot's flags: it ends the bot's earlier tokens,
+    and one that leaves out a flag or attribute the bot carries answers 422 naming each
+    unless it sends `clear_flags`. The answer carries the bot's `flags` and their
+    wording (`label`), as `bots.list` shows them."""
     set_query_tag("admin.bots_create")  # this route is not under the transports
     await admit_org(info, input.org, "register a bot in")
     if input.platform_admin:
@@ -301,12 +318,22 @@ async def bots_create(input: BotInput, info: Admin) -> dict[str, Any]:
             max_agents=input.max_agents,
             max_access_token_s=input.max_access_token_s,
             platform_admin=input.platform_admin,
+            read_only=input.read_only,
+            grants_only=input.grants_only,
+            grants_only_max_role=input.grants_only_max_role,
+            acting_for=input.acting_for,
         )
     except ValueError as e:
         raise _invalid(e) from None
     # Before anything is written and outside the `try` below: a refusal saves nothing.
     admitted = await account_admin.admit_bot_move(input.name, input.org, _admit(info))
-    answer: dict[str, Any] = {"client_id": input.name, "subject": machines.subject(input.name)}
+    flags = bot_flags.from_row(bot)
+    answer: dict[str, Any] = {
+        "client_id": input.name,
+        "subject": machines.subject(input.name),
+        "flags": bot_flags.flags_out(flags, row=True),
+        "label": bot_flags.label(flags),
+    }
     if private:
         answer["private_key_pem"] = private.decode()
     try:
@@ -316,6 +343,7 @@ async def bots_create(input: BotInput, info: Admin) -> dict[str, Any]:
             replace=input.replace,
             admitted=admitted,
             may_name=_may_name(info),
+            clear_flags=input.clear_flags,
         )
     except ValueError as e:
         raise _invalid(e) from None

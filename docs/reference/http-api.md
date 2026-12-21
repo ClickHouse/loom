@@ -50,6 +50,10 @@ a flag name or value it cannot read, is answered 503 `AUTH_UNAVAILABLE` with
 `reason: bot_flags_pending` and `Retry-After: 30`, here and on every route, so `unknown` is
 always empty in a whoami answer. A SCIM route answers it in SCIM's error form, a 503 whose
 `detail` names the flags, with the same `Retry-After`.
+`acting_for_mode`, when the request acts for a subject, says how: `strict` (the call reads
+only what that subject may read, within the caller's roles) or `attribution`. `ceiling`, for
+a bot's token or one acting strictly, lists the roles that bound every call
+(`[{"namespace", "role"}]`).
 
 ### Health and keys
 

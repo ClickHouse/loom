@@ -554,6 +554,16 @@ sa:fleet:<agent>` ends one agent's, and `loom claim-release` frees its
   `loom.auth.trusts_surging`, and `loom.auth.trusts_at_cap` is a
   [Watch](./monitoring.md#watch) row.
 
+- **Flags.** `--read-only` holds every role of the bot at viewer;
+  `--grants-only [viewer|writer]` lets it give and take persons' grants up to that
+  role and do nothing else; `--acting-for strict` bounds what it reads for a person
+  by that person's grants (`read_only`, `grants_only`, `grants_only_max_role` and
+  `acting_for` on `/v1/admin/bots.create`). Each is set only once every replica
+  enforces it (`bot_flags: enforced` in `ops.capabilities`); before, the
+  registration is refused. A replace that would drop a flag the bot carries is
+  refused unless it names the flag again or passes `--clear-flags`. What each flag
+  allows is in [bot flags](../guides/tokens-and-grants.md#bot-flags).
+
 - **How long a token lives.** Unasked, a token lives an hour, or the bot's
   maximum when that is shorter. A bot registered with
   `--max-access-token-ttl SECONDS` (60 to 86,400; `"max_access_token_s"` on
