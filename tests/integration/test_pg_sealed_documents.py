@@ -237,7 +237,7 @@ _PLAIN = {
         lambda a: {u: (r.version, r.text_bytes) for u, r in a.items()},
         {
             "kb://a": (3, len(b"the text of a")),
-            "kb://b": (3, len(json.dumps(pg_documents.keep_text(ODD)))),
+            "kb://b": (3, len(json.dumps(pg.keep_text(ODD)))),
         },
     ),
     "title_projection": (lambda a: a["title"], "title of kb://a"),

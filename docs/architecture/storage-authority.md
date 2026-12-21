@@ -754,9 +754,9 @@ the row to scrub it again. A page is up to 1,000 rows, and past the first only w
 rows before it store under 32 MiB, as a document's text can be megabytes. Its keys are read
 with each row's stored size alone, which reads no document; only the rows of the page are
 then read whole, to lock and seal those stored plain. A boot cut short walks again and skips
-the sealed rows. A boot whose six tables and their TOAST tables hold no page, as in a new
-deployment, has no row to seal or rewrite: it sets the mark with no walk, wait or rewrite.
-A boot that finds no mark follows the
+the sealed rows. A boot whose six tables (the journal through its partitions) and their
+TOAST tables hold no page, as in a new deployment, has no row to seal or rewrite: it sets
+the mark with no walk, wait or rewrite. A boot that finds no mark follows the
 [full stop](rolling-upgrades.md#the-first-release-after-14-needs-a-full-stop) or the
 [authority switch](authority-migration.md), and every booting process that finds no mark
 takes the lock and reads the mark again before it serves, so no request waits on the walk or

@@ -225,12 +225,17 @@ async def _wait_for_older_snapshots(conn: Any) -> None:
 # Whether the boot already sealed.
 _SEALED_MARK = "SELECT EXISTS (SELECT 1 FROM loom.content_seal)"
 # Whether the tables $1 and their TOAST tables hold no page, as in a new deployment: no
-# row, plain or dead, is left to seal or to rewrite. A partitioned table counts as holding
-# pages, as its partitions may.
+# row, plain or dead, is left to seal or to rewrite. A partitioned table's pages are those
+# of its leaf partitions.
 _NO_PAGES = """
-SELECT bool_and(c.relkind = 'r' AND pg_relation_size(c.oid) = 0
-                AND coalesce(pg_relation_size(nullif(c.reltoastrelid, 0)), 0) = 0)
-FROM pg_class c WHERE c.oid = ANY($1::text[]::regclass[])
+SELECT coalesce(bool_and(pg_relation_size(c.oid) = 0
+                         AND coalesce(pg_relation_size(nullif(c.reltoastrelid, 0)), 0) = 0),
+                true)
+FROM pg_class c
+WHERE c.relkind = 'r'
+  AND (c.oid = ANY($1::text[]::regclass[])
+       OR c.oid IN (SELECT p.relid FROM unnest($1::text[]::regclass[]) AS t(rel),
+                    LATERAL pg_partition_tree(t.rel) AS p WHERE p.isleaf))
 """
 
 

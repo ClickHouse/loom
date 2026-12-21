@@ -237,7 +237,15 @@ def test_a_head_the_store_refuses_counts_an_attempt_with_its_code_and_parks_at_t
     }
     due = [
         pg_documents.Delivery(
-            "o", "team", "listed", 7, listed, pg_documents.DOCUMENT_ROW, 2, attempts
+            "o",
+            "team",
+            "listed",
+            7,
+            seal_document(listed, KEY),
+            pg_documents.DOCUMENT_ROW,
+            2,
+            attempts,
+            KEY,
         ),
         _delivery("a", targets=pg_documents.DOCUMENT_ROW),
     ]

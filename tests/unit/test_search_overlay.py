@@ -36,6 +36,8 @@ COPY = DELETE = pg_memory.MEMORY_ROW | pg_memory.AUDIT_ROW
 # A tombstone that owes the retirement of the vectors below it.
 RETIRING_TOMBSTONE = pg_memory.MEMORY_ROW | pg_memory.OLD_VECTORS | pg_memory.AUDIT_ROW
 KEY = ("a", "u", "-", "k")
+# The content key every stored row of the gap statement is sealed under.
+CONTENT_KEY = b"c" * 32
 
 
 @pytest.fixture(autouse=True)
@@ -197,9 +199,16 @@ class _PG:
         return self.value
 
 
-def _record(namespace: str, seq: int | None, row: dict[str, Any] | None, **over: Any) -> Any:
-    """One row of the gap statement as Postgres returns it; its namespace holds an owed
-    delivery unless `owing` says otherwise."""
+def _record(
+    namespace: str,
+    seq: int | None,
+    row: dict[str, Any] | None,
+    *,
+    key: bytes = CONTENT_KEY,
+    **over: Any,
+) -> Any:
+    """One row of the gap statement as Postgres returns it, its row sealed under `key`; its
+    namespace holds an owed delivery unless `owing` says otherwise."""
     staged = _staged(5)
     record = {
         "namespace": namespace,
@@ -209,11 +218,11 @@ def _record(namespace: str, seq: int | None, row: dict[str, Any] | None, **over:
         "targets": SET if seq is not None else None,
         "parked": False if seq is not None else None,
         "owing": True if seq is not None else None,
-        "row": None if row is None else _head(row),
-        "content_key": None,
+        "row": None if row is None else _head(row, key),
+        "content_key": key,
         "head_seq": seq,
         "head": None,
-        "head_content_key": None,
+        "head_content_key": CONTENT_KEY,
         "staged_agent": "a",
         "staged_user_id": "u",
         "staged_session_id": "-",
@@ -617,10 +626,11 @@ async def test_a_namespace_past_the_cap_with_only_parked_deliveries_is_not_waite
     assert degradations.current() == (["memory.search: writes_parked"] if head else [])
 
 
-def _head(row: dict[str, Any]) -> dict[str, Any]:
+def _head(row: dict[str, Any], key: bytes = CONTENT_KEY) -> dict[str, Any]:
     """A journal row or a head as the gap statement returns it: its typed columns and its
-    row."""
-    return {**{col: row[col] for col in TYPED_HEAD_FIELDS}, "row": pg_memory.encode_row(row)}
+    row, sealed under `key`."""
+    stored = seal_row(pg_memory.encode_row(row), key)
+    return {**{col: row[col] for col in TYPED_HEAD_FIELDS}, "row": stored}
 
 
 async def test_the_gap_reads_each_keys_head_when_it_is_a_newer_revision(postgres: _PG) -> None:
@@ -640,10 +650,10 @@ async def test_a_newer_head_under_another_memory_id_opens_with_its_own_key(postg
         _record(
             "n",
             3,
-            seal_row(_row("k", 10), old_key),
-            content_key=old_key,
+            _row("k", 10),
+            key=old_key,
             head_seq=4,
-            head=_head(seal_row(tagged, new_key)),
+            head=_head(tagged, new_key),
             head_content_key=new_key,
         )
     ]

@@ -34,11 +34,14 @@ from server.memory.api.models_move import MemoryMoveInput
 from server.memory.api.models_temporal import MemoryOutcomeInput
 from server.memory.app import copy_ops, evidence_reads, handlers, move, ops, promote, restore
 from server.memory.domain.head_row import TYPED_HEAD_FIELDS
+from server.memory.domain.sealed_memory import seal_row
 from server.memory.store import Identity, MemoryRow, history, pg_memory, reads
 from server.operations.base import Role
 from tests.unit.memory_store import MemoryStore
 
 Read = Callable[[Identity], Awaitable[MemoryRow | None]]
+# The content key every head is sealed under.
+CONTENT_KEY = b"c" * 32
 
 
 @pytest.fixture
@@ -89,7 +92,7 @@ class _CH:
 
 def _pg_fetchrow(store: MemoryStore) -> Callable[..., Awaitable[Any]]:
     """loom.memory_current for a head read: the heads equal to every bound `column = $n`,
-    the newest version first, as the counted record `head_by_key` decodes."""
+    the newest version first, sealed, as the counted record `head_by_key` decodes."""
 
     async def fetchrow(sql: str, *args: Any) -> Any:
         binds = re.findall(r"(\w+) = \$(\d+)", sql)
@@ -101,7 +104,8 @@ def _pg_fetchrow(store: MemoryStore) -> Callable[..., Awaitable[Any]]:
             return None
         return {
             **{col: hit.get(col, "") for col in TYPED_HEAD_FIELDS},
-            "row": pg_memory.encode_row(hit),
+            "row": seal_row(pg_memory.encode_row(hit), CONTENT_KEY),
+            "content_key": CONTENT_KEY,
             "folded_evidence": None,
             "folded_recall": None,
             "folded_recalled_at": None,

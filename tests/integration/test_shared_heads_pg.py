@@ -28,6 +28,7 @@ from server.memory.store import pg_shared
 from server.memory.store.rows import SHARED_PERSISTED_COLS, version_over
 from server.settings import settings
 from tests.integration._pg_database import own_database
+from tests.integration._stored_memory import seal_as_boot
 
 pytestmark = pytest.mark.asyncio
 
@@ -627,6 +628,8 @@ async def test_the_boot_copy_writes_each_head_once_with_its_sources_memory_ids(d
         assert await pg_shared.copy(conn, heads) == 2
     async with pg.transaction() as conn:
         assert await pg_shared.copy(conn, heads) == 0  # a page copied again adds nothing
+        # The copy stores the heads plain; the boot seals them before anything serves.
+        await seal_as_boot(conn)
     stored = await pg.fetch(
         "SELECT memory_key, version, content_sha256, actor, source_class "
         "FROM loom.shared_current ORDER BY memory_key"

@@ -171,8 +171,8 @@ async def test_a_shared_heads_commit_stores_its_row_sealed(monkeypatch: pytest.M
 
 
 class _SealSession:
-    """The boot seal's session: no mark yet, one plain row in each table that holds memory
-    rows, and none in the other tables whose writers seal."""
+    """The boot seal's session: no mark yet, its lock free, one plain row in each table that
+    holds memory rows, and none in the other tables whose writers seal."""
 
     def __init__(self) -> None:
         self.sent: list[tuple[str, tuple[Any, ...]]] = []
@@ -181,7 +181,7 @@ class _SealSession:
         self.sent.append((sql, args))
 
     async def fetchval(self, sql: str, *args: Any) -> bool:
-        return False
+        return "pg_try_advisory_lock" in sql
 
     async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
         if sql == content_keys._READ_KEYS:

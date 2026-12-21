@@ -132,7 +132,10 @@ class Heads:
             org, ns, keys = args
             return [{"memory_key": k} for k in keys if self._live((org, ns, k))]
         if sql == pg_shared._DEFINITIONS:
-            return [{"row": row, "content_key": KEY} for row in self._definitions(args)]
+            return [
+                {"memory_key": row["memory_key"], "row": row, "content_key": KEY}
+                for row in self._definitions(args)
+            ]
         if sql.startswith("SELECT org, namespace, count(*) AS n FROM "):
             return []  # the export's count
         raise AssertionError(f"an unexpected Postgres read: {sql}")

@@ -1630,7 +1630,9 @@ async def test_a_version_past_the_journal_serves_clickhouses_row_as_redacted(
         _hydrate({**row, "memory_id": mid_c, "version": 3}),
         _hydrate({**row, "memory_id": mid_d, "version": 4}),
     ]
-    stored = pg_memory.slim_row(pg_memory.encode_row({**row, "value": "the journal's text"}))
+    stored = sealed(
+        pg_memory.slim_row(pg_memory.encode_row({**row, "value": "the journal's text"}))
+    )
     absent = {
         "row": None,
         "redacted_at": None,
@@ -1648,7 +1650,7 @@ async def test_a_version_past_the_journal_serves_clickhouses_row_as_redacted(
             "version": 1,
             "content_sha256": "",
             "row": stored,
-            "content_key": None,
+            "content_key": CONTENT_KEY,
             "redacted_at": None,
             "redaction_reason": None,
             "erased": False,
@@ -4697,7 +4699,13 @@ def _gap_row(seq: int | None, memory_id: str = "") -> dict[str, Any]:
     typed |= {"memory_key": "k", "memory_id": memory_id, "version": 1, "content_sha256": ""}
     if seq is None:
         return {"below": True, "seq": None}
-    return {"below": False, "seq": seq, **typed, "row": sealed({"tags": []}), "content_key": CONTENT_KEY}
+    return {
+        "below": False,
+        "seq": seq,
+        **typed,
+        "row": sealed({"tags": []}),
+        "content_key": CONTENT_KEY,
+    }
 
 
 @pytest.mark.asyncio

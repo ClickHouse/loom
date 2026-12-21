@@ -616,9 +616,11 @@ _LIVE_DEFINITION = (
     "AND c.row IS NOT NULL AND c.row->>'tombstoned_at' IS NULL AND c.row->>'memory_type' = $5"
 )
 _DEFINITIONS = (
-    f"SELECT c.row, {key_sql('c')} AS content_key FROM loom.shared_current c "
+    f"SELECT c.memory_key, c.row, {key_sql('c')} AS content_key FROM loom.shared_current c "
     f"WHERE {_LIVE_DEFINITION}"
 )
+
+
 def _definition_args(org: str, namespace: str) -> tuple[str, ...]:
     end = DEFINITION_KEY_PREFIX[:-1] + chr(ord(DEFINITION_KEY_PREFIX[-1]) + 1)
     return org, namespace, DEFINITION_KEY_PREFIX, end, DEFINITION
@@ -651,7 +653,7 @@ async def definitions(
         promoted_at = row.get("promoted_at")
         out.append(
             {
-                "memory_key": row["memory_key"],
+                "memory_key": r["memory_key"],
                 "term": term,
                 "aliases": aliases,
                 "promoted_from": list(row.get("promoted_from") or []),

@@ -8,10 +8,10 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from server.core.pg import keep_text
 from server.core.seal import SEALED
 from server.knowledge.domain.sealed_documents import CONTENT_BYTES, LISTED, seal_document
 from server.knowledge.store import source_documents as store
-from server.knowledge.store.pg_documents import keep_text
 from tests.unit.ch_fake import RecordingCH
 
 
@@ -72,7 +72,7 @@ async def test_missing_clickhouse_projection_never_fetches_full_content(world, m
 
 
 # A text, one cut inside a two-byte character at the preview's 220 bytes, and one with a NUL,
-# which Postgres stores in base64 (`pg_documents.keep_text`).
+# which Postgres stores in base64 (`pg.keep_text`).
 @pytest.mark.parametrize("text", ["Preview", "é" * 109 + "aé", "a\x00b"])
 async def test_postgres_lists_the_sealed_preview_and_preserves_other_fields(
     world, monkeypatch, text

@@ -13,6 +13,7 @@ from bench import cell_trigger_gate as gate
 from tests.unit.test_bench_cell_trigger_gate import (
     args,
     head_record,
+    sealed,
     stored_bfloat16,
 )
 from tests.unit.test_bench_cell_trigger_gate import (
@@ -131,7 +132,7 @@ async def test_actual_verify_keeps_full_proof_with_native_json(monkeypatch, faul
     records = [
         {
             **head_record(pg_memory.encode_row(row)),
-            "revision": json.dumps(pg_memory.encode_row(row)),
+            "revision": sealed(pg_memory.encode_row(row)),
             "audit": json.dumps(pg_memory.encode_audit(audit)),
             "seq": i + 1,
             "targets": 0,
