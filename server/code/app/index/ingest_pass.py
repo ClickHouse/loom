@@ -1058,6 +1058,16 @@ def _owed_after_backfill(
     return max(0, len(found.missing) - (indexed + recorded)) + evicted
 
 
+def _embedder_for(first_index: bool) -> Any:
+    """The embedder a heal embeds with: by the rules of a first index (none for the fake
+    provider and while the breaker is open, so the chunks are stored as stubs), else the
+    configured one."""
+    from server.code.app.index.bootstrap import bootstrap_embedder
+    from server.embedding.embedder import get_embedder
+
+    return bootstrap_embedder() if first_index else get_embedder()
+
+
 async def _maybe_reconcile(
     repo: Any,
     cfg: Any,
@@ -1094,7 +1104,6 @@ async def _maybe_reconcile(
             time.time() - float(detail.get("at") or 0) < settings.code_reconcile_interval_seconds
         ):
             return
-        from server.code.app.index.bootstrap import bootstrap_embedder
         from server.code.app.index.dependents import read_owed
         from server.code.app.index.reconcile import (
             find_stale_paths,
@@ -1102,9 +1111,8 @@ async def _maybe_reconcile(
             owe_dependents,
             resolve_owed_dependents,
         )
-        from server.embedding.embedder import get_embedder
 
-        embedder = bootstrap_embedder() if first_index else get_embedder()
+        embedder = _embedder_for(first_index)
         prior = detail.get("unindexable") or {}
         owed = await read_owed(repo, cfg.org, cfg.namespace)
         found = await find_stale_paths(
