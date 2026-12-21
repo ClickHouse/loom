@@ -47,8 +47,8 @@ export function forgetSavedNamespace(): void {
   localStorage.removeItem(KEY_NAMESPACE);
 }
 
-// Auth-disabled mode: when LOOM_AUTH_REQUIRED=false, the server accepts every call
-// without a token, as its single user. The SPA skips the TokenGate and acts as that user.
+// Auth-disabled mode: when LOOM_AUTH_REQUIRED=false, the server accepts a call without a
+// token. The SPA skips the TokenGate and acts as the server's single user, naming its org.
 const _AUTH_DISABLED: boolean = !!window.__LOOM_AUTH_DISABLED;
 
 export function isAuthDisabled(): boolean {
@@ -73,9 +73,10 @@ export function defaultNamespace(): string {
   return _DEFAULT_NAMESPACE;
 }
 
-/** The single user an auth-disabled page acts as: the subject and org every call without a
- *  token acts as on the server (the boot snippet names both; "you" in "dev" for `npm run
- *  dev`). Every namespace is the user's to read, so the role is the platform's. */
+/** The single user an auth-disabled page acts as: the subject and org the boot snippet
+ *  names, which a single-user server also gives a call without a token ("you" in "dev"
+ *  for `npm run dev`). Every namespace is the user's to read, so the role is the
+ *  platform's. */
 export function authOffWhoami(): WhoAmI {
   return {
     // As the server's /v1/whoami answers with no token: every gate that reads it admits
