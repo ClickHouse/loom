@@ -184,6 +184,11 @@ EXEMPT: dict[str, str] = {
     "loom.extraction_policies": _CONFIG,
     "loom.namespace_policies": _CONFIG,
     "loom.namespace_ontology": _CONFIG,
+    "loom.ontology_code_refs": (
+        "the follow state of the code refs loom.namespace_ontology stores: every read keeps "
+        "a row only while an accepted entry of the name still stores its ref, so a row "
+        "goes with the configuration it follows"
+    ),
     "loom.namespace_types": _CONFIG,
     "loom.memory_schemas": _CONFIG,
     "loom.memory_schema_fields": _CONFIG,

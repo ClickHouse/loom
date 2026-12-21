@@ -446,6 +446,15 @@ NS_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
         ),
     ),
     ("code_index.purge", ()),
+    (
+        # the vocabulary refs anchored in the code namespace, under its refs lease
+        "ontology_code_refs.purge",
+        (
+            ("OTHER", "INSERT"),  # the lease taken
+            (L, "loom.ontology_code_refs"),
+            (D, "loom._migration_lock"),  # and released
+        ),
+    ),
     ("authority_copy.forget", ()),
     ("knowledge_source_listings.delete", ((D, "loom.knowledge_source_listings"),)),
     ("knowledge_source_stats.delete", ((D, "loom.knowledge_source_stats"),)),

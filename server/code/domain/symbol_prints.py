@@ -203,7 +203,7 @@ def _head(lines: Sequence[str], name: str, language: str, kind: str) -> str:
     return _folded("\n".join([*rows[:i], text[:end]]))
 
 
-def _children(d: Definition, defs: Sequence[Definition]) -> list[Definition]:
+def direct_children(d: Definition, defs: Sequence[Definition]) -> list[Definition]:
     """The definitions directly inside `d`, in line order: within its lines and not within
     another of them. One that spans exactly the lines of another is not inside it (a SQL
     table and its statement, two columns on one line)."""
@@ -239,7 +239,7 @@ def symbol_prints(
     first = d.start_line
     text = "\n".join(lines[first - 1 : d.end_line])
     bare = _uncommented(text, language).split("\n")
-    children = _children(d, defs)
+    children = direct_children(d, defs)
     heads = []
     for c in children:
         child_name = bare_name(c.name)

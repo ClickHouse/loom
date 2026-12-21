@@ -50,6 +50,7 @@ from server.core.ch import own_write_reads, sequential_reads_active
 from server.core.datetimes import naive_utc_now, to_naive_utc, utc_now
 from server.core.errors import LoomServerError, OverloadedError
 from server.core.naming import SENTINEL
+from server.identity.app.ontology_worklist import stale_terms
 from server.identity.app.request_scope import request_scope
 from server.identity.app.skill_worklist import waiting_drafts
 from server.identity.domain.read_scope import ReadFilters
@@ -87,6 +88,7 @@ from server.memory.domain.worklist import (
     LINK_SUGGESTION,
     RUNS_EXAMINED,
     STALE_SECTION,
+    STALE_TERM,
     UPSTREAM_CHANGED,
     Caller,
     Counted,
@@ -365,6 +367,7 @@ LISTERS: dict[str, Lister] = {
     "suite_draft": suite_drafts_waiting,
     "user_contradicted": contradicted_by_users,
     STALE_SECTION: stale_sections,
+    STALE_TERM: stale_terms,
     UPSTREAM_CHANGED: list_upstream_changed,
 }
 
@@ -387,6 +390,7 @@ ANY_CALLER: frozenset[str] = frozenset(
         "suite_draft",
         "user_contradicted",
         STALE_SECTION,
+        STALE_TERM,
     }
 )
 

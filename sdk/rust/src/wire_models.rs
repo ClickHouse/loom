@@ -1638,6 +1638,13 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
         &["org"],
         &["namespace"],
     ),
+    (
+        "namespace.confirm_ontology",
+        true,
+        false,
+        &["org"],
+        &["namespace"],
+    ),
     ("mentor.brief", true, true, &["namespace", "org"], &[]),
     ("mentor.guide", true, true, &["org"], &[]),
     ("ops.capabilities", true, true, &["org"], &[]),
@@ -86160,6 +86167,155 @@ impl NamespaceCancelRequestInput {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum OntologyRefState {
+    #[serde(rename = "pending")]
+    Pending,
+    #[serde(rename = "current")]
+    Current,
+    #[serde(rename = "renamed")]
+    Renamed,
+    #[serde(rename = "changed")]
+    Changed,
+    #[serde(rename = "missing")]
+    Missing,
+    #[serde(rename = "unresolved")]
+    Unresolved,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum OntologyRefChange {
+    #[serde(rename = "")]
+    Empty,
+    #[serde(rename = "signature")]
+    Signature,
+    #[serde(rename = "members")]
+    Members,
+    #[serde(rename = "columns")]
+    Columns,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct OntologyRef {
+    #[serde(rename = "ref")]
+    pub r#ref: String,
+    pub declared: String,
+    pub state: OntologyRefState,
+    #[serde(default = "default_ontology_ref_now")]
+    pub now: String,
+    #[serde(default = "default_ontology_ref_change")]
+    pub change: OntologyRefChange,
+    #[serde(default = "default_ontology_ref_commit")]
+    pub commit: String,
+    #[serde(default = "default_ontology_ref_signature_before")]
+    pub signature_before: String,
+    #[serde(default = "default_ontology_ref_signature_now")]
+    pub signature_now: String,
+    #[serde(default = "default_ontology_ref_members_before")]
+    pub members_before: Vec<String>,
+    #[serde(default = "default_ontology_ref_members_now")]
+    pub members_now: Vec<String>,
+    #[serde(default = "default_ontology_ref_since")]
+    pub since: Option<String>,
+    #[serde(default = "default_ontology_ref_confirmed_by")]
+    pub confirmed_by: String,
+    #[serde(default = "default_ontology_ref_confirmed_at")]
+    pub confirmed_at: Option<String>,
+    #[serde(default = "default_ontology_ref_confirmed_note")]
+    pub confirmed_note: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct NamespaceConfirmOntologyOutput {
+    pub confirmed: bool,
+    pub kind: String,
+    pub name: String,
+    #[serde(default = "default_namespace_confirm_ontology_output_commits")]
+    pub commits: Vec<String>,
+    #[serde(default = "default_namespace_confirm_ontology_output_cleared")]
+    pub cleared: Integer,
+    #[serde(default = "default_namespace_confirm_ontology_output_refs")]
+    pub refs: Vec<OntologyRef>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum NamespaceConfirmOntologyInputKind {
+    #[serde(rename = "entity_type")]
+    EntityType,
+    #[serde(rename = "relation_verb")]
+    RelationVerb,
+    #[serde(rename = "attribute")]
+    Attribute,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct NamespaceConfirmOntologyInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub namespace: Option<String>,
+    pub kind: NamespaceConfirmOntologyInputKind,
+    pub name: String,
+    pub seen_commits: Vec<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub note: Option<String>,
+}
+impl NamespaceConfirmOntologyInput {
+    pub fn new(
+        kind: NamespaceConfirmOntologyInputKind,
+        name: impl Into<String>,
+        seen_commits: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        Self {
+            org: None,
+            namespace: None,
+            kind,
+            name: name.into(),
+            seen_commits: seen_commits.into_iter().map(Into::into).collect(),
+            note: None,
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn note(mut self, note: impl Into<String>) -> Self {
+        self.note = Some(note.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<NamespaceConfirmOntologyOutput>, crate::CallFailure> {
+        client
+            .call("namespace.confirm_ontology", &self, options)
+            .await
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct NamespaceDeleteOutput {
@@ -87899,6 +88055,12 @@ pub struct OntologyEntry {
     pub code_refs_hidden: Integer,
     #[serde(default = "default_ontology_entry_transitive")]
     pub transitive: bool,
+    #[serde(default = "default_ontology_entry_refs")]
+    pub refs: Vec<OntologyRef>,
+    #[serde(default = "default_ontology_entry_possibly_stale")]
+    pub possibly_stale: bool,
+    #[serde(default = "default_ontology_entry_stale_hidden")]
+    pub stale_hidden: bool,
     #[serde(default = "default_ontology_entry_rejected")]
     pub rejected: bool,
 }
@@ -127211,6 +127373,48 @@ fn default_namespace_cancel_request_output_cleared_role(
 fn default_namespace_cancel_request_output_cancelled_at() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_namespace_confirm_ontology_output_commits() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_namespace_confirm_ontology_output_cleared() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_ontology_ref_now() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_ontology_ref_change() -> OntologyRefChange {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_ontology_ref_commit() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_ontology_ref_signature_before() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_ontology_ref_signature_now() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_ontology_ref_members_before() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_ontology_ref_members_now() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_ontology_ref_since() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_ontology_ref_confirmed_by() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_ontology_ref_confirmed_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_ontology_ref_confirmed_note() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_namespace_confirm_ontology_output_refs() -> Vec<OntologyRef> {
+    serde_json::from_str("[]").expect("schema default")
+}
 fn default_namespace_delete_output_sources_retired() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
@@ -127620,6 +127824,15 @@ fn default_ontology_entry_code_refs_hidden() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
 fn default_ontology_entry_transitive() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_ontology_entry_refs() -> Vec<OntologyRef> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_ontology_entry_possibly_stale() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_ontology_entry_stale_hidden() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
 fn default_ontology_entry_rejected() -> bool {

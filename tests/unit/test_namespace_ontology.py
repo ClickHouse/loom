@@ -1,7 +1,9 @@
 """namespace.register_ontology and namespace.list_ontology over the relation registry:
 the relation fields wait for the fleet, keep their stored values when left out, pass the
 registry's checks and limits, reach `load_relations` at once, and are audited before and
-after; the list merges the seed under the namespace's entries."""
+after; the list merges the seed under the namespace's entries and serves each code ref
+with the state of its live row, and a register hands its rows to the refs writer when
+its refs or its acceptance changed."""
 
 from __future__ import annotations
 
@@ -14,21 +16,28 @@ from typing import Any
 
 import pytest
 
+from server.auth import authz, machines
 from server.auth import context as auth_ctx
-from server.auth import machines
 from server.core.ch import sequential_reads_active
 from server.core.errors import OverloadedError, ValidationError
 from server.identity.api.models_namespace_catalog import (
     NamespaceListOntologyInput,
     NamespaceRegisterOntologyInput,
 )
-from server.identity.app import code_refs
+from server.identity.app import code_refs, ontology_refs
 from server.identity.app import namespace_ontology as onto
 from server.identity.domain import relations
-from server.identity.domain.vocabulary import DESCRIPTION_CHARS, VOCABULARY_MIGRATION
+from server.identity.domain.vocabulary import (
+    CODE_REFS_MIGRATION,
+    DESCRIPTION_CHARS,
+    VOCABULARY_MIGRATION,
+)
 from server.identity.store import ontology as store
+from server.operations.base import Role
 from server.settings import settings
 from tests.unit.ch_fake import RecordingCH
+from tests.unit.ontology_refs_fake import RefsTable
+from tests.unit.ontology_refs_fake import row as ref_row
 from tests.unit.test_cli_curator import _wired
 from tests.unit.test_cli_ontology import REGISTER
 from tests.unit.test_cli_ontology import Server as CliServer
@@ -119,6 +128,28 @@ def clock(monkeypatch: pytest.MonkeyPatch) -> list[datetime]:
     now = [T0]
     monkeypatch.setattr(onto, "naive_utc_now_seconds", lambda: now[0])
     return now
+
+
+class RefRows(RefsTable):
+    """loom.ontology_code_refs as the registry's handlers read it, no row until a test
+    puts one, and each call of the refs writer a register makes: the entry, the refs it
+    resolved and the code namespaces it names."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        super().__init__(monkeypatch)
+        self.writes: list[tuple[str, list[str], list[str]]] = []
+        monkeypatch.setattr(ontology_refs, "write_entry_rows", self._write)
+
+    async def _write(
+        self, org: str, ns: str, kind: str, name: str, *, resolved: Any, affected: Any, **_: Any
+    ) -> None:
+        assert (org, ns) == ("acme", "eng")
+        self.writes.append((f"{kind}/{name}", [r.stored for r in resolved], sorted(affected)))
+
+
+@pytest.fixture(autouse=True)
+def ref_rows(monkeypatch: pytest.MonkeyPatch) -> RefRows:
+    return RefRows(monkeypatch)
 
 
 @pytest.fixture(autouse=True)
@@ -602,11 +633,15 @@ class Refs:
         self.resolved: list[tuple[list[str], dict[str, str]]] = []
         self.checked: list[str] = []  # each repository id whose readability was asked
         monkeypatch.setattr(onto, "repositories_by_id", self._by_id)
+        monkeypatch.setattr(ontology_refs, "repositories_by_id", self._by_id)
         monkeypatch.setattr(code_refs, "readable_repo_ids", self._readable)
         monkeypatch.setattr(code_refs, "resolve_refs", self._resolve)
 
     def _by_id(self, _org: str) -> dict[str, Any]:
-        return {rid: SimpleNamespace(name=name) for rid, name in self.names.items()}
+        return {
+            rid: SimpleNamespace(name=name, code_namespace=f"code-{rid}")
+            for rid, name in self.names.items()
+        }
 
     async def _readable(self, _org: str, ids: Any) -> frozenset[str]:
         ids = list(ids)
@@ -680,11 +715,13 @@ async def test_a_code_refs_write_waits_for_the_code_refs_gate(
     with pytest.raises(OverloadedError) as waiting:
         await _entity(name="customer", code_refs=[])
     assert waiting.value.extra["reason"] == "rollout_incomplete"
-    assert cached == [VOCABULARY_MIGRATION] and table.ch.inserted("namespace_ontology") == []
+    # The refs table's migration is the later one: only a build with it writes the rows.
+    assert CODE_REFS_MIGRATION > VOCABULARY_MIGRATION
+    assert cached == [CODE_REFS_MIGRATION] and table.ch.inserted("namespace_ontology") == []
     assert refs.resolved == []
     # Other vocabulary fields pass the uncached gate alone.
     await _entity(name="customer", usage_notes="Excludes test accounts.")
-    assert cached == [VOCABULARY_MIGRATION] and len(table.final()) == 1
+    assert cached == [CODE_REFS_MIGRATION] and len(table.final()) == 1
 
 
 @pytest.mark.parametrize("kind", ["entity_type", "relation_verb", "attribute"])
@@ -979,7 +1016,7 @@ async def test_retiring_an_entry_whose_stored_description_is_over_the_cap(
 
 
 async def test_refs_the_writer_cannot_read_are_kept_and_counted(
-    table: Ontology, fleet: list[int], clock: list[datetime], refs: Refs
+    table: Ontology, fleet: list[int], clock: list[datetime], refs: Refs, ref_rows: RefRows
 ) -> None:
     hidden = f"{HIDDEN}:src/secret.py#Secret"
     row = _stored("customer", kind="entity_type", code_refs=[f"{READ}:a.py", hidden])
@@ -992,12 +1029,14 @@ async def test_refs_the_writer_cannot_read_are_kept_and_counted(
     )
     assert "secret" not in entry.model_dump_json()
     # A write replaces the refs it can read and keeps the others; a stored ref sent back is
-    # handed to the resolver as stored, which keeps it unread.
+    # handed to the resolver with the state of its live row ('' with none), which keeps
+    # one that is not Missing unread.
+    ref_rows.put(ref_row(f"{READ}:a.py", shown_state="changed"))
     clock[0] += timedelta(minutes=1)
     out = await _entity(name="customer", code_refs=[f"{READ}:a.py", "acme/billing:b.py"])
     assert refs.resolved[-1] == (
         [f"{READ}:a.py", "acme/billing:b.py"],
-        {f"{READ}:a.py": "current", hidden: "current"},
+        {f"{READ}:a.py": "changed", hidden: ""},
     )
     assert table.final()[0]["code_refs"] == [f"{READ}:a.py", f"{READ}:b.py", hidden]
     assert out.entry is not None and out.entry.code_refs_hidden == 1
@@ -1107,3 +1146,148 @@ async def test_transitive_alone_leaves_a_seed_name_on_the_seeds_relation_fields(
     assert (served.inverse, served.from_types) == (seed.inverse, seed.from_types)
     [listed] = [e for e in await _list(kind="relation_verb") if e.name == "parent_of"]
     assert listed.transitive and listed.inverse == seed.inverse
+
+
+async def test_a_register_hands_its_rows_to_the_writer_only_when_its_refs_or_acceptance_change(
+    table: Ontology, fleet: list[int], clock: list[datetime], refs: Refs, ref_rows: RefRows
+) -> None:
+    """Fails when a register that changes no row takes the repositories' leases, or when
+    one whose refs or acceptance changed leaves out a code namespace a row lives in."""
+    customer = f"{READ}:models/customer.py#Customer"
+    await _entity(name="customer", code_refs=["acme/billing:models/customer.py#Customer"])
+    assert ref_rows.writes == [("entity_type/customer", [customer], [f"code-{READ}"])]
+    # Notes, aliases, the same status and the same refs sent back change no row.
+    fields: dict[str, Any]
+    for fields in (
+        {"usage_notes": "The payer."},
+        {"aliases": ["client"]},
+        {"status": "accepted"},
+        {"code_refs": [customer]},
+    ):
+        clock[0] += timedelta(seconds=5)
+        await _entity(name="customer", **fields)
+    assert len(ref_rows.writes) == 1
+    # Retired: the rows follow, in the code namespace of each ref and of each live row.
+    ref_rows.put(ref_row(customer, code_namespace="code-old"))
+    clock[0] += timedelta(seconds=5)
+    await _entity(name="customer", status="tombstoned")
+    assert ref_rows.writes[-1] == ("entity_type/customer", [], [f"code-{READ}", "code-old"])
+    # An entry that stores no ref, before or after, has no row to write.
+    await _entity(name="invoice", usage_notes="A bill.")
+    assert len(ref_rows.writes) == 2
+
+
+class Lister:
+    """Whether the lister is an admin of the namespace, and each time the list asked."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.admin = False
+        self.asked: list[tuple[str, str, Role, bool]] = []
+        monkeypatch.setattr(authz, "row_in_scope", self._row_in_scope)
+
+    async def _row_in_scope(self, org: str, ns: str, role: Role, *, hides_answer: bool) -> bool:
+        self.asked.append((org, ns, role, hides_answer))
+        return self.admin
+
+
+@pytest.fixture
+def lister(monkeypatch: pytest.MonkeyPatch) -> Lister:
+    return Lister(monkeypatch)
+
+
+async def test_the_list_serves_each_ref_with_the_state_of_its_live_row(
+    table: Ontology, refs: Refs, ref_rows: RefRows, lister: Lister
+) -> None:
+    """Fails when a ref reads another state than its live row's, when what changed is
+    served for a ref that is not stale, when a reader who is not an admin is told a ref
+    is unresolved, or when a ref in a repository the reader cannot read is named."""
+    members = f"{READ}:models/customer.py#Customer"
+    head = f"{READ}:models/customer.py#save"
+    renamed = f"{READ}:models/a.py#load"
+    unfound = f"{READ}:models/b.py#B"
+    waiting = f"{READ}:models/c.py"
+    secret = f"{HIDDEN}:src/secret.py#Secret"
+    stored = [members, head, renamed, unfound, waiting, secret]
+    row = _stored("customer", kind="entity_type", code_refs=stored)
+    await table.ch.insert("loom.namespace_ontology", [row])
+    ref_rows.put(
+        ref_row(
+            members,
+            shown_state="changed",
+            change_kind="members",
+            last_change_commit="1" * 40,
+            baseline_signature="class Customer:",
+            checked_signature="class Customer:",
+            members_before=["plan: str"],
+            members_now=["tier: str"],
+            confirmed_by="ann@example.com",
+            confirmed_at=T0,
+            confirmed_note="still the payer",
+        ),
+        ref_row(
+            head,
+            shown_state="changed",
+            change_kind="signature",
+            last_change_commit="2" * 40,
+            baseline_signature="def save(self):",
+            checked_signature="def save(self, force):",
+        ),
+        ref_row(renamed, shown_state="renamed", qualified_name="models.a::load_all"),
+        ref_row(unfound, shown_state="unresolved"),
+        ref_row(secret, shown_state="changed", code_namespace=f"code-{HIDDEN}"),
+        # a row of a ref the entry no longer stores flags nothing
+        ref_row(f"{READ}:models/old.py", shown_state="missing"),
+    )
+    [entry] = await _list(kind="entity_type")
+    served = {r.declared: r for r in entry.refs}
+    assert [r.declared for r in entry.refs] == stored[:-1]
+    assert {d: r.state for d, r in served.items()} == {
+        members: "changed",
+        head: "changed",
+        renamed: "renamed",
+        unfound: "current",  # only an admin is told
+        waiting: "pending",  # no row yet
+    }
+    assert (served[members].change, served[members].commit) == ("members", "1" * 40)
+    assert (served[members].members_before, served[members].members_now) == (
+        ["plan: str"],
+        ["tier: str"],
+    )
+    assert (served[members].confirmed_by, served[members].confirmed_note) == (
+        "ann@example.com",
+        "still the payer",
+    )
+    assert (served[head].change, served[head].signature_before, served[head].signature_now) == (
+        "signature",
+        "def save(self):",
+        "def save(self, force):",
+    )
+    assert served[renamed].now == "acme/billing:models/a.py#models.a::load_all"
+    assert (served[unfound].change, served[unfound].commit, served[unfound].now) == ("", "", "")
+    assert (entry.possibly_stale, entry.stale_hidden, entry.code_refs_hidden) == (True, True, 1)
+    assert "secret" not in entry.model_dump_json()
+    assert lister.asked == [("acme", "eng", Role.ADMIN, False)]
+    lister.admin = True
+    [entry] = await _list(kind="entity_type")
+    assert [r.state for r in entry.refs if r.declared == unfound] == ["unresolved"]
+
+
+async def test_a_list_with_no_unresolved_ref_asks_no_role_and_a_retired_entry_flags_nothing(
+    table: Ontology, refs: Refs, ref_rows: RefRows, lister: Lister
+) -> None:
+    """Fails when the list asks for the reader's role with no unresolved ref to word, or
+    when an entry that is not accepted is served states or flagged."""
+    ref = f"{READ}:models/customer.py#Customer"
+    await table.ch.insert(
+        "loom.namespace_ontology",
+        [
+            _stored("customer", kind="entity_type", code_refs=[ref]),
+            _stored("invoice", kind="entity_type", status="tombstoned", code_refs=[ref]),
+        ],
+    )
+    ref_rows.put(ref_row(ref, shown_state="changed"))
+    ref_rows.put(ref_row(ref, name="invoice", shown_state="missing"))
+    customer, invoice = await _list(kind="entity_type", status=None)
+    assert (customer.possibly_stale, [r.state for r in customer.refs]) == (True, ["changed"])
+    assert (invoice.possibly_stale, invoice.refs) == (False, [])
+    assert lister.asked == []

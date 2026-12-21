@@ -17534,6 +17534,41 @@ export interface NamespaceCancelRequestOutput {
   cancelled_at?: string | null;
 }
 
+export interface NamespaceConfirmOntologyInput {
+  org: string;
+  namespace: string;
+  kind: "entity_type" | "relation_verb" | "attribute";
+  name: string;
+  seen_commits: string[];
+  note?: string;
+}
+
+export interface OntologyRef {
+  ref: string;
+  declared: string;
+  state: "pending" | "current" | "renamed" | "changed" | "missing" | "unresolved";
+  now?: string;
+  change?: "" | "signature" | "members" | "columns";
+  commit?: string;
+  signature_before?: string;
+  signature_now?: string;
+  members_before?: string[];
+  members_now?: string[];
+  since?: string | null;
+  confirmed_by?: string;
+  confirmed_at?: string | null;
+  confirmed_note?: string;
+}
+
+export interface NamespaceConfirmOntologyOutput {
+  confirmed: boolean;
+  kind: string;
+  name: string;
+  commits?: string[];
+  cleared?: number;
+  refs?: OntologyRef[];
+}
+
 export interface NamespaceDeleteInput {
   org: string;
   namespace: string;
@@ -17967,6 +18002,9 @@ export interface OntologyEntry {
   code_refs_declared?: string[];
   code_refs_hidden?: number;
   transitive?: boolean;
+  refs?: OntologyRef[];
+  possibly_stale?: boolean;
+  stale_hidden?: boolean;
   rejected?: boolean;
 }
 
@@ -23032,6 +23070,7 @@ export type OpName =
   | "namespace.audit"
   | "namespace.browse"
   | "namespace.cancel_request"
+  | "namespace.confirm_ontology"
   | "namespace.delete"
   | "namespace.findings_history"
   | "namespace.get"
@@ -23604,6 +23643,7 @@ export interface OpMap {
   "namespace.audit": { input: NamespaceAuditInput; output: NamespaceAuditOutput };
   "namespace.browse": { input: NamespaceBrowseInput; output: NamespaceBrowseOutput };
   "namespace.cancel_request": { input: NamespaceCancelRequestInput; output: NamespaceCancelRequestOutput };
+  "namespace.confirm_ontology": { input: NamespaceConfirmOntologyInput; output: NamespaceConfirmOntologyOutput };
   "namespace.delete": { input: NamespaceDeleteInput; output: NamespaceDeleteOutput };
   "namespace.findings_history": { input: NamespaceFindingsHistoryInput; output: NamespaceFindingsHistoryOutput };
   "namespace.get": { input: NamespaceGetInput; output: NamespaceGetOutput };
@@ -24176,6 +24216,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "namespace.audit", group: "namespace", method: "audit", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 3000, audit: false, readOnly: true },
   { name: "namespace.browse", group: "namespace", method: "browse", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 120, audit: false, readOnly: true },
   { name: "namespace.cancel_request", group: "namespace", method: "cancelRequest", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 80, audit: true, readOnly: false },
+  { name: "namespace.confirm_ontology", group: "namespace", method: "confirmOntology", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 150, audit: true, readOnly: false },
   { name: "namespace.delete", group: "namespace", method: "delete", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 60, audit: true, readOnly: false },
   { name: "namespace.findings_history", group: "namespace", method: "findingsHistory", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: true },
   { name: "namespace.get", group: "namespace", method: "get", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 30, audit: false, readOnly: true },

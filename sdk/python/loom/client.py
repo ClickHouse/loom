@@ -3729,6 +3729,15 @@ class NamespaceOps:
             await self._agent.call("namespace.cancel_request", body, **options),
         )
 
+    async def confirm_ontology(
+        self, body: _ops.NamespaceConfirmOntologyBody | None = None, /, **options: Any
+    ) -> _ops.NamespaceConfirmOntologyOutput:
+        """`namespace.confirm_ontology`."""
+        return cast(
+            "_ops.NamespaceConfirmOntologyOutput",
+            await self._agent.call("namespace.confirm_ontology", body, **options),
+        )
+
     async def delete(
         self, body: _ops.NamespaceDeleteBody | None = None, /, **options: Any
     ) -> _ops.NamespaceDeleteOutput:

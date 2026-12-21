@@ -412,6 +412,7 @@ module ClickHouse
         "namespace.audit" => OpSpec.new("namespace.audit", "namespace", "audit", true, true, "viewer", "stable", %w[reply_chars org namespace window_seconds sample_limit].freeze, %w[org namespace].freeze),
         "namespace.browse" => OpSpec.new("namespace.browse", "namespace", "browse", true, true, "viewer", "stable", %w[reply_chars org query limit include_closed kinds].freeze, %w[org].freeze),
         "namespace.cancel_request" => OpSpec.new("namespace.cancel_request", "namespace", "cancel_request", true, false, "viewer", "experimental", %w[org namespace subject].freeze, %w[org namespace].freeze),
+        "namespace.confirm_ontology" => OpSpec.new("namespace.confirm_ontology", "namespace", "confirm_ontology", true, false, "admin", "experimental", %w[org namespace kind name seen_commits note].freeze, %w[org namespace kind name seen_commits].freeze),
         "namespace.delete" => OpSpec.new("namespace.delete", "namespace", "delete", true, false, "admin", "experimental", %w[org namespace].freeze, %w[org namespace].freeze),
         "namespace.findings_history" => OpSpec.new("namespace.findings_history", "namespace", "findings_history", true, true, "viewer", "experimental", %w[reply_chars org namespace days].freeze, %w[org namespace].freeze),
         "namespace.get" => OpSpec.new("namespace.get", "namespace", "get", true, true, "viewer", "stable", %w[reply_chars org namespace].freeze, %w[org namespace].freeze),
@@ -3464,6 +3465,13 @@ module ClickHouse
         # Required: org, namespace.
         def cancel_request(body = nil, request_options: nil, **fields)
           call_op("namespace.cancel_request", body, fields, request_options)
+        end
+
+        # `namespace.confirm_ontology` (admin, Idempotency-Key, experimental).
+        # Record that a possibly stale vocabulary entry still matches its code: its changed
+        # Required: org, namespace, kind, name, seen_commits.
+        def confirm_ontology(body = nil, request_options: nil, **fields)
+          call_op("namespace.confirm_ontology", body, fields, request_options)
         end
 
         # `namespace.delete` (admin, Idempotency-Key, experimental).

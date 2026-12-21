@@ -3974,6 +3974,12 @@ type NamespaceCancelRequestInput = wire.NamespaceCancelRequestInput
 // NamespaceCancelRequestOutput is the response from namespace.cancel_request.
 type NamespaceCancelRequestOutput = wire.NamespaceCancelRequestOutput
 
+// NamespaceConfirmOntologyInput is the request to namespace.confirm_ontology.
+type NamespaceConfirmOntologyInput = wire.NamespaceConfirmOntologyInput
+
+// NamespaceConfirmOntologyOutput is the response from namespace.confirm_ontology.
+type NamespaceConfirmOntologyOutput = wire.NamespaceConfirmOntologyOutput
+
 // NamespaceDeleteInput is the request to namespace.delete.
 type NamespaceDeleteInput = wire.NamespaceDeleteInput
 
@@ -4195,6 +4201,9 @@ type ObserveRecordOutput = wire.ObserveRecordOutput
 
 // OntologyEntry is a model used by Loom operations.
 type OntologyEntry = wire.OntologyEntry
+
+// OntologyRef is a model used by Loom operations.
+type OntologyRef = wire.OntologyRef
 
 // OpCapability is a model used by Loom operations.
 type OpCapability = wire.OpCapability
@@ -11928,6 +11937,17 @@ func (s NamespaceService) CancelRequest(ctx context.Context, namespace string, o
 	return callOperation[NamespaceCancelRequestOutput](s.client, ctx, "namespace.cancel_request", in)
 }
 
+// ConfirmOntology calls namespace.confirm_ontology.
+func (s NamespaceService) ConfirmOntology(ctx context.Context, in NamespaceConfirmOntologyInput) (*NamespaceConfirmOntologyOutput, error) {
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[NamespaceConfirmOntologyOutput](s.client, ctx, "namespace.confirm_ontology", in)
+}
+
 // Delete calls namespace.delete.
 // Use WithInput to supply additional request fields.
 // The namespace must be named explicitly.
@@ -14591,6 +14611,7 @@ var operationPolicies = map[string]operationPolicy{
 	"namespace.audit":                        {idempotent: true, readOnly: true, replays: true},
 	"namespace.browse":                       {idempotent: true, readOnly: true, replays: true},
 	"namespace.cancel_request":               {idempotent: true, readOnly: false, replays: true},
+	"namespace.confirm_ontology":             {idempotent: true, readOnly: false, replays: true},
 	"namespace.delete":                       {idempotent: true, readOnly: false, replays: true},
 	"namespace.findings_history":             {idempotent: true, readOnly: true, replays: true},
 	"namespace.get":                          {idempotent: true, readOnly: true, replays: true},

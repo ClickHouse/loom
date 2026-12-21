@@ -696,6 +696,15 @@ The code index's network git (clone, fetch, ls-remote, submodule update) through
 | `LOOM_CODE_DOC_ANCHORS_RECONCILE_CYCLE_SECONDS` | `int` | `21600` |  | Seconds an org's reconcile rests after a full cycle that re-parsed nothing; a crash-repair probe still runs every 10 minutes while it rests. |
 | `LOOM_CODE_DOC_DECISION_LINKS_INTERVAL_SECONDS` | `int` | `20` |  | Seconds between decision-link passes, which mark documents resting on a decision that changed (enabled with code_doc_anchors_enabled). |
 
+### Vocabulary code refs (the ontology_code_refs worker)
+
+| Variable | Type | Default | Live | Meaning |
+| --- | --- | --- | --- | --- |
+| `LOOM_ONTOLOGY_CODE_REFS_ENABLED` | `bool` | `True` |  | Follow vocabulary entries' code refs as their repositories' indexed heads move, and flag an entry whose code was renamed, changed or removed. Off stops the follow and the reconcile pass: refs keep their last state and owed entries wait; registers and confirms still write their rows. Memory code links do not read it. |
+| `LOOM_ONTOLOGY_CODE_REFS_INTERVAL_SECONDS` | `int` | `60` |  | Seconds between ref follow passes. |
+| `LOOM_ONTOLOGY_CODE_REFS_MAX_PASS_SECONDS` | `float` | `120.0` |  | Seconds a follow pass may run before it stops and resumes from its cursors. Each repository is held for at most 20 s of it at a time. |
+| `LOOM_ONTOLOGY_CODE_REFS_RECONCILE_INTERVAL_SECONDS` | `int` | `3600` |  | Seconds between reconcile passes, which make the ref rows match the entries' stored refs after a crash, a register an older replica served, or a deferral whose owed item could not be written. |
+
 ### Dependents, closure repair and call guards
 
 | Variable | Type | Default | Live | Meaning |

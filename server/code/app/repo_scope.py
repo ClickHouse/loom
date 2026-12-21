@@ -22,6 +22,7 @@ from server.code.domain.index.repos import (
     RegistryUnread,
     configured_repos,
     derived_once,
+    page_namespaces,
     repo_for_namespace,
     repo_members,
 )
@@ -160,6 +161,30 @@ def repositories_by_id(org: str) -> dict[str, Repository]:
         for tag, (name, trunk) in repo_names(org).items()
         if trunk
     }
+
+
+def stored_repository(org: str, repo_id: str) -> Repository | None:
+    """The configured repository of a repository id a stored row already names, with no
+    caller to authorise: the system path of a vocabulary ref's reconcile and follow, which
+    write what they resolve into a row and return it to no one (every reader filters by
+    its own access). None when no configured entry is that repository any more.
+    RegistryUnread propagates."""
+    found = repositories_by_id(org).get(repo_id)
+    if found is None or repo_for_namespace(org, found.code_namespace) is None:
+        return None
+    return found
+
+
+def retired_code_namespace(org: str, code_namespace: str) -> bool:
+    """Whether the registry holds a retirement of `code_namespace`: a removed page row,
+    which `code.repo.remove` leaves for a page entry and an operator entry alike, and no
+    configured entry naming it. Absence from the configuration alone is never a
+    retirement (operator JSON that fell back to the scalar entry, an entry skipped for the
+    page). False while self-service is off: no retirement can be written then.
+    RegistryUnread propagates."""
+    return (org, code_namespace) in page_namespaces() and repo_for_namespace(
+        org, code_namespace
+    ) is None
 
 
 def resolve_repository(org: str, ref: str) -> Repository | None:

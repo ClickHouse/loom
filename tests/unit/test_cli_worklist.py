@@ -103,6 +103,12 @@ READS = {
     "skill_draft": ("skill show team/REF --revision N", "; N: its revision"),
     "suite_draft": ("suites show REF --namespace team", ""),
     "correction": ("corrections show REF --namespace team", ""),
+    # `loom ontology confirm` is named in the line, so no `loom call` line follows.
+    "stale_term": (
+        "ontology show REF --namespace team",
+        "; it prints what changed and the `loom ontology confirm` command with the commit to"
+        " pass as --seen; `loom ontology stale` with the same --namespace lists them all",
+    ),
 }
 # The kinds whose header names the server CLI's command that settles one row, in place of
 # `loom call` on the settling op: the command's words, and what the header adds about its
@@ -711,12 +717,20 @@ def test_each_kind_names_the_command_that_reads_or_settles_it(
         " (it lists each duplicate under its canonical, with the ids and the canonical key"
         " `memory.dedup_resolve` takes)"
     )
+    # A possibly stale term is read by its name, and the line names the confirm command.
+    assert headers["stale_term"][2] == (
+        "  read one with `python -m loom ontology show REF --namespace team --org acme`"
+        " (REF: a row's first cell, listed with `--kind stale_term`; it prints what changed"
+        " and the `loom ontology confirm` command with the commit to pass as --seen; `loom"
+        " ontology stale` with the same --namespace lists them all)"
+    )
+    assert not any("call namespace.confirm_ontology" in line for line in headers["stale_term"])
     assert headers["suite_draft"][2] == (
         "  read one with `python -m loom suites show REF --namespace team --org acme`"
         " (REF: a row's first cell, listed with `--kind suite_draft`)"
     )
-    # Twelve kinds have a command that reads one row, each a kind the server declares.
-    assert len(READS) == 12
+    # Thirteen kinds have a command that reads one row, each a kind the server declares.
+    assert len(READS) == 13
     assert set(cli_worklist.READ_COMMANDS) == set(READS) <= set(BY_NAME)
     # A settle command is the server CLI's, for a kind no command reads.
     assert set(cli_worklist.SETTLE_COMMANDS) == set(SETTLES) <= set(BY_NAME) - set(READS)
@@ -840,6 +854,7 @@ def test_the_commands_it_prints_parse(
         "skill_draft": ("skill", "show"),
         "suite_draft": ("suites", "show"),
         "correction": ("corrections", "show"),
+        "stale_term": ("ontology", "show"),
         "channel_pending_notice": ("knowledge", "source", "update"),
     }
     assert parsed == {k.kind: named.get(k.kind, ("call", None)) for k in KINDS}

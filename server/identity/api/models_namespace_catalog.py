@@ -255,8 +255,8 @@ class NamespaceRegisterOntologyInput(BaseModel):
     # Up to 8 refs to the code that implements the term, each '<repo>:<path>#<Symbol>'
     # (repo optional when the namespace has one repository; symbol optional). Each must
     # resolve in the index of a repository you can read; a ref equal to one the entry
-    # stores is kept as stored, even after its code moved; send a ref you keep in the id
-    # form list_ontology serves (code_refs_declared).
+    # stores is kept as stored while its code is not Missing, even after the code moved;
+    # send a ref you keep in the id form list_ontology serves (code_refs_declared).
     # Null keeps the stored refs, [] clears the ones you can read.
     code_refs: list[Annotated[str, Field(min_length=1, max_length=REF_TEXT_MAX)]] | None = Field(
         default=None, max_length=CODE_REFS_MAX
@@ -327,6 +327,36 @@ class _RelationAttribute(BaseModel):
     required: bool = False
 
 
+class _OntologyRef(BaseModel):
+    # The ref as declared, '<owner/name>:<path>[#<Symbol>]'.
+    ref: str
+    # The same ref in id form, '<repo_id>:<path>[#<Symbol>]', as code_refs_declared holds it.
+    declared: str
+    # current | renamed | changed | missing | unresolved (the code could not be found when
+    # the ref was first checked; served to admins only, others read current) | pending
+    # (not checked yet).
+    state: Literal["pending", "current", "renamed", "changed", "missing", "unresolved"]
+    # Where the code is now when it moved or was renamed, in the same form; "" otherwise.
+    now: str = ""
+    # changed: "signature" when the declaration head changed; else "columns" for a SQL
+    # table or view whose columns changed, and "members" for a container or a model whose
+    # members changed. A method-body edit is never a change.
+    change: Literal["", "signature", "members", "columns"] = ""
+    # The commit of the newest change since the entry was accepted or confirmed.
+    commit: str = ""
+    signature_before: str = ""
+    signature_now: str = ""
+    # change "members" or "columns" (the signature did not change): the line naming each
+    # direct member or column at the baseline and now, at most 30 each.
+    members_before: list[str] = Field(default_factory=list)
+    members_now: list[str] = Field(default_factory=list)
+    # When the ref took this state.
+    since: datetime | None = None
+    confirmed_by: str = ""
+    confirmed_at: datetime | None = None
+    confirmed_note: str = ""
+
+
 class _OntologyEntry(BaseModel):
     kind: str
     name: str
@@ -358,6 +388,15 @@ class _OntologyEntry(BaseModel):
     code_refs_hidden: int = 0
     # relation_verb: A r B and B r C imply A r C.
     transitive: bool = False
+    # An accepted entry's refs in repositories you can read, each with its state.
+    refs: list[_OntologyRef] = Field(default_factory=list)
+    # A ref is renamed, changed or missing since the entry was accepted or confirmed; true
+    # also when that ref is one you cannot read.
+    possibly_stale: bool = False
+    # One of those refs is in a repository you cannot read (not named, as
+    # code_refs_hidden): a confirm by you would be refused, so an admin who can read it
+    # confirms it.
+    stale_hidden: bool = False
     # Tombstoned and never accepted (a rejected draft, or a pending entry retired):
     # restore it as pending, not accepted.
     rejected: bool = False
