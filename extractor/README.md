@@ -194,8 +194,14 @@ holds. These settings are refused on the local backend:
 
 The image's qualification record measures the bundled models, so on this backend
 the transcriber declares no format until `LOOM_EXTRACTOR_STT_QUALIFICATION_FILE`
-names a record of the endpoint's model, which
-`python bench/transcriber.py --backend openai_compatible --out <file>` writes with
-the same variables set. A failed or refused call to the endpoint is a
-`503 remote_unavailable`, and a startup check the endpoint fails stops the start
-naming the endpoint's scheme and host, never its path or token.
+names a record of the endpoint's model, which this command, run from the
+repository root with the same variables set, writes:
+
+```bash
+PYTHONPATH=$PWD .venv/bin/python bench/transcriber.py --held-out <dir> \
+  --backend openai_compatible --out <file>
+```
+
+A failed or refused call to the endpoint is a `503 remote_unavailable`, and a
+startup check the endpoint fails stops the start naming the endpoint's scheme and
+host, never its path or token.

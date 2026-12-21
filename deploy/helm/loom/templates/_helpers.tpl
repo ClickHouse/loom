@@ -62,13 +62,21 @@ operator's own services, routed by LOOM_DOCUMENT_EXTRACTORS_JSON, their own toke
 {{- if hasKey $settingsFile "document_extractor_token" }}{{ fail (printf "%s, not document_extractor_token in settingsFile or settingsFileWithPostgres" $refused) }}{{ end }}
 {{- end }}
 
-{{/* The transcriber's pods are named and labelled apart for the same reason. */}}
+{{/* The transcriber's pods are named and labelled apart for the same reason, and apart
+per backend: a changed backend is a new Service URL, so no Loom pod calls the new backend's
+pods with the old one's capabilities, which it keeps up to a minute by URL, and no Service
+holds pods of both while they roll. */}}
+{{- define "loom.transcriberSuffix" -}}
+{{- if eq (toString (dig "backend" "" (.Values.transcriber | default dict))) "openai_compatible" }}transcriber-remote{{ else }}transcriber{{ end }}
+{{- end }}
+
 {{- define "loom.transcriberName" -}}
-{{- include "loom.suffixed" (dict "root" . "suffix" "transcriber") }}
+{{- include "loom.suffixed" (dict "root" . "suffix" (include "loom.transcriberSuffix" .)) }}
 {{- end }}
 
 {{- define "loom.transcriberSelectorLabels" -}}
-app.kubernetes.io/name: {{ include "loom.name" . | trunc 51 | trimSuffix "-" }}-transcriber
+{{- $suffix := include "loom.transcriberSuffix" . }}
+app.kubernetes.io/name: {{ include "loom.name" . | trunc (int (sub 62 (len $suffix))) | trimSuffix "-" }}-{{ $suffix }}
 app.kubernetes.io/instance: {{ .Release.Name }}
 {{- end }}
 
@@ -1207,11 +1215,7 @@ replicas. A group's env takes the code index's settings, the shard ones excepted
     than waiting the forming window, unless env, extraEnv, secrets.extra or settingsFile
     sets the setting. This entry wins over existingSecret and envFrom, which the chart
     cannot read. */}}
-    {{- $settingsFile := dict }}
-    {{- $_ := include "loom.settingsFileMap" (list $ $settingsFile) }}
-    {{- $own := or (hasKey $.Values.env $formingName) (hasKey $.Values.secrets.extra $formingName) (hasKey $settingsFile "code_shard_forming_s") }}
-    {{- range $.Values.extraEnv }}{{ if eq .name $formingName }}{{ $own = true }}{{ end }}{{ end }}
-    {{- if not $own }}
+    {{- if not (include "loom.operatorSets" (dict "root" $ "name" $formingName)) }}
     - name: {{ $formingName }}
       value: "0"
     {{- end }}

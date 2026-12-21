@@ -29,7 +29,7 @@ cell's web tier](./cell-administration.md#size-a-cells-web-tier)).
 | Optional `<release>-publish`          | A pre-upgrade Job for a change that cannot roll ([below](#changing-what-cannot-roll)).                                                                                                                                             |
 | Optional `<release>-analytics-export` | A daily CronJob and its own ServiceAccount (`analyticsExport.enabled`, [below](#analytics-export)).                                                                                                                                |
 | Optional `<release>-extractor`        | The document extractor's Deployment, Service and NetworkPolicy (`extractor.enabled`, [below](#document-extractor)).                                                                                                                |
-| Optional `<release>-transcriber`      | The transcriber's Deployment, Service and NetworkPolicy (`transcriber.enabled`, [below](#transcriber)).                                                                                                                            |
+| Optional `<release>-transcriber`      | The transcriber's Deployment, Service and NetworkPolicy (`transcriber.enabled`, [below](#transcriber)); `<release>-transcriber-remote` with `backend: openai_compatible`.                                                          |
 | NetworkPolicy `<release>`             | Full policy with `networkPolicy.enabled`; else all egress but [`egressExcept`](#instance-metadata-service), unless it is `[]` or `guardMetadata: false`.                                                                           |
 | Optional `<release>-egress-<name>`    | The destinations `networkPolicy.components.<name>` lists, for the `web` or `workers` pods ([below](#per-component-egress)).                                                                                                        |
 | Optional `<release>-egress-any`       | With a component listed, the any-address egress rule for every other release pod ([below](#per-component-egress)).                                                                                                                 |
@@ -822,15 +822,23 @@ until every roll finishes.
 
 `transcriber.enabled: true` runs the transcriber, the extractor image's `stt` target
 ([the transcriber](../architecture/document-extraction.md#the-transcriber)), as a
-Deployment, a Service and a NetworkPolicy of its own: `transcriber.replicaCount` pods (two
-by default, at most 64), each running one job at a time. The Loom pods get
-`LOOM_DOCUMENT_EXTRACTORS_JSON`, which routes `audio` and `video` to it, and
-`LOOM_KNOWLEDGE_STT_JOBS_IN_FLIGHT` set to the replica count, so no call waits for a busy
-pod and no pod sits idle. `env`, `extraEnv`, `secrets.extra` or the settings file setting
-either name leaves the chart's value out; the chart never merges JSON, so routes of your
-own list `audio` and `video` themselves. The chart cannot read `secrets.existingSecret`,
-and its value overrides a name kept there, so set your routes or the job count through
-`env`, `extraEnv` or the settings file.
+Deployment, a Service and a NetworkPolicy of its own, named `<release>-transcriber`, or
+`<release>-transcriber-remote` with `backend: openai_compatible`:
+`transcriber.replicaCount` pods (two by default, at most 64), each running one job at a
+time. The Loom pods get `LOOM_DOCUMENT_EXTRACTORS_JSON`, which routes `audio` and `video`
+to that Service on 8790, and `LOOM_KNOWLEDGE_STT_JOBS_IN_FLIGHT` set to the replica count,
+so the calls in flight match the pods. The Service picks a pod for each call on its own,
+so a call that lands on a busy pod waits `extractor_busy` and tries again. `env`,
+`extraEnv`, `secrets.extra` or the settings file setting either name leaves the chart's
+value out; the chart never merges JSON, so routes of your own list `audio` and `video`
+themselves. The chart cannot read `secrets.existingSecret` or an `envFrom` source, and
+its value overrides a name kept there, so set your routes or the job count through `env`,
+`extraEnv` or the settings file.
+
+Changing `backend` replaces the transcriber's objects with the other backend's, so a Loom
+pod never calls one backend's pods with the other's capabilities: the old pods stop, a job
+one of them was running is tried again, and the Loom pods roll to the new Service, where
+audio and video jobs wait `extractor_unavailable` until its pods pass the startup check.
 
 ```yaml
 transcriber:

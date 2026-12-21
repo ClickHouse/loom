@@ -7,7 +7,8 @@ they hold the extractor token alone and run locked down; the models volume and t
 endpoint's files are mounted read-only, the files outside every directory a job's
 children read; their memory follows modelMemoryMb; a new token restarts them with the
 Loom pods; the web and workers pods get the audio and video routes and the job count
-unless the operator sets either; and each value the chart refuses is refused with its
+unless the operator sets either; a changed backend is a new Service whose pods the other
+backend's Service never selects; and each value the chart refuses is refused with its
 message.
 
     python -m scripts.gates.helm_transcriber_isolation
@@ -30,9 +31,11 @@ ROOT = Path(__file__).resolve().parents[2]
 CHART = ROOT / "deploy" / "helm" / "loom"
 CHILD = ROOT / "extractor" / "loom_extractor" / "child.py"
 NAME = "loom-transcriber"
+REMOTE_NAME = "loom-transcriber-remote"  # backend openai_compatible
 TOKEN = "secrets.extractorToken=" + "t" * 24
 ON = ("transcriber.enabled=true", TOKEN)
 URL = f"http://{NAME}:8790"
+REMOTE_URL = f"http://{REMOTE_NAME}:8790"
 ROUTES = "LOOM_DOCUMENT_EXTRACTORS_JSON"
 JOBS = "LOOM_KNOWLEDGE_STT_JOBS_IN_FLIGHT"
 PEERS = [{"ipBlock": {"cidr": "192.0.2.10/32"}}, {"ipBlock": {"cidr": "2001:db8::10/128"}}]
@@ -169,9 +172,15 @@ def loom_env(docs: list[dict[str, Any]], what: str) -> dict[str, str]:
     return {e["name"]: e.get("value", "") for e in loom_container(docs, what)["env"]}
 
 
-def check_isolated(docs: list[dict[str, Any]], *, policy_on: bool) -> dict[str, Any]:
+def pod_template(docs: list[dict[str, Any]], name: str = NAME) -> dict[str, Any]:
+    return named(docs, "Deployment", name)["spec"]["template"]
+
+
+def check_isolated(
+    docs: list[dict[str, Any]], *, policy_on: bool, name: str = NAME
+) -> dict[str, Any]:
     """The transcriber's objects, held apart from Loom's; its NetworkPolicy spec back."""
-    deployment = named(docs, "Deployment", NAME)
+    deployment = named(docs, "Deployment", name)
     pod = deployment["spec"]["template"]
     labels = pod["metadata"]["labels"]
     selecting = [
@@ -179,12 +188,12 @@ def check_isolated(docs: list[dict[str, Any]], *, policy_on: bool) -> dict[str, 
         for d in docs
         if d["kind"]
         in ("Service", "NetworkPolicy", "PodDisruptionBudget", "Deployment", "StatefulSet")
-        and d["metadata"]["name"] != NAME
+        and d["metadata"]["name"] != name
         and _selector(d)
         and _selects(_selector(d), labels)
     ]
     assert not selecting, f"select the transcriber's pods: {selecting}"
-    policy = named(docs, "NetworkPolicy", NAME)["spec"]
+    policy = named(docs, "NetworkPolicy", name)["spec"]
     assert policy["policyTypes"] == ["Ingress", "Egress"], policy
     # The release's web and workers pods alone, on the transcriber's port.
     (rule,) = policy["ingress"]
@@ -220,8 +229,9 @@ def check_isolated(docs: list[dict[str, Any]], *, policy_on: bool) -> dict[str, 
             ref = source.get("secret") or source.get("configMap")
             assert ref and ref["name"] in ("stt", "stt-ca", "qualification"), source
     mounts = {m["name"]: m for m in container["volumeMounts"]}
-    for name in ("models", "files"):
-        assert mounts.get(name, {"readOnly": True}).get("readOnly") is True, mounts[name]
+    for volume_name in ("models", "files"):
+        mount = mounts.get(volume_name, {"readOnly": True})
+        assert mount.get("readOnly") is True, mount
     if policy_on:
         loom = named(docs, "NetworkPolicy", "loom")["spec"]
         reach = {"to": [{"podSelector": {"matchLabels": _selector(deployment)["matchLabels"]}}]}
@@ -229,11 +239,11 @@ def check_isolated(docs: list[dict[str, Any]], *, policy_on: bool) -> dict[str, 
     return policy
 
 
-def check_files(docs: list[dict[str, Any]], want: dict[str, str]) -> None:
+def check_files(docs: list[dict[str, Any]], want: dict[str, str], name: str = NAME) -> None:
     """The models volume read-only at /models, and the files volume read-only outside
     every directory a job's children read, so the endpoint's token never reaches them;
     each file setting names its file there, those of `want` alone."""
-    (container,) = named(docs, "Deployment", NAME)["spec"]["template"]["spec"]["containers"]
+    (container,) = pod_template(docs, name)["spec"]["containers"]
     mounts = {m["name"]: m for m in container["volumeMounts"]}
     assert mounts["models"] == {"name": "models", "mountPath": "/models", "readOnly": True}
     assert mounts["files"]["readOnly"] is True, mounts["files"]
@@ -251,16 +261,28 @@ def secret_name(docs: list[dict[str, Any]]) -> str:
     return str(loom_container(docs, CALLERS[0])["envFrom"][0]["secretRef"]["name"])
 
 
-def check_routes(docs: list[dict[str, Any]], *, jobs: str) -> None:
+def check_routes(docs: list[dict[str, Any]], *, jobs: str, url: str = URL) -> None:
     for caller in CALLERS:
         env = loom_env(docs, caller)
-        assert json.loads(env[ROUTES]) == {"audio": URL, "video": URL}, (caller, env.get(ROUTES))
+        assert json.loads(env[ROUTES]) == {"audio": url, "video": url}, (caller, env.get(ROUTES))
         assert env[JOBS] == jobs, (caller, env.get(JOBS))
 
 
+def check_backends(local: list[dict[str, Any]], remote: list[dict[str, Any]]) -> None:
+    """Each backend has a Service URL of its own, so a Loom pod reads a changed backend's
+    capabilities afresh, and neither backend's Service selects the other's pods."""
+    check_routes(remote, jobs="2", url=REMOTE_URL)
+    assert not [d for d in remote if d["metadata"]["name"] == NAME], "the local objects stay"
+    for service, pods in (
+        (named(local, "Service", NAME), pod_template(remote, REMOTE_NAME)),
+        (named(remote, "Service", REMOTE_NAME), pod_template(local)),
+    ):
+        labels = pods["metadata"]["labels"]
+        assert not _selects(_selector(service), labels), (service["metadata"]["name"], labels)
+
+
 def check_memory(docs: list[dict[str, Any]], request: str, limit: str) -> None:
-    pod = named(docs, "Deployment", NAME)["spec"]["template"]["spec"]
-    resources = pod["containers"][0]["resources"]
+    resources = pod_template(docs)["spec"]["containers"][0]["resources"]
     got = resources["requests"]["memory"], resources["limits"]["memory"]
     assert got == (request, limit), got
 
@@ -393,12 +415,13 @@ def main() -> None:
         # Remote: the peers on the port, then DNS unless switched off.
         remote = (*on, *sets(*REMOTE, "transcriber.remote.port=8443"), *peers(PEERS))
         docs_remote = render(*remote, *files(), overlay=overlay)
-        policy = check_isolated(docs_remote, policy_on=True)
-        check_files(docs_remote, REMOTE_FILES)
+        policy = check_isolated(docs_remote, policy_on=True, name=REMOTE_NAME)
+        check_files(docs_remote, REMOTE_FILES, REMOTE_NAME)
+        check_backends(docs, docs_remote)
         want = {"to": PEERS, "ports": [{"port": 8443, "protocol": "TCP"}]}
         assert policy["egress"] == [want, DNS], policy["egress"]
         quiet = (*remote, *sets("transcriber.remote.allowDns=false"))
-        policy = check_isolated(render(*quiet, overlay=overlay), policy_on=True)
+        policy = check_isolated(render(*quiet, overlay=overlay), policy_on=True, name=REMOTE_NAME)
         assert policy["egress"] == [want], policy["egress"]
         # A component's own egress list: -egress-any selects every other release pod, but
         # not the transcriber's, and Loom's policy still reaches it.
@@ -426,7 +449,7 @@ def main() -> None:
     check_refusals()
     print(
         "transcriber isolation: selectors, policies, token, mounts, memory, restarts, "
-        "routes, job count and refusals checked"
+        "routes, backends, job count and refusals checked"
     )
 
 

@@ -579,7 +579,8 @@ transcriber:
   replicaCount: 2
   profile: cpu
   # local: recognition in the pod. openai_compatible: each speech region (at most 30 s) is
-  # posted to remote.url; voice activity and speaker clustering stay in the pod.
+  # posted to remote.url; voice activity and speaker clustering stay in the pod. Its objects
+  # are named <release>-transcriber-remote, so a change replaces them and moves the routes.
   backend: local
   threads: 2 # the recognizer's threads (LOOM_EXTRACTOR_STT_THREADS); a job wants 2 cores
   maxMediaSeconds: 7200 # up to 10800 on cpu, with modelMemoryMb 8192

@@ -157,7 +157,7 @@ def slept(monkeypatch: pytest.MonkeyPatch) -> list[float]:
     async def sleep(seconds: float) -> None:
         waits.append(seconds)
 
-    monkeypatch.setattr(remote.asyncio, "sleep", sleep)
+    monkeypatch.setattr(remote, "sleep", sleep)
     return waits
 
 
@@ -221,6 +221,33 @@ async def test_an_answer_without_word_times_gives_untimed_words_over_their_segme
     assert remote.parse_answer(b'{"text": "Hi."}', 4.0).segments == (
         remote.RemoteSegment(0.0, 4.0, "Hi."),
     )
+
+
+# 260 characters of Japanese with no space, a fast speaker's 30 s.
+JAPANESE = ("今日は会議の議題を確認します。" * 18)[:260]
+
+
+async def test_a_language_written_without_spaces_reads_back_its_words(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Japanese puts no space between words, so a text holds a run longer than a word
+    may be. Timed, the words are the endpoint's; untimed, the run is cut into words of
+    at most MAX_WORD_CHARS over its segment."""
+    cut = model.MAX_WORD_CHARS
+    timed = _words(
+        *[(JAPANESE[i : i + 4], i / 10, i / 10 + 0.4) for i in range(0, len(JAPANESE), 4)],
+        text=JAPANESE,
+    )
+    untimed = {"text": JAPANESE, "segments": [{"start": 0, "end": 30, "text": JAPANESE}]}
+    _endpoint(monkeypatch, _json(timed), _json(untimed))
+    words = await _transcribe(tmp_path, (Region(10.0, 40.0),))
+    assert "".join(w.text for w in words) == JAPANESE and all(w.timed for w in words)
+    assert len(words) == len(JAPANESE) // 4
+    words = await _transcribe(tmp_path, (Region(10.0, 40.0),))
+    assert words == [
+        RawWord(JAPANESE[:cut], 10.0, 40.0, False, None),
+        RawWord(JAPANESE[cut:], 10.0, 40.0, False, None),
+    ]
 
 
 async def test_a_busy_endpoint_is_tried_again_after_the_wait_it_names(
@@ -291,6 +318,14 @@ def _many_segment_words(n: int) -> dict[str, Any]:
     return {"text": "", "segments": [{"start": 0, "end": 1, "text": t} for t in texts]}
 
 
+def _long_runs(n: int) -> dict[str, Any]:
+    """Segments of runs with no space, at the text bound, that cut into at least `n`
+    untimed words."""
+    per_segment = remote.TEXT_MAX_CHARS // model.MAX_WORD_CHARS
+    run = {"start": 0, "end": 1, "text": "x" * remote.TEXT_MAX_CHARS}
+    return {"text": "", "segments": [run] * -(-n // per_segment)}
+
+
 @pytest.mark.parametrize(
     ("answer", "named"),
     [
@@ -302,9 +337,12 @@ def _many_segment_words(n: int) -> dict[str, Any]:
         (_json(_words(("late", 2.5, 3.1))), "answer is not a transcription"),  # region 2 s
         (_json(_words(("back", 1.0, 0.5))), "answer is not a transcription"),
         (_json({"text": "x" * (remote.TEXT_MAX_CHARS + 1)}), "answer is not a transcription"),
+        (_json(_words(("x" * (model.MAX_WORD_CHARS + 1), 0.0, 0.5))), "not a transcription"),
         # Untimed, the segments' texts are the words: they hold no more than words may.
         (_json(_many_segment_words(remote.WORDS_MAX + 1)), "answer is not a transcription"),
         (_json({"text": "a " * (remote.WORDS_MAX + 1)}), "answer is not a transcription"),
+        # A run with no space counts as the words it is cut into.
+        (_json(_long_runs(remote.WORDS_MAX + 1)), "answer is not a transcription"),
         (_json({"text": 7}), "answer is not a transcription"),
         (_json(["a list"]), "answer is not a transcription"),
         (lambda request: httpx.Response(200, content=b"<html>"), "answer is not a transcription"),

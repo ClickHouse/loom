@@ -40,6 +40,7 @@ REQUEST_TIMEOUT_S = 120.0
 CONNECT_TIMEOUT_S = 10.0
 # None: the network. Tests put an endpoint in process here.
 transport: httpx.AsyncBaseTransport | None = None
+sleep = asyncio.sleep  # the wait between attempts; tests put one here that waits none
 Form = dict[str, str | list[str]]  # a request's fields beside its file
 
 
@@ -116,9 +117,17 @@ def _entries(doc: dict[str, object], key: str) -> list[object]:
 def _text(value: object) -> str:
     if not isinstance(value, str) or len(value) > TEXT_MAX_CHARS:
         raise ValueError(f"a text of at most {TEXT_MAX_CHARS} characters is required")
-    if any(len(w) > MAX_WORD_CHARS for w in value.split()):
-        raise ValueError(f"a word is over {MAX_WORD_CHARS} characters")
     return value
+
+
+def _split(text: str) -> list[str]:
+    """`text`'s words, a run longer than MAX_WORD_CHARS cut into pieces of at most that:
+    Japanese, Chinese and Thai put no space between words."""
+    return [
+        run[i : i + MAX_WORD_CHARS]
+        for run in text.split()
+        for i in range(0, len(run), MAX_WORD_CHARS)
+    ]
 
 
 def _word(value: object) -> str:
@@ -132,7 +141,8 @@ def parse_answer(data: bytes, region_s: float) -> RemoteAnswer:
     TEXT_MAX_CHARS, and at most WORDS_MAX `words` ({word, start, end}) and `segments`
     ({start, end, text}), every time in [0, region_s + 1]; ValueError on anything else.
     An answer with text and no segment is one segment over the whole region. Without
-    `words` the segments' texts give the words, so they too hold at most WORDS_MAX."""
+    `words` the segments' texts give the words (`_split`), so they too hold at most
+    WORDS_MAX."""
     if len(data) > RESPONSE_MAX_BYTES:
         raise ValueError("the answer is over its bound")
     doc = json.loads(data)
@@ -151,14 +161,15 @@ def parse_answer(data: bytes, region_s: float) -> RemoteAnswer:
         segments.append(RemoteSegment(start, end, _text(seg.get("text"))))
     if not segments and text.strip():
         segments.append(RemoteSegment(0.0, region_s, text))
-    if not words and sum(len(seg.text.split()) for seg in segments) > WORDS_MAX:
+    if not words and sum(len(_split(seg.text)) for seg in segments) > WORDS_MAX:
         raise ValueError(f"the segments hold over {WORDS_MAX} words")
     return RemoteAnswer(tuple(segments), tuple(words) or None)
 
 
 def _words(region: Region, answer: RemoteAnswer) -> list[RawWord]:
     """The answer's words in the recording's time, each held inside its region: timed
-    when the answer timed them, else each segment's words spanning the segment."""
+    when the answer timed them, else each segment's words (`_split`) spanning the
+    segment."""
 
     def at(t: float) -> float:
         return min(region.start + t, region.end)
@@ -168,7 +179,7 @@ def _words(region: Region, answer: RemoteAnswer) -> list[RawWord]:
     return [
         RawWord(text, at(seg.start), at(seg.end), False, None)
         for seg in answer.segments
-        for text in seg.text.split()
+        for text in _split(seg.text)
     ]
 
 
@@ -257,7 +268,7 @@ async def _post(
             failure = "the transcription endpoint could not be reached"
         if backoff is None:
             break
-        await asyncio.sleep(backoff if retry_after is None else retry_after)
+        await sleep(backoff if retry_after is None else retry_after)
     raise RemoteUnavailable(failure)
 
 
