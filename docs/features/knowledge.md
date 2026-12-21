@@ -303,7 +303,8 @@ operation.
   turn says whether a person or a bot wrote it in `author_kind`; a meeting's turns, and
   the turns of a map written before author kinds were kept, answer an empty string.
 - `knowledge.catalog` ([reference](../reference/operations/knowledge.md#knowledgecatalog)):
-  `loom call knowledge.catalog`; over MCP, through `loom_op`. Not in the dashboard yet.
+  `loom sources catalog`, with `--lint` for a card's findings; over MCP, through `loom_op`.
+  Not in the dashboard yet.
   Each card shows a mirrored source's items as its copies' access lists allow
   ([catalogue](#catalogue)).
 - `knowledge.access.explain` ([reference](../reference/operations/knowledge.md#knowledgeaccessexplain)):
@@ -950,6 +951,7 @@ creates a new connection
 | `SOURCE_METADATA_LOCKED` | A re-save that keeps the sync worker, or the code pass that writes a repository's Markdown files, as a document's author adds, drops or changes a `source_*` key of its metadata.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | `SOURCE_NOT_FOUND`       | No active source of that name in the namespace (404); for `remove` with `delete_documents=true`, no source of that name was ever registered there.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | `CONFIRM_REQUIRED`       | `remove`'s `confirm` is not the source's name.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| `BACKEND_UNAVAILABLE`    | `remove` could not retract the links and aliases the source's documents own (503, `retry_after_s` 5); the source is not removed, so call it again.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 
 A probe's error names the HTTP status (`http_403`), never the store's response text.
 
@@ -2153,7 +2155,8 @@ loom knowledge source update --namespace support --name tickets \
 
 `knowledge.catalog` answers each active source of the namespaces a caller reads as one
 card: what it holds and how far to rely on it (its [card](#source-cards)), its items, how
-it is read and how current it is. An agent reads it to choose where to search.
+it is read and how current it is, and then the namespaces' document sets. An agent reads
+it to choose where to search.
 
 - `namespace`, and up to 20 more `namespaces`: one the caller cannot read is left out
   and named nowhere, as one that does not exist. `sources` and `kinds` keep only the
@@ -2173,16 +2176,82 @@ it is read and how current it is. An agent reads it to choose where to search.
   as the Library row shows it, except a connected source's; anyone else's holds null.
   A word's `reason`, why it is unproven, is shown to a namespace admin and is `''` for
   any other reader.
-- Items come described first by name, then by documents, then by name. An item answers
-  its key, name, follow state, confirmation, listing state, description and tags, its
-  copies' count and date range, and `content_state` (`behind` past the content bound). A
-  chat channel's `tags` end with the `channel:<name>` facet its copies carry, so a search
-  can be kept to the channel the card lists.
+- An item answers its key, name, follow state, confirmation, listing state, description
+  and tags, its copies' count and date range, and `content_state` (`behind` past the
+  content bound). A chat channel's `tags` end with the `channel:<name>` facet its copies
+  carry, so a search can be kept to the channel the card lists.
   Copies are counted per item only where a copy's address names its item, as a chat
   channel's does; another item, such as a folder, answers its count and dates as null,
   and its copies count toward its source's `documents` alone.
-- An answer carries at most 5,000 items: past that `truncated` is true and `cut` says
-  how many were left out (`reason` `cap`).
+- A channel a follow item matched that waits for its notice is in the card's
+  `pending_notice`, never among its items, with `pending_since`, when it began to wait,
+  and `age_s`. A waiting channel of a source shown to every reader of its namespace shows
+  to each of them, unless the source reads private channels; one of a mirrored source,
+  or of a source that reads private channels (`private`), shows to a platform admin, and
+  to a namespace admin only where it is shown the source's items by name (below).
+  It leaves the list at the first catalogue refresh after its notice is confirmed.
+- A follow-mode chat source lists its own channel items and the followed channels a
+  description names, and counts every channel it follows that the reader may see, listed
+  or not, in one `summary` line, such as `support/chat: follows 500 channels`; a waiting
+  channel is not counted. A request whose `sources` names that source alone lists each
+  channel it follows, waiting ones aside, as an item instead, with no line, which is how
+  to learn a channel's `key` to describe it. With `include_items: false`, each source's
+  items are counted in one line, such as `support/handbook: 12 items, 340 documents`.
+- With no `sources`, the answer also lists each namespace's document sets, counted over
+  the documents every reader of the namespace may read (no access list, no user). They
+  are counts, read with the items' counts, so a `fields` without `items` lists none:
+  - `repository_sets`: one card (`type` `repository_set`, `kind` `repository`) for each
+    repository whose documents `code.repo.set_documents` writes into the namespace,
+    named by its `repo:<id>` tag, with its `documents` and its card's description and
+    tags. `kinds` keeps them when it names `repository`.
+  - `pushed_sets`: the 20 tags with the most documents among those no source and no
+    repository wrote, a tag Loom writes itself (such as `source:`) aside, each with its
+    `documents` and the date of its newest document (`newest_at`), a document's ingest
+    time standing for the date it does not record. `kinds` leaves them out.
+
+  A namespace's sets are counted in the background, at most once every 15 minutes, two
+  namespaces at a time on each replica, and a read never waits for a count. Until the
+  first count is kept, `coverage` names the `catalog` leg `partial` with the reason
+  `sets_pending`; when the sets could not be read, or their count failed before any count
+  was kept, with `sets_unread`. A failed count leaves the sets of the last count served,
+  unless it could not even read which count stands, when the namespace reads
+  `sets_unread`; the next count runs 15 minutes later.
+
+An answer is a list of entries in one order: the cards (per namespace, the sources by
+name, then registrations, then repository sets), the waiting channels (the longest
+waiting first), the described items, the other items (each the most documents first),
+the summary lines, and the pushed sets (per namespace, the most documents first). A page
+holds at most 5,000 entries and, under a reply budget (`reply_chars`, or an MCP
+connection's), the entries that fit; over HTTP with no `reply_chars` it is the whole
+answer up to 5,000 entries. A cut page is `truncated`: `cut` names why (`reply_budget`,
+`transport_ceiling`, or `cap` at 5,000 entries) and how many entries remain, and `next`,
+the same call as `cut.next`, reads on with the request's own fields and a `cursor`. A
+page takes the entries after the cursor in order and stops at the first that does not
+fit, so following `next` to the end serves each entry once while no page says
+`set_changed` (below). An entry too long for a
+cursor to name, such as a pushed set whose tag runs to thousands of characters, is left
+out of every answer. An item or waiting channel whose card the page does not serve
+brings the card's header: its `type`, `namespace`, `name`, `kind`, `engine`, `owner` and
+`state`, every other field left at its default, and `continued: true`, so a client adds
+the entries to the card an earlier page served. Every page reads the counts its first
+page read, so the order holds while the catalogue refreshes, and serves of them only what
+the newest refresh still holds: an item, a document set, or the copies under an access
+list, gone since, is left out, so a later page shows nothing a new read would hide. A
+page whose entries differ from the first page's, such as after a source was added or an
+entry was left out this way, or after a card's description, tags, authority, examples,
+archive date or replacements or an item's description or tags changed, says
+`set_changed: true`. It still takes the entries after the cursor, placed as they read
+now, and a card row keeps no earlier version: an item whose description was added or
+removed since moves between the described and the other items, so that chain may serve
+it a second time or not at all. A client that needs every entry exactly once starts
+again without the cursor when a page says `set_changed`. A cursor is bound
+to its request and its caller: sent with other filters or by another caller it is
+refused `CURSOR_FILTERS_CHANGED`. One the server did not make, or one whose first page
+read the catalogue more than an hour before its newest refresh, is refused
+`CURSOR_INVALID`: start again without it. A budget too small for the first entry is
+refused with `reply_budget_too_small`, which names `sources`, `kinds`, `fields` and
+`include_items` to narrow by; sent back as `reply_chars`, its `min_reply_chars` serves
+the first page.
 
 An item of a source shown to every reader of its namespace shows in full to each of them.
 An item of a mirrored source shows as its copies' access lists allow:
@@ -2231,6 +2300,21 @@ sources' states or catalogue rows could not be read, `cards_unread` when their c
 not be read and the cards answer without a description or tags, and `hits` when the
 catalogue rows passed the bound one read returns and the sources it may have cut answer no
 item and no count.
+
+#### The catalogue from the command line
+
+`loom sources catalog --namespace eng` prints one line a card: its namespace and name, its
+kind and type, the mode it is read at, its state and the documents you may read, then the
+first sentence of its description. The repository sets follow as cards, then one line a
+pushed set. It reads every page through `next`, asking only for the card parts it prints
+and no items. `--source` and `--kind` keep the sources named, and `--json` prints the
+answers of the pages it read as one JSON array, or a refusal's code and detail.
+
+`loom sources catalog --namespace eng --lint`, from a namespace admin, adds each card's
+findings, one line each with its action (`refuse` or `advise`), rule, field and the matched
+words, then the number of cards and findings, and exits 1 when a card holds a refusing
+finding. From anyone else, or from a server that sends no findings, the server ignores
+`lint`; the command says so and exits 1.
 
 ### Archived sources
 
@@ -3169,6 +3253,11 @@ A source's `sync` in `list` and `inspect` shows what its last turn did:
 | `too_large`              | Files given up on for their size: past `LOOM_KNOWLEDGE_SOURCE_SYNC_MAX_FILE_BYTES`, a spreadsheet whose export passes 10 MiB, or a document or spreadsheet whose export the store refuses for size. Each is tried again as any file given up is.                                                                                                                                                                                                                                                                                                                                                                                                           |
 | `comments_cut`           | `gdrive` with `include_comments`: files the turn wrote with only their first 500 comments.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | `comments_unread`        | `gdrive` with `include_comments`: files the turn wrote without their comments, which the store refused or failed to list; each gets them at its next change.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| `links_written`          | Link rows the turn's writes stored: new links, and links whose relation, attributes, validity or authority changed. An unchanged item writes none.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| `links_retracted`        | Links it tombstoned: no longer stated by their item, or their item was deleted or retired.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| `links_invalid`          | Links it did not store because an attribute, an address or the validity was not of its declared type, or their asserter was outside the writer's classes or of no known kind.                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| `links_capped`           | Links it did not store because their item already holds `LOOM_KNOWLEDGE_LINKS_PER_ITEM_MAX` links; strong links are kept first.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| `links_refused`          | Links the namespace's [relation registry](../architecture/links.md#relation-registry) refused, by reason: `relation_unknown`, `relation_retired`, `endpoint_type`, `self_link`. `loom knowledge source list` prints a source's link counts on stderr when any is not zero.                                                                                                                                                                                                                                                                                                                                                                                 |
 | `checks_held`            | Files a [required regression suite](regression-suites.md#a-document) holds, the first 20: each `source_uri` with the suite, its revision, what its results say and the `content_sha256` to record results for. A held file is not fetched again until the suite passes that hash or stops covering the address, or the file changes. A token narrowed to a user or session reads no state and no counts. Empty when none is held.                                                                                                                                                                                                                          |
 | `checks_held_total`      | How many files a required suite holds, those past the first 20 included.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | `error`                  | What failed and its HTTP status (`listing: http_500`), never the store's response text; for a turn that did not fail, what it noted: why it is incomplete (`pass bound reached`, `listing: incomplete search`, `listing: an item listed nothing`), an item or file it could not read (`item 2: http_404`), or the new files it held back at the bound (`too_many_documents: 3 new files past 500000`). The dashboard reads a turn that ended `ok` with a note here and no `cut_reason` as "Synced with a note".                                                                                                                                            |
@@ -7102,7 +7191,12 @@ compiler-tier upload parts ([backup and
 recovery](../operations/backup-and-recovery.md#compiler-tier-upload-parts)) keep their
 bytes. Without `s3:ListBucket`, S3 answers a read of a missing object with
 `403 AccessDenied` instead of `404 NoSuchKey`, so a gone original answers `503` rather than
-`410`, and the sweep's walk and every erasure of the bucket fail.
+`410`, and the sweep's walk and every erasure of the bucket fail. A namespace erasure also
+reads the bucket's versioning and, for a versioned bucket, its lifecycle and its object
+versions under the erased namespaces, so it needs `s3:GetBucketVersioning`,
+`s3:GetLifecycleConfiguration` and `s3:ListBucketVersions`; without them it fails, and the
+recovery pass retries it ([the
+receipt](memory/retention-and-erasure.md#the-receipt)).
 
 The `document_blob_gc` sweep, with a bucket:
 

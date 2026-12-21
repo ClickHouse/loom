@@ -76,6 +76,7 @@ Render every section in (org, namespace) into one prompt fragment.
 | `labels` | `list[str] \| None` | `None` | if set, render only these labels in this order |
 | `scope` | `str` | `'namespace'` | "namespace" (default; fan-out) \| "this_agent" |
 | `read_scope` | `Literal['namespace', 'own_user', 'own_session']` | `'namespace'` | How far the render reaches across USERS (same grammar as memory.search.read_scope, the token's claim is the ceiling). |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -158,6 +159,7 @@ The user's structured profile and whether it is current.
 | `session_id` | `str` | `'-'` | The session or conversation the row belongs to; `'-'` for none. |
 | `run_id` | `str` | `'-'` | The agent run (task scope) the call belongs to; `'-'` for none. |
 | `read_scope` | `Literal['namespace', 'own_user']` | `'namespace'` | The token's read_scope is the ceiling; the op always reads the one user_id named (or pinned), and own_session is refused. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |

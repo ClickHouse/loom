@@ -426,20 +426,28 @@ export function teamRulesNamespace(entry, scope) {
 
 // The most tags one memory.for_file request takes (server/memory/api/models_for_file.py).
 const FOR_FILE_TAGS_MAX = 16;
+// checkoutRepoIds' answer for each scope object it was asked about.
+const repoIdsOf = new WeakMap();
 
 /** The ids a row written from this checkout can carry as `repo:<id>`: the scope's
  *  and each remote's. The scope's id is one remote's, and which one moves with
  *  the shared cache entry (resolveRemote: the indexed match while one is cached,
  *  else `upstream`, else `origin`, else the first), so a row carries the id of the moment it was
- *  written. `LOOM_REPO_REMOTE` names the one remote; none without a repository. */
+ *  written. `LOOM_REPO_REMOTE` names the one remote; none without a repository.
+ *  The remotes are read once per scope object, which a hook's parts share (hookCheckout). */
 export function checkoutRepoIds(scope, cwd) {
   if (!scope.repo) return [];
   if ((process.env.LOOM_REPO_REMOTE || "").trim()) return [scope.repo.id];
-  const remotes = git(["config", "--get-regexp", "^remote\\..*\\.url$"], cwd)
-    .split("\n")
-    .map((line) => repoIdentity(line.slice(line.indexOf(" ") + 1))?.id)
-    .filter(Boolean);
-  return [...new Set([scope.repo.id, ...remotes])].slice(0, FOR_FILE_TAGS_MAX);
+  let ids = repoIdsOf.get(scope);
+  if (!ids) {
+    const remotes = git(["config", "--get-regexp", "^remote\\..*\\.url$"], cwd)
+      .split("\n")
+      .map((line) => repoIdentity(line.slice(line.indexOf(" ") + 1))?.id)
+      .filter(Boolean);
+    ids = [...new Set([scope.repo.id, ...remotes])].slice(0, FOR_FILE_TAGS_MAX);
+    repoIdsOf.set(scope, ids);
+  }
+  return ids;
 }
 
 /** True while the checkout's last repository lookup is one the server did not

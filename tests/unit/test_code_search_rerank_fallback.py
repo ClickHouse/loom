@@ -29,7 +29,7 @@ async def test_fallback_returns_fused_order_and_no_rerank_flag(monkeypatch):
 
     monkeypatch.setattr("server.memory.app.rerank.rerank", same_list)
     units = _units()
-    out, reranked = await _rerank_units("builtin:openai", "q", units)
+    out, reranked = await _rerank_units("builtin:openai", "q", units, org="o")
     assert reranked is False
     assert [u.unit_id for u in out] == ["u0", "u1", "u2"]
 
@@ -40,6 +40,6 @@ async def test_a_real_reorder_is_counted(monkeypatch):
         return list(reversed(candidates))
 
     monkeypatch.setattr("server.memory.app.rerank.rerank", reversed_list)
-    out, reranked = await _rerank_units("builtin:openai", "q", _units())
+    out, reranked = await _rerank_units("builtin:openai", "q", _units(), org="o")
     assert reranked is True
     assert [u.unit_id for u in out] == ["u2", "u1", "u0"]

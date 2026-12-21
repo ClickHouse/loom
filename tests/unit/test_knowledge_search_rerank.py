@@ -83,7 +83,7 @@ async def test_the_head_takes_the_rerankers_order_and_shows_each_chunks_context(
     monkeypatch.setattr(rerank_mod, "rerank", _reversed)
     hits = [_hit("a.md"), _hit("b.md"), _hit("c.md")]
     hits[0]._context = "Lantern handbook > Refunds"
-    out, ordered = await ks._rerank("builtin:openai", "refunds", hits, 2)
+    out, ordered = await ks._rerank("builtin:openai", "refunds", hits, 2, org="o")
     assert ordered == 2
     # the head of two is reversed; the third stays after it
     assert [h.source_uri for h in out] == ["b.md", "a.md", "c.md"]
@@ -104,7 +104,7 @@ async def test_a_rerank_that_keeps_the_fused_order_says_none_ran(monkeypatch, co
 
     monkeypatch.setattr(rerank_mod, "rerank", _kept)
     hits = [_hit("a.md"), _hit("b.md")]
-    out, ordered = await ks._rerank("builtin:openai", "q", hits, 30)
+    out, ordered = await ks._rerank("builtin:openai", "q", hits, 30, org="o")
     assert ordered == 0 and out is hits
     assert [h.rerank_score for h in hits] == [None, None]
 
@@ -121,7 +121,7 @@ async def test_each_reranked_hit_keeps_the_score_the_reranker_gave_it(monkeypatc
 
     monkeypatch.setattr(rerank_mod, "rerank", _scored)
     hits = [_hit("a.md"), _hit("b.md"), _hit("c.md")]
-    out, ordered = await ks._rerank("builtin:openai", "q", hits, 2)
+    out, ordered = await ks._rerank("builtin:openai", "q", hits, 2, org="o")
     assert ordered == 2
     assert [(h.source_uri, h.rerank_score) for h in out] == [
         ("b.md", 1.0),
@@ -144,7 +144,7 @@ async def test_a_scored_rerank_that_keeps_the_fused_order_still_ranked_the_page(
 
     monkeypatch.setattr(rerank_mod, "rerank", _agreed)
     hits = [_hit("a.md"), _hit("b.md")]
-    out, ordered = await ks._rerank("builtin:cohere", "q", hits, 30)
+    out, ordered = await ks._rerank("builtin:cohere", "q", hits, 30, org="o")
     assert ordered == 2
     assert [(h.source_uri, h.rerank_score) for h in out] == [("a.md", 0.9), ("b.md", 0.4)]
 
@@ -161,7 +161,7 @@ async def test_a_candidate_a_scored_reply_left_out_counts_as_unordered(monkeypat
 
     monkeypatch.setattr(rerank_mod, "rerank", _two_of_three)
     hits = [_hit("a.md"), _hit("b.md"), _hit("c.md")]
-    out, ordered = await ks._rerank("https://rerank.example", "q", hits, 30)
+    out, ordered = await ks._rerank("https://rerank.example", "q", hits, 30, org="o")
     assert ordered == 2
     assert [(h.source_uri, h.rerank_score) for h in out] == [
         ("b.md", 0.8),
@@ -182,7 +182,7 @@ async def test_builtin_local_orders_only_the_head_it_scores(monkeypatch) -> None
 
     monkeypatch.setattr(rerank_mod, "rerank", _head_reversed)
     hits = [_hit(f"{i}.md") for i in range(LOCAL_RERANK_TOP + 5)]
-    _, ordered = await ks._rerank("builtin:local", "q", hits, len(hits))
+    _, ordered = await ks._rerank("builtin:local", "q", hits, len(hits), org="o")
     assert ordered == LOCAL_RERANK_TOP
 
 
@@ -210,7 +210,7 @@ async def test_the_generic_reply_s_rank_score_reaches_each_candidate(monkeypatch
     monkeypatch.setattr(rerank_mod, "_post", _post)
     candidates = [rerank_mod.RerankCandidate(str(i), "", "v", "document", 1.0) for i in range(3)]
     out = await rerank_mod.rerank(
-        endpoint="acme", prompt_template="", query="q", candidates=candidates
+        endpoint="acme", prompt_template="", query="q", candidates=candidates, org="o"
     )
     assert [(c.memory_key, c.rank_score) for c in out] == [("1", 0.9), ("0", None), ("2", None)]
     assert [id(c) for c in out] == [id(candidates[i]) for i in (1, 0, 2)]
@@ -310,6 +310,40 @@ async def test_the_search_reads_a_rerank_pool_and_reports_the_reranker(monkeypat
 
 
 @pytest.mark.asyncio
+async def test_a_marked_search_reranks_under_the_org_it_addresses(monkeypatch) -> None:
+    """A search over a namespace holding a source renders as private work; its rerank
+    still names the org the search addresses, the one builtin:local takes its turn under."""
+    from server.core.diagnostics import codes_only
+    from server.knowledge.app.search import ChunkHit
+    from server.settings import catalog
+
+    # the input names builtin:local, which it refuses where fastembed is missing
+    monkeypatch.setattr(catalog, "fastembed_installed", lambda: True)
+    hits = [ChunkHit("n", f"{c}.md", 0, c, [], distance=0.1 * i) for i, c in enumerate("ab")]
+    _stub_handler(monkeypatch, hits)
+    calls: list[tuple[str, bool]] = []
+
+    async def _record(**kw: Any) -> list[Any]:
+        calls.append((kw["org"], codes_only()))
+        return list(reversed(kw["candidates"]))
+
+    monkeypatch.setattr(rerank_mod, "rerank", _record)
+    renderer = ks._SearchRenderer(
+        input=_input(rerank="builtin:local", top_k=2, collapse_sections=False),
+        embedder=ks.get_embedder(),
+        query_vec=[1.0],
+        endpoint="builtin:local",
+        pool=30,
+        skipped=[],
+        marked=True,
+        document_fields=False,
+    )
+    out = await renderer.render([("n", hits)], 0)
+    assert calls == [("o", True)]
+    assert [h.source_uri for h in out.results] == ["b.md", "a.md"]
+
+
+@pytest.mark.asyncio
 async def test_each_chunk_shows_its_own_namespaces_context(monkeypatch) -> None:
     """Two namespaces hold the same source URI under different contexts: each chunk is
     shown its own namespace's context."""
@@ -390,7 +424,7 @@ async def test_a_reranker_past_its_time_limit_keeps_the_fused_order(monkeypatch)
 
     monkeypatch.setattr(rerank_mod, "rerank", _slow)
     hits = [_hit("a.md"), _hit("b.md")]
-    out, ordered = await ks._rerank("builtin:openai", "q", hits, 30)
+    out, ordered = await ks._rerank("builtin:openai", "q", hits, 30, org="o")
     assert ordered == 0 and out is hits
 
 

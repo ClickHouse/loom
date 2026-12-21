@@ -136,6 +136,7 @@ class MemoryHandles:
         monkeypatch.setattr(handles_store, "page_rows", self.page_rows)
         monkeypatch.setattr(handles_store, "head", self.head)
         monkeypatch.setattr(handles_store, "org_bytes", self.org_bytes)
+        monkeypatch.setattr(handles_store, "meta_rows", self.meta_rows)
 
         async def fleet_at_cached(migration: int) -> bool:
             return self.fleet
@@ -193,6 +194,38 @@ class MemoryHandles:
             ):
                 return r
         return None
+
+    async def meta_rows(self, org: str, handle_id: str, principal: str) -> list[dict[str, Any]]:
+        lines: dict[tuple[str, str], list[dict[str, Any]]] = {}
+        for r in self._owned(org, handle_id, principal):
+            lines.setdefault((r["namespace"], r["audience"]), []).append(r)
+        out = []
+        for (namespace, audience), pages in lines.items():
+            head = next((p for p in pages if p["page"] == 0), {})
+            out.append(
+                {
+                    "namespace": namespace,
+                    "audience": audience,
+                    "first_page": min(p["page"] for p in pages),
+                    "shapes": len({p["columns"] for p in pages}),
+                    "held_bytes": sum(p["bytes"] for p in pages),
+                    "line_columns": pages[0]["columns"],
+                    "end_row": max(p["first_row"] + p["row_count"] for p in pages),
+                    "head_total": head.get("rows_total", 0),
+                    "head_exact": head.get("total_exact", 0),
+                    "head_op": head.get("op_address", ""),
+                    "head_source_id": head.get("source_id", ""),
+                    "head_source_name": head.get("source_name", ""),
+                    "head_digest": head.get("digest", ""),
+                    "head_call": head.get("call", ""),
+                    "head_expires_at": min(p["expires_at"] for p in pages),
+                }
+            )
+        return sorted(out, key=lambda line: line["first_page"])
+
+    def rows_read(self, org: str, handle_id: str, principal: str) -> int:
+        """The rows a reduction of the handle reads now, as `reduce_rows` counts them."""
+        return sum(r["row_count"] for r in self._owned(org, handle_id, principal))
 
     async def org_bytes(self, org: str) -> int:
         now = self.now()

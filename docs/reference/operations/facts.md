@@ -48,6 +48,7 @@ Subject-relation-object triples from the entity graph, filtered by subject / obj
 | `min_co_occur` | `int` | `1` | Drop triples observed fewer than this many times (summed over their rows). |
 | `as_of` | `datetime \| None` | `None` | Only triples whose interval holds this time: from `valid_from` up to, not including, `valid_to`. |
 | `provenance` | `list[Literal['extracted', 'inferred', 'facet']] \| None` | `None` | Provenance tiers to keep: any of "extracted", "inferred", "facet". |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -75,6 +76,7 @@ Find how two entities are connected: a bounded bidirectional breadth-first searc
 | `as_of` | `datetime \| None` | `None` | Only edges valid at this time; `None` keeps the edges still valid now. |
 | `relations` | `list[str]` | *(computed)* | Typed graph (loom.entity_triples) instead of co-occurrence: `relations` restricts to those labels and ignores a blank entry, so a list of only blanks searches as no list does; `labeled=True` walks every typed edge. |
 | `labeled` | `bool` | `False` | True walks every typed edge (see `relations` above); False walks co-occurrence. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -102,6 +104,7 @@ The entities that share a relation with `entity` in the namespace's fact graph, 
 | `entity` | `str` | required | The entity whose neighbours to list, matched as subject or object in any spelling a stored node can have for it: canonicalised like a write, as given lowered, or in the other number (`repo` for `repos`). |
 | `top_k` | `int` | `20` | At most this many neighbours; the server caps it at 200. |
 | `as_of` | `datetime \| None` | `None` | Only triples whose interval holds this time, as `facts.list` reads `as_of`; `None` keeps the triples a live memory states now. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -134,6 +137,7 @@ Walk the entity co-occurrence graph N hops out from a seed, one bounded query pe
 | `hub_share` | `float \| None` | `None` | Relative hub rule: a reached node is a hub when the edge that reached it explains at most this share of the node's own degree — `via_co_occur / degree`, the probability of the parent given the node. |
 | `rank_by` | `Literal['co_occur', 'specificity', 'cosine'] \| None` | `None` | What the per-hop trim ranks by. |
 | `closure` | `Literal['out', 'in'] \| None` | `None` | Follow ONE transitive relation (relations=[name]) from the seed in one direction: "out" = what the seed reaches (everything it depends on), "in" = what reaches it (everything that depends on it). |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |

@@ -81,7 +81,7 @@ async def list_stuck_in_progress(
         """
         SELECT id, org, scope_type, scope_value, requester, actor, urgency, purge, mirror_marked,
                reference, detail,
-               attempts, steps_completed, requested_at, failure_reason, residue
+               attempts, steps_completed, requested_at, failure_reason, residue, completed_at
         FROM loom.erasure_requests FINAL
         WHERE status IN ('in_progress', 'failed') AND """
         + LIVE_LEDGER
@@ -105,6 +105,31 @@ async def list_stuck_in_progress(
     return cast("list[ResumeRow]", rows)
 
 
+class SagaState(NamedTuple):
+    """How many live sagas of a scope type are in a state, and the oldest one's request."""
+
+    scope_type: str
+    state: str  # failed | in_progress
+    sagas: int
+    oldest: datetime  # UTC
+
+
+async def saga_states(*, ch: _CHClient | None = None) -> list[SagaState]:
+    """The live sagas failed or in progress, by scope type and state: one statement,
+    whose answer has a row per pair. A saga whose held documents wait for a hold's
+    release has completed, so none of these waits on a hold."""
+    rows = await (ch or _default_client()).query_all(
+        "SELECT scope_type, toString(status) AS state, count() AS n, "
+        "min(requested_at) AS oldest FROM loom.erasure_requests FINAL "
+        f"WHERE status IN ('failed', 'in_progress') AND {LIVE_LEDGER} "
+        "GROUP BY scope_type, state"
+    )
+    return [
+        SagaState(str(r["scope_type"]), str(r["state"]), int(r["n"]), as_aware_utc(r["oldest"]))
+        for r in rows
+    ]
+
+
 async def list_unabandoned_exhausted(
     *,
     stale_threshold_seconds: int,
@@ -122,7 +147,7 @@ async def list_unabandoned_exhausted(
         """
         SELECT id, org, scope_type, scope_value, requester, actor, urgency, purge, mirror_marked,
                reference, detail,
-               attempts, steps_completed, requested_at, failure_reason,
+               attempts, steps_completed, requested_at, failure_reason, completed_at,
                residue_count, residue, verified_at, census
         FROM loom.erasure_requests FINAL
         WHERE status IN ('in_progress', 'failed') AND """
@@ -165,7 +190,7 @@ async def list_failed_requests(
         f"""
         SELECT id, org, scope_type, scope_value, requester, actor, urgency, purge, mirror_marked,
                reference, detail,
-               attempts, steps_completed, requested_at, failure_reason,
+               attempts, steps_completed, requested_at, failure_reason, completed_at,
                residue_count, residue, verified_at, census, last_checkpoint_at
         FROM loom.erasure_requests FINAL
         WHERE {where}
@@ -196,7 +221,7 @@ async def list_completed_requests(
         f"""
         SELECT id, org, scope_type, scope_value, requester, actor, urgency, purge, mirror_marked,
                reference, detail,
-               attempts, steps_completed, requested_at, failure_reason,
+               attempts, steps_completed, requested_at, failure_reason, completed_at,
                residue_count, residue, verified_at, census
         FROM loom.erasure_requests FINAL
         WHERE {where}

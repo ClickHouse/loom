@@ -499,11 +499,18 @@ async def _acquire_or_overload(
 
 async def _listing_or_delete(method: str, **kwargs: Any) -> Any:
     """One S3 call under one of the loop's listing and delete slots, waited for."""
+    async with _listing_slot() as lease:
+        return await _s3(method, lease=lease, **kwargs)
+
+
+@asynccontextmanager
+async def _listing_slot() -> AsyncIterator[Lease]:
+    """One of the loop's listing and delete slots, waited for."""
     slots = loop_semaphore(_LISTINGS, LISTING_SLOTS)
     await slots.acquire()
     lease = Lease(slots)
     try:
-        return await _s3(method, lease=lease, **kwargs)
+        yield lease
     finally:
         lease.close()
 
@@ -675,6 +682,13 @@ async def keys_under(bucket: str, prefix: str) -> list[str]:
 _VERSIONING = "s3:GetBucketVersioning"
 _LIFECYCLE = "s3:GetLifecycleConfiguration"
 _REPLICATION = "s3:GetReplicationConfiguration"
+# The code of an S3-compatible store that does not implement a bucket-rules read: one
+# without versioning keeps no noncurrent version, one without lifecycle rules or
+# replication has none.
+_UNSUPPORTED = "NotImplemented"
+# The codes of a read the store, or a gateway or policy in front of it, refused: the read
+# may hold a rule, so the caller is told which permission it needs.
+_REFUSED = frozenset({"AccessDenied", "MethodNotAllowed"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -698,8 +712,8 @@ class BucketRules:
     an Enabled rule expires every noncurrent version under the prefix (`days`, None when
     no rule does), and the buckets it replicates the prefix into (`replicas`). `error` is
     the store's code, or the error's type, of the first read that failed, and `refused`
-    the permission it needs when the store denied it (AccessDenied); both '' when every
-    read answered."""
+    the permission it needs when it was refused (`_REFUSED`); both '' when every read
+    answered."""
 
     versioned: bool
     days: int | None
@@ -752,14 +766,16 @@ def _rule_scope(rule: Mapping[str, Any]) -> str | None:
     return None
 
 
-def bucket_rules(bucket: str, prefix: str) -> BucketRules:
+def bucket_rules(bucket: str, prefix: str, *, replicas: bool = True) -> BucketRules:
     """Read the bucket's versioning and, for a versioned bucket, its lifecycle rules
-    (NoSuchLifecycleConfiguration: none) and, once one covers `prefix`, its replication
-    rules (ReplicationConfigurationNotFoundError: none) and each destination's lifecycle,
-    with the document store's client. A bucket no rule covers keeps erased originals
-    whatever its replicas do, so its replication is not read. Never raises for a failed
-    read: it sets `error`, and `refused` when the store denied it, and the caller grades
-    it; a destination's failed read sets its `readable` False."""
+    (NoSuchLifecycleConfiguration: none) and, once one covers `prefix` and `replicas` is
+    set, its replication rules (ReplicationConfigurationNotFoundError: none) and each
+    destination's lifecycle, with the document store's client. A bucket no rule covers
+    keeps erased originals whatever its replicas do, so its replication is not read. A
+    store that does not implement versioning (`_UNSUPPORTED`) reads as not versioned, and
+    one that does not implement lifecycle rules or replication as having none. Never
+    raises for a failed read: it sets `error`, and `refused` when the read was refused, and
+    the caller grades it; a destination's failed read sets its `readable` False."""
     client = _client()
     errors = _store_errors()
 
@@ -767,7 +783,7 @@ def bucket_rules(bucket: str, prefix: str) -> BucketRules:
         e: Exception, permission: str, *, versioned: bool = True, days: int | None = None
     ) -> BucketRules:
         code = _code(e)
-        refused = permission if code == "AccessDenied" else ""
+        refused = permission if code in _REFUSED else ""
         return BucketRules(versioned, days, error=code or type(e).__name__, refused=refused)
 
     def replica(destination: str, delete_markers: bool) -> ReplicaRule:
@@ -781,25 +797,60 @@ def bucket_rules(bucket: str, prefix: str) -> BucketRules:
     try:
         status = str(client.get_bucket_versioning(Bucket=bucket).get("Status") or "")
     except errors as e:
-        return failed(e, _VERSIONING, versioned=False)
+        if _code(e) != _UNSUPPORTED:
+            return failed(e, _VERSIONING, versioned=False)
+        status = ""
     if status not in ("Enabled", "Suspended"):
         return BucketRules(False, None)
     try:
         days = covering_days(client.get_bucket_lifecycle_configuration(Bucket=bucket), prefix)
     except errors as e:
-        if _code(e) != "NoSuchLifecycleConfiguration":
+        if _code(e) not in ("NoSuchLifecycleConfiguration", _UNSUPPORTED):
             return failed(e, _LIFECYCLE)
         days = None
-    if days is None:
-        return BucketRules(True, None)
+    if days is None or not replicas:
+        return BucketRules(True, days)
     try:
         replication = client.get_bucket_replication(Bucket=bucket)
     except errors as e:
-        if _code(e) == "ReplicationConfigurationNotFoundError":
+        if _code(e) in ("ReplicationConfigurationNotFoundError", _UNSUPPORTED):
             return BucketRules(True, days)
         return failed(e, _REPLICATION, days=days)
     destinations = _destinations(replication.get("ReplicationConfiguration") or {}, prefix)
     return BucketRules(True, days, tuple(replica(d, m) for d, m in destinations.items()))
+
+
+async def bucket_rules_async(bucket: str, prefix: str) -> BucketRules:
+    """`bucket_rules` of the bucket itself, its replicas left unread, on a bucket thread
+    under one of the loop's listing slots, as the erasure census's other reads are."""
+    async with _listing_slot() as lease:
+        return await _thread(lambda: bucket_rules(bucket, prefix, replicas=False), lease)
+
+
+async def noncurrent_left(bucket: str, prefix: str, owned: Callable[[str], bool]) -> int:
+    """The noncurrent versions (IsLatest false) of `owned` keys on the first version
+    listing page (1,000 entries) under `prefix` that holds any: "at least" that many, as
+    the census counts current keys. Held keys, or after a prefix change another scope's,
+    can fill the pages before them. A delete marker holds no bytes and is not counted. A
+    refused listing raises ObjectStoreError."""
+    markers: dict[str, str] = {}
+    while True:
+        try:
+            page = await _listing_or_delete(
+                "list_object_versions", Bucket=bucket, Prefix=prefix, MaxKeys=1000, **markers
+            )
+        except _store_errors() as e:
+            raise _failed("list versions", f"s3://{bucket}/{prefix}", e) from e
+        found = sum(
+            1
+            for v in page.get("Versions", [])
+            if not v.get("IsLatest") and owned(str(v.get("Key") or ""))
+        )
+        if found or not page.get("IsTruncated") or not page.get("NextKeyMarker"):
+            return found
+        markers = {"KeyMarker": page["NextKeyMarker"]}
+        if page.get("NextVersionIdMarker"):
+            markers["VersionIdMarker"] = page["NextVersionIdMarker"]
 
 
 def _destinations(replication: Mapping[str, Any], prefix: str) -> dict[str, bool]:

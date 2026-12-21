@@ -1010,7 +1010,8 @@ person sign up again, under a new subject.
 `X-Loom-On-Behalf-Of: <subject>`: the call runs as that subject and every ledger row records
 the real caller in `impersonated_by`. A subject spelled like a grant principal (`user:`,
 `group:`, `agent:`, `everyone`, in any case, bare or after a `/`) is refused: end users are
-signed in by their own issuer. So is one spelled `unmapped:`, which
+signed in by their own issuer. So is the reserved subject `public`, under which no grant
+is written either. So is one spelled `unmapped:`, which
 [a read receipt](../architecture/read-receipts.md#an-unmapped-person) keeps for a person
 with no Loom account. `-` is refused too (403): it stands for no caller, and a
 call that names it is not run as the trusted caller itself. A grant principal's spelling
@@ -1034,6 +1035,44 @@ disables the header. With self-signup open, act for email subjects (a sign-up na
 spell one) or grant each handle in `LOOM_SELF_SIGNUP_ORG` before acting for it: a handle
 nothing reserves there is open to sign-up, and acting for it from a service account or
 another org grants nothing there.
+
+## Bot flags
+
+A [bot](../operations/sso.md#bots-and-ci) can be registered with a flag that narrows
+every token it gets, at `loom bot create` or `/v1/admin/bots.create`:
+
+| Flag                             | API field                             | What the bot's token may do                                                                                                                                                                                                                                                                                                                     |
+| -------------------------------- | ------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--read-only`                    | `read_only`                           | Hold every role at viewer on each namespace it is registered on, whatever role the registration names: every call that needs writer or above is refused, a repository member's own team-rule write included. A call open to a viewer that records something, such as a seen-marker or a removal request, is still served.                       |
+| `--grants-only [viewer\|writer]` | `grants_only`, `grants_only_max_role` | Call `grants.list`, `grants.create` and `grants.revoke` and nothing else. It grants and revokes for persons only (an account or `user:<id>`), at most the role named (default `viewer`), and never takes or lowers a wider grant. Its reads are answered as for a namespace that does not exist; every other call is refused 403 `grants_only`. |
+| `--acting-for strict`            | `acting_for: strict`                  | Act for a person only within what that person may read (below). The default is `attribution`.                                                                                                                                                                                                                                                   |
+
+A bot is read-only or grants-only, not both, and a platform-admin bot takes none of them.
+The flags are set only once every replica enforces them: until then `ops.capabilities`
+and `/v1/whoami` report `bot_flags: pending`, and a registration that sets one is refused
+(422, or exit 2 from the CLI) naming the migration every replica must run. The bot's flags
+show in `loom bot list`, `/v1/admin/bots.list` and the bot's own `/v1/whoami`.
+
+A change of flags is a replace (`--replace`, `replace: true`), which ends the bot's earlier
+tokens, its delegation tokens included. A replace names every flag the bot keeps: one that
+leaves out a flag or attribute the bot carries is refused, naming each as its option is
+spelled, unless it sends `--clear-flags` (`clear_flags: true`) to drop them.
+
+### Acting for a person: attribution or strict
+
+A trusted caller acts for a person with `X-Loom-On-Behalf-Of` (see the aggregator above).
+By default that is attribution, not delegation: the call runs as the person and the ledger
+records the caller in `impersonated_by`, but it reaches what the caller's own token
+reaches. A bot registered `--acting-for strict` acts for a person as a token that person
+delegated: each call needs both the bot's role and the person's live grant on the
+namespace, so the bot reads only what that person may read, within its own roles, and a
+revoked grant ends it at the next grant read. The one exception is a code repository open
+to the whole org: inside the bot's roles, its read needs no grant, as for anyone in the
+org. A namespace outside either answers as one that does not exist, with no hint about
+joining it, and mirrored sources read as for no one. `/v1/whoami` with the header reports
+`acting_for_mode` (`attribution` or `strict`) and `ceiling`, the roles that bound every
+call. A strict bot must also be listed in `LOOM_TRUSTED_CALLERS` to act for anyone;
+`loom bot create` warns when it is not.
 
 ## Act for a service's end users
 

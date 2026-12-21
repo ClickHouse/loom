@@ -159,6 +159,9 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "reply_offset": "",
         "turns_cursor": "",
     },
+    # A server a release behind answers the first page again for a continuation's
+    # `cursor`, and names it in `ignored_args`.
+    "knowledge.catalog": {"cursor": ""},
     "knowledge.citations.check": {"include_turns": ""},
     "knowledge.grep": {"include_hidden": ""},
     "knowledge.inspect": {
@@ -239,6 +242,9 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "expected_revision": "outcome",
         "replaces": "",
     },
+    # A server a release behind lists every author's links, as though each were the
+    # caller's own, and names `own` in `ignored_args`; one that applied it answers `own`.
+    "memory.export_evidence": {"own": "own"},
     # The documents part, whose fields are absent when empty: `ignored_args` alone tells.
     "memory.for_file": {"include_documents": ""},
     # A server a release behind answers every hit, whatever its date, any one of `tags`

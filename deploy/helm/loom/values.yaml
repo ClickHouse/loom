@@ -76,8 +76,9 @@ postgres:
   # processes: sessions outside the pool for request-bounded work and for work the pool's
   # statement timeout would cut short, an erasure or the boot migration among them
   # (docs/operations/postgres.md lists them; each at least 1). Three short sessions hold a
-  # document source write beside two regression suite writes; nothing reserves one for
-  # either, and a write that finds none free answers 503.
+  # document source write beside two regression suite writes, or beside one and a
+  # namespace's knowledge take-backs waiting out an erasure; nothing reserves one for any of
+  # them, and a write that finds none free answers 503.
   dedicatedMax: 3
   dedicatedLongMax: 1
   # The connections the cell's Postgres gives this release; "" = none checked. Set, every
@@ -425,7 +426,8 @@ sandbox:
   #   procMount: Unmasked
   securityContext: {}
   # false runs the pod in its own user namespace (`hostUsers: false`), which
-  # procMount: Unmasked requires (Kubernetes 1.33+).
+  # procMount: Unmasked requires (Kubernetes 1.33+). The pod's containers then share one
+  # process namespace, whose pause container reaps what a job leaves.
   hostUsers: true
 
 # A pre-upgrade Job that records this release's LOOM_JWT_SECRET as the root and

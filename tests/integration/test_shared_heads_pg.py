@@ -20,9 +20,10 @@ from uuid import UUID, uuid4
 import pytest
 
 from server.core import jobs, pg
+from server.core.seal import SEALED
 from server.erasure.store import mutations, pg_ledger, steps_pg
-from server.memory.domain.content_keys import SEALED, seal_row
 from server.memory.domain.redaction_lineage import REDACTED_VALUE
+from server.memory.domain.sealed_memory import seal_row
 from server.memory.store import pg_shared
 from server.memory.store.rows import SHARED_PERSISTED_COLS, version_over
 from server.settings import settings

@@ -53,7 +53,7 @@ ERASURE_STEPS = re.compile(r"^server\.erasure\.store\.steps_\w+:")
 DELETE_SITES: dict[str, str] = {
     "server.code.store.coverage_watches:clear_watches": "store.settled",
     "server.code.store.index.answers:delete_answer_entry": "code.answer_cache",
-    "server.code.store.index.base:delete_state_keys": "code.reindex",
+    "server.code.store.index.base:delete_state_keys": "store.settled",
     "server.code.store.index.paths_staging:delete_paths_parts": "store.settled",
     "server.code.store.index.pg_paths_jobs:drop_unrecorded": "store.settled",
     "server.core.idempotency:_pg_release": "store.settled",
@@ -97,6 +97,7 @@ DELETE_SITES: dict[str, str] = {
     "server.knowledge.store.datasets:forget_snapshot": "knowledge.reingest",
     "server.knowledge.store.discussion_turns:delete_revisions": "knowledge.reingest",
     "server.knowledge.store.document_drafts:delete": "erasure.request",
+    "server.knowledge.store.document_purge:_purge_retracted": "knowledge.source.held",
     "server.knowledge.store.document_purge:_purge_slice": "knowledge.document_purge",
     "server.knowledge.store.gaps:delete_build": "erasure.fence",
     "server.knowledge.store.gaps:delete_builds": "knowledge.gaps_off",

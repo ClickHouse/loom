@@ -37,6 +37,8 @@ from server.core.vectors.index.domain import (
     SEARCH_HOLD_SECONDS,
     IndexSpec,
 )
+from server.erasure.domain.failure_reason import NONCURRENT_UNEXPIRED_REASON
+from server.erasure.domain.receipts import NONCURRENT_RESIDUE
 from server.erasure.domain.step_claims import StepClaimBusy
 from server.erasure.store import census as erasure_census
 from server.erasure.store import refusals as refusal_steps
@@ -95,19 +97,39 @@ class ErasureResidueError(RuntimeError):
         super().__init__(f"residue after erasure: {residue}")
 
 
+class NoncurrentUnexpiredError(ErasureResidueError):
+    """The census found nothing left but the erased originals a versioned document bucket
+    keeps as noncurrent versions with no rule to expire them. No step can delete them:
+    its text tells the requester what the operator does."""
+
+    def __init__(self, per_table: dict[str, int]) -> None:
+        super().__init__(per_table)
+        self.args = (NONCURRENT_UNEXPIRED_REASON,)
+
+
 class ErasureStepError(RuntimeError):
     """A saga step failed. Names the step and `caller_text` of the cause, which the
     ledger's `failure_reason` and the `erasure.failed` audit event carry to the
     requester. A backend's text (a statement, an address, a remote's response) stays
-    in the log; a residue failure keeps its census counts, since they name what is left."""
+    in the log; a residue failure keeps its census counts, since they name what is left,
+    and a `NoncurrentUnexpiredError` is its text alone."""
 
     def __init__(self, step: str, cause: BaseException) -> None:
         self.step = step
         self.cause = cause
+        if isinstance(cause, NoncurrentUnexpiredError):
+            super().__init__(NONCURRENT_UNEXPIRED_REASON)
+            return
         detail = caller_text(cause)
         if isinstance(cause, ErasureResidueError) and (counts := str(cause).strip()):
             detail = f"{type(cause).__name__}: {counts}"
         super().__init__(f"{step}: {detail}")
+
+
+def mirrors_reached(scope: _NS) -> int:
+    """The mirrors of a namespace scope `erased_scope` expanded, which a receipt names as
+    reached."""
+    return sum(1 for ns in namespaces_of(scope) if is_mirror_name(ns))
 
 
 async def _step_verify_residue(
@@ -115,17 +137,25 @@ async def _step_verify_residue(
 ) -> int:
     """Verified forgetting: count what is still live in scope across every
     substrate the read paths touch. Fills `holder` for the terminal
-    checkpoint; zero is the only pass."""
+    checkpoint; zero is the only pass. A namespace scope also counts the objects left
+    in the document bucket, current and noncurrent, and leaves what the bucket does with
+    an erased original (`holder["bucket"]`) and how many mirrors it reached
+    (`holder["mirrors"]`, the ones `erased_scope` added) for the receipt."""
     spellings = await census_spellings(org, scope_type, scope_value)
     per_table = await erasure_census.residue_census(
         org, scope_type, scope_value, spellings=spellings
     )
-    if scope_type == "namespace":  # and the scope's objects left in the document bucket
-        per_table.update(await erasure_census.bucket_residue(org, scope_value))
+    if scope_type == "namespace":
+        counts, holder["bucket"] = await erasure_census.bucket_census(org, scope_value)
+        per_table.update(counts)
+        holder["mirrors"] = mirrors_reached(scope_value)
     holder["per_table"] = per_table
     holder["count"] = sum(per_table.values())
     holder["verified_at"] = datetime.now(UTC).replace(tzinfo=None)
     if holder["count"]:
+        hot = {t for t, n in per_table.items() if n}
+        if hot == {NONCURRENT_RESIDUE}:
+            raise NoncurrentUnexpiredError(per_table)
         raise ErasureResidueError(per_table)
     return 0
 
@@ -448,6 +478,20 @@ async def _step_scrub_decision_reviews_by_user(org: str, user_id: str) -> int:
     return await ledger_steps.scrub_decision_reviews_by_user(
         org, await folded_spellings(org, user_id)
     )
+
+
+async def _step_scrub_pg_verifier_by_user(org: str, user_id: str) -> int:
+    """Under the Postgres authority, the user as the verifier of a memory head or journal
+    row of any writer, under every spelling the directory ties to them, then the wait for
+    the publishers that may still send one as it was."""
+    return await pg_steps.scrub_pg_verifier(org, await folded_spellings(org, user_id))
+
+
+async def _step_scrub_verifier_by_user(org: str, user_id: str) -> int:
+    """The user as the verifier of a memory of any writer, on every version of its rows and
+    its history, under every spelling the directory ties to them. The attestations stay,
+    by `<erased>`, as the review records do."""
+    return await memory_steps.scrub_verifier_by_user(org, await folded_spellings(org, user_id))
 
 
 async def _step_blank_requester_by_user(org: str, user_id: str) -> int:
@@ -1293,8 +1337,10 @@ async def forget_copy_by_ns(org: str, namespace: _NS) -> int:
 
 async def forget_copy_by_user(org: str, user_id: str) -> int:
     """The user's namespaces out of a `loom authority migrate` pre-copy, if one exists:
-    those holding a row of the user or a document head of any writer that names the user,
-    whose name `documents.tombstone` blanks in ClickHouse; counts those rows."""
+    those holding a row of the user, a document head of any writer that names the user,
+    whose name `documents.tombstone` blanks in ClickHouse, or a memory row of any writer
+    that names the user as its verifier, which `verified_by.scrub` rewrites there; counts
+    those rows."""
     from server.core import authority_copy
 
     if (copy := await authority_copy.marker()) is None:
@@ -1304,8 +1350,8 @@ async def forget_copy_by_user(org: str, user_id: str) -> int:
         org,
         user_id,
         spellings=await folded_spellings(org, user_id),
-        named=pg_steps.pg_document_person("$3"),
-        encoded=pg_steps.pg_document_encoded_person(),
+        named=pg_steps.pg_people("$3"),
+        encoded=pg_steps.pg_encoded_people(),
     )
 
 
@@ -1419,12 +1465,13 @@ PG_ONLY_STEPS = frozenset(
         "pg_corrections.delete",
         "pg_person_aliases.delete",
         "content_keys.rewrite",
+        "pg_verified_by.scrub",
     }
 )
 
 # The steps whose transactions delete content keys: `content_keys.rewrite` follows every
 # one, and runs again whenever one does.
-KEY_DELETING_STEPS = frozenset({"pg_memory.delete"})
+KEY_DELETING_STEPS = frozenset({"pg_memory.delete", "pg_knowledge.delete"})
 
 # The steps only a Postgres-authority saga runs: those, the capture of what the
 # deliveries `pg_memory.delete` removed landed, and the revocation of the worker
@@ -1587,6 +1634,13 @@ USER_STEPS: tuple[UserStep, ...] = (
     # A review written after the step can name the user again: the census counts that
     # row, and a resumed saga runs the step again.
     ("decision_reviews.scrub", _step_scrub_decision_reviews_by_user),
+    # The attestations the reviews project, and those a person or a check made on any
+    # memory: the Postgres heads and rows first, whose publishers the step waits out, so
+    # the ClickHouse rewrite after it finds every copy. An attestation made after the
+    # steps can name the user again: the census counts that row, and a resumed saga runs
+    # the steps again.
+    ("pg_verified_by.scrub", _step_scrub_pg_verifier_by_user),
+    ("verified_by.scrub", _step_scrub_verifier_by_user),
     # A rule or change written after the step can name the user again: the step counts
     # again itself, and a resumed saga runs it again.
     ("source_rules.blank_requester", _step_blank_requester_by_user),

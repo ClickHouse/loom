@@ -1,0 +1,17 @@
+{
+  "description": "Error events of the example services, one row per logged error.",
+  "operations": [
+    {
+      "id": "errors_by_service",
+      "title": "Errors by service",
+      "description": "How many errors each service logged in a time window, the most first.",
+      "sql": "SELECT service, count() AS n FROM errors WHERE ts >= {start:DateTime64(3)} GROUP BY service ORDER BY n DESC",
+      "params": [{ "name": "start", "type": "datetime", "required": true }],
+      "columns": [
+        { "name": "service", "type": "String" },
+        { "name": "n", "type": "UInt64" }
+      ],
+      "golden_params": { "start": "now-1h" }
+    }
+  ]
+}

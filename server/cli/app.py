@@ -63,32 +63,11 @@ from server.cli.tracker import (
     register_tracker_probe,
 )
 from server.cli.tracker_feed import register_tracker_feed
-from server.core.env_file import env_file_path
 
 
 def _cmd_version(_args: argparse.Namespace) -> int:
     print(_version())
     return 0
-
-
-def _load_dotenv_like_the_container() -> None:
-    """Put every `.env` key in os.environ, as compose's env_file does for the
-    container. Pydantic reads only LOOM_* keys; the provider keys read
-    straight from os.environ (OPENAI_API_KEY, COHERE_API_KEY, ...) would
-    otherwise be unset on the host, and an embedding command would run on
-    the fake embedder and write unusable vectors. The shell's own exports
-    win. The file is the one `Settings` reads: LOOM_ENV_FILE, else `.env` in
-    the working directory (not python-dotenv's upward search from this
-    module); empty for none."""
-    env_file = env_file_path()
-    if env_file is None:
-        return
-    try:
-        from dotenv import load_dotenv
-
-        load_dotenv(env_file, override=False)
-    except Exception:  # noqa: BLE001 — best effort; pydantic still reads LOOM_*
-        pass
 
 
 # the QA operator CLIs, registered by `main`
@@ -389,10 +368,6 @@ def main(argv: list[str] | None = None) -> int:
         # Before the checkout's .env, which describes the server and would
         # otherwise override the user's own session (LOOM_API_KEY, LOOM_BASE_URL).
         return run_sdk_command(raw)
-    if raw[:1] != ["lite"]:
-        # Loom Lite's server reads its data directory's settings file (`server.cli.lite`),
-        # never the start directory's.
-        _load_dotenv_like_the_container()
     parser = argparse.ArgumentParser(
         prog="loom",
         description="Loom — vendor-neutral agent memory plane on ClickHouse. The SDK's "

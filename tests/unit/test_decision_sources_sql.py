@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+from collections.abc import Callable
 from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
@@ -13,6 +14,7 @@ from typing import Any
 
 import pytest
 
+from server.core import governance_journal
 from server.erasure.store import steps_lineage
 from server.memory.domain.lineage import LineageEdge, Quote
 from server.memory.store import decision_sources as store
@@ -231,6 +233,22 @@ async def test_the_erasure_form_counts_the_keys_left_with_no_edge(ch: KeptCH) ->
     assert n == 2
     left = await ch.query_all("SELECT DISTINCT memory_key FROM loom.decision_sources")
     assert left == [{"memory_key": "decision:j"}]
+
+
+@pytest.mark.parametrize(
+    ("cause", "heads"), [("retention", ["deleted"]), ("erasure", [])], ids=["retention", "erasure"]
+)
+async def test_a_deleted_edge_goes_inside_the_derived_rows_path(
+    ch: KeptCH, census_guard: Callable[[Any], None], cause: str, heads: list[str]
+) -> None:
+    """A purge confirms its keys inside `decision.purge`, whose tables do not hold the
+    lineage: the store enters `store.derived` for the edge delete of either form."""
+    edge = _edge()
+    await _put(ch, edge)
+    census_guard(ch)
+    with governance_journal.not_journalled("decision.purge"):
+        assert await store.set_edge_state([edge], state="deleted", cause=cause, ch=ch) == 1
+    assert [h["state"] for h in await _heads(ch)] == heads
 
 
 async def test_the_cascade_counts_of_several_sources_come_from_one_read(ch: KeptCH) -> None:

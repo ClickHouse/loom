@@ -191,6 +191,24 @@ async def test_a_step_error_names_its_step_even_with_a_message(monkeypatch) -> N
     )
 
 
+async def test_a_failed_receipt_names_the_mirrors_its_tail_reached(monkeypatch) -> None:
+    """The tail counts and marks the scope `erased_scope` expands, as the verify step does,
+    so a run that failed before `verify.residue` names the mirrors it reached."""
+    from server.core.naming import new_mirror_name
+    from server.erasure.domain import receipts
+
+    mirror = new_mirror_name()
+
+    async def one_mirror(org, names, *, live_only=False, ch=None):
+        return [mirror]
+
+    monkeypatch.setattr(saga_steps, "mirrors_of", one_mirror)
+    out, _calls, checkpoints = await _run(monkeypatch, saga=_failing_external_step)
+    assert out.status == "failed" and checkpoints[-1]["row"]["mirror_marked"]
+    (record,) = [r for r in out.copies_reached or [] if r.store == receipts.MIRRORS]
+    assert (record.residue, record.rows, record.note) == (0, 1, "codes_only")
+
+
 async def test_the_tail_does_not_rerun_a_census_the_verify_step_already_did(monkeypatch) -> None:
     async def saga(org, namespace, *, completed, row, verify=None):
         # the real verify step: fills the holder and raises on residue
@@ -325,6 +343,7 @@ async def test_the_terminal_row_keeps_the_last_step_reason_and_the_verify_column
         # and its tail counted residue
         return SimpleNamespace(
             status="failed",
+            completed_at=_now(),
             steps=[],
             residue_count=41,
             residue={"loom.entity_edges": 41},
@@ -375,6 +394,46 @@ async def test_the_terminal_row_keeps_the_last_step_reason_and_the_verify_column
     assert audits[-1]["event_type"] == "erasure.abandoned"
     assert audits[-1]["subject"]["last_error"] == "external.delete_namespace: ErasureBackendError"
     assert audits[-1]["subject"]["residue_count"] == 41
+
+
+async def test_an_abandoned_row_serves_its_last_runs_stores_under_its_own_time(
+    monkeypatch,
+) -> None:
+    """The last run wrote its stores reached, stamped with its end; the terminal row keeps
+    them, restamped with the time it was abandoned, which is that row's completed_at."""
+    from server.erasure.domain import receipts
+    from server.erasure.workers import recovery as w
+
+    checkpoints: list[dict[str, Any]] = []
+    ended = datetime(2026, 3, 4, 10, 0, 0)
+    reach = (receipts.CopyReached("loom.memory", 0),)
+
+    async def fake_run_saga(*, row, **kw):
+        row["detail"] = receipts.with_reach("", reach, ended)
+        return SimpleNamespace(
+            status="failed",
+            completed_at=ended,
+            failure_reason="x",
+            steps_completed=[],
+            verified_at=None,
+            residue_count=0,
+        )
+
+    async def fake_checkpoint(**kw):
+        checkpoints.append(kw)
+
+    async def fake_emit(**kw):
+        return None
+
+    monkeypatch.setattr(h, "run_saga", fake_run_saga)
+    monkeypatch.setattr(h, "checkpoint", fake_checkpoint)
+    monkeypatch.setattr(w.audit, "emit", fake_emit)
+    res = w.RecoveryResult()
+    await w._recover_one(row=_ledger_row(), cfg=w.RecoveryConfig(max_attempts=5), result=res)
+    (t,) = checkpoints
+    detail = json.loads(t["row"]["detail"])
+    assert detail[receipts.COPIES_REACHED] == [receipts.reach_entry(r) for r in reach]
+    assert detail[receipts.REACHED_AT] == receipts.reached_stamp(t["completed_at"])
 
 
 async def test_the_terminal_row_falls_back_to_the_ledgers_reason_when_the_saga_raises(
@@ -456,6 +515,7 @@ async def test_a_failed_abandonment_write_does_not_stop_the_next_sagas_recovery(
         ran.append(erasure_id)
         return SimpleNamespace(
             status="completed" if erasure_id == "e2" else "failed",
+            completed_at=_now(),
             steps=[],
             residue_count=0,
             residue={},
@@ -475,6 +535,7 @@ async def test_a_failed_abandonment_write_does_not_stop_the_next_sagas_recovery(
 
     monkeypatch.setattr(erasure_ledger, "list_stuck_in_progress", fake_stuck)
     monkeypatch.setattr(erasure_ledger, "list_unabandoned_exhausted", none_exhausted)
+    monkeypatch.setattr(erasure_ledger, "saga_states", none_exhausted)
     monkeypatch.setattr(h, "run_saga", fake_run_saga)
     monkeypatch.setattr(h, "checkpoint", failing_checkpoint)
     monkeypatch.setattr(w.audit, "emit", fake_emit)
@@ -547,6 +608,46 @@ async def test_a_saga_whose_abandonment_never_landed_is_abandoned_next_pass(
         "verified_at": verified_at,
     }
     assert res.failed_permanently == 1
+
+
+@pytest.mark.parametrize("current", [True, False])
+async def test_an_exhausted_row_keeps_only_a_record_its_last_run_wrote(
+    monkeypatch, current: bool
+) -> None:
+    """A build N-1 run that ended the saga last kept the record an earlier run wrote,
+    stamped with that run's end: the abandoned row drops it rather than serve it as the
+    last run's."""
+    from server.erasure.domain import receipts
+    from server.erasure.workers import recovery as w
+
+    ended = datetime(2026, 3, 4, 10, 0, 0)
+    detail = receipts.with_reach("", (receipts.CopyReached("loom.memory", 0),), ended)
+    last = ended if current else datetime(2026, 3, 4, 11, 0, 0)
+    stored = _ledger_row(attempts=5, detail=detail, completed_at=last)
+    checkpoints: list[dict[str, Any]] = []
+
+    async def no_rows(**kw):
+        return []
+
+    async def exhausted(**kw):
+        return [stored]
+
+    async def fake_checkpoint(**kw):
+        checkpoints.append(kw)
+
+    async def fake_emit(**kw):
+        return None
+
+    monkeypatch.setattr(erasure_ledger, "list_stuck_in_progress", no_rows)
+    monkeypatch.setattr(erasure_ledger, "list_unabandoned_exhausted", exhausted)
+    monkeypatch.setattr(h, "checkpoint", fake_checkpoint)
+    monkeypatch.setattr(w.audit, "emit", fake_emit)
+    await w.run_pass(w.RecoveryConfig(max_attempts=5))
+    (t,) = checkpoints
+    kept = json.loads(t["row"]["detail"] or "{}")
+    assert (receipts.COPIES_REACHED in kept) is current
+    if current:
+        assert kept[receipts.REACHED_AT] == receipts.reached_stamp(t["completed_at"])
 
 
 def test_an_exhausted_row_without_a_census_abandons_with_no_verify_columns() -> None:
@@ -1190,6 +1291,15 @@ def _no_lineage_edges(monkeypatch) -> None:
     monkeypatch.setattr(lineage_steps, "count_before", none_counted)
 
 
+def _no_verifiers(monkeypatch) -> None:
+    """No memory names the user as its verifier in an attestation made before the census."""
+
+    async def none_naming(org, spellings, *, before=None, ch=None):
+        return dict.fromkeys(memory_steps.VERIFIER_TABLES, 0)
+
+    monkeypatch.setattr(memory_steps, "count_verifier", none_naming)
+
+
 async def _zero_gauges(*, ch=None):
     return {"orphan_entity_vectors": 0, "orphan_graph_namespaces": 0}
 
@@ -1278,6 +1388,7 @@ async def test_completed_since_deletes_only_what_the_saga_left_before_its_census
     monkeypatch.setattr(memory_steps, "count_shared_versions_before", fake_history)
     _no_living_documents(monkeypatch)
     _no_lineage_edges(monkeypatch)
+    _no_verifiers(monkeypatch)
     monkeypatch.setattr(memory_steps, "delete_shared_versions_by_namespace", fake_history_step)
     monkeypatch.setattr(memory_steps, "delete_shared_versions_by_user", no_user_history_step)
     monkeypatch.setattr(erasure_census, "residue_census", no_census)
@@ -1364,6 +1475,7 @@ async def test_completed_since_bounds_a_users_late_receipts_by_the_recorded_seco
     monkeypatch.setattr(memory_steps, "count_shared_versions_before", fake_history)
     _no_living_documents(monkeypatch)
     _no_lineage_edges(monkeypatch)
+    _no_verifiers(monkeypatch)
     monkeypatch.setattr(memory_steps, "delete_shared_versions_by_user", fake_history_step)
     monkeypatch.setattr(memory_steps, "delete_shared_versions_by_namespace", no_ns_step)
     monkeypatch.setattr(erasure_ledger, "list_completed_requests", fake_completed)
@@ -1415,6 +1527,7 @@ async def test_completed_since_exits_1_while_late_receipts_are_left(monkeypatch)
     _no_shared_history(monkeypatch)
     _no_living_documents(monkeypatch)
     _no_lineage_edges(monkeypatch)
+    _no_verifiers(monkeypatch)
     monkeypatch.setattr(erasure_ledger, "list_completed_requests", fake_completed)
     monkeypatch.setattr(graph_steps, "count_orphan_row_links", _no_orphan_links)
     monkeypatch.setattr(ledger_steps, "count_late_read_receipts", fake_late)
@@ -1471,6 +1584,7 @@ async def test_completed_since_reports_an_unread_directory_and_deletes_nothing(
     _no_shared_history(monkeypatch)
     _no_living_documents(monkeypatch)
     _no_lineage_edges(monkeypatch)
+    _no_verifiers(monkeypatch)
     monkeypatch.setattr(erasure_ledger, "list_completed_requests", fake_completed)
     monkeypatch.setattr("server.erasure.app.saga_steps.folded_spellings", directory_down)
     monkeypatch.setattr(graph_steps, "count_orphan_row_links", fake_orphans)
@@ -1491,6 +1605,7 @@ async def test_completed_since_refuses_a_row_with_no_census_time(monkeypatch) ->
     """Without a census time the namespace step is the saga's own, which deletes every
     receipt of the namespace: the row is refused before any read."""
     from server.cli import hygiene
+    from server.erasure.store import steps_pg
 
     async def no_store_call(*a, **k):
         raise AssertionError("a row with no census time is refused before any read")
@@ -1513,6 +1628,9 @@ async def test_completed_since_refuses_a_row_with_no_census_time(monkeypatch) ->
     monkeypatch.setattr(living_steps, "delete_drafts_by_user", no_store_call)
     monkeypatch.setattr(living_steps, "count_document_people_before", no_store_call)
     monkeypatch.setattr(living_steps, "scrub_document_people", no_store_call)
+    monkeypatch.setattr(memory_steps, "count_verifier", no_store_call)
+    monkeypatch.setattr(memory_steps, "scrub_verifier_by_user", no_store_call)
+    monkeypatch.setattr(steps_pg, "scrub_pg_verifier", no_store_call)
     monkeypatch.setattr("server.erasure.app.saga_steps.folded_spellings", no_store_call)
     for row in (
         _ledger_row(verified_at=None),
@@ -1957,6 +2075,7 @@ async def test_completed_since_takes_only_completed_sagas(monkeypatch, capsys) -
     _no_shared_history(monkeypatch)
     _no_living_documents(monkeypatch)
     _no_lineage_edges(monkeypatch)
+    _no_verifiers(monkeypatch)
     monkeypatch.setattr(erasure_ledger, "list_failed_requests", fake_failed)
     monkeypatch.setattr(erasure_ledger, "list_completed_requests", fake_completed)
     monkeypatch.setattr(graph_steps, "count_orphan_row_links", fake_orphans)

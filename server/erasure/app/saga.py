@@ -24,7 +24,14 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
-from server.core import governance_journal, lease_writes, pg, write_deadline
+from server.core import (
+    governance_journal,
+    lease_writes,
+    object_store,
+    pg,
+    ttl_cache,
+    write_deadline,
+)
 from server.core.background import create_deferred_task
 from server.core.datetimes import as_aware_utc
 from server.core.error_summary import error_summary
@@ -37,6 +44,7 @@ from server.core.errors import (
 from server.core.naming import is_mirror_name
 from server.core.pg import PostgresUnavailableError
 from server.erasure.api.erasure import (
+    CopyReachedOut,
     ErasureRequestInput,
     ErasureRequestOutput,
     _ErasureStepResult,
@@ -60,8 +68,10 @@ from server.erasure.app.saga_steps import (
     beside_holds,
     census_spellings,
     erased_scope,
+    mirrors_reached,
     record_held_waits,
 )
+from server.erasure.domain import receipts
 from server.erasure.domain.failure_reason import SPEAKER_HANDED_OFF
 from server.erasure.domain.receipts import audit_subject, receipt_version
 from server.erasure.domain.scopes import (
@@ -85,9 +95,14 @@ from server.memory.app import webhooks
 from server.memory.app.kind_status import WaitsForErasure
 from server.memory.app.provenance import writer_actor
 from server.observability import audit
+from server.settings import settings
 from server.workers import pass_context
 
 log = logging.getLogger(__name__)
+
+# The census scopes whose steps delete document originals from the bucket; a session's
+# and a person's steps delete none, so their receipts name no bucket copy.
+_ORIGINALS_SCOPES = frozenset({"namespace", "user_id"})
 
 # Failures of the moment (a store that refused or timed out, a busy lease): one
 # warning line, no traceback.
@@ -227,7 +242,7 @@ SESSION_CARRIED_STEPS = frozenset(
 # The first schema whose builds write every saga's receipt before its completed row, and
 # a session saga's start before its ledger rows, failing the request, or the saga, when
 # one is not written (`begin_erasure`, `audit.receipt`).
-RECEIPTS_MIGRATION = 321  # tests/unit/test_erasure_session_scope.py ties it to the file
+RECEIPTS_MIGRATION = 325  # tests/unit/test_erasure_session_scope.py ties it to the file
 
 
 def audit_actor(row: Mapping[str, Any]) -> str:
@@ -833,6 +848,8 @@ async def _record_failed(run: _Run, error: Exception) -> ErasureRequestOutput:
     reason = str(error) if isinstance(error, ErasureStepError) else caller_text(error)
     census = _census(run.verify)
     completed_at = datetime.now(UTC).replace(tzinfo=None)
+    reach = await _reach(run, census, completed_at)
+    row["detail"] = receipts.with_reach(row.get("detail", ""), reach, completed_at)
     # a wait on another's work or a pass that progressed, not a failure to count
     if _gives_back_attempt(error):
         row["attempts"] = max(0, int(row["attempts"]) - 1)
@@ -873,6 +890,7 @@ async def _record_failed(run: _Run, error: Exception) -> ErasureRequestOutput:
         residue={t: n for t, n in (run.verify.get("per_table") or {}).items() if n},
         verified_at=run.verify.get("verified_at"),
         census=census,
+        copies_reached=_reach_out(reach),
         failure_reason=reason[:512],
         steps_completed=sorted(run.completed),
     )
@@ -890,18 +908,21 @@ async def _record_completed(run: _Run) -> ErasureRequestOutput:
         input.org, _erased_namespaces(input.scope_type, run.scope_value), erasure_id
     )
     census = _census(run.verify)
+    # The stores the run reached are judged at its completion, which its receipt carries.
+    completed_at = datetime.now(UTC).replace(tzinfo=None)
+    reach = await _reach(run, census, completed_at)
     verified = run.verify.get("verified_at")
-    receipt = (input, row, erasure_id, run.steps, census, run.requested_at, verified, run.run_id)
     # The ledger drops a saga's rows with its TTL, a session saga's 7 days after its
     # request, and then the receipt is its only record (`loom restore-carry export` reads
     # it): written before the completed row, one not written fails the run, which runs again.
     try:
-        await _audit_completed(*receipt)
+        await _audit_completed(
+            input, row, erasure_id, run.steps, census, reach, run.requested_at, verified, run.run_id
+        )
     except Exception as e:  # noqa: BLE001 — the run's failure, retried as a step's
         log.warning("erasure %s: receipt not written: %s", erasure_id, error_summary(e))
         return await _record_failed(run, ErasureStepError("audit.receipt", e))
-    # After the receipt: the completed row lands within one insert of its time.
-    completed_at = datetime.now(UTC).replace(tzinfo=None)
+    row["detail"] = receipts.with_reach(row.get("detail", ""), reach, completed_at)
     await checkpoint(
         row=row,
         status="completed",
@@ -927,8 +948,53 @@ async def _record_completed(run: _Run) -> ErasureRequestOutput:
         residue={},
         verified_at=run.verify.get("verified_at"),
         census=census,
+        copies_reached=_reach_out(reach),
         steps_completed=sorted(run.completed),
     )
+
+
+async def _reach(
+    run: _Run, census: dict[str, int] | None, completed_at: datetime
+) -> tuple[receipts.CopyReached, ...] | None:
+    """The stores the run reached (`receipts.copies_reached`), from its census and steps;
+    None with no complete census. A namespace scope's verify step left what the document
+    bucket does with an erased original; a run of a scope whose steps delete originals
+    without it (a user's, whose deleted keys cannot be listed again, or a namespace's that
+    stopped before that step) reads the bucket's rules here. A refused read of them is
+    noted on the record, never a failure: the doctor's `document_bucket_lifecycle` line is
+    the gate. A person's census counts only what is left, so every table it counts is
+    named, with 0 when none is."""
+    if census is None:
+        return None
+    scope = census_scope_type(run.input.scope_type)
+    bucket: receipts.BucketReach | None = run.verify.get("bucket")
+    if bucket is None and settings.document_s3_bucket and scope in _ORIGINALS_SCOPES:
+        try:
+            rules = await object_store.bucket_rules_async(
+                settings.document_s3_bucket, object_store.root_prefix()
+            )
+            bucket = receipts.BucketReach(rules.versioned, rules.days, not rules.error)
+        except Exception as e:  # noqa: BLE001 — a receipt's record never fails the erasure
+            log.warning("erasure %s: bucket rules unread: %s", run.erasure_id, error_summary(e))
+            bucket = receipts.BucketReach(False, None, False)
+    if scope == "speaker":
+        census = dict.fromkeys(erasure_census.census_tables(scope), 0) | census
+    return receipts.copies_reached(
+        census,
+        [(s.step, s.rows_affected) for s in run.steps],
+        erasure_census.step_owners(scope),
+        completed_at=completed_at,
+        bucket=bucket,
+        cache_ttl_s=ttl_cache.ENTRY_LIFE_MAX_S,
+        mirrors=int(run.verify.get("mirrors") or 0),
+    )
+
+
+def _reach_out(reach: Sequence[receipts.CopyReached] | None) -> list[CopyReachedOut] | None:
+    """The records as `erasure.request` answers them, each with its label."""
+    if reach is None:
+        return None
+    return [CopyReachedOut.of(receipts.reach_entry(r)) for r in reach]
 
 
 # Set while `loom restore-carry apply` runs or completes a saga in its own process, which
@@ -954,15 +1020,23 @@ async def _audit_completed(
     erasure_id: str,
     steps: list[_ErasureStepResult],
     census: dict[str, int] | None,
+    reach: Sequence[receipts.CopyReached] | None,
     requested_at: datetime,
     verified_at: datetime | None,
     run_id: str,
 ) -> None:
     """The durable receipt is safe for the namespace administrator who reads it, and raises
-    when its row is not written. `verified_at` is when the census found the scope
-    empty: a session's turns written after it stay (`restore_carry._erasure`). `run_id`
-    names the run whose start it closes (`audit_started`); an apply's, which ran no step,
-    names none. One the apply wrote in its own process says so (`restore_carry_apply`)."""
+    when its row is not written. The census is in it already, so of the stores reached it
+    adds only those that are no census key: the noncurrent versions, the process caches
+    and the mirrors. `verified_at` is when the census found the scope empty: a session's
+    turns written after it stay (`restore_carry._erasure`). `run_id` names the run whose
+    start it closes (`audit_started`); an apply's, which ran no step, names none. One the
+    apply wrote in its own process says so (`restore_carry_apply`)."""
+    extra = [
+        receipts.reach_entry(r)
+        for r in reach or ()
+        if r.store in (receipts.NONCURRENT_RESIDUE, receipts.PROCESS_CACHES, receipts.MIRRORS)
+    ]
     receipt: dict[str, Any] = {
         "erasure_id": erasure_id,
         "scope_type": input.scope_type,
@@ -973,6 +1047,7 @@ async def _audit_completed(
         "steps": [s.model_dump() for s in steps],
         # Counts only: a copy of the receipt that outlives the ledger row.
         "census": census,
+        "reach_extra": extra,
         "verified_at": as_aware_utc(verified_at).isoformat() if verified_at else None,
         "run": run_id,
     }
@@ -1018,7 +1093,7 @@ async def _complete_carried(
     checkpointed, which ran no step in this store: the row names every step and the census
     time; returns its `completed_at`."""
     requested = row["requested_at"]
-    await _audit_completed(input, row, erasure_id, [], None, requested, verified_at, "")
+    await _audit_completed(input, row, erasure_id, [], None, None, requested, verified_at, "")
     completed_at = datetime.now(UTC).replace(tzinfo=None)
     await checkpoint(
         row=row,
@@ -1112,17 +1187,21 @@ async def _census_tail(
     completed: set[str],
 ) -> None:
     """Run the residue census after a step failure, filling `verify` as the step does
-    (`verified_at` only when every store was counted), never raising: residue here is
-    evidence on the failed row, not a second failure. A no-op once the verify step ran."""
+    (`verified_at` only when every store was counted, and the mirrors it reached), never
+    raising: residue here is evidence on the failed row, not a second failure. A no-op once
+    the verify step ran."""
     if verify:
         return
+    mirrors = 0
     try:
         if scope_type == "speaker":
             run = await speaker_saga.start_run(org, str(row["id"]), str(scope_value), row)
             per_table: dict[str, int] = await speaker_saga.speaker_residue(run)
             unread: dict[str, Exception] = {}
         else:
-            per_table, unread = await _evidence_tail(org, scope_type, scope_value, row, completed)
+            per_table, unread, mirrors = await _evidence_tail(
+                org, scope_type, scope_value, row, completed
+            )
     except Exception as e:  # noqa: BLE001 — the step's error is the reason; this is a footnote
         log.warning("erasure: census tail failed after a step failure: %s", error_summary(e))
         return
@@ -1130,6 +1209,7 @@ async def _census_tail(
         log.warning("erasure: census tail could not read %s: %s", store, error_summary(error))
     verify["per_table"] = per_table
     verify["count"] = sum(per_table.values())
+    verify["mirrors"] = mirrors
     if not unread:
         verify["verified_at"] = datetime.now(UTC).replace(tzinfo=None)
 
@@ -1140,13 +1220,19 @@ async def _evidence_tail(
     scope_value: str | Sequence[str],
     row: RequestRow,
     completed: set[str],
-) -> tuple[dict[str, int], dict[str, Exception]]:
-    """The census of a scope the evidence census counts: (counts, the stores unread)."""
+) -> tuple[dict[str, int], dict[str, Exception], int]:
+    """The census of a scope the evidence census counts: (counts, the stores unread, the
+    mirrors reached), over the scope `erased_scope` expands, as the verify step counts."""
     spellings = await census_spellings(org, scope_type, scope_value)
     async with erased_scope(org, scope_type, scope_value) as scope:
+        mirrors = 0
         if scope_type == "namespace":
             await _mark_mirrored(row, scope, completed)
-        return await erasure_census.evidence_census(org, scope_type, scope, spellings=spellings)
+            mirrors = mirrors_reached(scope)
+        per_table, unread = await erasure_census.evidence_census(
+            org, scope_type, scope, spellings=spellings
+        )
+    return per_table, unread, mirrors
 
 
 def verify_columns_from_output(out: ErasureRequestOutput | None) -> VerifyColumns:

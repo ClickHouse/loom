@@ -356,7 +356,7 @@ async def test_code_synthesis_checks_its_ledger_user_before_building_a_client(
     monkeypatch.setattr(
         code_ask, "resolve_code_thresholds", AsyncMock(return_value=(0.5, 0.1, 0.62))
     )
-    monkeypatch.setattr(code_ask, "index_as_of", AsyncMock(return_value={}))
+    monkeypatch.setattr("server.code.app.common.index_as_of", AsyncMock(return_value={}))
     monkeypatch.setattr("server.embedding.embedder.get_embedder", lambda: object())
     monkeypatch.setattr("server.llm.client.get_llm_client", client)
     monkeypatch.setattr(settings, "code_ask_llm_model", "")

@@ -19,7 +19,8 @@ import asyncpg
 import pytest
 
 from server.cli import authority_mover as mover
-from server.core import ch_params, pg
+from server.core import ch_params, content_keys, pg
+from server.knowledge.domain.sealed_documents import open_document
 from server.knowledge.domain.serving import Serving, serves
 from server.knowledge.store import datasets, pg_datasets, pg_documents
 from server.knowledge.store.documents import DOCUMENT_COLUMNS, build_document_row
@@ -94,9 +95,13 @@ def _from_clickhouse(row: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+# The content key the commit seals a source's head under.
+KEY = bytes(range(32))
+
+
 class _Commit:
     """A Postgres transaction for `pg_documents.commit`: no head held, nothing erased, no
-    limit; records the head it inserts."""
+    limit, every source's key `KEY`; records the head it inserts."""
 
     def __init__(self) -> None:
         self.head: tuple[Any, ...] = ()
@@ -105,6 +110,11 @@ class _Commit:
         return "OK"
 
     async def fetch(self, sql: str, *args: Any) -> list[Any]:
+        if sql == content_keys._READ_KEYS:
+            return [
+                {"org": o, "namespace": n, "key_id": k, "key": KEY}
+                for o, n, k in zip(*args, strict=True)
+            ]
         return []
 
     async def fetchval(self, sql: str, *args: Any) -> Any:
@@ -145,7 +155,8 @@ async def test_a_document_converts_to_the_head_the_postgres_authority_writes(
 ) -> None:
     """Fails when the mover's head of a ClickHouse document differs from the head a
     Postgres-authority commit of the writer's row stores, in any column but its commit time
-    and the chunks it records."""
+    and the chunks it records. The commit's row is sealed and the mover's plain, as the boot
+    seals it later: they are compared opened."""
     written = _document(**over)
     org, ns, uri, version, revision, deleted, user_id, stored, *_chunks = await _committed(
         monkeypatch, written
@@ -159,7 +170,7 @@ async def test_a_document_converts_to_the_head_the_postgres_authority_writes(
         "deleted": deleted,
         "user_id": user_id,
     }
-    assert head["row"] == stored
+    assert head["row"] == open_document(stored, KEY)
     assert head["committed_at"] == datetime(2030, 3, 17, 17, 46, 40, 123456, tzinfo=UTC)
     assert (head["chunks_revision"], head["chunks_version"]) == (None, None)
 
