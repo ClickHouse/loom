@@ -21,6 +21,7 @@ from server.code.app import coverage_watch as h
 from server.code.app import watches as svc
 from server.code.app.index import commit_coverage as cc
 from server.code.domain.coverage_watch import CoverageWatch
+from server.code.domain.index.remote import path_repo_name
 from server.code.store import coverage_watches as wrepo
 from server.code.store import pg_coverage_watches as pg_watches
 from server.code.workers import coverage_notify as code_coverage_notify
@@ -630,14 +631,20 @@ async def test_a_tier_nothing_here_can_run_holds_back_no_watch(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("by_path", [False, True], ids=["branch-of-a-mirror", "added-by-path"])
 @pytest.mark.parametrize("sandbox", [False, True], ids=["no-sandbox", "sandbox"])
 async def test_a_first_run_the_entry_cannot_get_here_holds_back_no_watch(
-    fake: Fake, history: tuple[str, list[str]], monkeypatch: pytest.MonkeyPatch, sandbox: bool
+    fake: Fake,
+    history: tuple[str, list[str]],
+    monkeypatch: pytest.MonkeyPatch,
+    sandbox: bool,
+    by_path: bool,
 ) -> None:
     """Loom Lite with code_scip_full on and uploads off, an entry added through
     `code.repo.add` over a local mirror whose tree has a root CMakeLists.txt. Without the
     sandbox code_scip_full skips it, so the watch on the head the fast tier reached is
-    delivered. With the sandbox it waits for C++'s first run."""
+    delivered. With the sandbox it waits for C++'s first run. No worker reads an entry added
+    by path without the sandbox, the Python one, which builds nothing, included."""
     from server.code.app.index import sandbox as sandbox_mod
     from server.code.domain.index import repos
     from server.settings import LITE_DEFAULTS, settings
@@ -649,19 +656,23 @@ async def test_a_first_run_the_entry_cannot_get_here_holds_back_no_watch(
             monkeypatch.setattr(settings, name, value)
     monkeypatch.setattr(settings, "code_scip_apply_enabled", False)
     monkeypatch.setattr(settings, "code_scip_full_enabled", True)
+    monkeypatch.setattr(settings, "code_scip_py_delta_enabled", True)
     monkeypatch.setattr(sandbox_mod, "_available", sandbox)
     cfg = dataclasses.replace(
         repos.repo_for_namespace(ORG, NS), source="registry", git_remote=fake.git_dir
     )
+    if by_path:
+        cfg = dataclasses.replace(cfg, repo=path_repo_name(fake.git_dir))
     monkeypatch.setattr(
         repos, "repo_for_namespace", lambda o, n: cfg if (o, n) == (ORG, NS) else None
     )
-    fake.tree = {"CMakeLists.txt"}
+    fake.tree = {"pyproject.toml" if by_path else "CMakeLists.txt"}
     fake.state = {"git_head": {"value": b}}
     out = await h.handle_code_coverage_watch(_watch(b))
     assert out.commit_coverage is not None
     if sandbox:
-        assert not out.ready and out.commit_coverage.waiting_on == ["C++"]
+        waits = ["C++", "Python"] if by_path else ["C++"]
+        assert not out.ready and out.commit_coverage.waiting_on == waits
         assert (await svc.notify_once()).emitted == 0 and not fake.events
     else:
         assert out.ready and out.emitted and len(fake.events) == 1

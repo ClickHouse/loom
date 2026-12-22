@@ -34,8 +34,8 @@ from server.code.app.index.entry_lock import (
     pass_lease,
 )
 from server.code.app.index.git_proxy import GitProxyRefused, NetworkGit
-from server.code.app.index.gitrepo import is_local_remote, upload_pack_args
-from server.code.app.index.local_paths import path_entry_skip
+from server.code.app.index.gitrepo import is_local_remote, is_path_entry, upload_pack_args
+from server.code.app.index.local_paths import SANDBOX_SKIP, path_entry_skip
 from server.code.app.index.output_mask import Unmasked
 from server.code.app.index.pass_budget import cut_key, rotate_to
 from server.code.app.index.producer_inference import worker_owns
@@ -429,7 +429,9 @@ def unsandboxed_reason(
 ) -> str:
     """`unsandboxed_skip`'s rule for a host where the sandbox does (`sandbox`) or does not
     run: why the entry's job must not run there, '' when it may. No probe and no log, so
-    a status can ask it."""
+    a status can ask it. An entry added by path is read only inside the sandbox."""
+    if not sandbox and is_path_entry(cfg):
+        return SANDBOX_SKIP
     required = settings.code_sandbox_required
     if (cfg.source != "registry" and not required) or sandbox:
         return ""
