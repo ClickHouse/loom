@@ -37,14 +37,21 @@ BASELINE = {
     # read_link: open_artifact's refusal, which quotes only the link the caller sent, kept
     # in LinkExpired and LinkInvalid, whose text no caller answers (each answers its own).
     "server/auth/consent.py": 1,
+    # verify_proof's ProofError: Loom-written, it names the check the caller's own proof
+    # failed and quotes of the proof only its method.
+    "server/auth/dpop.py": 1,
     # three of them in open_artifact: PyJWT's text of the link or code the caller sent, as
     # verify_token's quote the caller's own token.
     "server/auth/jwt.py": 9,
     "server/auth/login.py": 1,
     "server/auth/machines.py": 3,
+    # the token endpoint's ProofError, as dpop.py's.
+    "server/auth/oauth.py": 1,
     "server/auth/oidc.py": 1,
     "server/auth/routes.py": 2,
     "server/auth/scim_routes.py": 1,
+    # PyJWT's text of the event token the caller posted, as jwt.py's.
+    "server/auth/security_events.py": 1,
     "server/auth/self_signup.py": 1,
     "server/boot.py": 1,
     "server/clients/_http_errors.py": 1,

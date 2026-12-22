@@ -8021,6 +8021,7 @@ export interface CatalogCard {
   rate?: KnowledgeSourceRate | null;
   cost_30d?: CostView | null;
   live?: LiveCardView | null;
+  mode_advice?: ModeAdvice | null;
   continued?: boolean;
 }
 
@@ -8202,6 +8203,21 @@ export interface LiveParamView {
   max_range_s?: number | null;
   pair?: string | null;
   description?: string;
+}
+
+export interface ModeAdvice {
+  computed_at: string; // date-time
+  window_days: number;
+  moves?: ModeMove[];
+}
+
+export interface ModeMove {
+  data_set: string;
+  current: RungView;
+  to: RungView;
+  reasons?: string[];
+  signals?: Record<string, number> | null;
+  applicable?: boolean;
 }
 
 export interface PushedSet {
@@ -8753,6 +8769,7 @@ export interface CoveringRow {
   source_uri: string;
   title: string;
   text_owner: TextOwner;
+  source_class?: string;
   location: string;
   section: string;
   section_path?: string[];
@@ -9069,6 +9086,7 @@ export interface DraftOut {
   namespace: string;
   source_uri: string;
   title: string;
+  source_class?: string;
   author: string;
   author_kind: "person" | "agent";
   session_id: string;
@@ -9197,6 +9215,13 @@ export interface KnowledgeGapsListOutput {
   enabled?: boolean;
 }
 
+export interface FetchItem {
+  source_uri: string;
+  namespace?: string | null;
+  lines?: LineRange | null;
+  chars?: CharRange | null;
+}
+
 export interface LineRange {
   start: number;
   end: number;
@@ -9214,7 +9239,8 @@ export interface KnowledgeGetInput {
   reply_set?: string | null;
   org: string;
   namespace: string;
-  source_uri: string;
+  source_uri?: string;
+  items?: FetchItem[] | null;
   include_superseded?: boolean;
   known_as_of?: string | null;
   revision?: number | null;
@@ -9319,6 +9345,76 @@ export interface DiscussionParticipant {
   email?: string | null;
 }
 
+export interface FetchItemOut {
+  namespace?: string | null;
+  body_total?: number | null;
+  line_count?: number | null;
+  range?: TextRange | null;
+  complete?: boolean | null;
+  evidence?: "complete" | "partial" | null;
+  found?: boolean | null;
+  source_uri: string;
+  title?: string | null;
+  description?: string | null;
+  content?: string | null;
+  tags?: string[] | null;
+  metadata?: Record<string, unknown> | null;
+  ingested_at?: string | null;
+  superseded?: boolean | null;
+  doc_id?: string | null;
+  revision?: number | null;
+  source_class?: string | null;
+  author_kind?: string | null;
+  evidence_class?: string | null;
+  format?: string | null;
+  parser?: string | null;
+  coverage?: Record<string, unknown> | null;
+  extraction?: Record<string, unknown> | null;
+  content_sha256?: string | null;
+  source_link?: string | null;
+  source_modified_at?: string | null;
+  created_at?: string | null;
+  authority?: "primary" | "authoritative" | "corroborating" | "unrated";
+  synced_from?: SyncedFrom | null;
+  properties?: Record<string, string> | null;
+  text_owner?: TextOwner | null;
+  write_note?: string | null;
+  stale_sections?: MarkOut[] | null;
+  derived_from?: DerivedFromOut[] | null;
+  replaced_by?: ReplacedByOut | null;
+  replaces?: ReplacesOut[] | null;
+  rests_on?: RestsOnOut[] | null;
+  protected?: boolean | null;
+  protected_by?: string | null;
+  protected_at?: string | null;
+  protected_prefix?: string | null;
+  change_note?: string | null;
+  published_by?: string | null;
+  your_draft?: DraftOut | null;
+  draft?: DraftOut | null;
+  drafts?: DraftOut[] | null;
+  as_recorded?: "" | "exact" | "identified";
+  passages?: DocumentPassage[] | null;
+  doc_version?: number | null;
+  recorded_at?: string | null;
+  since?: "current" | "changed" | "deleted" | null;
+  superseded_at?: string | null;
+  restored_since?: boolean | null;
+  history_coverage?: Coverage | null;
+  hidden_omitted?: number;
+  hidden_note?: string;
+  hidden_passages?: HiddenPassageOut[];
+  bidi_controls?: number;
+  machine_omitted?: number;
+  discussion?: DiscussionDocument | null;
+  truncated?: boolean;
+  cut?: Cut | null;
+  set_changed?: boolean | null;
+  on_hold?: boolean | null;
+  hold_ids?: string[] | null;
+  deferred?: boolean;
+}
+
 export interface KnowledgeGetOutput {
   namespace?: string | null;
   body_total?: number | null;
@@ -9386,6 +9482,7 @@ export interface KnowledgeGetOutput {
   set_changed?: boolean | null;
   on_hold?: boolean | null;
   hold_ids?: string[] | null;
+  items?: FetchItemOut[] | null;
 }
 
 export interface KnowledgeGrepInput {
@@ -9415,6 +9512,7 @@ export interface GrepLine {
   context_before?: string[];
   context_after?: string[];
   hidden?: string;
+  source_class?: string;
 }
 
 export interface KnowledgeGrepOutput {
@@ -9627,6 +9725,7 @@ export interface DecisionStage {
 export interface InspectDocument {
   source_uri: string;
   title: string;
+  source_class?: string;
   format: string;
   source_scheme: string;
   version: number;
@@ -10203,6 +10302,7 @@ export interface KnowledgeListEntry {
   namespace: string;
   source_uri: string;
   title: string;
+  source_class?: string;
   topic?: string;
   description?: string;
   tags: string[];
@@ -10322,6 +10422,7 @@ export interface KnowledgeOutlineOutput {
   found: boolean;
   source_uri: string;
   title?: string;
+  source_class?: string;
   structured?: boolean;
   chunk_count?: number;
   sections?: OutlineEntry[];
@@ -11136,6 +11237,7 @@ export interface KnowledgeLiveHit {
   provider: "gdrive" | "notion" | "linear";
   content?: string;
   source: LiveSourceRef;
+  source_class?: "external";
 }
 
 export interface LiveSourceOutcome {
@@ -16406,6 +16508,7 @@ export interface HookDocumentRow {
   source_uri: string;
   title: string;
   text_owner: TextOwner;
+  source_class?: string;
   location: string;
   section: string;
   section_path?: string[];
@@ -16422,7 +16525,6 @@ export interface HookDocumentRow {
   text?: string;
   substituted?: string;
   author_kind?: "person" | "agent" | "worker";
-  source_class?: string;
   pointer: string;
   note?: string;
   checkout?: CheckoutLinesOut | null;
@@ -16468,6 +16570,7 @@ export interface AnchoredSection {
   section_path?: string[];
   ordinal?: number;
   text_owner: TextOwner;
+  source_class?: string;
   mark?: MarkOut | null;
   write_mode: "publish" | "draft" | "protected" | "repository" | "source" | "source_draft" | "source_protected" | "file" | "file_protected" | "file_refused";
   edit_line: string;
@@ -22823,7 +22926,8 @@ export interface SearchQueryInput {
   kinds?: string[];
   order?: "relevance" | "recent" | null;
   recipe?: "" | "fast" | "balanced" | "quality" | "verbatim" | "code" | "temporal" | "graph";
-  bodies?: "full" | "excerpt" | "none" | "unit";
+  bodies?: "full" | "excerpt" | "none" | "unit" | null;
+  body_budget_tokens?: number | null;
   explain?: boolean;
   live?: boolean;
   live_deadline_ms?: number | null;
@@ -26250,7 +26354,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.formats", group: "knowledge", method: "formats", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 5500, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
   { name: "knowledge.gaps.draft", group: "knowledge", method: "gapsDraft", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 30000, audit: true, readOnly: false },
   { name: "knowledge.gaps.list", group: "knowledge", method: "gapsList", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: false },
-  { name: "knowledge.get", group: "knowledge", method: "get", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 30, audit: false, readOnly: true, timeFields: ["known_as_of", "revision"], coverageField: "history_coverage", appliedFields: {"chars": "", "draft": "", "draft_id": "", "include_hidden": "", "include_turns": "", "lines": "", "machine_authored": "", "reply_unit": "", "turns_cursor": "", "reply_offset": ""} },
+  { name: "knowledge.get", group: "knowledge", method: "get", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 30, audit: false, readOnly: true, timeFields: ["known_as_of", "revision"], coverageField: "history_coverage", appliedFields: {"chars": "", "draft": "", "draft_id": "", "include_hidden": "", "include_turns": "", "items": "items", "lines": "", "machine_authored": "", "reply_unit": "", "turns_cursor": "", "reply_offset": ""} },
   { name: "knowledge.grep", group: "knowledge", method: "grep", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 3000, audit: false, readOnly: true, appliedFields: {"include_hidden": "", "reply_offset": ""} },
   { name: "knowledge.ingest", group: "knowledge", method: "ingest", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 60, audit: false, readOnly: false, appliedFields: {"recheck_hidden": "", "transcription": ""} },
   { name: "knowledge.ingest_cancel", group: "knowledge", method: "ingestCancel", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 60, audit: false, readOnly: false },

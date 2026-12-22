@@ -235,6 +235,7 @@ from server.knowledge.domain.sources import (
     CUT_READER_BOUND,
     CUT_TIME,
     DISABLED_ACTION,
+    FIRST_FULL_KEY,
     GDRIVE_MIME_TYPES,
     GDRIVE_ROLLING_MIGRATION,
     LAST_OK_AT,
@@ -4088,7 +4089,7 @@ def _date_first_full(detail: dict[str, Any], turn: TurnResult, now: str) -> None
         detail.setdefault("changes_from", turn.started_at)
     walked = turn.kind_state.get("full_listed_at")
     if (turn.full and turn.complete) or (walked and walked != detail.get("full_listed_at")):
-        detail.setdefault("first_full_at", now)
+        detail.setdefault(FIRST_FULL_KEY, now)
 
 
 def _ok_at(stored: Mapping[str, Any], turn: TurnResult, now: str) -> str:

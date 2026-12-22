@@ -131,6 +131,7 @@ from server.knowledge.app import (
     document_state,
     item_links_write,
     legal_holds,
+    mode_advice,
     screening,
     source_access,
     source_draw,
@@ -2857,6 +2858,8 @@ async def _update(
     updated, change = await _commit_update(
         src, input, plan, repo, links, sent, config.config if config is not None else None
     )
+    if window := mode_advice.applied_window(src, updated):
+        await mode_advice.clear(updated, window)  # a rolling source's window is its mode
     probe = plan.probe if plan is not None else KnowledgeSourceProbe()
     return KnowledgeSourceUpdateOutput(
         name=updated.name,

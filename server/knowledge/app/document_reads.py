@@ -31,6 +31,7 @@ from server.core.diagnostics import private_work
 from server.core.error_summary import error_summary
 from server.core.errors import (
     CursorOrderChangedError,
+    LimitExceededError,
     PastTimeUnsupportedError,
     ReplyBudgetTooSmallError,
     ValidationError,
@@ -51,6 +52,7 @@ from server.knowledge.api.models_discussion import DiscussionDocument
 from server.knowledge.api.models_knowledge import (
     GET_NARROW,
     DocumentPassage,
+    FetchItemOut,
     HiddenPassageOut,
     KnowledgeGetInput,
     KnowledgeGetOutput,
@@ -68,6 +70,7 @@ from server.knowledge.app import (
     discussion_hits,
     document_rules,
     drafts,
+    fetch_items,
     hidden_reads,
     legal_holds,
     lifecycle,
@@ -117,6 +120,7 @@ from server.observability import degradations
 from server.observability.budget_shape import note_budget_shape
 from server.operations.read_projection import FETCH_ALWAYS
 from server.operations.read_projection import resolve as _resolve_projection
+from server.settings import settings
 
 if TYPE_CHECKING:
     from server.knowledge.app.copy_freshness import Withheld
@@ -125,13 +129,15 @@ if TYPE_CHECKING:
     from server.memory.domain.corpus_synthesis import CorpusChunk
 
 _LIST_ALWAYS = frozenset({"namespace", "source_uri"})
-# A topic, a link, a date, anchor and decision warnings, the properties, the living
-# fields, a replacer and the protection come with a list row whatever `fields` names: a
-# reader that asked for one by name would get a 422 from a replica still on a build
-# without it. A projected row carries no key for one that holds null or the value of a
-# document without it, given here (`[]` for `open_drafts`: no draft waits); `properties`
-# is `{}`, not None, for a document parsed with no property.
+# The source class (which the MCP fence reads), a topic, a link, a date, anchor and
+# decision warnings, the properties, the living fields, a replacer and the protection
+# come with a list row whatever `fields` names: a reader that asked for one by name
+# would get a 422 from a replica still on a build without it. A projected row carries no
+# key for one that holds null or the value of a document without it, given here (`[]`
+# for `open_drafts`: no draft waits); `properties` is `{}`, not None, for a document
+# parsed with no property.
 _LIST_WHEN_SET: Mapping[str, object] = {
+    "source_class": "",
     "topic": "",
     "source_link": None,
     "source_modified_at": None,
@@ -162,6 +168,13 @@ BAD_CHARS = "chars.end must be at least chars.start"
 BAD_RESUME = (
     "knowledge.get reads on by reply_offset and reply_set alone; send the cut.next it "
     "returned, unchanged"
+)
+# The refusals of a call that names no document, or `items` beside a field that reads
+# one document.
+SOURCE_URI_REQUIRED = "source_uri or items is required"
+ITEMS_WITH_SOURCE_URI = (
+    "items reads each document as current and whole or by its own range; send {names} on "
+    "a single-document call"
 )
 Key = tuple[str, str]  # (namespace, source_uri)
 # What the continuation of a read at a past time counts on each form of its answer: the
@@ -716,6 +729,7 @@ def list_entries(
             namespace=r["namespace"],
             source_uri=r["source_uri"],
             title=r["title"] or "",
+            source_class=r["source_class"],
             topic=facts.topics.get((r["namespace"], r["source_uri"]), ""),
             description=r.get("description") or "",
             tags=list(r["tags"]),
@@ -928,7 +942,7 @@ async def handle_knowledge_outline(input: KnowledgeOutlineInput) -> KnowledgeOut
         shown = [r for r in rows if input.include_hidden or not r.hidden]
         chunks = [_outline_chunk(r.chunk_idx, r.content, r.chunk_metadata) for r in shown]
         labels = {r.chunk_idx: r.hidden_reason for r in shown if r.hidden_reason}
-        output = _outline_output(input, doc.title or "", chunks, labels)
+        output = _outline_output(input, doc.title or "", doc.source_class, chunks, labels)
         output.hidden_omitted = len(rows) - len(shown)
         return await anchor_views.outline(output, doc, chunks, anchors, marks)
     if not plan.marked:
@@ -955,7 +969,9 @@ async def handle_knowledge_outline(input: KnowledgeOutlineInput) -> KnowledgeOut
     }
     from server.knowledge.app.source_search_proofs import SearchProofs
 
-    output = _outline_output(input, checked.row.title or "", chunks, labels)
+    output = _outline_output(
+        input, checked.row.title or "", checked.row.source_class, chunks, labels
+    )
     output.hidden_omitted = len(admitted) - len(kept)
     source_publication.retain_document(plan, checked)
     source_publication.retain(
@@ -989,7 +1005,9 @@ async def _outline_marks(doc: DocumentRow) -> list[tuple[str, MarkOut]]:
         op="knowledge.outline",
     )
     mode = mark_notes.write_mode(owner, verdicts.get(key, "publish"))
-    outs = marks_read.mark_outs(served, owner=owner, mode=mode)
+    # Over MCP the notes name a copied path by its field, which the reply fences.
+    noted = as_noted(owner, doc.source_class, fenced=current_budget().fences_copied_text)
+    outs = marks_read.mark_outs(served, owner=noted, mode=mode)
     return [(m.section_key, out) for m, out in zip(served.marks, outs, strict=True)]
 
 
@@ -1006,7 +1024,11 @@ def _outline_chunk(idx: int, content: str, metadata: str) -> Chunk:
 
 
 def _outline_output(
-    input: KnowledgeOutlineInput, title: str, chunks: list[Chunk], labels: Mapping[int, str]
+    input: KnowledgeOutlineInput,
+    title: str,
+    source_class: str,
+    chunks: list[Chunk],
+    labels: Mapping[int, str],
 ) -> KnowledgeOutlineOutput:
     """The outline of `chunks`; in `section_content`, a chunk the original hid (`labels`:
     chunk index -> reason) is led by its label on a line of its own."""
@@ -1043,6 +1065,7 @@ def _outline_output(
         found=True,
         source_uri=input.source_uri,
         title=title,
+        source_class=source_class,
         structured=bool(entries),
         chunk_count=len(chunks),
         sections=entries,
@@ -1059,11 +1082,17 @@ async def handle_knowledge_get(input: KnowledgeGetInput) -> KnowledgeGetOutput:
     time when it is the passages of an earlier ingestion (`_fit_passages`). A meeting or
     chat document answers its `discussion`, with a page of turns when `include_turns`. The
     address of a catalogue card of the namespace the reader is shown answers the card
-    (`catalog_fetch`); any other is a document's."""
+    (`catalog_fetch`); any other is a document's. A call that names `items` answers each
+    as such a read (`fetch_items`)."""
     from server.knowledge.app import catalog_fetch, source_access
 
-    # Before any read: an unknown field name is refused alike for every address.
-    keep = _resolve_projection(KnowledgeGetOutput, input.fields, always=FETCH_ALWAYS)
+    _check_items(input)
+    # Before any read: an unknown field name is refused alike for every address. The names
+    # are an item's, a read of one document's and `deferred`, which every item keeps: a
+    # call of several reads each item as a call of one with the same `fields`.
+    keep = _resolve_projection(FetchItemOut, input.fields, always=FETCH_ALWAYS)
+    if input.items is not None:
+        return await _items_answer(input, keep)
     address = catalog_fetch.card_of(input)
     # The card is read before its refused fields are checked: an address that names no
     # card the reader is shown is a document's, which takes them.
@@ -1307,6 +1336,61 @@ def _price_turn_read(input: KnowledgeGetInput, row: DocumentRow | None) -> None:
         note_budget_shape(
             discussion_hits.TURNS_SHAPE if input.include_turns else discussion_hits.DISCUSSION_SHAPE
         )
+
+
+async def _items_answer(
+    input: KnowledgeGetInput, keep: frozenset[str] | None
+) -> KnowledgeGetOutput:
+    """The answer of a call that names `items`, each read as a read of one document is
+    (`fetch_items`) and projected to `keep`."""
+    if input.include_hidden:  # before any item is read
+        document_rules.require_person("include_hidden")
+    return await fetch_items.handle_items(input, handle_knowledge_get, keep)
+
+
+def _check_items(input: KnowledgeGetInput) -> None:
+    """Refuse a call that names no document, one that names `items` beside a field of a
+    read of one document, one that names more than `knowledge_fetch_max_items` and an
+    item's range a read of one document refuses, before any read. A catalogue card's item
+    is checked once its namespace is (`fetch_items.handle_items`)."""
+    if input.items is None:
+        if not input.source_uri:
+            raise ValidationError(SOURCE_URI_REQUIRED, reason="source_uri_required")
+        return
+    sent = [name for name, value in _single_document_fields(input) if value]
+    if sent:
+        raise ValidationError(
+            ITEMS_WITH_SOURCE_URI.format(names=", ".join(sent)),
+            reason="items_with_source_uri",
+            fields=sent,
+        )
+    limit = settings.knowledge_fetch_max_items
+    if len(input.items) > limit:
+        raise LimitExceededError(
+            field="items", setting="knowledge_fetch_max_items", limit=limit, sent=len(input.items)
+        )
+    for item in input.items:
+        one = fetch_items.item_input(input, item)
+        _check_lines(one)
+        _check_chars(one)
+
+
+def _single_document_fields(input: KnowledgeGetInput) -> tuple[tuple[str, bool], ...]:
+    """Whether the call sends each field that only a read of one document takes."""
+    return (
+        ("source_uri", bool(input.source_uri)),
+        ("lines", input.lines is not None),
+        ("chars", input.chars is not None),
+        ("known_as_of", input.known_as_of is not None),
+        ("revision", input.revision is not None),
+        ("include_turns", input.include_turns),
+        ("turns_cursor", input.turns_cursor is not None),
+        ("draft", input.draft is not None),
+        ("draft_id", input.draft_id is not None),
+        ("reply_offset", input.reply_offset is not None),
+        ("reply_set", input.reply_set is not None),
+        ("reply_unit", input.reply_unit is not None),
+    )
 
 
 def _check_lines(input: KnowledgeGetInput) -> None:
@@ -1785,17 +1869,11 @@ def _next_call(
     own `reply_chars`, and the digest of what this page read. A read at a past time also
     names the instant and the unit, since the answer there can change form between pages
     (`KnowledgeGetInput.reply_unit`)."""
-    arguments: dict[str, Any] = {"source_uri": input.source_uri, "namespace": input.namespace}
-    if input.include_superseded:
-        arguments["include_superseded"] = True
-    if input.include_hidden:
-        arguments["include_hidden"] = True
-    if input.machine_authored != "demote":
-        arguments["machine_authored"] = input.machine_authored
-    if input.reply_chars is not None:
-        arguments["reply_chars"] = input.reply_chars
-    if input.fields:
-        arguments["fields"] = list(input.fields)
+    arguments: dict[str, Any] = {
+        "source_uri": input.source_uri,
+        "namespace": input.namespace,
+        **fetch_items.carried_arguments(input),
+    }
     if input.chars is not None:
         arguments["chars"] = input.chars.model_dump()
     if input.lines is not None:

@@ -565,7 +565,7 @@ Fields for every `knowledge` op: [operations/knowledge.md](operations/knowledge.
 | [`knowledge.formats`](operations/knowledge.md#knowledgeformats) | The document formats this deployment reads, as `knowledge.ingest` sends them to its extractors, and the upload's limits. | viewer | read | no |  |
 | [`knowledge.gaps.draft`](operations/knowledge.md#knowledgegapsdraft) | Draft a definition from a knowledge gap for an admin to review. | admin | idempotent | no | yes |
 | [`knowledge.gaps.list`](operations/knowledge.md#knowledgegapslist) | The questions people keep asking in a namespace that nothing answers. | admin | idempotent | no |  |
-| [`knowledge.get`](operations/knowledge.md#knowledgeget) | Fetch a single document by source_uri, or a `catalog://` catalogue card. | viewer | read | yes |  |
+| [`knowledge.get`](operations/knowledge.md#knowledgeget) | Fetch a single document by source_uri, or a `catalog://` catalogue card, or several by `items`. | viewer | read | yes |  |
 | [`knowledge.grep`](operations/knowledge.md#knowledgegrep) | Every line of the namespace's documents that matches a pattern, in path and line order. | viewer | read | no |  |
 | [`knowledge.ingest`](operations/knowledge.md#knowledgeingest) | Extract an uploaded file (the extractor service parses it, the server checks what it returns; the server converts a transcript upload, `.vtt` or `.transcript.json`, itself) and publish it as a… | writer | write | no |  |
 | [`knowledge.ingest_cancel`](operations/knowledge.md#knowledgeingest_cancel) | A pending job is cancelled at once; a running one stops before it publishes; a finished one, or one that published and waits only to write its turn map, stays as it is. | writer | idempotent | no |  |

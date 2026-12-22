@@ -242,7 +242,29 @@
         "missing_fields": ["label"],
         "rate": null,
         "cost_30d": null,
-        "live": null
+        "live": null,
+        "mode_advice": {
+          "computed_at": "2026-12-01T09:30:00Z",
+          "window_days": 30,
+          "moves": [
+            {
+              "data_set": "documents",
+              "current": {
+                "name": "rolling",
+                "days": 28,
+                "ttl_s": null
+              },
+              "to": {
+                "name": "live",
+                "days": null,
+                "ttl_s": null
+              },
+              "reasons": ["reads_low", "cost_high"],
+              "signals": null,
+              "applicable": false
+            }
+          ]
+        }
       },
       {
         "type": "source",
@@ -400,7 +422,8 @@
         "missing_fields": [],
         "rate": null,
         "cost_30d": null,
-        "live": null
+        "live": null,
+        "mode_advice": null
       }
     ],
     "repository_sets": [
@@ -434,7 +457,8 @@
         "missing_fields": [],
         "rate": null,
         "cost_30d": null,
-        "live": null
+        "live": null,
+        "mode_advice": null
       }
     ],
     "pushed_sets": [
@@ -751,7 +775,32 @@
           "includes_mirrors": true,
           "window_days": 30
         },
-        "live": null
+        "live": null,
+        "mode_advice": {
+          "computed_at": "2026-12-01T09:30:00Z",
+          "window_days": 30,
+          "moves": [
+            {
+              "data_set": "documents",
+              "current": {
+                "name": "rolling",
+                "days": 28,
+                "ttl_s": null
+              },
+              "to": {
+                "name": "live",
+                "days": null,
+                "ttl_s": null
+              },
+              "reasons": ["reads_low", "cost_high"],
+              "signals": {
+                "reads_per_week": 0.2,
+                "sync_cost_usd": 6.5
+              },
+              "applicable": true
+            }
+          ]
+        }
       },
       {
         "type": "source",
@@ -958,7 +1007,8 @@
           "includes_mirrors": false,
           "window_days": 30
         },
-        "live": null
+        "live": null,
+        "mode_advice": null
       }
     ],
     "repository_sets": [
@@ -992,7 +1042,8 @@
         "missing_fields": [],
         "rate": null,
         "cost_30d": null,
-        "live": null
+        "live": null,
+        "mode_advice": null
       }
     ],
     "pushed_sets": [
@@ -1079,25 +1130,13 @@
               "name": "level",
               "type": "enum",
               "required": false,
-              "values": [
-                "error",
-                "fatal"
-              ],
+              "values": ["error", "fatal"],
               "max_range_s": null,
               "pair": null,
               "description": ""
             }
           ],
-          "columns": [
-            [
-              "service",
-              "String"
-            ],
-            [
-              "errors",
-              "UInt64"
-            ]
-          ],
+          "columns": [["service", "String"], ["errors", "UInt64"]],
           "probe_state": "failing",
           "probed_at": "2026-12-01T09:30:00Z",
           "probe_reason": "TimeoutError",
@@ -1116,10 +1155,9 @@
           }
         }
       ],
-      "schema_cards": [
-        "live-card:events:db.errors"
-      ],
+      "schema_cards": ["live-card:events:db.errors"],
       "ad_hoc_sql": false
-    }
+    },
+    "mode_advice": null
   }
 }

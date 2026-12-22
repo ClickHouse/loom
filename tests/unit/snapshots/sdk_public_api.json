@@ -3837,6 +3837,13 @@
           "machine_authored",
           "fields"
         ],
+        "get_many": [
+          "items",
+          "fields",
+          "reply_chars",
+          "include_hidden",
+          "include_superseded"
+        ],
         "get_pages": [
           "source_uri",
           "chars",
