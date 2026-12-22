@@ -423,10 +423,14 @@ async def _clickhouse_parts_check(ch: Any) -> OpsHealthCheck:
 async def _backups_check(ch: Any) -> OpsHealthCheck:
     """Whether every table group has a native backup `loom backup restore` can take within
     its recovery point (`backup_groups.backups_check`). Deployment-wide, with no tenant
-    data. A failed read of loom.backup_points is `fail`."""
+    data. A failed read of loom.backup_points is `fail`. Loom Lite takes no native backup:
+    its data directory is its backup."""
     from server.core import backup_groups, backup_points
     from server.core.datetimes import naive_utc_now
+    from server.settings import settings
 
+    if settings.storage == "chdb":
+        return OpsHealthCheck(name="backups", status="ok", detail=backup_groups.LITE)
     try:
         reading = await backup_points.restorable(ch)
     except Exception as e:  # noqa: BLE001 — an unread backup record is a fail check, never raised

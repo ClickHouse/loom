@@ -647,7 +647,9 @@ on a table without the block-number columns a patch part names its rows by
 refuses to start an attempt for a batch whose stamps were read longer ago than the
 cache cap, so the delay covers every stamp of the old value. `loom.retention_tables`
 holds each table's recorded default and run times. The restamp writes no patch part while
-a native backup of any table group runs. `BACKUP` copies no patch part, so
+a native backup of any table group runs, or while the table has an unfinished mutation
+other than a fold, which a fold of the patch would wait behind. `BACKUP` copies no patch
+part, so
 [`loom backup run`](../operations/backup-and-recovery.md#patch-parts) folds and probes a
 group's tables before it backs them up.
 
@@ -3041,8 +3043,9 @@ windows.
 - **The patch fold** (`ALTER TABLE … APPLY PATCHES IN PARTITION ID`,
   `server/core/patch_parts.py`) writes a partition's patch parts into its parts, changing
   no value a read returns. The `patch_fold` worker submits it without waiting and checks
-  it at its next pass; `loom backup run` and `loom backup prepare` wait for it. The same
-  test holds it to that one module.
+  it at its next pass; `loom backup run` and `loom backup prepare` submit it the same way
+  and wait for it up to 10 minutes, failing at once when it would wait behind another
+  mutation of its partition. The same test holds it to that one module.
 - **Private definition redaction** scrubs all versions of a matching learnings candidate
   in place, including status copies. A replacement version would leave the redacted text
   stored in older versions. This runs with the source's historical redaction, under the

@@ -1132,11 +1132,14 @@ def _doctor_ch_read_checks(settings: Any | None) -> list[tuple[str, str, str]]:
 def _doctor_backups_check(settings: Any) -> tuple[str, str, str]:
     """The `backups` doctor line: the migration head `loom backup restore` can take every
     group at, each group's age from its backup there and its recovery point
-    (`backup_groups.backups_check`), as `ops.health` reports it."""
+    (`backup_groups.backups_check`), as `ops.health` reports it. Loom Lite takes no native
+    backup: its data directory is its backup."""
     from datetime import UTC, datetime
 
     from server.core import backup_groups, backup_points
 
+    if settings.storage == "chdb":
+        return ("backups", PASS, backup_groups.LITE)
     try:
         rows = _doctor_ch_query(settings, backup_points.RESTORABLE_SQL + " FORMAT JSONEachRow", {})
     except Exception as e:  # noqa: BLE001 — a doctor line must never crash the doctor

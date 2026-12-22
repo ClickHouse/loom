@@ -1,13 +1,17 @@
 """The statements on lightweight-update patch parts that the fold worker
-(`server/erasure/workers/patch_fold.py`), `loom backup` (`server/cli/backup.py`) and the
-patch gauges share.
+(`server/erasure/workers/patch_fold.py`), the retention restamp, `loom backup`
+(`server/cli/backup.py`) and the patch gauges share.
 
 A lightweight `UPDATE` writes a patch part that reads apply until a fold (`APPLY PATCHES`)
 writes its values into the parts. `BACKUP` copies no patch part, so a backup taken over an
 unfolded patch restores the values from before it. A folded patch part stays active until
 the engine removes it, so nothing here counts patch parts: `unfolded` reads the patch parts
 written after the last finished fold of their partition, and `probe` compares each part's
-checksum read with and without its patches.
+checksum read with and without its patches. A fold is a mutation, which ClickHouse runs on
+a part only after every older mutation of that part: `pending_mutations` names what a fold
+would wait behind.
+
+The reads that must see every replica go through `replicas.read`.
 """
 
 from __future__ import annotations
@@ -16,12 +20,12 @@ import re
 from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any, Final
+from typing import Final
 
 from server.core.ch_names import database, split_table
+from server.core.replicas import CLOCK_MARGIN_S, cluster, read
 from server.core.repo_base import _CHClient, _default_client
 from server.core.retention_stamps import read_time
-from server.settings import settings
 
 
 @dataclass(frozen=True)
@@ -32,25 +36,28 @@ class Unfolded:
     oldest: datetime  # modification_time of the oldest patch part no finished fold covers
 
 
-def cluster() -> str:
-    """The cluster whose replicas the reads and the log flush reach; '' for the connected
-    server, where tables are not replicated."""
-    return settings.ch_cluster if settings.ch_replicated_mergetree and settings.ch_cluster else ""
+@dataclass(frozen=True)
+class Mutation:
+    """A mutation of a Loom table that some replica has not finished."""
+
+    table: str  # "loom.<name>"
+    mutation_id: str
+    created: datetime
+    fold: str | None  # the partition a fold names; None for any other mutation
+    partitions: frozenset[str]  # the partitions with a part it has still to do
+    fail_reason: str = ""
 
 
-def _system(name: str, on: str) -> str:
-    return f"clusterAllReplicas({{cluster:String}}, system.{name})" if on else f"system.{name}"
+def _names(tables: Iterable[str]) -> list[str]:
+    return sorted({split_table(t)[1] for t in tables})
 
-
-def _params(on: str, **params: Any) -> dict[str, Any]:
-    return {**params, "cluster": on} if on else params
-
-
-# A replica down leaves its parts unread; the fold of the parts it holds runs when it is back.
-_SKIP: Final = {"skip_unavailable_shards": 1}
 
 # A patch part's partition id is `patch-<hash>-<partition id>`. One row per patch part,
-# whichever replicas hold it, so its rows count once.
+# whichever replicas hold it, so its rows count once. A fold covers a patch part only when
+# it was created more than the clock margin after the part was written: APPLY PATCHES skips
+# a patch written after the fold was created, both times count whole seconds, and the
+# writer's clock may run behind the fold's. A fold within the margin leaves the partition
+# listed, which costs one more fold.
 UNFOLDED_SQL: Final = """
 SELECT p.table AS table, p.partition_id AS partition_id, sum(p.rows) AS rows,
        min(p.modified) AS oldest
@@ -58,31 +65,30 @@ FROM (
     SELECT table, replaceRegexpOne(partition_id, '^patch-[0-9a-f]+-', '') AS partition_id,
            name, any(rows) AS rows, min(modification_time) AS modified
     FROM {parts}
-    WHERE database = {db:String} AND active AND startsWith(name, 'patch-')
+    WHERE database = {{db:String}} AND active AND startsWith(name, 'patch-')
     GROUP BY table, partition_id, name
 ) AS p
 LEFT JOIN (
     SELECT table, extract(command, 'PARTITION ID ''([^'']*)''') AS partition_id,
            max(create_time) AS folded_at
     FROM {mutations}
-    WHERE database = {db:String} AND is_done AND command LIKE '%APPLY PATCHES%'
+    WHERE database = {{db:String}} AND is_done AND command LIKE '%APPLY PATCHES%'
     GROUP BY table, partition_id
 ) AS f ON f.table = p.table AND f.partition_id = p.partition_id
-WHERE p.modified > f.folded_at
+WHERE f.folded_at <= p.modified + toIntervalSecond({{margin:UInt32}})
 GROUP BY p.table, p.partition_id
-SETTINGS join_use_nulls = 0
 """
 
 
 async def unfolded(ch: _CHClient | None = None) -> list[Unfolded]:
-    """Every partition holding a patch part written after the last finished fold of that
-    partition, on any replica."""
+    """Every partition holding a patch part that no finished fold covers, on any replica.
+    A replica down leaves its parts unread; the fold of the parts it holds runs when it is
+    back."""
     ch = ch or _default_client()
-    on = cluster()
-    sql = UNFOLDED_SQL.replace("{parts}", _system("parts", on)).replace(
-        "{mutations}", _system("mutations", on)
-    )
-    rows = await ch.query_all(sql, params=_params(on, db=database()), settings=_SKIP)
+    params = {"db": database(), "margin": CLOCK_MARGIN_S}
+    sql, params = read(await cluster(ch), UNFOLDED_SQL, params, skip_unavailable=True)
+    # With no fold, `folded_at` reads the epoch.
+    rows = await ch.query_all(sql, params=params, settings={"join_use_nulls": 0})
     return [
         Unfolded(
             f"loom.{r['table']}", str(r["partition_id"]), int(r["rows"]), read_time(r["oldest"])
@@ -91,17 +97,20 @@ async def unfolded(ch: _CHClient | None = None) -> list[Unfolded]:
     ]
 
 
-async def patched_partitions(table: str, *, ch: _CHClient | None = None) -> list[str]:
-    """The partitions of `table` with an active patch part on the connected server."""
+async def patched_partitions(
+    tables: Iterable[str], *, ch: _CHClient | None = None
+) -> dict[str, list[str]]:
+    """The partitions with an active patch part on the connected server, by each table of
+    `tables` that has one."""
     ch = ch or _default_client()
-    db, name = split_table(table)
     rows = await ch.query_all(
-        "SELECT replaceRegexpOne(partition_id, '^patch-[0-9a-f]+-', '') AS p FROM system.parts"
-        " WHERE database = {db:String} AND table = {t:String} AND active"
-        " AND startsWith(name, 'patch-') GROUP BY p ORDER BY p",
-        params={"db": db, "t": name},
+        "SELECT table, arraySort(groupUniqArray("
+        "replaceRegexpOne(partition_id, '^patch-[0-9a-f]+-', ''))) AS partitions"
+        " FROM system.parts WHERE database = {db:String} AND table IN {tables:Array(String)}"
+        " AND active AND startsWith(name, 'patch-') GROUP BY table ORDER BY table",
+        params={"db": database(), "tables": _names(tables)},
     )
-    return [str(r["p"]) for r in rows]
+    return {f"loom.{r['table']}": [str(p) for p in r["partitions"]] for r in rows}
 
 
 async def fold(table: str, partition_id: str, *, wait: bool, ch: _CHClient | None = None) -> None:
@@ -113,6 +122,42 @@ async def fold(table: str, partition_id: str, *, wait: bool, ch: _CHClient | Non
         f"SETTINGS mutations_sync = {2 if wait else 0}",
         params={"p": partition_id},
     )
+
+
+# A part's name starts with its partition id and `_`; a patch part's partition id is
+# `patch-<hash>-<partition id>`. A mutation lists a row on each replica that holds it.
+PENDING_SQL: Final = """
+SELECT table, mutation_id, any(command) AS cmd, min(create_time) AS created,
+       max(latest_fail_reason) AS fail_reason,
+       groupUniqArrayArray(arrayMap(
+           part -> replaceRegexpOne(splitByChar('_', part)[1], '^patch-[0-9a-f]+-', ''),
+           parts_to_do_names)) AS partitions
+FROM {mutations}
+WHERE database = {{db:String}} AND table IN {{tables:Array(String)}} AND NOT is_done
+GROUP BY table, mutation_id
+ORDER BY created, table, mutation_id
+"""
+_FOLD_RE: Final = re.compile(r"APPLY PATCHES IN PARTITION ID '([^']*)'")
+
+
+async def pending_mutations(
+    tables: Iterable[str], *, ch: _CHClient | None = None
+) -> list[Mutation]:
+    """The mutations of `tables` some replica has not finished, the oldest first."""
+    ch = ch or _default_client()
+    params = {"db": database(), "tables": _names(tables)}
+    rows = await ch.query_all(*read(await cluster(ch), PENDING_SQL, params, skip_unavailable=True))
+    return [
+        Mutation(
+            table=f"loom.{r['table']}",
+            mutation_id=str(r["mutation_id"]),
+            created=read_time(r["created"]),
+            fold=m[1] if (m := _FOLD_RE.search(str(r["cmd"]))) else None,
+            partitions=frozenset(str(p) for p in r["partitions"]),
+            fail_reason=str(r["fail_reason"] or ""),
+        )
+        for r in rows
+    ]
 
 
 async def _patched_columns(table: str, ch: _CHClient) -> list[str]:
@@ -155,9 +200,17 @@ async def flush_part_log(ch: _CHClient | None = None) -> None:
     """Write out the part log on every replica, so a patch part written a moment ago is in
     it."""
     ch = ch or _default_client()
-    on = cluster()
+    on = await cluster(ch)
     where = f"ON CLUSTER '{on}' " if on else ""
     await ch.execute(f"SYSTEM FLUSH LOGS {where}part_log")
+
+
+PATCHES_WRITTEN_SQL: Final = """
+SELECT table, part_name FROM {part_log}
+WHERE database = {{db:String}} AND table IN {{tables:Array(String)}}
+  AND event_type = 'NewPart' AND startsWith(part_name, 'patch-')
+  AND event_time >= {{since:DateTime}} - toIntervalSecond({{margin:UInt32}})
+"""
 
 
 async def patches_written_since(
@@ -167,16 +220,14 @@ async def patches_written_since(
     clock margin between replicas, on any replica: each replica logs only the parts it
     wrote, by its own clock."""
     ch = ch or _default_client()
-    on = cluster()
-    names = sorted({split_table(t)[1] for t in tables})
-    rows = await ch.query_all(
-        f"SELECT table, part_name FROM {_system('part_log', on)}"
-        " WHERE database = {db:String} AND table IN {tables:Array(String)}"
-        " AND event_type = 'NewPart' AND startsWith(part_name, 'patch-')"
-        " AND event_time >= {since:DateTime} - INTERVAL 5 SECOND",
-        params=_params(on, db=database(), tables=names, since=since.replace(microsecond=0)),
-        settings=_SKIP,
-    )
+    params = {
+        "db": database(),
+        "tables": _names(tables),
+        "since": since.replace(microsecond=0),
+        "margin": CLOCK_MARGIN_S,
+    }
+    sql, params = read(await cluster(ch), PATCHES_WRITTEN_SQL, params, skip_unavailable=True)
+    rows = await ch.query_all(sql, params=params)
     return [(f"loom.{r['table']}", str(r["part_name"])) for r in rows]
 
 
@@ -185,20 +236,18 @@ async def patches_written_since(
 _UPDATE_RE: Final = re.compile(
     r"^\s*(?:/\*.*?\*/\s*|--[^\n]*\n\s*)*UPDATE\s+([`\"\w.]+)", re.IGNORECASE | re.DOTALL
 )
+_PROCESSES_SQL: Final = (
+    "SELECT current_database AS db, query FROM {processes}"
+    " WHERE positionCaseInsensitive(query, 'UPDATE') > 0"
+)
 
 
 async def updates_running(tables: Iterable[str], *, ch: _CHClient | None = None) -> list[str]:
     """The tables of `tables` a lightweight `UPDATE` runs on now, on any replica: each one
     writes a patch part when it ends."""
     ch = ch or _default_client()
-    on = cluster()
     wanted = {split_table(t): t for t in tables}
-    rows = await ch.query_all(
-        f"SELECT current_database AS db, query FROM {_system('processes', on)}"
-        " WHERE positionCaseInsensitive(query, 'UPDATE') > 0",
-        params=_params(on),
-        settings=_SKIP,
-    )
+    rows = await ch.query_all(*read(await cluster(ch), _PROCESSES_SQL, {}, skip_unavailable=True))
     found: set[str] = set()
     for r in rows:
         m = _UPDATE_RE.match(str(r["query"]))

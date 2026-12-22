@@ -502,8 +502,11 @@ values unreadable; a read then names the month (`DataKeyDestroyed`).
 backup's replay start (its point, or the creation of the oldest mutation in flight while it
 was taken) less the write margin, and opens only the records appended after its anchor, the
 last record appended an hour before that. A month that ended before the oldest replay start
-of every completed backup younger than `governance_journal_object_lock_days`, less the
-margin and the hour, is never opened again. With no such backup no key is destroyed. A
+of every completed backup in `loom.backup_points` younger than
+`governance_journal_object_lock_days`, less the margin and the hour, is never opened again
+by a restore of one of them. With no such backup no key is destroyed. Only the backups
+`loom backup run` recorded count: a restore from a backup taken another way and older than
+the oldest recorded one finds the sealed ids of the months already destroyed unreadable. A
 person's ids so stay readable in the journal for at most the age of the oldest restorable
 backup's replay start, the margin, the hour and the rest of the month their record was
 appended in.

@@ -57,7 +57,9 @@ at the same destination.
 
 Loom's ClickHouse user needs `BACKUP` and `SELECT` on `loom.*`, `NAMED COLLECTION` on the
 collection (for `s3:`), `SYSTEM SYNC REPLICA`, `SYSTEM FLUSH LOGS` and `SELECT` on
-`system.part_log`.
+`system.part_log`. On replicated tables a run reads the parts, mutations, part log, running
+queries and backups of every replica, through the cluster the
+[deployment guide](./deployment.md#replicated-mergetree-tables) sets up.
 
 ### Patch parts
 
@@ -76,7 +78,10 @@ once when a table's patch parts pass half of `max_uncompressed_bytes_in_patches`
 row stays unfolded for less than one 30-minute backup interval. `loom.patch.rows_unfolded`
 and `loom.patch.oldest_unfolded_age_seconds` report each table, and `LoomPatchFoldBehind`
 fires past 30 minutes. While a backup of any group runs, the restamp writes no patch part:
-a pass that is sending when a backup starts stops before its next statement.
+a pass that is sending when a backup starts stops before its next statement. Nor does it
+write one into a table with an unfinished mutation other than a fold, such as an
+erasure's: a fold runs on a part only after every older mutation of that part, so the patch
+would stay unfolded until the mutation ends.
 A ClickHouse-only deployment runs no restamp and writes none. The
 [portable dump](#the-portable-dump) reads every table through `SELECT`, which applies the
 patch parts, and needs no fold.
@@ -90,14 +95,17 @@ the order given. For each group it:
    end, and records an older one as failed;
 2. records a `running` row at the server's time, the backup's point, with the migration
    head;
-3. folds every partition of the group's tables that holds an unfolded patch, then reads
-   each part's checksum over the patched columns with and without its patches
-   (`apply_patch_parts` 0 and 1); a part whose sums differ is folded again, three rounds
-   at most, then the run fails;
+3. folds every partition of the group's tables that holds an unfolded patch and waits up
+   to 10 minutes for the folds, then reads each part's checksum over the patched columns
+   with and without its patches (`apply_patch_parts` 0 and 1); a part whose sums differ
+   is folded again, three rounds at most, then the run fails. A fold runs on a part only
+   after every older mutation of it, so when an unfinished mutation, such as an erasure's,
+   has a part of a partition to fold still to do, the run fails at once and names it: run
+   the backup again once it ends;
 4. waits up to 10 minutes for a lightweight `UPDATE` already running on the group's
-   tables. A mutation in flight, such as an erasure's, never blocks the backup: the run
-   records it, the path names the creation of the oldest one, and the reconcile after a
-   restore starts its replay there;
+   tables. Any other mutation in flight does not hold the backup back: the run records
+   it, the path names the creation of the oldest one, and the reconcile after a restore
+   starts its replay there;
 5. on a server that runs one backup at a time, waits up to 10 minutes for another backup or
    restore;
 6. syncs each replicated table from its replicas (`SYSTEM SYNC REPLICA … LIGHTWEIGHT`) and
@@ -115,10 +123,14 @@ It exits 0 only when every named group completed; `--json` prints one object per
 the destination and folds and probes the groups' tables without backing them up.
 
 Once every group of the run completed, the run destroys the governance journal's month
-data keys that no restorable backup needs ([sealing](../architecture/governance-journal.md#sealing)):
-a month that ended before the oldest replay start of a completed backup younger than
-`governance_journal_object_lock_days`, less the reconcile's margin and an hour. With no such
-backup it destroys nothing. Under the Postgres store Loom's Postgres role needs `DELETE` on
+data keys that no backup it recorded needs ([sealing](../architecture/governance-journal.md#sealing)):
+a month that ended before the oldest replay start of a completed backup in
+`loom.backup_points` younger than `governance_journal_object_lock_days`, less the
+reconcile's margin and an hour. With no such backup it destroys nothing. Only the backups
+`loom backup run` recorded keep a month's key: after a restore from a backup taken another
+way (a Cloud service backup, `clickhouse-backup`, a `BACKUP` by hand) that is older than the
+oldest recorded one, the sealed ids of the journal records appended in the months already
+destroyed no longer open. Under the Postgres store Loom's Postgres role needs `DELETE` on
 `loom.governance_journal_keys`. A failure here logs a warning and leaves the exit code as
 it was.
 

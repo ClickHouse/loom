@@ -7,19 +7,28 @@ the restore takes them with the content full: every backed-up table then holds w
 at the backup's point, a row written after it is absent, no restored `running` row is left
 open, every refreshable view runs again, and a second restore into the database refuses.
 The targets of the refreshable views are not compared: a view the restore starts again
-appends its watermark row."""
+appends its watermark row.
+
+An erasure's mutation held in flight (merges stopped on `loom.memory`) holds no backup
+back: the path names its creation, where the restore says the replay starts. A patch left
+in a partition the mutation has still to do fails the run at once and names it, since the
+patch's fold would run only after the mutation."""
 
 from __future__ import annotations
 
 import asyncio
 import re
+import time
 from typing import Any
 
 import pytest
 
+from server.cli import backup
 from server.core import backup_points, governance_journal
-from server.core.backup_groups import GROUPS, tables_of
+from server.core.backup_groups import GROUPS, parse_path, tables_of
 from server.core.ch_names import database
+from server.core.retention_stamps import read_time
+from server.storage import retention_state
 from tests.integration._backup_database import OwnDatabase, own_database  # noqa: F401 — a fixture
 
 pytestmark = [pytest.mark.recovery]
@@ -155,3 +164,51 @@ async def test_every_group_restores_from_an_incremental_chain_into_a_fresh_datab
     )
     assert again.returncode == 2, again.stdout + again.stderr
     assert "a restore goes into a fresh database" in again.stderr
+
+
+@pytest.mark.asyncio
+async def test_a_mutation_in_flight_starts_the_replay_and_a_fold_behind_it_fails_at_once(
+    own_database: OwnDatabase,  # noqa: F811 — the fixture
+) -> None:
+    own, ch = own_database, own_database.ch
+    if "loom.memory" not in await retention_state.lightweight_tables(ch):
+        pytest.skip("loom.memory takes no lightweight update here: no patch part to fold")
+    await _memory(ch, "k1")
+    await _memory(ch, "k2")
+    await ch.execute("SYSTEM STOP MERGES loom.memory")
+    try:
+        await ch.execute(
+            "ALTER TABLE loom.memory DELETE WHERE org = {org:String} AND memory_key = 'k2'",
+            params={"org": ORG},
+            settings={"mutations_sync": 0},
+        )
+        (mutation,) = await ch.query_all(
+            "SELECT mutation_id, create_time FROM system.mutations"
+            " WHERE database = {db:String} AND table = 'memory' AND NOT is_done",
+            params={"db": database()},
+        )
+        created = read_time(mutation["create_time"])
+        paths = await asyncio.to_thread(own.backup_run, "memory")
+        assert parse_path(paths["memory"]).in_flight_since == created
+
+        # A patch in a partition the mutation has still to do: its fold would wait.
+        await ch.execute(
+            "UPDATE loom.memory SET value = 'patched'"
+            " WHERE org = {org:String} AND memory_key = 'k1'",
+            params={"org": ORG},
+        )
+        started = time.monotonic()
+        failed = await asyncio.to_thread(own.loom, "backup", "run", "--group", "memory")
+        assert failed.returncode == 1, failed.stdout + failed.stderr
+        assert f"waits behind mutation {mutation['mutation_id']}" in failed.stderr
+        assert time.monotonic() - started < backup.WAIT_S
+    finally:
+        await ch.execute("SYSTEM START MERGES loom.memory")
+
+    await asyncio.to_thread(own.lose)
+    restored = await asyncio.to_thread(own.restore, paths)
+    assert (
+        f"memory: mutations were in flight from {backup._iso(created)}; the replay starts there"
+    ) in restored.stdout
+    # The backup holds the row the mutation deletes: the replay from its start removes it.
+    assert await _memory_keys(ch) == ["k1", "k2"]

@@ -14,12 +14,13 @@ from __future__ import annotations
 
 import logging
 from collections import defaultdict
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any, Final
 
 from server.core import patch_parts
 from server.core.backup_groups import FOLD_AGE
 from server.core.ch import get_client
+from server.core.replicas import CLOCK_MARGIN_S
 from server.erasure.store import patch_fold as store
 from server.erasure.store import retention_recalc as recalc_store
 from server.erasure.store import retention_restamp as rr_store
@@ -56,14 +57,13 @@ async def fold_pass(ch: Any) -> dict[str, int]:
     )
     waiting = failed = 0
     for r in due[:PARTITIONS_PER_PASS]:
-        # Only a fold created at or after the oldest unfolded patch covers it: APPLY
-        # PATCHES skips a patch written after the fold was created, and `unfolded` lists
-        # the partition until a later fold. A clock skew costs one more fold, never a
-        # partition left unfolded.
+        # Only a fold created more than the clock margin after the oldest unfolded patch
+        # covers it, as `unfolded` reads it: APPLY PATCHES skips a patch written after the
+        # fold was created. A fold within the margin costs one more, never a partition
+        # left unfolded.
+        since = r.oldest + timedelta(seconds=CLOCK_MARGIN_S + 1)
         try:
-            folded = await store.check_or_submit_fold(
-                r.table, r.partition_id, since=r.oldest, ch=ch
-            )
+            folded = await store.check_or_submit_fold(r.table, r.partition_id, since=since, ch=ch)
         except MutationFailed as e:
             log.warning("patch_fold: %s", e)
             failed += 1

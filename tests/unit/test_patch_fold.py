@@ -11,6 +11,7 @@ import pytest
 
 from server.core import patch_parts
 from server.core.patch_parts import Unfolded
+from server.core.replicas import CLOCK_MARGIN_S
 from server.erasure.store import patch_fold as store
 from server.erasure.store import retention_recalc as recalc_store
 from server.erasure.store import retention_restamp as rr_store
@@ -20,6 +21,8 @@ from server.storage import retention_state
 
 NOW = datetime(2026, 6, 1, 12, 0)
 LIMIT = 1_000_000
+# A fold counts once it was created more than the clock margin after the oldest patch.
+PAST_MARGIN = timedelta(seconds=CLOCK_MARGIN_S + 1)
 _REAL_CHECK = store.check_or_submit_fold
 
 
@@ -78,8 +81,8 @@ async def test_a_partition_is_folded_by_age_or_when_its_table_passes_half_the_li
     world.bytes["loom.chunks"] = LIMIT // 2 + 1
     out = await worker.fold_pass(None)
     assert world.folds == [
-        ("loom.memory", "202605", NOW - timedelta(minutes=11)),
-        ("loom.chunks", "202606", NOW - timedelta(minutes=1)),
+        ("loom.memory", "202605", NOW - timedelta(minutes=11) + PAST_MARGIN),
+        ("loom.chunks", "202606", NOW - timedelta(minutes=1) + PAST_MARGIN),
     ]
     assert out == {"partitions_unfolded": 3, "due": 2, "folds_waiting": 2, "folds_failed": 0}
 
@@ -182,20 +185,35 @@ async def test_a_done_fold_since_the_patch_counts_as_folded(
     assert log.folded == [] and log.killed == []
 
 
+@pytest.mark.parametrize(
+    "fold_at",
+    [
+        # APPLY PATCHES skips a patch written after the fold was created.
+        timedelta(seconds=-3),
+        # Both times count whole seconds, and the writer's clock may run behind the fold's:
+        # a fold in the patch's own second, or within the margin, may have skipped it.
+        timedelta(0),
+        timedelta(seconds=CLOCK_MARGIN_S),
+    ],
+)
 @pytest.mark.asyncio
-async def test_a_fold_done_just_before_the_oldest_patch_does_not_cover_it(
-    monkeypatch: pytest.MonkeyPatch,
+async def test_a_fold_created_before_or_within_the_margin_of_the_oldest_patch_does_not_cover_it(
+    monkeypatch: pytest.MonkeyPatch, fold_at: timedelta
 ) -> None:
-    # APPLY PATCHES skips a patch written after the fold was created, so a fold done 3 s
-    # before the oldest unfolded patch leaves the partition listed: the pass submits one.
     oldest = NOW - timedelta(minutes=12)
     world = _Table(monkeypatch, [Unfolded("loom.memory", "202606", 4, oldest)])
     monkeypatch.setattr(store, "check_or_submit_fold", _REAL_CHECK)
-    log = _Mutations(monkeypatch, _fold("m0", oldest - timedelta(seconds=3), done=True))
+    log = _Mutations(monkeypatch, _fold("m0", oldest + fold_at, done=True))
     out = await worker.fold_pass(None)
-    assert log.asked == [("loom.memory", "APPLY PATCHES IN PARTITION ID '202606'", oldest)]
+    tag = "APPLY PATCHES IN PARTITION ID '202606'"
+    assert log.asked == [("loom.memory", tag, oldest + PAST_MARGIN)]
     assert log.folded == [("loom.memory", "202606", False)]
     assert out["folds_waiting"] == 1 and world.folds == []
+    # One created past the margin covers it.
+    log.folds.append(_fold("m1", oldest + PAST_MARGIN, done=True))
+    log.folded = []
+    assert (await worker.fold_pass(None))["folds_waiting"] == 0
+    assert log.folded == []
 
 
 @pytest.mark.asyncio

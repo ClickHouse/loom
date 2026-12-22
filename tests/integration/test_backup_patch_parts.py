@@ -72,7 +72,8 @@ async def _stamps(ch: Any) -> list[tuple[str, int]]:
 
 
 async def _differing(ch: Any) -> int:
-    return await patch_parts.probe(TABLE, await patch_parts.patched_partitions(TABLE, ch=ch), ch=ch)
+    patched = await patch_parts.patched_partitions([TABLE], ch=ch)
+    return await patch_parts.probe(TABLE, patched.get(TABLE, []), ch=ch)
 
 
 @pytest.mark.asyncio

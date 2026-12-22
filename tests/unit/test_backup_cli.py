@@ -31,7 +31,7 @@ from server.core.backup_points import Attempt, PointRow
 from server.core.ch_names import database
 from server.core.governance_journal_keys import retirable, retire_data_keys
 from server.core.governance_journal_store import DataKeyDestroyed, Pending
-from server.core.patch_parts import Unfolded
+from server.core.patch_parts import Mutation, Unfolded
 from server.core.paths import MIGRATIONS_DIR
 from server.core.retention_stamps import EPOCH
 from server.core.schema.journal import live_tables, migration_number, through_target
@@ -67,7 +67,6 @@ class _CH:
     def __init__(self) -> None:
         self.sent: list[str] = []
         self.reads: list[str] = []
-        self.mutations: list[dict[str, Any]] = []
         self.concurrent: str | None = None  # allow_concurrent_backups; None: no such setting
         self.busy = 0  # backups and restores system.backups shows running
         self.ends = {"BACKUP": ("BACKUP_CREATED", ""), "RESTORE": ("RESTORED", "")}
@@ -85,8 +84,6 @@ class _CH:
 
     async def query_all(self, sql: str, params: Any = None, settings: Any = None) -> list[Any]:
         self.reads.append(sql)
-        if "FROM system.mutations" in sql:
-            return list(self.mutations)
         if "FROM system.view_refreshes" in sql:
             return [{"view": v} for v in self.views]
         if "FROM system.settings" in sql:
@@ -125,6 +122,8 @@ class _World:
         self.patched: dict[str, list[str]] = {}
         self.probes: dict[str, list[int]] = {}  # differing parts per probe, then 0
         self.folds: list[tuple[str, str]] = []
+        self.pending: list[Mutation] = []  # the unfinished mutations every read lists
+        self.folding: list[list[Mutation]] = []  # and per read once a fold was sent, then none
         self.updating: list[list[str]] = []  # tables updating per read, then none
         self.written: list[list[tuple[str, str]]] = []  # patch parts per read, then none
         self.clock = NOW
@@ -141,6 +140,7 @@ class _World:
         monkeypatch.setattr(patch_parts, "patched_partitions", self.patched_partitions)
         monkeypatch.setattr(patch_parts, "probe", self.probe)
         monkeypatch.setattr(patch_parts, "fold", self.fold)
+        monkeypatch.setattr(patch_parts, "pending_mutations", self.pending_mutations)
         monkeypatch.setattr(patch_parts, "updates_running", self.updates_running)
         monkeypatch.setattr(patch_parts, "flush_part_log", self.flush_part_log)
         monkeypatch.setattr(patch_parts, "patches_written_since", self.patches_written_since)
@@ -168,16 +168,20 @@ class _World:
     async def read_unfolded(self, ch: Any = None) -> list[Unfolded]:
         return self.unfolded.pop(0) if self.unfolded else []
 
-    async def patched_partitions(self, table: str, *, ch: Any = None) -> list[str]:
-        return list(self.patched.get(table, []))
+    async def patched_partitions(self, tables: Any, *, ch: Any = None) -> dict[str, list[str]]:
+        return {t: list(p) for t, p in self.patched.items() if t in tables}
 
     async def probe(self, table: str, partition_ids: list[str], *, ch: Any = None) -> int:
         left = self.probes.get(table, [])
         return left.pop(0) if left else 0
 
     async def fold(self, table: str, partition_id: str, *, wait: bool, ch: Any = None) -> None:
-        assert wait
+        assert not wait
         self.folds.append((table, partition_id))
+
+    async def pending_mutations(self, tables: Any, *, ch: Any = None) -> list[Mutation]:
+        listed = self.pending + (self.folding.pop(0) if self.folds and self.folding else [])
+        return [m for m in listed if m.table in tables]
 
     async def updates_running(self, tables: Any, *, ch: Any = None) -> list[str]:
         return self.updating.pop(0) if self.updating else []
@@ -326,17 +330,31 @@ def test_a_part_that_reads_the_same_after_a_second_fold_is_backed_up(world: _Wor
     assert world.folds == [("loom.memory", "202606")] * 2
 
 
+def _mutation(
+    mutation_id: str, created: datetime, *partitions: str, fold: str | None = None, fail: str = ""
+) -> Mutation:
+    return Mutation("loom.memory", mutation_id, created, fold, frozenset(partitions), fail)
+
+
 def test_a_mutation_in_flight_names_its_start_in_the_path_and_does_not_block(
     world: _World, capsys: pytest.CaptureFixture[str]
 ) -> None:
     since = NOW - timedelta(minutes=5)
-    world.ch.mutations = [{"table": "memory", "mutation_id": "0000000007", "create_time": since}]
+    # The patch is in a partition the mutation has done, so its fold runs at once. The
+    # fold worker's fold of another partition is unfinished too.
+    world.unfolded = [[Unfolded("loom.memory", "202606", 10, NOW)]]
+    world.pending = [
+        _mutation("0000000007", since, "202605"),
+        _mutation("0000000008", NOW, "202604", fold="202604"),
+    ]
     out = world.run()
     assert out.status == "completed"
+    assert world.folds == [("loom.memory", "202606")]
     assert out.path.endswith("-i20260601T115500000Z")
     assert parse_path(out.path).replay_from == since
     detail = world.rows[-1].detail
     assert detail["in_flight_since"] == "2026-06-01T11:55:00.000Z"
+    # A fold changes no value a read returns: it is no mutation in flight.
     assert detail["mutations_in_flight"] == [
         {
             "table": "loom.memory",
@@ -344,10 +362,63 @@ def test_a_mutation_in_flight_names_its_start_in_the_path_and_does_not_block(
             "create_time": detail["in_flight_since"],
         }
     ]
-    # A fold changes no value a read returns: it is no mutation in flight.
-    (read,) = [s for s in world.ch.reads if "FROM system.mutations" in s]
-    assert "position(command, 'APPLY PATCHES') = 0" in read
     assert "mutations in flight since 2026-06-01T11:55:00.000Z" in capsys.readouterr().out
+
+
+def test_a_fold_that_would_wait_behind_a_mutation_fails_the_run_at_once_and_names_it(
+    world: _World, capsys: pytest.CaptureFixture[str]
+) -> None:
+    world.unfolded = [[Unfolded("loom.memory", "202606", 10, NOW)]]
+    world.pending = [_mutation("0000000007", NOW - timedelta(minutes=5), "202605", "202606")]
+    out = world.run()
+    assert (out.status, out.code) == ("failed", 1)
+    assert world.folds == [] and world.backups() == []
+    reason = (
+        "loom.memory: the fold of partition 202606 waits behind mutation 0000000007, created "
+        "2026-06-01T11:55:00.000Z: run the backup again once it ends"
+    )
+    assert _errors(world) == [reason]
+    assert reason in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("listed", "reason"),
+    [
+        # A mutation created before the fold, after the run read the mutations.
+        (
+            [_mutation("0000000007", NOW, "202606"), _mutation("0000000009", NOW, fold="202606")],
+            "loom.memory: the fold of partition 202606 waits behind mutation 0000000007",
+        ),
+        (
+            [_mutation("0000000009", NOW, fold="202606", fail="Code: 241. MEMORY_LIMIT_EXCEEDED")],
+            "loom.memory: the fold of partition 202606 fails: Code: 241. MEMORY_LIMIT_EXCEEDED",
+        ),
+        (
+            [_mutation("0000000009", NOW, fold="202606")],
+            "loom.memory: the fold of partition 202606 is not done after 0 s",
+        ),
+    ],
+)
+def test_a_fold_held_back_failing_or_not_done_in_time_fails_the_run(
+    world: _World, monkeypatch: pytest.MonkeyPatch, listed: list[Mutation], reason: str
+) -> None:
+    world.unfolded = [[Unfolded("loom.memory", "202606", 10, NOW)]]
+    world.folding = [listed]
+    out = world.run()
+    assert (out.status, out.code) == ("failed", 1)
+    assert world.folds == [("loom.memory", "202606")] and world.backups() == []
+    (error,) = _errors(world)
+    assert error.startswith(reason)
+
+    # A mutation created after the fold holds it back from nothing: the run waits for it.
+    monkeypatch.setattr(backup, "WAIT_S", 60.0)
+    world.rows.clear()
+    world.folds.clear()
+    world.unfolded = [[Unfolded("loom.memory", "202606", 10, NOW)]]
+    later = _mutation("0000000010", NOW + timedelta(seconds=1), "202606")
+    world.folding = [[_mutation("0000000009", NOW, fold="202606"), later], [later]]
+    assert world.run().status == "completed"
+    assert world.folding == []
 
 
 def test_a_lightweight_update_running_past_the_wait_fails_the_run(
@@ -611,6 +682,7 @@ def offline(world: _World, monkeypatch: pytest.MonkeyPatch) -> _World:
             [("memory", _path("memory", 5, head=GONE))],
             f"this build's migrations no longer hold {GONE}: restore with a Loom build that does",
         ),
+        ([], "loom backup restore: name the path of each group (--from <group>=<path>)"),
     ],
 )
 def test_a_restore_refuses_paths_it_cannot_restore_together(
@@ -793,7 +865,9 @@ def test_the_dry_run_prints_the_statements_and_connects_to_nothing(
     assert "loom.backup_points" in governance_tables and "loom.memory" in memory_tables
     restores = [
         f"would send: RESTORE {', '.join(f'TABLE {t}' for t in tables)} FROM "
-        f"Disk('backups', '{path}/') SETTINGS id = 'loom-restore-{group}-<id>' ASYNC"
+        f"Disk('backups', '{path}/') SETTINGS id = 'loom-restore-{group}-<id>' ASYNC, with "
+        "enable_quantized_codec = 1 and allow_suspicious_codecs = 1 where this user may turn "
+        "them on"
         for group, path, tables in (
             ("governance", governance, governance_tables),
             ("memory", memory, memory_tables),
@@ -823,6 +897,41 @@ def test_a_restore_refuses_to_run_inside_an_event_loop(world: _World) -> None:
 
     with pytest.raises(RuntimeError, match="no event loop running"):
         asyncio.run(inside())
+
+
+class _Replicated:
+    """A Replicated database whose replicas list no backup by the id asked, and one
+    running backup between them."""
+
+    def __init__(self) -> None:
+        self.sent: list[tuple[str, dict[str, Any]]] = []
+
+    async def query_one(self, sql: str, params: Any = None) -> Any:
+        self.sent.append((" ".join(sql.split()), params or {}))
+        if "FROM system.databases" in sql:
+            return {"replicated": 1, "n": 1}
+        if "allow_concurrent_backups" in sql:
+            return {"n": 1, "v": "0"}
+        if "'CREATING_BACKUP', 'RESTORING'" in sql:
+            return {"n": 1}
+        return None
+
+
+def test_the_backup_reads_ask_every_replica_of_a_replicated_database(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Each replica lists only the backups it runs, and a poll may reach another replica
+    than the BACKUP did: a backup is missing only once no replica lists it."""
+    monkeypatch.setattr(settings, "storage", "clickhouse")
+    ch = _Replicated()
+    status, error, _ = asyncio.run(backup._poll("loom-memory-x", backup.BACKUP_ENDS, ch))
+    assert (status, error) == ("MISSING", "loom-memory-x is not in system.backups of any replica")
+    assert asyncio.run(backup._other_backups(ch))
+    reads = [(sql, params) for sql, params in ch.sent if "system.backups" in sql]
+    assert [params for _, params in reads] == [{"id": "loom-memory-x", "c": "loom"}, {"c": "loom"}]
+    for sql, _ in reads:
+        assert "FROM clusterAllReplicas({c:String}, system.backups) WHERE " in sql
+        assert sql.endswith("SETTINGS skip_unavailable_shards = 1")
 
 
 # -- readers of the record ------------------------------------------------------------------
@@ -972,3 +1081,15 @@ def test_the_doctor_line_grades_the_restorable_set(monkeypatch: pytest.MonkeyPat
     assert grade == doctor.WARN and text.startswith("none recorded (recovery target not met)")
     _, grade, text = doctor._doctor_backups_check(settings)
     assert grade == doctor.WARN and text.startswith("could not read loom.backup_points")
+
+
+def test_loom_lite_reads_its_data_directory_as_its_backup(monkeypatch: pytest.MonkeyPatch) -> None:
+    from server.insights.app import ops
+
+    monkeypatch.setattr(settings, "storage", "chdb")
+    monkeypatch.setattr(doctor, "_doctor_ch_query", _never)
+    monkeypatch.setattr(backup_points, "restorable", _never)
+    assert doctor._doctor_backups_check(settings) == ("backups", doctor.PASS, bg.LITE)
+    check = asyncio.run(ops._backups_check(None))
+    assert (check.name, check.status, check.detail) == ("backups", "ok", bg.LITE)
+    assert "#loom-lite" in bg.LITE

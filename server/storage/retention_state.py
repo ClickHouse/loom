@@ -18,6 +18,7 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from server.core import pg_org_retention, pg_registry
+from server.core.replicas import CLOCK_MARGIN_S
 from server.core.retention_stamps import EPOCH, FOREVER_DAYS, read_time
 from server.core.ttl_cache import TtlCache
 from server.settings import settings
@@ -42,10 +43,6 @@ EARLY_HOLD_S = 3_600  # not a setting: the floor of retention_hold_restamp_inter
 # Tables a restamp rewrites (an ALTER UPDATE) even with lightweight updates on: a patch
 # part there turns off the codes-first vector read.
 REWRITE_TABLES = frozenset({"loom.memory_embeddings", "loom.chunks", "loom.chunk_ivf"})
-
-# Two replicas' clocks can differ by this much: it widens the eligibility delay and the
-# bounds a worker matches a mutation's create_time against.
-CLOCK_MARGIN_S = 5  # not a setting: a bound on clock skew between replicas, not a policy
 
 # A submitted mutation can take this long to show in system.mutations.
 FIRST_SEEN_S = 15  # not a setting: how late ClickHouse lists a new mutation

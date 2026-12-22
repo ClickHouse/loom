@@ -179,8 +179,7 @@ def truncate_statement(table: str) -> str:
 
 def restore_statement(tables: list[str], dest: str, *, restore_id: str) -> str:
     """One group's `RESTORE` into the emptied tables of a fresh database, sent async and
-    polled by id. A coded vector table restores only with the codec settings the target
-    allows, which the restore sends with it."""
+    polled by id."""
     return f"RESTORE {_table_list(tables)} FROM {dest} SETTINGS id = '{restore_id}' ASYNC"
 
 
@@ -313,6 +312,10 @@ def age_series(
 
 NONE_RECORDED: Final = "none recorded (recovery target not met)"
 BACKUPS_DOCS: Final = "docs/operations/backup-and-recovery.md#native-backups"
+# Loom Lite keeps every table in its data directory, which is its backup.
+LITE: Final = (
+    "Loom Lite: back up its data directory (docs/operations/backup-and-recovery.md#loom-lite)"
+)
 
 
 def _span(t: timedelta) -> str:

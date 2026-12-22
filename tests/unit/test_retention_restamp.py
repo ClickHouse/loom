@@ -14,8 +14,9 @@ from typing import Any
 import pytest
 from clickhouse_connect.driver.binding import format_bind_value
 
-from server.core import backup_points
+from server.core import backup_points, patch_parts
 from server.core.errors import BackendTimeoutError
+from server.core.patch_parts import Mutation
 from server.core.retention_stamps import EPOCH, STATEMENT_BYTES
 from server.erasure.domain import retention_restamp as plan
 from server.erasure.domain.retention_restamp import Entry
@@ -357,6 +358,7 @@ class _World:
         self.mutations: dict[str, dict[str, Any]] = {}
         self.killed: list[str] = []
         self.backup = False
+        self.pending: list[Mutation] = []  # the table's unfinished mutations
         self.recalculated: set[str] = set()
         for module, name in (
             (store, "matched_rows"),
@@ -364,6 +366,7 @@ class _World:
             (store, "patch_bytes"),
             (store, "patch_limit"),
             (backup_points, "backup_running"),
+            (patch_parts, "pending_mutations"),
             (ledger, "record"),
             (ledger, "check_or_submit_recalculation"),
             (retention_state, "write_table_state"),
@@ -395,6 +398,9 @@ class _World:
 
     async def backup_running(self, ch: Any = None) -> bool:
         return self.backup
+
+    async def pending_mutations(self, tables: Any, **_: Any) -> list[Mutation]:
+        return list(self.pending)
 
     async def record(self, table: str, rows: list[Entry], **_: Any) -> None:
         self.ledger.update({(e.org, e.namespace): e for e in rows})
@@ -539,6 +545,25 @@ async def test_a_backup_that_starts_mid_run_stops_it_before_the_next_statement(
         "paused_for_backup": 1,
     }
     assert world.updates == [None] and set(world.ledger) == {("o", "a")}
+
+
+@pytest.mark.asyncio
+async def test_a_run_sends_no_lightweight_update_while_a_mutation_is_unfinished(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A fold of the patch would run only after the erasure's mutation: none is written.
+    world = _World(monkeypatch)
+    created = NOW - timedelta(minutes=1)
+    world.pending = [Mutation(TABLE, "0000000007", created, None, frozenset({"p1"}))]
+    run = worker._run_lightweight
+    assert await run(None, TABLE, [_statement("a")], COLUMNS, NOW) == {
+        "restamped": 0,
+        "waiting_for_mutation": 1,
+    }
+    assert world.updates == [] and world.ledger == {}
+    # A fold unfinished holds back no patch: the next fold runs after it.
+    world.pending = [Mutation(TABLE, "0000000008", created, "p1", frozenset({"p1"}))]
+    assert await run(None, TABLE, [_statement("a")], COLUMNS, NOW) == {"restamped": 1}
 
 
 @pytest.mark.asyncio

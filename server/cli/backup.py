@@ -6,8 +6,10 @@ group into a fresh database.
 `BACKUP` copies no lightweight-update patch part, so a run first folds the patches of its
 group's tables and probes that every part reads the same with and without them. The part
 log then shows whether a patch part was written while the backup ran; such a backup is
-taken once more. A mutation in flight never blocks a backup: the path names the creation
-of the oldest one, where the reconcile after a restore starts its replay.
+taken once more. A mutation in flight does not hold a backup back: the path names the
+creation of the oldest one, where the reconcile after a restore starts its replay. Only a
+patch left in a partition such a mutation has still to do fails the run at once, since its
+fold would run after the mutation.
 """
 
 from __future__ import annotations
@@ -32,7 +34,7 @@ from server.cli._apply import add_apply_flags
 from server.cli._ch import disconnect, run_connected, writes
 from server.cli._proc import run_interruptible
 from server.cli.restore import StepTime, timed
-from server.core import backup_points, patch_parts
+from server.core import backup_points, patch_parts, replicas
 from server.core.backup_groups import (
     DESTINATION_RE,
     FULL_EVERY,
@@ -52,15 +54,16 @@ from server.core.backup_groups import (
 from server.core.backup_points import Attempt, PointRow
 from server.core.ch import set_query_tag
 from server.core.ch_errors import error_code
-from server.core.ch_names import database, split_table
+from server.core.ch_names import database
+from server.core.patch_parts import Mutation
 from server.core.retention_stamps import EPOCH, read_time
 from server.settings import settings
 
 log = logging.getLogger(__name__)
 
 POLL_S: Final = 5.0
-# How long a run waits for a lightweight update already running, or for another backup
-# or restore where the server runs one at a time.
+# How long a run waits for its folds, for a lightweight update already running, or for
+# another backup or restore where the server runs one at a time.
 WAIT_S: Final = 600.0
 FOLD_ROUNDS: Final = 3
 BACKUP_ENDS: Final = frozenset({"BACKUP_CREATED", "BACKUP_FAILED"})
@@ -214,18 +217,67 @@ async def _fold_and_probe(tables: Sequence[str], ch: Any) -> list[tuple[str, str
         }
         # A part that still differs is folded whatever the mutation log says of it.
         due |= {(t, p) for t, (_, parts) in differing.items() for p in parts}
-        for table, partition_id in sorted(due):
-            await patch_parts.fold(table, partition_id, wait=True, ch=ch)
-            folded.append((table, partition_id))
+        if due:
+            await _fold(sorted(due), tables, ch)
+            folded += sorted(due)
         differing = {}
-        for table in tables:
-            partitions = await patch_parts.patched_partitions(table, ch=ch)
-            if partitions and (n := await patch_parts.probe(table, partitions, ch=ch)):
+        for table, partitions in (await patch_parts.patched_partitions(tables, ch=ch)).items():
+            if n := await patch_parts.probe(table, partitions, ch=ch):
                 differing[table] = (n, partitions)
         if not differing:
             return folded
     table, (n, _) = next(iter(differing.items()))
     raise _Failed(f"{table}: {n} parts still differ after {FOLD_ROUNDS} folds")
+
+
+async def _fold(due: list[tuple[str, str]], tables: Sequence[str], ch: Any) -> None:
+    """Fold each (table, partition) of `due`, then wait up to WAIT_S until no fold of them
+    is unfinished. A fold runs on a part only after every older mutation of it, so one that
+    would wait behind another mutation, such as an erasure's, fails the attempt at once and
+    names it, as does a fold ClickHouse reports failing."""
+    _refuse_held_back(due, await patch_parts.pending_mutations(tables, ch=ch))
+    for table, partition_id in due:
+        await patch_parts.fold(table, partition_id, wait=False, ch=ch)
+    wanted = set(due)
+    deadline = time.monotonic() + WAIT_S
+    while True:
+        pending = await patch_parts.pending_mutations(tables, ch=ch)
+        folds = [m for m in pending if m.fold is not None and (m.table, m.fold) in wanted]
+        if not folds:
+            return
+        for f in folds:
+            if f.fail_reason:
+                raise _Failed(
+                    f"{f.table}: the fold of partition {f.fold} fails: {_first_line(f.fail_reason)}"
+                )
+            _refuse_held_back([(f.table, str(f.fold))], pending, created=f.created)
+        if time.monotonic() >= deadline:
+            f = folds[0]
+            raise _Failed(
+                f"{f.table}: the fold of partition {f.fold} is not done after {WAIT_S:.0f} s"
+            )
+        await asyncio.sleep(POLL_S)
+
+
+def _refuse_held_back(
+    due: Iterable[tuple[str, str]], pending: list[Mutation], *, created: datetime | None = None
+) -> None:
+    """Fail the attempt when a fold of a (table, partition) of `due`, created at `created`
+    or now, would wait behind a mutation other than a fold with a part of that partition
+    still to do."""
+    for table, partition_id in due:
+        for m in pending:
+            if (
+                m.fold is None
+                and m.table == table
+                and partition_id in m.partitions
+                and (created is None or m.created <= created)
+            ):
+                raise _Failed(
+                    f"{table}: the fold of partition {partition_id} waits behind mutation "
+                    f"{m.mutation_id}, created {_iso(m.created)}: run the backup again once "
+                    "it ends"
+                )
 
 
 # -- prepare --------------------------------------------------------------------------------
@@ -418,10 +470,12 @@ async def _take(run: _Run, head: int, *, full: bool, quiet: bool, ch: Any) -> Ou
     log.info("backup %s: folded and probed in %.1f s", group, time.monotonic() - step)
     if busy := await _wait(lambda: patch_parts.updates_running(tables, ch=ch)):
         raise _Failed(f"a lightweight update is running on {busy[0]}")
-    in_flight = await _mutations_in_flight(tables, ch)
-    since = min((m["create_time"] for m in in_flight), default=None)
+    # A fold changes no value a read returns, so it is no mutation in flight.
+    in_flight = [m for m in await patch_parts.pending_mutations(tables, ch=ch) if m.fold is None]
+    since = min((m.created for m in in_flight), default=None)
     run.detail["mutations_in_flight"] = [
-        {**m, "create_time": _iso(m["create_time"])} for m in in_flight
+        {"table": m.table, "mutation_id": m.mutation_id, "create_time": _iso(m.created)}
+        for m in in_flight
     ]
     run.detail["in_flight_since"] = _iso(since) if since else None
     if await _wait(lambda: _other_backups(ch)):
@@ -483,27 +537,9 @@ async def _wait[T](busy: Callable[[], Awaitable[T]]) -> T:
         await asyncio.sleep(POLL_S)
 
 
-async def _mutations_in_flight(tables: Iterable[str], ch: Any) -> list[dict[str, Any]]:
-    """The mutations not done on `tables`: a backup may hold rows they change. A fold
-    changes no value a read returns, so it is left out."""
-    rows = await ch.query_all(
-        "SELECT table, mutation_id, create_time FROM system.mutations"
-        " WHERE database = {db:String} AND table IN {tables:Array(String)} AND NOT is_done"
-        " AND position(command, 'APPLY PATCHES') = 0 ORDER BY create_time, table",
-        params={"db": database(), "tables": sorted({split_table(t)[1] for t in tables})},
-    )
-    return [
-        {
-            "table": f"loom.{r['table']}",
-            "mutation_id": str(r["mutation_id"]),
-            "create_time": read_time(r["create_time"]),
-        }
-        for r in rows
-    ]
-
-
 async def _other_backups(ch: Any) -> bool:
-    """Whether a backup or restore runs on a server that takes one at a time."""
+    """Whether a backup or restore runs on any replica of a server that takes one at a
+    time: each lists only its own, and the statement may reach any of them."""
     row = await ch.query_one(
         "SELECT count() AS n, any(value) AS v FROM system.server_settings"
         " WHERE name = 'allow_concurrent_backups'"
@@ -511,7 +547,12 @@ async def _other_backups(ch: Any) -> bool:
     if not int((row or {}).get("n") or 0) or str(row["v"]).lower() not in ("0", "false"):
         return False
     row = await ch.query_one(
-        "SELECT count() AS n FROM system.backups WHERE status IN ('CREATING_BACKUP', 'RESTORING')"
+        *replicas.read(
+            await replicas.cluster(ch),
+            "SELECT count() AS n FROM {backups} WHERE status IN ('CREATING_BACKUP', 'RESTORING')",
+            {},
+            skip_unavailable=True,
+        )
     )
     return bool(int((row or {}).get("n") or 0))
 
@@ -536,15 +577,20 @@ async def _poll(
     op_id: str, ends: frozenset[str], ch: Any, *, limit_s: float | None = None
 ) -> tuple[str, str, int]:
     """(status, error, bytes) of a BACKUP or RESTORE sent ASYNC, once it ended, or once
-    `limit_s` seconds passed. A restore, which an operator runs and watches, has no limit."""
+    `limit_s` seconds passed. A restore, which an operator runs and watches, has no limit.
+    Read on every replica: only the one the statement reached lists it, and a poll may
+    reach another."""
     deadline = None if limit_s is None else time.monotonic() + limit_s
+    sql, params = replicas.read(
+        await replicas.cluster(ch),
+        "SELECT status, error, total_size FROM {backups} WHERE id = {{id:String}}",
+        {"id": op_id},
+        skip_unavailable=True,
+    )
     while True:
-        row = await ch.query_one(
-            "SELECT status, error, total_size FROM system.backups WHERE id = {id:String}",
-            {"id": op_id},
-        )
+        row = await ch.query_one(sql, params)
         if row is None:
-            return "MISSING", f"{op_id} is not in system.backups", 0
+            return "MISSING", f"{op_id} is not in system.backups of any replica", 0
         status = str(row["status"])
         if status in ends:
             return status, _first_line(str(row["error"] or "")), int(row["total_size"] or 0)
@@ -597,6 +643,8 @@ def _refusal(pairs: Sequence[tuple[str, str]]) -> tuple[dict[Group, BackupPath],
     from server.core.paths import MIGRATIONS_DIR
     from server.core.schema.journal import migration_number
 
+    if not pairs:
+        return {}, "loom backup restore: name the path of each group (--from <group>=<path>)"
     parsed: dict[Group, BackupPath] = {}
     for group, path in pairs:
         try:
@@ -735,6 +783,7 @@ def _print_plan(parsed: dict[Group, BackupPath], head: int) -> None:
     from server.core.paths import MIGRATIONS_DIR
     from server.core.schema import view_cutover
     from server.core.schema.journal import live_tables, through_target
+    from server.core.schema.vector_codec_ddl import CHAIN_SETTING, CODEC_SETTING
 
     existing = [
         f"loom.{t}" for t in live_tables(through_target(MIGRATIONS_DIR.glob("*.sql"), head))
@@ -754,7 +803,10 @@ def _print_plan(parsed: dict[Group, BackupPath], head: int) -> None:
         for table in tables:
             print(f"would send: {truncate_statement(table)}")
         restore_id = f"loom-restore-{group}-<id>"
-        print(f"would send: {restore_statement(tables, dest, restore_id=restore_id)}")
+        print(
+            f"would send: {restore_statement(tables, dest, restore_id=restore_id)}, with "
+            f"{CODEC_SETTING} = 1 and {CHAIN_SETTING} = 1 where this user may turn them on"
+        )
         if group == "governance":
             print("would record each restored running row of loom.backup_points as failed")
     print(
@@ -898,6 +950,8 @@ async def _truncate(ch: Any, table: str) -> None:
 async def _restore_group(
     ch: Any, group: Group, p: BackupPath, tables: list[str], coded: dict[str, int]
 ) -> int:
+    """`RESTORE` one group's tables and wait for it. A coded vector table restores only
+    with the codec settings the target allows, `coded`, which go with the statement."""
     dest = destination(settings.backup_destination, p.path)
     restore_id = f"loom-restore-{group}-{uuid.uuid4().hex[:12]}"
     step = time.monotonic()

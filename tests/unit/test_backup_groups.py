@@ -30,7 +30,11 @@ def test_every_governed_table_is_backed_up_every_30_minutes() -> None:
     governed = {table for table, _ in GOVERNED_FIELDS}
     frequent = bg.GOVERNANCE_TABLES | bg.MEMORY_TABLES
     assert sorted(governed - frequent) == []
+
+
+def test_one_failed_30_minute_backup_stays_inside_the_recovery_point() -> None:
     for group in ("governance", "memory"):
+        assert bg.BACKUP_INTERVAL[group] == timedelta(minutes=30)
         assert bg.RECOVERY_POINT[group] >= 2 * bg.BACKUP_INTERVAL[group]
 
 

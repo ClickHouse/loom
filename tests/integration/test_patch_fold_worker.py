@@ -1,15 +1,14 @@
 """The `patch_fold` worker (`server/erasure/workers/patch_fold.py`) against a real
 ClickHouse, on a database pair of the test's own (`_backup_database.own_database`): a pass
 folds a partition whose patch part is due, a later pass reads it folded and the gauges
-fall to 0, and a patch part written after that fold is folded again, since the done fold
-does not cover it.
+fall to 0, and a patch part written right after that fold is folded again, since a fold
+covers only the patch parts written more than the clock margin before it.
 
 Skips without LOOM_CH_HOST and where the restamp of `loom.documents` is a mutation
 (lightweight updates off): it then writes no patch part."""
 
 from __future__ import annotations
 
-import asyncio
 from datetime import timedelta
 from typing import Any
 
@@ -69,9 +68,9 @@ async def test_the_worker_folds_a_due_partition_and_again_after_a_later_patch(
     assert TABLE not in {u.table for u in await patch_parts.unfolded(ch)}
     assert retention_state.readings("patch_oldest_unfolded_age_seconds")[KEY] == 0.0
 
-    # A patch part written after the fold was created is one the fold left: the worker
-    # folds it again rather than read the done fold as covering it.
-    await asyncio.sleep(1.1)  # modification_time counts whole seconds
+    # A patch part written after the fold was created, in its second or the next, is one
+    # the fold may have left: the worker folds it again rather than read the done fold as
+    # covering it.
     await _restamp(ch, 120)
     assert TABLE in {u.table for u in await patch_parts.unfolded(ch)}
     await eventually(lambda: _folded(ch), max_wait=120, interval=1, description="the second fold")

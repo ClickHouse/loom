@@ -18,6 +18,8 @@ sends it, and stops when the next statement would pass the guard: the patch fold
 (`server/erasure/workers/patch_fold.py`) folds a table past half its limit, and the run's
 entries go on at a later pass. No lightweight UPDATE is sent while `loom backup run` takes
 a backup (a recent `running` row of `loom.backup_points`): `BACKUP` copies no patch part.
+Nor is one sent while the table has a mutation other than a fold unfinished, such as an
+erasure's: a fold runs after it, so the patch would stay unfolded until it ends.
 Nothing in a pass waits on a mutation: it submits and looks again at the next pass
 (docs/architecture/clickhouse.md, "Retention stamps").
 """
@@ -32,7 +34,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from typing import Any
 
-from server.core import backup_points
+from server.core import backup_points, patch_parts
 from server.core.ch import get_client, statement_timeout
 from server.core.ch_errors import error_code
 from server.core.datetimes import naive_utc_now
@@ -314,9 +316,9 @@ async def _run_lightweight(
 ) -> dict[str, int]:
     """Send each statement as lightweight UPDATEs under the patch guard. The run stops at
     a statement the guard cannot take, and the entries it did not finish go on once the
-    fold worker has folded the table. No statement is sent while a backup runs: one that
-    starts mid-run stops it before the next statement, and the rest wait for a later
-    pass."""
+    fold worker has folded the table. No statement is sent while a backup runs or a
+    mutation other than a fold is unfinished on the table: one that starts mid-run stops
+    it before the next statement, and the rest wait for a later pass."""
     used, rows = await store.patch_bytes(table, ch=ch)
     patches = _Patches(
         used=used,
@@ -332,6 +334,8 @@ async def _run_lightweight(
             return {"restamped": sent, "left_for_next_pass": len(statements) - sent}
         if await backup_points.backup_running(ch):
             return {"restamped": sent, "paused_for_backup": 1}
+        if await _mutation_unfinished(ch, table):
+            return {"restamped": sent, "waiting_for_mutation": 1}
         outcome = await _send(ch, table, statement, columns, patches, now)
         if outcome == "fold":
             return {"restamped": sent, "waiting_for_fold": 1}
@@ -339,6 +343,12 @@ async def _run_lightweight(
             return {"restamped": sent, "restamp_submitted": 1}
         sent += 1
     return {"restamped": sent}
+
+
+async def _mutation_unfinished(ch: Any, table: str) -> bool:
+    """Whether a mutation other than a fold is unfinished on `table`: a fold of a patch
+    written now would run only after it."""
+    return any(m.fold is None for m in await patch_parts.pending_mutations([table], ch=ch))
 
 
 async def _send(
