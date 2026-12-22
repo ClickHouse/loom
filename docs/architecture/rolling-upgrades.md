@@ -14390,12 +14390,12 @@ in ClickHouse as before.
      deployment holds both scopes, N reads on from it for (`a`, `b/c`) alone. A key
      whose first part holds a `%` that starts neither `%25` nor `%2F`, as `seq/50%/n`,
      names no scope to N (`state_keys.scope_of`) and is not read. One whose first part
-     is what N writes for another org's name is that org's key to N (the collision
-     below). With N alone, the code-link worker reads such an org's namespaces from seq
-     0, which links their revisions again, or rescans a namespace whose first unread
-     revision is older than the queue keeps a write or whose cursor passes a journal
-     floor above zero, and until its cursor passes a memory that holds no link,
-     `namespace.validate` lists the memory as waiting for the link pass
+     holds `%` and is what N writes for another org's name is that org's key to N (the
+     collision below). With N alone, the code-link worker reads such an org's
+     namespaces from seq 0, which links their revisions again, or rescans a namespace
+     whose first unread revision is older than the queue keeps a write or whose cursor
+     passes a journal floor above zero, and until its cursor passes a memory that
+     holds no link, `namespace.validate` lists the memory as waiting for the link pass
      (`code_unlinked`); a recheck N-1 left cut and a catch-up start again; and a held
      gate counts its wait from N's first pass. N runs no `rescan/` entry N-1 left for
      such an org as that org's: a row of the entry's range that the read from seq 0
@@ -14425,12 +14425,12 @@ in ClickHouse as before.
      entry N-1 left. `namespace.validate` answers from the cursor of the build that
      serves the call: on N, a memory of such an org that holds no link reads as
      waiting for the link pass until N's cursor passes it again.
-     One collision stays: an org whose name, up to its first `/`, is what N writes for
-     another org's name, as `a%2Fb` and `a%2Fb/c` are for `a/b`. N-1's keys of it are
-     keys N writes for the other org, and N reads them as the other org's:
-     `seq/a%2Fb/c/d` as the key of (`a/b`, `c/d`). Where the other org is not live,
-     N's code-link pass deletes N-1's `seq/` and `rescan/` keys of the first as a
-     deleted org's: N-1 reads its namespaces from seq 0 at its next pass, and the
+     One collision stays: an org whose name, up to its first `/`, holds `%` and is what
+     N writes for another org's name, as `a%2Fb` and `a%2Fb/c` are for `a/b`. N-1's
+     keys of it are keys N writes for the other org, and N reads them as the other
+     org's: `seq/a%2Fb/c/d` as the key of (`a/b`, `c/d`). Where the other org is not
+     live, N's code-link pass deletes N-1's `seq/` and `rescan/` keys of the first as
+     a deleted org's: N-1 reads its namespaces from seq 0 at its next pass, and the
      rescan a deleted entry stood for is lost, as above. Where a deployment holds
      both orgs and a scope of each under one key (a namespace or a repository of one
      name in `a%2Fb` and in `a/b`), N-1's cursor of the first is N's cursor of the
