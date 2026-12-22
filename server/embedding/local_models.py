@@ -171,9 +171,8 @@ PINNED: dict[str, PinnedModel] = {
         },
         max_input_tokens=256,
     ),
-    # The int8 file of the ONNX export fastembed downloads for it: weights quantized
-    # alone, not the activations, so a text's vector depends on its batch only by float
-    # rounding (a padded text's).
+    # The int8 file of the ONNX export fastembed downloads for it: only the weights are
+    # quantized, so a batch changes a padded text's vector by float rounding at most.
     "qwen3-0.6b": PinnedModel(
         revision="af95f2c416ffe9379369ad64f9113e865db6112c",
         files={
