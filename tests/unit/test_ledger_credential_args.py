@@ -27,7 +27,7 @@ from pydantic import (
 )
 
 from server.core import ch as ch_core
-from server.core.credential_fields import carries_credential
+from server.core.credential_fields import alias_keys, carries_credential
 from server.identity.api.models_policy import PolicyCheckInput
 from server.identity.app import history_policy_ops, policy_gate
 from server.observability import event_args, events, ledger
@@ -365,12 +365,14 @@ def test_every_input_refuses_an_object_and_a_list_under_a_key_of_any_op_it_decla
     read = []
     for op in ALL_OPERATIONS:
         model = op.input_model
-        if model is None:
-            continue
-        # The fields too: a model that keeps undeclared arguments declares none to the
-        # map, and still reads what its fields take.
-        declared = event_args._declared(model) | set(model.model_fields)
-        for key in sorted(event_args._ANY_OP_KEYS & declared):
+        # Every key the model reads, by a field's name or alias, whatever it does with
+        # undeclared arguments: a model that keeps them declares none to the map.
+        reads = {
+            key
+            for name, info in model.model_fields.items()
+            for key in (name, *alias_keys(info.alias), *alias_keys(info.validation_alias))
+        }
+        for key in sorted(event_args._ANY_OP_KEYS & reads):
             for value in ({"k": "v"}, ["v"]):
                 try:
                     model.model_validate({key: value})
