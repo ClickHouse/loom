@@ -18216,28 +18216,14 @@ class DocSetReport(TypedDict, total=False):
     from_mirrors: NotRequired[int]
     form: NotRequired[Literal["external", "parameter"]]
     truncated: NotRequired[bool]
-    cut: NotRequired[Optional["Cut"]]
+    cut: NotRequired[Optional["DocSetCut"]]
     resolve_ms: NotRequired[int]
 
 
-class Cut(TypedDict, total=False):
-    "Where a reply was cut, what it left out and the call that reads the rest."
+class DocSetCut(TypedDict, total=False):
+    "Why a document set holds fewer documents than matched; no call reads the rest."
 
-    reason: Required[
-        Literal["deadline", "cap", "limit", "hub", "nodes", "reply_budget", "transport_ceiling"]
-    ]
-    dropped: NotRequired[Optional[int]]
-    clipped: NotRequired[Optional[int]]
-    remaining: NotRequired[Optional[int]]
-    next: NotRequired[Optional["NextCall"]]
-    next_live: NotRequired[Optional["NextCall"]]
-
-
-class NextCall(TypedDict, total=False):
-    "The one call that continues or completes a read."
-
-    op: Required[str]
-    arguments: NotRequired[dict[str, Any]]
+    reason: Required[Literal["cap", "deadline"]]
 
 
 class InsightsSqlAccessInput(TypedDict, total=False):
@@ -18844,6 +18830,26 @@ class KnowledgeCatalogOutput(TypedDict, total=False):
     pushed_sets: NotRequired[list["PushedSet"]]
     summary: NotRequired[list[str]]
     next: NotRequired[Optional["NextCall"]]
+
+
+class Cut(TypedDict, total=False):
+    "Where a reply was cut, what it left out and the call that reads the rest."
+
+    reason: Required[
+        Literal["deadline", "cap", "limit", "hub", "nodes", "reply_budget", "transport_ceiling"]
+    ]
+    dropped: NotRequired[Optional[int]]
+    clipped: NotRequired[Optional[int]]
+    remaining: NotRequired[Optional[int]]
+    next: NotRequired[Optional["NextCall"]]
+    next_live: NotRequired[Optional["NextCall"]]
+
+
+class NextCall(TypedDict, total=False):
+    "The one call that continues or completes a read."
+
+    op: Required[str]
+    arguments: NotRequired[dict[str, Any]]
 
 
 class CatalogCard(TypedDict, total=False):

@@ -43134,6 +43134,21 @@ pub enum DocSetReportForm {
     Parameter,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum DocSetCutReason {
+    #[serde(rename = "cap")]
+    Cap,
+    #[serde(rename = "deadline")]
+    Deadline,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct DocSetCut {
+    pub reason: DocSetCutReason,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct DocSetReport {
@@ -43147,7 +43162,7 @@ pub struct DocSetReport {
     #[serde(default = "default_doc_set_report_truncated")]
     pub truncated: bool,
     #[serde(default = "default_doc_set_report_cut")]
-    pub cut: Option<Cut>,
+    pub cut: Option<DocSetCut>,
     #[serde(default = "default_doc_set_report_resolve_ms")]
     pub resolve_ms: Integer,
 }
@@ -128542,7 +128557,7 @@ fn default_doc_set_report_form() -> DocSetReportForm {
 fn default_doc_set_report_truncated() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
-fn default_doc_set_report_cut() -> Option<Cut> {
+fn default_doc_set_report_cut() -> Option<DocSetCut> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_doc_set_report_resolve_ms() -> Integer {

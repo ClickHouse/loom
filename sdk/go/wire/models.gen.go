@@ -7298,15 +7298,20 @@ type DiscussionParticipant struct {
 	Email Optional[string] `json:"email,omitempty"`
 }
 
+// DocSetCut is a model used by Loom operations.
+type DocSetCut struct {
+	Reason string `json:"reason"`
+}
+
 // DocSetReport is a model used by Loom operations.
 type DocSetReport struct {
-	Name        string        `json:"name"`
-	Documents   *int64        `json:"documents,omitempty"`
-	FromMirrors *int64        `json:"from_mirrors,omitempty"`
-	Form        *string       `json:"form,omitempty"`
-	Truncated   *bool         `json:"truncated,omitempty"`
-	Cut         Optional[Cut] `json:"cut,omitempty"`
-	ResolveMs   *int64        `json:"resolve_ms,omitempty"`
+	Name        string              `json:"name"`
+	Documents   *int64              `json:"documents,omitempty"`
+	FromMirrors *int64              `json:"from_mirrors,omitempty"`
+	Form        *string             `json:"form,omitempty"`
+	Truncated   *bool               `json:"truncated,omitempty"`
+	Cut         Optional[DocSetCut] `json:"cut,omitempty"`
+	ResolveMs   *int64              `json:"resolve_ms,omitempty"`
 }
 
 // DocSetSpec is a model used by Loom operations.
