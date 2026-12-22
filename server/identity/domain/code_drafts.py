@@ -73,7 +73,7 @@ class Candidate:
 @dataclass(frozen=True, slots=True)
 class Group:
     name: str  # the drafted name: `key_text`, singular snake_case
-    members: tuple[Candidate, ...]  # at most CODE_REFS_MAX, best first
+    members: tuple[Candidate, ...]  # at most CODE_REFS_MAX, by weight, uses, then path descending
     score: float
 
 

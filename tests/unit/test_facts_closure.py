@@ -311,24 +311,31 @@ async def test_the_walks_statements_carry_the_requests_tag_and_memory_facts_clos
 ) -> None:
     # Fails when a statement of the walk goes out under the request's tag alone, which the
     # query log cannot tell from a plain walk's, or under its own tag alone, which no
-    # longer names the request. The identity's reads go through `ch`, so the names each
-    # statement binds show which tag the hops and the identity rounds carry.
+    # longer names the request; or when a read before or after the walk carries the
+    # closure's tag. The identity's reads go through `ch`, so the names each statement
+    # binds show which tag each read carries.
     ch = ClosureCH(GRAPH)
     with query_tag("facts.traverse r1"):
         await _closure(monkeypatch, ch)
         assert current_query_tag() == "facts.traverse r1"
-    bound: dict[tuple[bool, str], set[str]] = {}
+    bound: dict[tuple[str, str], set[str]] = {}
     for (_, p), tag in zip(ch.calls, ch.tags, strict=True):
-        hop = "frontier" in p
-        names = p["frontier"] if hop else p.get("names", p.get("heads", ()))
-        bound.setdefault((hop, tag), set()).update(names)
+        if "frontier" in p:
+            read, names = "hop", p["frontier"]
+        elif "ents" in p:
+            read, names = "communities", p["ents"]
+        else:
+            read, names = "identity", p.get("names", p.get("heads", ()))
+        bound.setdefault((read, tag), set()).update(names)
     walk = "facts.traverse r1 memory.facts_closure"
     assert bound == {
-        (True, walk): {"checkout", "cart", "ledger", "pricing", "tax"},
+        ("hop", walk): {"checkout", "cart", "ledger", "pricing", "tax"},
         # the identity rounds for the names the hops reach
-        (False, walk): {"cart", "ledger", "pricing", "tax"},
-        # the seed's identity before the walk, and the community read after it
-        (False, "facts.traverse r1"): {"checkout"},
+        ("identity", walk): {"cart", "ledger", "pricing", "tax"},
+        # the seed's identity rounds, before the walk
+        ("identity", "facts.traverse r1"): {"checkout"},
+        # the community read for the seed and every node, after the walk
+        ("communities", "facts.traverse r1"): {"checkout", "cart", "ledger", "pricing", "tax"},
     }
 
 
