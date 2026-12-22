@@ -107,14 +107,19 @@ class _Tables:
 def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     """Org `acme` with the active namespaces `payroll` and `triage`, and org `globex`
     with `payroll`. `state["ended"]` holds each (subject, by, reason) whose tokens were
-    ended and `state["tables"]` the two tables."""
+    ended, `state["consents_revoked"]` each (org, bot) whose consents a disable ended, and
+    `state["tables"]` the two tables."""
+    from server.auth import consent
     from server.insights.app import admin_routes
     from server.observability import audit
 
     tables = _Tables()
     for org, name in (("acme", "payroll"), ("acme", "triage"), ("globex", "payroll")):
         tables.namespace(org, name)
-    state: dict[str, Any] = {"tables": tables, "ended": []}
+    state: dict[str, Any] = {"tables": tables, "ended": [], "consents_revoked": []}
+
+    async def revoke_bot(org: str, bot: str, *, by: str, reason: str) -> None:
+        state["consents_revoked"].append((org, bot))
 
     async def end_tokens(subject: str, *, by: str, reason: str) -> datetime:
         state["ended"].append((subject, by, reason))
@@ -133,6 +138,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr(claim_release, "get_client", lambda: tables)
     monkeypatch.setattr(namespaces, "_default_client", lambda: tables)
     monkeypatch.setattr(account_admin, "end_tokens", end_tokens)
+    monkeypatch.setattr(consent, "revoke_bot", revoke_bot)  # the consent store is not played
     monkeypatch.setattr(revocation, "wait_out", nothing)
     monkeypatch.setattr(revocation, "revoked_outright", none_revoked)
     monkeypatch.setattr(revocation, "subjects_revoked", none_revoked)
@@ -292,6 +298,7 @@ async def test_a_release_of_a_released_namespace_removes_it_from_a_bot_that_stil
     tables = world["tables"]
     await _create("ci-old", ["payroll=writer", "triage=viewer"], by="admin:ops")
     assert await account_admin.disable_bot("ci-old", by="admin:ops2")
+    assert world["consents_revoked"] == [("acme", "ci-old")]
     # The directory row as a release leaves it: inactive, with no owner.
     tables.namespace("acme", "payroll", owner="", active=False)
     written = len(tables.bot_rows)
