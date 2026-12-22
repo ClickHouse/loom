@@ -19490,7 +19490,7 @@ class HypothesisRecordOutput(TypedDict, total=False):
 
 
 class IdentityMembersInInput(TypedDict, total=False):
-    "Whether every person in a list is a member of one of this bot's audience groups."
+    "Whether every person in a list is a member of `group`, one of this bot's audience groups."
 
     org: NotRequired[str]
     group: Required[str]
@@ -19498,7 +19498,7 @@ class IdentityMembersInInput(TypedDict, total=False):
 
 
 class IdentityMembersInBody(TypedDict, total=False):
-    "Whether every person in a list is a member of one of this bot's audience groups."
+    "Whether every person in a list is a member of `group`, one of this bot's audience groups."
 
     org: NotRequired[str]
     group: Required[str]

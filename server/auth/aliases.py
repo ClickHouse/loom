@@ -38,14 +38,16 @@ login widening and the restricted gate each ask once per request. A change to a
 row's spellings calls `invalidate`, and a link or an unlink of an email
 `invalidate_org`; each clears this process's entries only.
 `canonical_subject`, which picks the subject a grant is written under, reads
-the directory itself.
+the directory itself, and `verified_ties` reads the accounts' tie of a whole list of
+subjects in one statement.
 """
 
 from __future__ import annotations
 
 import logging
+import string
 import time
-from collections.abc import Iterable
+from collections.abc import Collection, Iterable
 from typing import Any
 
 from server.auth.fail_closed import note_unreadable
@@ -392,6 +394,84 @@ async def _verified_rows(
     return accounts, [{"owner_email": kept[p], "contact_email": p[1]} for p in found if p in kept]
 
 
+_ASCII_LOWER = str.maketrans(string.ascii_uppercase, string.ascii_lowercase)
+
+
+def tie_key(subject: str) -> str:
+    """`subject` as the tie matches it: ASCII letters lower-cased alone, as ClickHouse's
+    lower() and Postgres's `pg_registry.folded` lower them."""
+    return subject.translate(_ASCII_LOWER)
+
+
+async def verified_ties(
+    org: str, subjects: Collection[str], *, ch: object | None = None
+) -> dict[str, list[str]]:
+    """`verified_tie(org, s, with_aliases=False)` of each of `subjects`, in one decision
+    statement for them all: each subject an active account is by its handle or its
+    verified email, as given, mapped to its spellings (itself first). A subject no account
+    is, one with no aliases and one no store holds are left out. Read past a link or
+    release another process just made; raises when the directory cannot be read."""
+    from server.core import pg
+    from server.core.ch import decision_reads, own_write_reads
+
+    asked: dict[str, list[str]] = {}
+    for s in subjects:
+        if has_aliases(s) and not pg.unstorable(s):
+            asked.setdefault(tie_key(s), []).append(s)
+    if not asked:
+        return {}
+    keys, limit = list(asked), TIE_ROWS * len(asked)
+    with own_write_reads(), decision_reads():
+        if pg.enabled():
+            rows = await _ties_in_postgres(org, keys, limit)
+        else:
+            rows = await _ties_in_clickhouse(org, keys, limit, ch)
+    found: dict[str, list[dict[str, Any]]] = {}
+    for r in rows:
+        owner, address = str(r.get("owner_email") or ""), str(r.get("contact_email") or "")
+        if account_address_refusal(address.strip()):
+            continue  # a stored address that spells another subject, as `_rows` drops it
+        for key in {tie_key(owner), tie_key(address)} & asked.keys():
+            found.setdefault(key, []).append(r)
+    return {s: _tied(s, found[k]) for k, spelled in asked.items() if k in found for s in spelled}
+
+
+async def _ties_in_clickhouse(
+    org: str, keys: list[str], limit: int, ch: object | None
+) -> list[dict[str, Any]]:
+    """The accounts `_rows` reads for each of `keys` (each a `tie_key`), each pair once.
+    A list longer than one form field is bound in several (`ch_params.one_of`)."""
+    from server.core import ch_params
+    from server.core.ch import get_client
+
+    client = ch or get_client()
+    by_owner, params = ch_params.one_of("lower(owner_email)", keys, "keys")
+    by_contact, _ = ch_params.one_of("lower(contact_email)", keys, "keys")
+    sql = f"""
+        SELECT DISTINCT owner_email, contact_email FROM loom.namespaces FINAL
+        WHERE org = {{org:String}} AND ifNull(active, true) = true
+          AND contact_email != '' AND {VERIFIED_EMAIL_SQL}
+          AND ({by_owner} OR {by_contact})
+        LIMIT {{limit:UInt32}}"""
+    bound = {**params, "org": org, "limit": limit}
+    rows: list[dict[str, Any]] = await client.query_all(sql, params=bound)  # type: ignore[attr-defined]
+    return rows
+
+
+async def _ties_in_postgres(org: str, keys: list[str], limit: int) -> list[dict[str, Any]]:
+    """`_ties_in_clickhouse` from the registry's and the links' heads."""
+    from server.core import pg, pg_grants
+    from server.core.pg_registry import equals_any, folded
+
+    sql = (
+        "SELECT DISTINCT n.owner_email, n.contact_email FROM loom.namespaces AS n"
+        f" WHERE n.org = $1 AND n.active AND n.contact_email <> '' AND {pg_grants.VERIFIED_EMAIL}"
+        f" AND ({equals_any(folded('n.owner_email'), '$2::text[]')}"
+        f" OR {equals_any(folded('n.contact_email'), '$2::text[]')}) LIMIT $3"
+    )
+    return await pg.fetch_rows(sql, org, keys, limit)
+
+
 # `held_by_loom_principal`'s account and grant branches under the ClickHouse authority.
 _CH_HEADS_HELD = f"""
             SELECT 1 FROM loom.namespaces FINAL
@@ -488,7 +568,9 @@ __all__ = [
     "read_aliases",
     "spellings",
     "subject_aliases",
+    "tie_key",
     "verified_owner",
     "verified_spellings",
     "verified_tie",
+    "verified_ties",
 ]

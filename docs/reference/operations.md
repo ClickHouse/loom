@@ -506,7 +506,7 @@ Fields for every `identity` op: [operations/identity.md](operations/identity.md)
 
 | Operation | Summary | Role | Kind | Listed under `all` | Audit |
 | --- | --- | --- | --- | --- | --- |
-| [`identity.members_in`](operations/identity.md#identitymembers_in) | Whether every person in a list is a member of one of this bot's audience groups. | viewer | read | no |  |
+| [`identity.members_in`](operations/identity.md#identitymembers_in) | Whether every person in a list is a member of `group`, one of this bot's audience groups. | viewer | read | no |  |
 
 ### inbox
 

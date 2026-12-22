@@ -1,8 +1,8 @@
 """identity.members_in: wire models.
 
 A bot registered with audience groups asks whether every person in a list is a member of
-one of those groups, before it answers in a conversation under the group's audience. The
-answer is one boolean and a count: it names no person and no group.
+`group`, one of those groups, before it answers in a conversation under the group's
+audience. The answer is one boolean and a count: it names no person and no group.
 """
 
 from __future__ import annotations
@@ -20,7 +20,7 @@ _Person = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, 
 
 
 class IdentityMembersInInput(BaseModel):
-    """Whether every person in a list is a member of one of this bot's audience groups.
+    """Whether every person in a list is a member of `group`, one of this bot's audience groups.
 
     Called by the bot with its own token, registered with the group (`loom bot create
     --audience-groups`). Any other caller, and any group the bot is not registered for, gets
@@ -50,5 +50,9 @@ class IdentityMembersInOutput(BaseModel):
         description="True only when every person resolved to a Loom identity in the group."
     )
     unresolved: int = Field(
-        ge=0, description="How many of the persons, each counted once, named no Loom identity."
+        ge=0,
+        description=(
+            "How many of the persons named no Loom identity; spellings that differ in "
+            "letter case alone count once."
+        ),
     )

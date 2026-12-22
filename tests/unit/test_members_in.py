@@ -1,10 +1,12 @@
 """identity.members_in: a bot registered with audience groups learns whether everyone in a
-list is in one of them, and nothing else; every other caller, and every group outside the
-registration, gets one refusal, decided before anything keyed by the group is read."""
+list is a member of the one it names, and nothing else, for one directory read and one group
+read; every other caller, and every group outside the registration, gets one refusal,
+decided before anything keyed by the group is read."""
 
 from __future__ import annotations
 
 import json
+import sys
 from collections.abc import Iterator
 from dataclasses import replace
 from typing import Any
@@ -20,7 +22,10 @@ from server.core.errors import (
     RateLimitedError,
 )
 from server.core.ratelimit import get_limiter
-from server.identity.api.models_members_in import IdentityMembersInInput
+from server.identity.api.models_members_in import (
+    MAX_MEMBERS_PER_CHECK,
+    IdentityMembersInInput,
+)
 from server.identity.app import account_admin, members_in
 from server.operations.base import Role
 from server.settings import settings
@@ -58,12 +63,25 @@ def _bot_auth(**over: Any) -> AuthInfo:
 
 
 class _Rows:
-    """Bot rows by name, and the reads made of them."""
+    """Bot rows by name, and the reads made of them, of the bot rows, the directory and
+    the group."""
 
     def __init__(self) -> None:
         self.groups: dict[str, tuple[str, ...]] = {BOT: (GROUP,), "plain": ()}
         self.reads: list[str] = []
         self.fail = False
+        self.ties: list[list[str]] = []
+        self.listed: list[tuple[str, set[str]]] = []
+
+    async def verified_ties(self, org: str, subjects: Any, **_: Any) -> dict[str, list[str]]:
+        assert org == ORG
+        self.ties.append(list(subjects))
+        return {s: SPELLINGS[s] for s in subjects if s in SPELLINGS}
+
+    async def listed_in(self, org: str, group: str, principals: Any) -> frozenset[str]:
+        assert org == ORG
+        self.listed.append((group, set(principals)))
+        return frozenset(p for p in principals if group in GROUPS.get(p, []))
 
     async def for_subject(self, org: str, name: str) -> bot_flags.BotFlags:
         self.reads.append(name)
@@ -77,18 +95,9 @@ class _Rows:
 @pytest.fixture
 def rows(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Rows]:
     held = _Rows()
-
-    async def tie(org: str, subject: str, **_: Any) -> tuple[list[str], bool]:
-        assert org == ORG
-        return (SPELLINGS[subject], True) if subject in SPELLINGS else ([subject], False)
-
-    async def groups_of(org: str, principal: str) -> list[str]:
-        assert org == ORG
-        return GROUPS.get(principal, [])
-
     monkeypatch.setattr(bot_flags, "for_subject", held.for_subject)
-    monkeypatch.setattr(aliases, "verified_tie", tie)
-    monkeypatch.setattr(sharing, "groups_of", groups_of)
+    monkeypatch.setattr(aliases, "verified_ties", held.verified_ties)
+    monkeypatch.setattr(sharing, "listed_in", held.listed_in)
     monkeypatch.setattr(settings, "identity_members_in_per_minute", 6000)
     get_limiter().reset()
     set_current_auth(_bot_auth())
@@ -126,8 +135,26 @@ async def test_everyone_in_the_group_reads_true_through_any_spelling(rows: _Rows
 
 
 async def test_a_person_with_no_loom_identity_is_counted_and_makes_it_false(rows: _Rows) -> None:
-    out = await _check(["ada@example.com", "stranger@example.com", "stranger@example.com"])
+    out = await _check(["ada@example.com", "stranger@example.com", "Stranger@Example.com"])
+    # One stranger, written in two cases: the directory matches a spelling in any case.
     assert out == {"all_members": False, "unresolved": 1}
+    # The answer is false already: no group is read.
+    assert rows.listed == []
+
+
+async def test_a_whole_list_costs_one_directory_read_and_one_group_read(
+    rows: _Rows, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """However long the list, the persons not named as `user:<id>` are read in one
+    directory statement, and the group once for every spelling found."""
+    persons = [f"p{i}@example.com" for i in range(MAX_MEMBERS_PER_CHECK - 2)]
+    here = sys.modules[__name__]
+    monkeypatch.setattr(here, "SPELLINGS", SPELLINGS | {p: [p] for p in persons})
+    monkeypatch.setattr(here, "GROUPS", GROUPS | {p: [GROUP] for p in persons})
+    out = await _check([*persons, "ada@example.com", "user:fay"])
+    assert out == {"all_members": True, "unresolved": 0}
+    assert rows.ties == [[*persons, "ada@example.com"]]
+    assert rows.listed == [(GROUP, {*persons, "ada@example.com", "ada", "user:fay"})]
 
 
 async def test_a_malformed_user_principal_names_no_identity(rows: _Rows) -> None:
@@ -184,13 +211,14 @@ async def test_an_unread_bot_row_answers_503_and_no_answer(rows: _Rows) -> None:
         await _check(["ada@example.com"])
 
 
-async def test_an_unread_membership_answers_503(
-    rows: _Rows, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(("module", "read"), [(aliases, "verified_ties"), (sharing, "listed_in")])
+async def test_an_unread_directory_or_membership_answers_503(
+    rows: _Rows, monkeypatch: pytest.MonkeyPatch, module: Any, read: str
 ) -> None:
-    async def broken(org: str, principal: str) -> list[str]:
-        raise RuntimeError("the group map cannot be read")
+    async def broken(*_: Any) -> Any:
+        raise RuntimeError("the directory or the group cannot be read")
 
-    monkeypatch.setattr(sharing, "groups_of", broken)
+    monkeypatch.setattr(module, read, broken)
     refused = await _refusal(["ada@example.com"])
     assert refused["status"] == 503 and refused["reason"] == "membership_unreadable"
 

@@ -31,6 +31,7 @@ from server.core.listed_names import quoted_name, quoted_scope
 from server.core.principals import (
     COLLECTION_PREFIX,
     EVERYONE,
+    GROUP,
     PERSONAL_PREFIX,
     PUBLIC,
     USER,
@@ -41,7 +42,7 @@ from server.core.principals import (
 from server.operations.base import Role, grant_rank, rank_role
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Collection, Sequence
 
     from server.auth.jwt import AuthorizationClaims
 
@@ -164,6 +165,17 @@ async def groups_of(org: str, principal: str) -> list[str]:
         return await grant_cache.member_value(org, principal, _member_groups)
     members = await grant_cache.org_value(grant_cache.GROUPS, org, _load_groups)
     return members.get(principal, [])
+
+
+async def listed_in(org: str, group: str, principals: Collection[str]) -> frozenset[str]:
+    """Those of `principals` the live group `group` (`group:<id>`) lists. Under Postgres one
+    read of the group's member rows for them all; else from the org's memberships,
+    read once for every principal and cached as `groups_of` reads them."""
+    if pg.enabled():
+        listed = await pg_groups.listed(org, principal_id(group, GROUP), list(principals))
+        return frozenset(listed)
+    members = await grant_cache.org_value(grant_cache.GROUPS, org, _load_groups)
+    return frozenset(p for p in principals if group in members.get(p, ()))
 
 
 async def holds_own_grant(org: str, subject: str, ceiling: Sequence[str]) -> bool:

@@ -10,7 +10,7 @@ Every op is served at `POST /v1/<op>` over HTTP and, unless its line says otherw
 
 ## `identity.members_in`
 
-Whether every person in a list is a member of one of this bot's audience groups.
+Whether every person in a list is a member of `group`, one of this bot's audience groups.
 
 `POST /v1/identity.members_in` · MCP `loom_identity_members_in` · role `viewer` · read · not listed under the MCP `all` toolset · experimental
 
@@ -23,6 +23,6 @@ Whether every person in a list is a member of one of this bot's audience groups.
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `all_members` | `bool` | True only when every person resolved to a Loom identity in the group. |
-| `unresolved` | `int` | How many of the persons, each counted once, named no Loom identity. |
+| `unresolved` | `int` | How many of the persons named no Loom identity; spellings that differ in letter case alone count once. |
 
 <!-- prettier-ignore-end -->

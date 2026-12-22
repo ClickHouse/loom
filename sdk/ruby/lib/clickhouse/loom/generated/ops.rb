@@ -2190,7 +2190,7 @@ module ClickHouse
       # The `identity.*` operations.
       class IdentityOps < OpGroup
         # `identity.members_in` (viewer, read-only, experimental).
-        # Whether every person in a list is a member of one of this bot's audience groups.
+        # Whether every person in a list is a member of `group`, one of this bot's audience groups.
         # Required: group, persons.
         def members_in(body = nil, request_options: nil, **fields)
           call_op("identity.members_in", body, fields, request_options)

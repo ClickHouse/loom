@@ -1,15 +1,17 @@
 """identity.members_in handler: a bot registered with audience groups asks whether every
-person in a list is a member of one of them, before it answers under the group's audience.
+person in a list is a member of `group`, one of the groups it is registered for, before it
+answers under that group's audience.
 
 The answer names no person and no group. Every call draws the caller's budget first, so a
 probe for groups costs budget too. The registration check then reads the token and the
 caller's own bot row, never anything keyed by the group asked, so every caller or group
 outside the registration gets one refusal, timed alike, whether or not the group exists.
+A check costs at most two reads, whatever the list's length: one directory statement for
+all the persons not named as `user:<id>`, and the group's members among their spellings
+(`sharing.listed_in`, from the org's cached memberships under ClickHouse).
 """
 
 from __future__ import annotations
-
-import asyncio
 
 from server.auth import agents, aliases, authz, bot_flags, sharing
 from server.auth.context import current_auth
@@ -33,10 +35,6 @@ from server.settings import settings
 # The one text of every refusal: an unregistered group, a group that does not exist, a
 # bot with no groups and a caller that is not a bot's own token read alike.
 NOT_REGISTERED = "this caller may not check membership of that group"
-
-# Directory reads one call runs at once: each holds a ClickHouse connection.
-# not a setting: one request's fan-out; the ClickHouse pool bounds the total
-_READS_AT_ONCE = 8
 
 
 def _own_org(auth: AuthInfo | None) -> str:
@@ -87,25 +85,31 @@ async def _registered(auth: AuthInfo | None, org: str) -> tuple[str, ...]:
     return (await bot_flags.for_subject(org, name)).audience_groups
 
 
-async def _keys(org: str, person: str) -> list[str] | None:
-    """The spellings group membership may hold `person` under; None when it names no
-    Loom identity. A provisioned `user:<id>` is its own; any other is read past a link or
-    release another process just made."""
-    if principals.principal_id(person, principals.USER):
-        return [person]
-    spellings, known = await aliases.verified_tie(org, person, with_aliases=False)
-    return spellings if known else None
+async def _spellings(org: str, persons: list[str]) -> list[list[str] | None]:
+    """The spellings group membership may hold each of `persons` under; None for one that
+    names no Loom identity. A provisioned `user:<id>` is its own; the others are read in
+    one directory statement, past a link or release another process just made."""
+    users = {p for p in persons if principals.principal_id(p, principals.USER)}
+    ties = await aliases.verified_ties(org, [p for p in persons if p not in users])
+    return [[p] if p in users else ties.get(p) for p in persons]
 
 
-async def _in_group(org: str, group: str, person: str) -> bool | None:
-    """Whether `person` is in `group`; None when it names no Loom identity."""
-    keys = await _keys(org, person)
-    if keys is None:
-        return None
-    for key in keys:
-        if group in await sharing.groups_of(org, key):
-            return True
-    return False
+async def _answer(org: str, group: str, persons: list[str]) -> IdentityMembersInOutput:
+    spelled = await _spellings(org, persons)
+    # Counted as the directory matches: spellings that differ in case alone are one.
+    unresolved = len(
+        {aliases.tie_key(p) for p, keys in zip(persons, spelled, strict=True) if keys is None}
+    )
+    known = [keys for keys in spelled if keys is not None]
+    # One unresolved person already makes the answer false: no group read is needed.
+    all_members = not unresolved and await _all_listed(org, group, known)
+    return IdentityMembersInOutput(all_members=all_members, unresolved=unresolved)
+
+
+async def _all_listed(org: str, group: str, known: list[list[str]]) -> bool:
+    """Whether `group` lists each person under one of its spellings."""
+    listed = await sharing.listed_in(org, group, {k for keys in known for k in keys})
+    return all(not listed.isdisjoint(keys) for keys in known)
 
 
 async def handle_members_in(input: IdentityMembersInInput) -> IdentityMembersInOutput:
@@ -121,12 +125,8 @@ async def handle_members_in(input: IdentityMembersInInput) -> IdentityMembersInO
         metrics.record_members_in("not_registered")
         raise AuthInsufficientError(NOT_REGISTERED, reason="group_not_registered")
     set_query_tag("identity.members_in")
-    persons = list(dict.fromkeys(input.persons))
-    found: list[bool | None] = []
     try:
-        for i in range(0, len(persons), _READS_AT_ONCE):
-            batch = persons[i : i + _READS_AT_ONCE]
-            found.extend(await asyncio.gather(*(_in_group(org, input.group, p) for p in batch)))
+        answer = await _answer(org, input.group, list(dict.fromkeys(input.persons)))
     except BACKEND_NOT_NOW:
         metrics.record_members_in("unavailable")
         raise
@@ -135,7 +135,5 @@ async def handle_members_in(input: IdentityMembersInInput) -> IdentityMembersInO
         raise BackendUnavailableError(
             "membership could not be read; retry", reason="membership_unreadable", retry_after_s=5
         ) from e
-    unresolved = sum(1 for f in found if f is None)
-    all_members = all(found)
-    metrics.record_members_in("all" if all_members else "not_all")
-    return IdentityMembersInOutput(all_members=all_members, unresolved=unresolved)
+    metrics.record_members_in("all" if answer.all_members else "not_all")
+    return answer

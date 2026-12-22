@@ -137,6 +137,39 @@ async def test_only_a_verified_email_is_a_spelling(
 
 
 @pytest.mark.asyncio
+async def test_one_statement_ties_a_whole_list_as_each_subjects_own_read_does(
+    ch: _CH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`verified_ties` answers what `verified_tie` answers subject by subject, in any case,
+    for a list longer than one form field carries, in one statement."""
+    from server.core import ch_params
+
+    named = ["mallory", "bob@corp.example", "u-carol", "Carol@Corp.example", "carol@corp.example"]
+    named += ["DAVE", "dave@corp.example", "erin", "u-frank", "frank@corp.example", "sa:bot"]
+    strangers = [f"stranger-{i:04}@corp.example" for i in range(3000)]
+    assert not ch_params.fits(strangers)
+    one_by_one = {}
+    for subject in named:
+        spellings, known = await aliases.verified_tie(ORG, subject, with_aliases=False)
+        if known:
+            one_by_one[subject] = spellings
+    assert set(one_by_one) == {"u-carol", "Carol@Corp.example", "carol@corp.example"} | {
+        "DAVE",
+        "dave@corp.example",
+    }
+    sent: list[str] = []
+    query_all = ch.query_all
+
+    async def counted(sql: str, params: dict[str, Any] | None = None, **kw: Any) -> Any:
+        sent.append(sql)
+        return await query_all(sql, params, **kw)
+
+    monkeypatch.setattr(ch, "query_all", counted)
+    assert await aliases.verified_ties(ORG, [*named, *strangers]) == one_by_one
+    assert len(sent) == 1
+
+
+@pytest.mark.asyncio
 async def test_a_revocation_still_reaches_an_unverified_email(ch: _CH) -> None:
     # Reaching further fails closed: revoking the address ends the account it signs in to.
     assert await aliases.spellings(ORG, "bob@corp.example") == ["bob@corp.example", "mallory"]

@@ -1,6 +1,7 @@
 """`Limiter.check_named`: a handler's own limit on one caller, in a bucket the handler
-names. It holds across a host's workers in the shared table, follows a live setting, and
-raises when the limiter cannot be read, so the handler refuses."""
+names. It holds across a host's workers in the shared table, divides its burst as well as
+its rate among the copies of the bucket, so the limit holds across the deployment, follows
+a live setting, and raises when the limiter cannot be read, so the handler refuses."""
 
 from __future__ import annotations
 
@@ -41,6 +42,28 @@ def test_it_admits_the_limit_and_refuses_the_next_within_a_minute(limiter: Limit
     refused = limiter.check_named("acme", "members-in:sa:bot", PER_MINUTE)
     assert not refused.allowed and refused.tier == "subject"
     assert refused.retry_after_s > 0
+
+
+@pytest.mark.parametrize(
+    ("shared", "replicas", "workers", "copies"),
+    [("off", 4, 1, 4), ("off", 2, 3, 6), ("on", 4, 2, 4)],
+)
+def test_each_copy_of_the_bucket_holds_its_share_of_the_burst(
+    settings_override: Any, tmp_path: Path, shared: str, replicas: int, workers: int, copies: int
+) -> None:
+    """A copy a process, or a replica's in the shared table: a caller whose checks reach
+    every copy gets the limit in all, never the whole limit from each."""
+    settings_override(
+        ratelimit_shared=shared,
+        ratelimit_shared_path=str(tmp_path / "rl.buckets"),
+        ratelimit_shared_slots=256,
+        web_workers=workers,
+        replica_count=replicas,
+    )
+    limiter = Limiter(clock=FakeClock())
+    share = 60 // copies
+    allowed = [limiter.check_named("acme", "k", PER_MINUTE).allowed for _ in range(share + 1)]
+    assert allowed == [True] * share + [False]
 
 
 def test_two_callers_and_two_orgs_have_separate_buckets(limiter: Limiter) -> None:

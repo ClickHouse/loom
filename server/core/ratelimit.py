@@ -253,9 +253,11 @@ DEFAULT_ORG_LIMITS["source.worker.poll"] = Limit(capacity=200, rate=40)
 DEFAULT_ORG_LIMITS["source.worker.write"] = Limit(capacity=200, rate=20)
 
 # A `skill.delete` queues a rewrite of the one table that holds every org's skills and
-# answers before the rewrite runs, so no in-flight cap bounds a burst of them: each
-# replica's copy of its buckets divides the capacity as well as the rate.
-_DIVIDED_CAPACITY = frozenset({"skill.delete"})
+# answers before the rewrite runs, so no in-flight cap bounds a burst of them; a handler's
+# own limit (`Limiter.check_named`) makes probing cost something, so its burst is the
+# limit across the deployment. Each copy of these buckets divides the capacity as well
+# as the rate.
+_DIVIDED_CAPACITY = frozenset({"skill.delete", "named"})
 
 # Per-actor tier: one verified token subject cannot spend a
 # namespace's whole budget on its own. Keyed per (namespace, actor, op-class)
@@ -1290,9 +1292,10 @@ class Limiter:
 
     def check_named(self, org: str, key: str, limit: Limit) -> CheckResult:
         """One token from the bucket `key` names in `org`, sized at `limit` across the
-        deployment, in the host-shared table when it is active. Raises when the limiter
-        cannot be read: a handler whose limit protects something refuses then, where
-        `admit_route` admits."""
+        deployment: each copy of the bucket (one a replica in the host-shared table when
+        it is active, else one a process) holds its share of the capacity and the rate.
+        Raises when the limiter cannot be read: a handler whose limit protects something
+        refuses then, where `admit_route` admits."""
         store = self._store()
         if store is not None:
             share = _scale_for_replicas(limit, "named", shared=True)

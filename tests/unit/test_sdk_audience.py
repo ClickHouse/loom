@@ -94,7 +94,7 @@ def _server(monkeypatch: pytest.MonkeyPatch, answer: Any, status: int = 200) -> 
     def handle(req: httpx.Request) -> httpx.Response:
         seen.append(req)
         body = answer(req) if callable(answer) else answer
-        return httpx.Response(status, json=body)
+        return body if isinstance(body, httpx.Response) else httpx.Response(status, json=body)
 
     monkeypatch.setattr(
         httpx,
@@ -153,6 +153,35 @@ async def test_a_scope_reaches_raw_requests_and_stays_in_its_task(
         await outside  # created inside, so it holds a copy of the scope
         await asyncio.create_task(other())  # created after the block: none
     assert [r.headers.get("X-Loom-Audience") for r in seen] == [GROUP, GROUP, None]
+
+
+async def test_one_scope_entered_by_concurrent_tasks_ends_in_each(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The task that entered first leaves first, while the other is still inside: each
+    block ends in its own task, which keeps the audience until its own block ends."""
+    seen = _server(monkeypatch, _echo)
+    async with _agent() as a:
+        scope = a.with_audience(GROUP)
+        both_in, first_out = asyncio.Barrier(2), asyncio.Event()
+
+        async def first() -> None:
+            async with scope:
+                await both_in.wait()
+            await a.call("memory.search", query="q")
+            first_out.set()
+
+        async def second() -> None:
+            async with scope:
+                await both_in.wait()
+                await first_out.wait()
+                await a.call("memory.search", query="q")
+            await a.call("memory.search", query="q")
+
+        await asyncio.gather(first(), second())
+        with pytest.raises(RuntimeError, match="outside the task"):
+            scope.__exit__(None, None, None)
+    assert [r.headers.get("X-Loom-Audience") for r in seen] == [None, GROUP, None]
 
 
 def test_a_blank_or_unprintable_audience_is_refused() -> None:
@@ -232,3 +261,46 @@ def test_the_blocking_agent_scopes_and_checks_too(monkeypatch: pytest.MonkeyPatc
         sa.call("memory.search", query="q")
         assert sa.coverage.asker_note({"coverage": {"withheld": {"audience": 1}}})
     assert [r.headers.get("X-Loom-Audience") for r in seen[1:]] == [GROUP, None]
+
+
+@pytest.mark.parametrize(
+    ("conversation", "chosen"),
+    [
+        (["ada@example.com", "bob@example.com"], GROUP),
+        (["ada@example.com", "eve@example.com"], "everyone"),
+        # A refused check admits nothing: the open principal.
+        (["refused@example.com"], "everyone"),
+    ],
+)
+async def test_the_guide_flow_answers_under_the_group_only_when_everyone_is_in(
+    monkeypatch: pytest.MonkeyPatch, conversation: list[str], chosen: str
+) -> None:
+    """The flow docs/guides/audience-scoped-retrieval.md shows under "Choosing an
+    audience", as it is written there: the bot checks, the audience is chosen, the reader's
+    pack is kept to it, and the asker is told what was left out."""
+    from loom import LoomError
+
+    def answer(req: httpx.Request) -> Any:
+        if req.url.path == "/v1/identity.members_in":
+            persons = json.loads(req.content)["persons"]
+            if "refused@example.com" in persons:
+                refusal = {"code": "AUTH_INSUFFICIENT", "reason": "group_not_registered"}
+                return httpx.Response(403, json=refusal)
+            return {"all_members": "eve@example.com" not in persons, "unresolved": 0}
+        return {**_echo(req), "coverage": {"withheld": {"audience": 2}}}
+
+    seen = _server(monkeypatch, answer)
+    async with _agent() as bot, _agent() as reader:
+        try:
+            members_ok = await bot.audience.check_members(GROUP, conversation)
+        except LoomError:
+            members_ok = None  # a failed check admits nothing
+        audience = choose_audience(
+            group=GROUP, members_ok=members_ok, open_principal="everyone", conversation_public=False
+        )
+        assert audience is not None
+        async with reader.with_audience(audience):
+            reply = await reader.call("context.pack", query="when does the launch move?")
+        note = reader.coverage.asker_note(reply)
+    assert (audience, note) == (chosen, WITHHELD_FOR_AUDIENCE)
+    assert seen[-1].headers["X-Loom-Audience"] == chosen

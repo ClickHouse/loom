@@ -270,6 +270,51 @@ async def test_under_postgres_the_spellings_a_revocation_reaches_are_one_head_st
     ch.query_all.assert_not_awaited()
 
 
+# The Postgres statement of a list's ties (`aliases._ties_in_postgres`), whole.
+_LIST_TIES = (
+    "SELECT DISTINCT n.owner_email, n.contact_email FROM loom.namespaces AS n"
+    " WHERE n.org = $1 AND n.active AND n.contact_email <> ''"
+    " AND (n.password_hash = '' OR EXISTS (SELECT 1 FROM loom.sso_links AS l"
+    " WHERE l.org = n.org AND l.namespace = n.namespace"
+    " AND l.email = n.contact_email AND l.linked))"
+    ' AND ((loom.email_key(lower(n.owner_email COLLATE "C")) = ANY(loom.email_keys($2::text[]))'
+    ' AND lower(n.owner_email COLLATE "C") = ANY($2::text[]))'
+    ' OR (loom.email_key(lower(n.contact_email COLLATE "C")) = ANY(loom.email_keys($2::text[]))'
+    ' AND lower(n.contact_email COLLATE "C") = ANY($2::text[]))) LIMIT $3'
+)
+
+
+@pytest.mark.asyncio
+async def test_under_postgres_a_lists_ties_are_one_head_statement(monkeypatch) -> None:
+    """`verified_ties` asks the registry head once for a whole list: each subject that can
+    have aliases, folded as the head folds it and sent once, at most `TIE_ROWS` rows a
+    subject. Every spelling of a subject in any case gets the account's tie, and a subject
+    no account is, a service account and text Postgres cannot store get none."""
+    from server.core import pg
+
+    asked: list[tuple[str, tuple[Any, ...]]] = []
+
+    async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
+        asked.append((" ".join(sql.split()), args))
+        return [{"owner_email": "jdoe", "contact_email": "Avery@Example.com"}]
+
+    ch = _ch([])
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg, "fetch", fetch)
+    monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
+    subjects = ["Avery@example.com", "avery@example.com", "JDoe", "nobody", "sa:bot", "x\x00"]
+    assert await al.verified_ties("acme", subjects) == {
+        "Avery@example.com": ["Avery@example.com", "jdoe"],
+        "avery@example.com": ["avery@example.com", "jdoe"],
+        "JDoe": ["JDoe", "Avery@Example.com"],
+    }
+    assert asked == [(_LIST_TIES, ("acme", ["avery@example.com", "jdoe", "nobody"], 24))]
+    ch.query_all.assert_not_awaited()
+    asked.clear()
+    assert await al.verified_ties("acme", ["sa:bot", ""]) == {}
+    assert asked == []
+
+
 # ---- every grant read the dashboard and the MCP identity make ----------------
 
 

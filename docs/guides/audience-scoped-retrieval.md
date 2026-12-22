@@ -226,8 +226,10 @@ on `/v1/admin/bots.create`, and checks with its own token, acting for no one. An
 caller, a group the bot is not registered for, and a group that does not exist all get the
 same 403 `AUTH_INSUFFICIENT` (`group_not_registered`), so a check never tells whether a
 group exists. Each caller makes at most `LOOM_IDENTITY_MEMBERS_IN_PER_MINUTE` checks a
-minute (default 60), refused ones included; past it 429. A membership, the bot's row or the
-limiter that cannot be read answers 503, never an answer.
+minute across the deployment (default 60), refused ones included; past it 429. A
+membership, the bot's row or the limiter that cannot be read answers 503, never an
+answer. A check reads the directory once for the whole list, so a long list costs about
+what a short one does.
 
 The SDKs do the rest:
 
@@ -360,9 +362,9 @@ live one.
   process that takes it applies it at once; another process within
   `LOOM_ACL_WATERMARK_POLL_SECONDS`.
 - **Membership is the host's.** Loom reads a group's members, never a conversation's: the
-  host says who is in it, and `identity.members_in` only says whether they are all in one
-  of the bot's groups. When the host cannot confirm who reads a destination, the request
-  gets no context.
+  host says who is in it, and `identity.members_in` only says whether they are all
+  members of the group the bot names. When the host cannot confirm who reads a
+  destination, the request gets no context.
 
 ## Where to use it
 

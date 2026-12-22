@@ -12,8 +12,10 @@ from __future__ import annotations
 
 import time
 from collections.abc import Mapping, Sequence
-from contextvars import ContextVar, Token
+from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any
+
+from loom.credentials import _header_text
 
 if TYPE_CHECKING:
     from types import TracebackType
@@ -35,16 +37,15 @@ _CACHED_ANSWERS = 1024
 # The coverage states of a leg that searched less than it would have.
 _NARROWED_LEG_STATES = frozenset({"skipped", "partial"})
 
-# (transport, audience) of each open scope, innermost last: a ContextVar, so concurrent
-# tasks keep their own scopes.
-_SCOPES: ContextVar[tuple[tuple[object, str], ...]] = ContextVar("loom_audience", default=())
+# The open scopes, innermost last: a ContextVar, so each task and each thread holds its own.
+_SCOPES: ContextVar[tuple[AudienceScope, ...]] = ContextVar("loom_audience", default=())
 
 
 def scoped_audience(transport: object) -> str:
     """The audience of the innermost open `AudienceScope` of `transport`; '' outside one."""
-    for owner, audience in reversed(_SCOPES.get()):
-        if owner is transport:
-            return audience
+    for scope in reversed(_SCOPES.get()):
+        if scope._transport is transport:
+            return scope.audience
     return ""
 
 
@@ -52,21 +53,21 @@ class AudienceScope:
     """A block whose calls name who will read every answer: each request the transport
     sends inside it carries the audience as `X-Loom-Audience`, but a call that names
     that header itself. Nested scopes: the innermost wins. A `with` and an `async with`
-    block alike; `Agent.with_audience` makes one."""
+    block alike; `Agent.with_audience` makes one. One scope may be entered by several
+    tasks at once: each block opens and ends in its own task's scopes."""
 
     def __init__(self, transport: object, audience: str) -> None:
         audience = audience.strip()
-        if not audience or not (audience.isascii() and audience.isprintable()):
+        if not audience or not _header_text(audience):
             raise ValueError(
                 "with_audience: the audience is group:<id>, everyone, public or "
                 "user:<person>, in printable ASCII"
             )
         self.audience = audience
         self._transport = transport
-        self._tokens: list[Token[tuple[tuple[object, str], ...]]] = []
 
     def __enter__(self) -> AudienceScope:
-        self._tokens.append(_SCOPES.set((*_SCOPES.get(), (self._transport, self.audience))))
+        _SCOPES.set((*_SCOPES.get(), self))
         return self
 
     def __exit__(
@@ -75,7 +76,12 @@ class AudienceScope:
         exc: BaseException | None,
         tb: TracebackType | None,
     ) -> None:
-        _SCOPES.reset(self._tokens.pop())
+        # Blocks end innermost first within a task, so this block's entry is the last of
+        # the task's scopes; the object keeps no per-task token to reset to.
+        scopes = _SCOPES.get()
+        if not scopes or scopes[-1] is not self:
+            raise RuntimeError("with_audience: a block ended outside the task that opened it")
+        _SCOPES.set(scopes[:-1])
 
     async def __aenter__(self) -> AudienceScope:
         return self.__enter__()

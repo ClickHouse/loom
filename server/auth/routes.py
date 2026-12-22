@@ -111,8 +111,9 @@ async def whoami(request: Request) -> dict[str, object]:
     request's `X-Loom-On-Behalf-Of` runs as, resolved as the op transports resolve the
     header, and the trusted caller acting for it: `""` when the header is ignored, and
     for an end user's token the service that signed it. The acted-for subject is not
-    checked, so any subject may be named, and the answer echoes only the name sent,
-    never its roles, groups or grants.
+    checked, so any subject may be named, and the answer names none of its roles, groups
+    or grants; only `holds_own_grant`, for a trusted caller, says whether it holds a grant
+    of its own.
     `bot_flags`: whether every replica enforces bot flags (`pending` or `enforced`),
     never the token's claim of that name. `flags`: for a bot's token (an `sa:`
     subject), the flags it carries, in the shape `bots.list` answers.

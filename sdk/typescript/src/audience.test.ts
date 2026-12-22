@@ -87,7 +87,9 @@ describe("withAudience", () => {
     expect(sent.map((s) => s.audience)).toEqual([GROUP, GROUP, "public", "user:ada", "everyone"]);
 
     const bare = agent(() => ({ results: [] }));
-    const err = await bare.a.withAudience(GROUP, (scoped) => scoped.contextPack({ query: "q" } as never)).catch((e) => e);
+    const err = await bare.a
+      .withAudience(GROUP, (scoped) => scoped.contextPack({ query: "q" } as never))
+      .catch((e) => e);
     expect(err).toBeInstanceOf(NotAppliedError);
     expect((err as NotAppliedError).fields).toEqual(["audience"]);
   });
@@ -122,7 +124,8 @@ describe("checkMembers", () => {
       reason: "group_not_registered",
     });
     const { a, sent } = agent(refusal, { status: 403 });
-    for (let i = 0; i < 2; i++) await expect(a.audience.checkMembers(GROUP, ["ada@example.com"])).rejects.toThrow(AuthError);
+    for (let i = 0; i < 2; i++)
+      await expect(a.audience.checkMembers(GROUP, ["ada@example.com"])).rejects.toThrow(AuthError);
     expect(sent).toHaveLength(2);
   });
 

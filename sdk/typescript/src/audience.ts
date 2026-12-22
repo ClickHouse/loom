@@ -61,7 +61,10 @@ export class MembershipCheck {
     const hit = this.#answers.get(key);
     if (hit && Date.now() - hit.at < this.membershipCacheS * 1000) return hit.members;
     const askedAt = Date.now();
-    const answer = await this.#agent.call("identity.members_in", { group, persons: asked } as Body<"identity.members_in">);
+    const answer = await this.#agent.call("identity.members_in", {
+      group,
+      persons: asked,
+    } as Body<"identity.members_in">);
     const members = answer.all_members === true;
     if (this.membershipCacheS > 0) this.#keep(key, askedAt, members);
     return members;

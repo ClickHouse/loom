@@ -7660,7 +7660,7 @@ export interface IdentityMembersInInput {
 export interface IdentityMembersInOutput {
   /** True only when every person resolved to a Loom identity in the group. */
   all_members: boolean;
-  /** How many of the persons, each counted once, named no Loom identity. */
+  /** How many of the persons named no Loom identity; spellings that differ in letter case alone count once. */
   unresolved: number;
 }
 

@@ -406,7 +406,8 @@ def test_whoami_never_checks_the_acted_for_subject(
 ) -> None:
     """A subject revoked outright (`bob`) or unknown to Loom is reported as sent: whoami
     runs no acted-for check, which would refuse `bob` however it were called, and the
-    answer echoes the name and says nothing of its grants, roles or existence."""
+    answer echoes the name and names none of its grants or roles; only `holds_own_grant`,
+    for the trusted caller, says whether it holds a grant of its own."""
     from server.auth import authz, sharing
 
     async def _refuses(*_a: object, **_k: object) -> None:

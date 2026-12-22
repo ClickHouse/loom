@@ -220,7 +220,7 @@ Authentication, tokens and identity providers.
 | `LOOM_AUTH_DELEGATION_LINK_TTL_S` | `int` | `600` | live | Seconds a consent link can be opened; a stale link records nothing. |
 | `LOOM_AUTH_DELEGATION_TOKEN_TTL_S` | `int` | `300` | live | Seconds a delegation access token lives; the bot exchanges again for the next one. |
 | `LOOM_AUTH_DELEGATION_RENEW_NOTICE_DAYS` | `int` | `7` | live | Days before a consent expires that the token exchange and whoami carry a renewal link, which the bot shows the person, at most half of auth_delegation_max_days; 0 sends none. |
-| `LOOM_IDENTITY_MEMBERS_IN_PER_MINUTE` | `int` | `60` | live | Membership checks (identity.members_in) one caller may make per minute; past it 429. An unreadable limiter refuses. |
+| `LOOM_IDENTITY_MEMBERS_IN_PER_MINUTE` | `int` | `60` | live | Membership checks (identity.members_in) one caller may make per minute across the deployment; past it 429. An unreadable limiter refuses. |
 
 ### Timeouts, budgets and caches
 

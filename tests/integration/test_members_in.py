@@ -1,12 +1,15 @@
 """A bot registered with audience groups asks `identity.members_in` whether everyone in a
-list is in one of them, on the stores a server uses, through the real routes in this
-process. The answer is one boolean and how many persons named no identity, not who is in or
-out. A group the bot is not registered for answers as a group nobody created, and a bot with
-no groups and a person's token get that same refusal. Past the bot's per-minute budget the
-check is told to wait."""
+list is a member of the one it names, on the stores a server uses, through the real routes
+in this process. The answer is one boolean and how many persons named no identity, not who
+is in or out, and the call's one ledger row is the bot's own. A bot that may also read as
+people with their consent checks with its own token alike. A group the bot is not
+registered for answers as a group nobody created, and a bot with no groups and a person's
+token get that same refusal. Past the bot's per-minute budget the check is told to wait."""
 
 from __future__ import annotations
 
+import asyncio
+import time
 import uuid
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
@@ -24,6 +27,8 @@ from tests.integration._resources import register_rows, unique_org
 pytestmark = pytest.mark.asyncio
 
 OP = "identity.members_in"
+# Where a person who answers a consenting bot's link is sent back.
+RETURN = "https://helper.example.com/back"
 
 
 @pytest_asyncio.fixture
@@ -164,7 +169,9 @@ async def _group(org: str, group: str, members: list[str]) -> None:
     await scim_groups._write(row, event="scim.group.create", actor="scim")
 
 
-async def _bot(w: World, name: str, org: str, namespace: str, groups: list[str]) -> None:
+async def _bot(
+    w: World, name: str, org: str, namespace: str, groups: list[str], *, delegation: str = ""
+) -> None:
     operator = w.mint(
         org="*",
         namespaces=["*"],
@@ -179,6 +186,8 @@ async def _bot(w: World, name: str, org: str, namespace: str, groups: list[str])
         "generate_key": True,
         "audience_groups": groups,
     }
+    if delegation:
+        body |= {"delegation": delegation, "redirect_uris": [RETURN]}
     r = await w.client.post(
         "/v1/admin/bots.create", json=body, headers={"Authorization": f"Bearer {operator}"}
     )
@@ -216,6 +225,24 @@ def _answer(r: httpx.Response) -> tuple[bool, int]:
     return body["all_members"], body["unresolved"]
 
 
+async def _ledger(org: str, r: httpx.Response) -> list[dict[str, Any]]:
+    """The ledger rows of the call `r` answered, once one has landed or 30 s have passed."""
+    from server.observability import events
+
+    sql = (
+        "SELECT subject, impersonated_by FROM loom.agent_events"
+        " WHERE org = {org:String} AND operation = {op:String} AND request_id = {rid:String}"
+    )
+    params = {"org": org, "op": OP, "rid": r.headers["x-request-id"]}
+    deadline = time.monotonic() + 30
+    while True:
+        await events.get_emitter().flush_now()
+        rows: list[dict[str, Any]] = await get_client().query_all(sql, params=params)
+        if rows or time.monotonic() > deadline:
+            return rows
+        await asyncio.sleep(0.5)
+
+
 async def test_a_bot_learns_whether_everyone_is_in_its_group_and_nothing_more(
     world: World,
 ) -> None:
@@ -228,6 +255,8 @@ async def test_a_bot_learns_whether_everyone_is_in_its_group_and_nothing_more(
     outsider = await w.ask(token, w.eng, [w.ada, w.cy])
     assert _answer(outsider) == (False, 0)
     assert w.cy not in outsider.text and w.ada not in outsider.text
+    # One row for the call, the bot's own: it acted for no one.
+    assert await _ledger(w.org, outsider) == [{"subject": f"sa:{w.bot}", "impersonated_by": ""}]
 
     nobody = f"nobody-{w.tag}@example.com"
     assert _answer(await w.ask(token, w.eng, [w.ada, nobody, nobody])) == (False, 1)
@@ -274,6 +303,24 @@ async def test_every_caller_that_may_not_check_gets_the_same_refusal(world: Worl
     # A request naming another org stops at the token's org, before any group is read.
     named = await w.ask(w.bot_token(), w.eng, [w.ada], org=unique_org("members-in-named"))
     assert named.status_code == 403 and w.eng not in named.text, named.text[:400]
+
+
+async def test_a_bot_that_reads_as_people_by_consent_checks_with_its_own_token_alike(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.settings import settings
+
+    w = world
+    consenting = f"consent{uuid.uuid4().hex[:6]}"
+    await _bot(w, consenting, w.org, w.support, [w.eng], delegation="consented")
+    monkeypatch.setattr(settings, "identity_members_in_per_minute", 2)
+    token = w.bot_token(consenting)
+    assert _answer(await w.ask(token, w.eng, [w.ada, w.bob])) == (True, 0)
+    checked = await w.ask(token, w.eng, [w.ada, w.cy])
+    assert _answer(checked) == (False, 0)
+    assert await _ledger(w.org, checked) == [{"subject": f"sa:{consenting}", "impersonated_by": ""}]
+    waited = await w.ask(token, w.eng, [w.ada])
+    assert waited.status_code == 429, waited.text[:400]
 
 
 async def test_past_its_budget_a_bot_is_told_to_wait(

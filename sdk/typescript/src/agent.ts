@@ -124,8 +124,8 @@ export class Agent {
 
   /**
    * A bot's membership check: `await agent.audience.checkMembers(group, persons)` says
-   * whether everyone in a conversation is in one of the bot's registered audience groups,
-   * kept `membershipCacheS`.
+   * whether everyone in a conversation is a member of `group`, one of the bot's registered
+   * audience groups, kept `membershipCacheS`.
    */
   get audience(): MembershipCheck {
     return this.#membership;

@@ -252,8 +252,8 @@ class Agent:
     @property
     def audience(self) -> MembershipCheck:
         """A bot's membership check: `await agent.audience.check_members(group,
-        persons)` says whether everyone in a conversation is in one of the bot's
-        registered audience groups, kept `membership_cache_s`."""
+        persons)` says whether everyone in a conversation is a member of `group`, one of
+        the bot's registered audience groups, kept `membership_cache_s`."""
         return self._membership
 
     def with_audience(self, audience: str) -> AudienceScope:
