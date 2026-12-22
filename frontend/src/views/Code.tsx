@@ -1367,14 +1367,6 @@ const PRODUCERS: ReadonlyArray<{ value: Producer; label: string }> = [
   { value: "jvm", label: "Java / Kotlin / Scala (scip-java)" },
 ];
 
-/** Whether `value` names a checkout on the server's disk: an absolute path or a file:///
- *  URL, sent as typed. The server takes one from the one user of a single-user server
- *  alone, so for anyone else no value names one and the form offers none. */
-function namesCheckout(value: string): boolean {
-  const v = value.trim();
-  return isSingleUser() && (v.startsWith("/") || /^file:\/\/\//i.test(v));
-}
-
 /** Two questions a person keeps apart: whether the Git host lets the indexer fetch the source
  *  (public: no token; private: a fine-grained token with read access to Contents), and
  *  who may READ the index in Loom (open / restricted). The token is asked for only after
@@ -1433,7 +1425,10 @@ export function AddRepositoryDialog({
     setError(null);
   };
   const cleanRepo = repo.trim();
-  const isPath = namesCheckout(repo);
+  // A checkout on the server's disk, written as an absolute path or a file:/// URL and
+  // sent as typed. The server takes one from the one user of a single-user server alone,
+  // so the form offers it to nobody else.
+  const isPath = isSingleUser() && (cleanRepo.startsWith("/") || /^file:\/\/\//i.test(cleanRepo));
   const repoValid =
     isPath ||
     /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(cleanRepo) ||
@@ -1579,7 +1574,7 @@ export function AddRepositoryDialog({
       // value would move the field under the cursor.
       description={
         isSingleUser()
-          ? `One branch of a Git repository becomes a read-only index in ${org}. You become its maintainer. Two separate questions below: whether Loom can get the source, from a Git host that lets it fetch or from a checkout on this machine under a listed directory, and who may read the index.`
+          ? `One branch of a Git repository becomes a read-only index in ${org}. You become its maintainer. Two separate questions below: whether Loom can get the source, from a Git host that lets it fetch or from a checkout on this machine, and who may read the index.`
           : `One branch of a Git repository becomes a read-only index in ${org}. You become its maintainer. Two separate questions below: whether the Git host lets Loom fetch the source, and who may read the index.`
       }
       className="max-w-[540px] w-full"
@@ -1600,12 +1595,9 @@ export function AddRepositoryDialog({
                     setRepo(v);
                     setRemote(null);
                     setPicked(new Set());
-                    // A token step that a remote's refusal opened ends where the value
-                    // becomes a path or stops being one. Kept, its field would mount
-                    // again at the keystroke that makes the value a remote, take the focus
-                    // from this field and collect the rest of what is typed as a token.
-                    // The next remote is asked without a token first.
-                    if (tokenNeeded === "refused" && (isPath || namesCheckout(v))) {
+                    // A path ends a token step that a remote's refusal opened. Kept, its field
+                    // would mount again at the next remote's first keystroke and take the focus.
+                    if (tokenNeeded === "refused" && isPath) {
                       setTokenNeeded("no");
                       setToken("");
                     }
@@ -1819,7 +1811,7 @@ export function AddRepositoryDialog({
                 value: "open",
                 label: "Open",
                 hint: isPath
-                  ? "A checkout on this machine is registered with approval, not open: a maintainer approves each reader, and nobody joins at once."
+                  ? "A checkout on this machine always needs approval: a maintainer approves each reader, and nobody joins at once."
                   : "Anyone in the org joins as a reader at once.",
               },
               {

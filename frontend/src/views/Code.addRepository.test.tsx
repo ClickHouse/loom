@@ -334,6 +334,21 @@ const findBranches = () => screen.getByRole("button", { name: /Find branches/ })
 const addButton = () => screen.getByRole("button", { name: /Add and start indexing/ });
 const tokenField = () => screen.queryByLabelText("Access token");
 const TOKEN_OFFER = "It is private — add a token now";
+/** The dialog's texts for a remote, which it keeps wherever the value is not a path. */
+const expectRemoteTexts = () => {
+  expect(screen.getByText("Fetching from Git")).toBeTruthy();
+  expect(screen.getByText(TOKEN_OFFER)).toBeTruthy();
+  expect(screen.getByText("The remote is asked first; nothing is written if it refuses.")).toBeTruthy();
+  expect(screen.getByLabelText("Branch")).toHaveAccessibleDescription(
+    "Or use Find branches to choose from what the remote shows.",
+  );
+  expect(screen.getByRole("radio", { name: "Open" })).toHaveAccessibleDescription(
+    "Anyone in the org joins as a reader at once.",
+  );
+  expect(screen.getByRole("radio", { name: "Restricted" })).toHaveAccessibleDescription(
+    "You approve each reader. Access is per person; the source's own visibility does not change this.",
+  );
+};
 
 describe("Add repository — a checkout on a single-user server", () => {
   beforeEach(() => {
@@ -417,18 +432,7 @@ describe("Add repository — a checkout on a single-user server", () => {
       await fillRepo(value);
       expect(findBranches()).toBeDisabled();
       expect(addButton()).toBeDisabled();
-      expect(screen.getByText("Fetching from Git")).toBeTruthy();
-      expect(screen.getByText(TOKEN_OFFER)).toBeTruthy();
-      expect(screen.getByText("The remote is asked first; nothing is written if it refuses.")).toBeTruthy();
-      expect(screen.getByLabelText("Branch")).toHaveAccessibleDescription(
-        "Or use Find branches to choose from what the remote shows.",
-      );
-      expect(screen.getByRole("radio", { name: "Open" })).toHaveAccessibleDescription(
-        "Anyone in the org joins as a reader at once.",
-      );
-      expect(screen.getByRole("radio", { name: "Restricted" })).toHaveAccessibleDescription(
-        "You approve each reader. Access is per person; the source's own visibility does not change this.",
-      );
+      expectRemoteTexts();
       // Neither leaving the field nor Enter in it asks the server about the value.
       fireEvent.blur(field);
       fireEvent.keyDown(field, { key: "Enter" });
@@ -441,14 +445,12 @@ describe("Add repository — a checkout on a single-user server", () => {
     // Before anything is typed the dialog names both sources, and its text stays as the
     // value changes: it sits above the field.
     const intro =
-      /whether Loom can get the source, from a Git host that lets it fetch or from a checkout on this machine under a listed directory, and who may read the index/;
+      /whether Loom can get the source, from a Git host that lets it fetch or from a checkout on this machine, and who may read the index/;
     expect(screen.getByText(intro)).toBeTruthy();
-    // A remote's texts until the value is a path.
+    // A remote reads on this server as on any other: the path's texts follow the value,
+    // not the server.
     await fillRepo("acme/app");
-    expect(screen.getByText("Fetching from Git")).toBeTruthy();
-    expect(screen.getByRole("radio", { name: "Open" })).toHaveAccessibleDescription(
-      "Anyone in the org joins as a reader at once.",
-    );
+    expectRemoteTexts();
     await fillRepo(PATH);
     expect(screen.getByText(intro)).toBeTruthy();
     expect(screen.getByText("Reading from this machine")).toBeTruthy();
@@ -466,7 +468,7 @@ describe("Add repository — a checkout on a single-user server", () => {
     // The server registers a path with approval under either choice: Open promises no
     // instant join, and Restricted says what it adds.
     expect(screen.getByRole("radio", { name: "Open" })).toHaveAccessibleDescription(
-      "A checkout on this machine is registered with approval, not open: a maintainer approves each reader, and nobody joins at once.",
+      "A checkout on this machine always needs approval: a maintainer approves each reader, and nobody joins at once.",
     );
     expect(screen.getByRole("radio", { name: "Restricted" })).toHaveAccessibleDescription(
       "A maintainer approves each reader here too. Restricted adds that a reader's token must name the index, and that it is never open to the whole org.",
@@ -546,8 +548,9 @@ describe("Add repository — a checkout on a single-user server", () => {
   });
 
   it("a host without the sandbox refuses a path in the server's words, with no token step", async () => {
+    // What a single-user server answers: there the add never runs without the sandbox.
     const sentence =
-      "adding a repository by path needs the repository-job sandbox, which this host cannot run (`loom doctor` says why)";
+      "adding repositories or branches from the page needs the repository-job sandbox, which this deployment cannot run (`loom doctor` says why); ask the operator, who can list the repository in LOOM_CODE_REPOS_JSON instead";
     vi.mocked(remoteBranches).mockRejectedValueOnce(refused("SANDBOX_UNAVAILABLE", sentence));
     vi.mocked(addCodeRepo).mockRejectedValueOnce(refused("SANDBOX_UNAVAILABLE", sentence));
     const onSandboxRefused = vi.fn();
@@ -680,13 +683,18 @@ describe("Add repository — a checkout on a single-user server", () => {
   });
 
   it("searches a long branch list of a path as its branches, with no remote named", async () => {
-    vi.mocked(remoteBranches).mockResolvedValueOnce({ ...LOCAL, total: 300, matched: 300, truncated: true });
+    vi.mocked(remoteBranches).mockResolvedValue({ ...LOCAL, total: 300, matched: 300, truncated: true });
     mount();
     await fillRepo(PATH);
     fireEvent.click(findBranches());
     fireEvent.change(await screen.findByLabelText("Search branches"), { target: { value: "release" } });
     expect(screen.getByRole("button", { name: "Search all branches" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Search the remote" })).toBeNull();
+    // A remote on the same server, with the search text kept, is searched as a remote.
+    await fillRepo("acme/app");
+    fireEvent.click(findBranches());
+    expect(await screen.findByRole("button", { name: "Search the remote" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Search all branches" })).toBeNull();
   });
 });
 
