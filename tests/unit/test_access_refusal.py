@@ -587,6 +587,45 @@ def test_a_grants_only_bots_read_is_answered_as_a_namespace_that_does_not_exist(
     assert set(two_bots["reached"]) == {"plain"}
 
 
+def test_a_grants_only_bots_read_tells_nothing_of_the_audience_it_names(
+    two_bots: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a grants-only bot's audience is looked up before the gate refuses its
+    read: a group with no member, or one whose members cannot be read, then answers 422
+    `audience_unresolved` where a group with a member answers the gate's 403: the bot
+    learns whether a group has a member, which no op it may call reads."""
+    from server.auth import reach, sharing
+
+    groups: dict[str, Any] = {
+        "a member": frozenset({"group:g1"}),
+        "no member": frozenset(),
+        "unreadable members": RuntimeError("the group store cannot be read"),
+    }
+    looked_up: list[str] = []
+    state: dict[str, Any] = {}
+
+    async def _groups(org: str) -> frozenset[str]:
+        looked_up.append(org)
+        if isinstance(state["groups"], Exception):
+            raise state["groups"]
+        return frozenset(state["groups"])
+
+    monkeypatch.setattr(sharing, "groups_with_members", _groups)
+    monkeypatch.setattr(reach, "state", AsyncMock(return_value="enforced"))
+    body = {"org": "clickhouse", "namespace": "code-loom", "query": "q", "audience": "group:g1"}
+    answers = {}
+    for name, held in groups.items():
+        state["groups"] = held
+        http = two_bots["http"]("granter", "code.search", body)
+        mcp = two_bots["mcp"]("granter", "loom_code_search", body)
+        answers[name] = (http.status_code, http.json(), mcp)
+    assert answers["a member"] == answers["no member"] == answers["unreadable members"]
+    status, _, mcp = answers["a member"]
+    assert (status, mcp["structuredContent"]["code"]) == (403, "AUTH_INSUFFICIENT")
+    assert looked_up == []
+    assert set(two_bots["reached"]) == set()
+
+
 def test_a_grants_only_bots_other_op_is_refused_with_its_reason(two_bots: dict[str, Any]) -> None:
     r = two_bots["http"]("granter", "ops.capabilities", {})
     assert r.status_code == 403

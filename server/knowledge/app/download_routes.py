@@ -143,6 +143,7 @@ async def knowledge_download(
         per_item = per_item_scope.resolve(per_item_scope.CensusClass.READ, None, facts)
         with source_downloads.download_request(org, namespace), per_item_scope.bound(per_item):
             answer = await _download(org, namespace, source_uri, inline=inline)
+        reach.note_served()  # counted `served` in `loom.read.audience`, as an op's answer
     if echo := bound.audience.echo():
         answer.headers[reach.AUDIENCE_HEADER] = echo
     return answer

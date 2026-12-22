@@ -576,8 +576,10 @@ class AuthInsufficientError(LoomServerError, PermissionError):
     audience-bound token or `X-Loom-Audience` (an MCP request with the header among
     them), answer `reason: audience_unsupported`: send it without an audience, or read
     through an op that takes one. `assistant.ask` and the chat route answer
-    `reason: assistant_audience_unsupported` for any audience while
-    `ops.capabilities.assistant_audience` reads `unsupported`: ask without one.
+    `reason: assistant_audience_unsupported` while `ops.capabilities.assistant_audience`
+    reads `unsupported`, for an audience that narrows, an audience-bound token, and on
+    the chat route any `X-Loom-Audience` header; an audience naming the caller is served.
+    Ask without one.
     """
 
     code = "AUTH_INSUFFICIENT"

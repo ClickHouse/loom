@@ -311,7 +311,9 @@ def _fills_missing_org(op: Operation, args: dict[str, Any]) -> bool:
 async def may_read(auth: AuthInfo, org: str, namespace: str) -> tuple[bool, bool]:
     """(allowed, unverified): whether the gate admits `auth` to read (org, namespace)
     — the claim, a grant (or an inheriting service account's creator's), the
-    org-readable code rule and the restricted two-factor check, decided by
+    org-readable code rule and the restricted two-factor check, then, under a bound
+    reach that narrows, the audience step (`authz._audience_step`), which refuses a
+    namespace the audience does not read and notes it withheld; all decided by
     `check_authorized` alone — and, for a refusal, whether it was made
     because a read it needed failed (server.auth.fail_closed): still
     refused, but the server's failure. A refused subject (`ActedForRefused`) is
@@ -487,20 +489,24 @@ async def audience(
     an op that answers content; the caller alone for any other op, which names the field
     in `ignored_args`. A refusal is raised for the transport to answer and ledger, an
     `AuthInsufficientError` counted in `loom.auth.refusals` too. A token that may not act
-    in the call's org reads for itself: `authorize` refuses it next, and no group or
-    person of an org it has no standing in is looked up, so the answer never tells
-    whether one exists there."""
+    in the call's org, and a grants-only bot calling an op the gate refuses it whatever
+    the call names (`bot_flags.refuses_op`), read for themselves: `authorize` refuses
+    them next, and no group or person is looked up for them, so the answer never tells
+    whether one exists, or has a member."""
     from server.auth.authz import may_act_in_org
     from server.operations.content import returns_content
 
     org = resolve_org(op, getattr(payload, "org", None), auth) or ""
+    refused_anyway = auth is not None and (
+        not may_act_in_org(auth, org) or bot_flags.refuses_op(auth, op)
+    )
     try:
         return await reach.resolve(
             auth,
             org,
             field=getattr(payload, "audience", None),
             header=header,
-            content=returns_content(op) and (auth is None or may_act_in_org(auth, org)),
+            content=returns_content(op) and not refused_anyway,
         )
     except AuthInsufficientError as e:
         record_auth_refusal(e, transport=transport, surface="op")
@@ -707,7 +713,8 @@ async def handled(
     call leaves what its handler's own admission leaves (`_row_admitted`). A call a
     history rule refuses in its handler, after the handler's check
     (`policy_gate.gate_row`), leaves it too, as a call `policy` refuses has left what
-    `admitted` wrote."""
+    `admitted` wrote. An answer is noted for the bound reach (`reach.note_served`), so
+    `loom.read.audience` counts a call served on both transports only once it was."""
     try:
         # A check that admits the caller on a namespace is kept only while the handler
         # runs: the stored answer of the call records what its handler asked.
@@ -716,6 +723,7 @@ async def handled(
     except Exception:  # raised again: the row is written for a call that failed too
         await _row_admitted(op, auth, target, transport=transport)
         raise
+    reach.note_served()
     await _row_admitted(op, auth, target, transport=transport)
     return _echoed(op, _with_per_item_entry(result))
 
@@ -926,8 +934,8 @@ def read_scope(op: Operation, auth: AuthInfo | None, input_obj: Any) -> Any:
     return with_read_identity(input_obj, result)
 
 
-# Ops that refuse every audience themselves, with a next step of their own: the assistant
-# (`server.assistant.app.runtime.authorize`, `assistant_audience_unsupported`).
+# Ops that refuse an audience that narrows themselves, with a next step of their own: the
+# assistant (`server.assistant.app.runtime.authorize`, `assistant_audience_unsupported`).
 _REFUSES_AUDIENCE_ITSELF: Final = frozenset({"assistant.ask"})
 
 

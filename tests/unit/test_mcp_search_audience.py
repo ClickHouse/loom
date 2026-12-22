@@ -4,12 +4,14 @@ caller's own namespace, which a group audience never reads, so MCP addresses the
 again once the call's reach is bound; and MCP resolves the caller's fan-out to address
 the search before it binds that reach, so the search's plan and memory leg must not
 reuse that fan-out under the audience. A `loom_fetch` of items that names no namespace
-is addressed to one of its items' namespaces likewise."""
+is addressed to one of its items' namespaces likewise. `loom.read.audience` counts a call
+over MCP as it counts the same call over HTTP: `served` only once its handler answered."""
 
 from __future__ import annotations
 
 import asyncio
 import copy
+from collections.abc import Callable
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
@@ -372,6 +374,34 @@ def test_a_grants_only_bots_refusal_does_not_tell_what_the_audience_reads(
     assert refused["code"] == "AUTH_INSUFFICIENT"
 
 
+def test_a_refused_subjects_fetch_of_items_is_refused_whatever_the_audience_reads(
+    reads: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a `loom_fetch` of items is addressed for a subject the gate refuses
+    (`ActedForRefused`): without cells nothing before the addressing checks the subject,
+    so the first item's check raises it. The call must answer the gate's refusal of the
+    subject, the same whatever the audience reads, rather than fail or name a namespace."""
+    from server.auth import tenancy
+
+    caller_reads = authz._check_caller
+
+    async def _subject_first(auth: Any, role: Role, org: str, ns: str | None, **k: Any) -> None:
+        # The gate's own order: the subject the token acts for, then its claims.
+        await tenancy.acted_for_and_held(org, auth)
+        await caller_reads(auth, role, org, ns, **k)
+
+    async def _refused(org: str | None, auth: Any, **_k: Any) -> None:
+        raise authz.ActedForRefused("the subject this request acts for is revoked")
+
+    monkeypatch.setattr(settings, "cell", "")
+    monkeypatch.setattr(authz, "_check_caller", _subject_first)
+    monkeypatch.setattr(tenancy, "acted_for_and_held", _refused)
+    sent = {"items": _items_of(CALLERS_ONLY, SHARED), "audience": "group:q"}
+    refused = _refusal(monkeypatch, "loom_fetch", sent, _caller(), frozenset({SHARED}))
+    assert refused == _refusal(monkeypatch, "loom_fetch", sent, _caller(), frozenset())
+    assert (refused["code"], refused["reason"]) == ("AUTH_INSUFFICIENT", "subject_refused")
+
+
 def test_an_items_mirror_namespace_is_never_chosen(
     reads: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -445,3 +475,79 @@ def test_an_assistant_connections_search_keeps_the_namespace_the_connection_set(
     monkeypatch.setattr(reach, "_namespaces", audience_reads)
     search = SearchInput(org=ORG, namespace=HOME, query="launch")
     assert _addressed(search, "group:q", assistant=True) == (search, {})
+
+
+@pytest.fixture
+def ticks(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """The outcomes `loom.read.audience` is ticked with."""
+    from server.observability import metrics
+
+    ticked: list[str] = []
+    monkeypatch.setattr(metrics, "record_read_audience", ticked.append)
+    return ticked
+
+
+@pytest.fixture
+def over_http(reads: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> Callable[..., int]:
+    """`search.query` posted to the op endpoint by the caller, wired as `reads` wires MCP;
+    each call answers the response's status."""
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    import server.auth.bearer as bearer_mod
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from server.transport import http as http_mod
+
+    monkeypatch.setattr(http_mod, "ALL_OPERATIONS", [OPERATIONS_BY_NAME["search.query"]])
+    monkeypatch.setattr(bearer_mod, "authenticate_token", AsyncMock(return_value=_caller()))
+    monkeypatch.setattr(http_mod, "_emit_event", lambda *a, **k: None)
+    app = FastAPI()
+    app.include_router(http_mod.build_router())
+    client = TestClient(app)
+
+    def post(sent: dict[str, Any]) -> int:
+        body = {"org": ORG, "query": "coffee", **sent}
+        answer = client.post("/v1/search.query", json=body, headers={"Authorization": "Bearer t"})
+        return int(answer.status_code)
+
+    return post
+
+
+@pytest.mark.parametrize(
+    ("namespace", "counted"),
+    [
+        # The caller's own check refuses it, so the audience decided nothing.
+        ("col-nope", []),
+        # The caller reads it and the audience does not: the audience cut it.
+        (CALLERS_ONLY, ["withheld"]),
+    ],
+)
+def test_a_refused_call_is_counted_alike_over_mcp_and_http(
+    over_http: Callable[..., int], ticks: list[str], namespace: str, counted: list[str]
+) -> None:
+    """Fails when MCP, which answers the gate's refusal as a tool result, counts the call
+    `served` while HTTP, which raises it, counts nothing: a refused call is never
+    `served`, and both transports count it alike."""
+    sent = {"audience": "group:q", "namespace": namespace}
+    assert _call(sent)["isError"] is True
+    over_mcp = ticks.copy()
+    ticks.clear()
+    assert over_http(sent) == 403
+    assert over_mcp == ticks == counted
+
+
+def test_a_served_call_is_counted_alike_over_mcp_and_http(
+    over_http: Callable[..., int], ticks: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a transport does not count a call its handler answered as `served`."""
+
+    async def _reads_all(org: str, audience: reach.Audience) -> frozenset[str]:
+        return frozenset({HOME, ROLE_ONLY, SHARED, CALLERS_ONLY})
+
+    monkeypatch.setattr(reach, "_namespaces", _reads_all)
+    sent = {"audience": "group:q", "namespace": SHARED}
+    _search(sent)
+    over_mcp = ticks.copy()
+    ticks.clear()
+    assert over_http(sent) == 200
+    assert over_mcp == ticks == ["served"]

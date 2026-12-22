@@ -249,9 +249,11 @@ async def resolve(
     header: str | None,
     content: bool,
 ) -> Reach:
-    """The request's reach. `content`: whether the op answers content (the op gate), or
-    the download route; any other op reads for the caller alone, and its `audience`
-    field is named in `ignored_args`. Raises, before anything is read for the request:
+    """The request's reach. `content`: whether the request reads for an audience: a call
+    of an op that answers content which the gate does not refuse whatever it names
+    (`gates.audience`), or the download route; any other reads for the caller alone, and
+    an op that answers no content names its `audience` field in `ignored_args`. Raises,
+    before anything is read for the request:
     400 `audience_conflict` when the field and the header name different audiences, 403
     `audience_bound` when the token's `aud_principal` names another, and 422
     `audience_unresolved` for an audience that names nothing, no group of the org with a
@@ -327,6 +329,7 @@ class _Bound:
     namespaces: asyncio.Future[frozenset[str]] | None = None
     withheld: set[str] = field(default_factory=set)
     unlisted: bool = False
+    served: bool = False
 
 
 _BOUND: ContextVar[_Bound | None] = ContextVar("loom_reach", default=None)
@@ -335,23 +338,31 @@ _BOUND: ContextVar[_Bound | None] = ContextVar("loom_reach", default=None)
 @contextmanager
 def bound(reach: Reach) -> Iterator[None]:
     """`reach` for the request inside the block: `current` answers it, and the gate
-    narrows by its audience. A narrowed request ticks `loom.read.audience` once, `served`
-    or `withheld` (a namespace was cut)."""
+    narrows by its audience. A narrowed request ticks `loom.read.audience` once as the
+    block ends, whether the transport answers a refusal by raising it or by returning it:
+    `withheld` when a namespace was cut, else `served` once its handler answered
+    (`note_served`). A request refused before its handler with nothing cut ticks nothing
+    here."""
     from server.observability.metrics import record_read_audience
 
     held = _Bound(reach)
     token = _BOUND.set(held)
     try:
         yield
-    except BaseException:
-        if reach.narrowed and (held.withheld or held.unlisted):
-            record_read_audience("withheld")
-        raise
-    else:
-        if reach.narrowed:
-            record_read_audience("withheld" if held.withheld or held.unlisted else "served")
     finally:
         _BOUND.reset(token)
+        if reach.narrowed and (held.withheld or held.unlisted):
+            record_read_audience("withheld")
+        elif reach.narrowed and held.served:
+            record_read_audience("served")
+
+
+def note_served() -> None:
+    """Note that the bound request's handler answered, which `bound` counts as `served`
+    when nothing was cut."""
+    held = _BOUND.get()
+    if held is not None:
+        held.served = True
 
 
 def current() -> Reach | None:
@@ -518,6 +529,7 @@ __all__ = [
     "for_token",
     "header_names_audience",
     "narrowed",
+    "note_served",
     "note_unlisted",
     "note_withheld",
     "parse_audience",

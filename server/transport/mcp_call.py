@@ -1412,19 +1412,15 @@ async def _address_for_audience(
     the first item's, which the gate then decides as it decides every namespace: the
     filled-in one names no document the call reads. A named namespace is never rewritten,
     nor is the namespace of an assistant connection, which the connection sets: an
-    audience that does not read it is refused by the gate; nor is a grants-only bot's
-    call, which the gate refuses whatever it names. Returns the input, or the refusal as
-    a tool result; a store that cannot answer is ledgered and raised, as the gate's."""
+    audience that does not read it is refused by the gate. A call the gate refuses
+    whatever it names, a grants-only bot's among them, reads for no audience
+    (`gates.audience`), so it is never addressed here. Returns the input, or the refusal
+    as a tool result; a store that cannot answer is ledgered and raised, as the gate's."""
     from server.auth.fanout import resolve_fanout
     from server.settings import settings
 
     bound = reach.current()
     if addressed or bound is None or not bound.narrowed or assistant_call():
-        return input_obj
-    if auth is not None and bot_flags.refuses(auth):
-        # A grants-only bot's content read, which the op gate refuses whatever it names
-        # (`bot_flags.refusal`): no namespace is read for it, so the refusal tells nothing
-        # of what the audience reads (`mcp_auth._screen_tool_call` skips it alike).
         return input_obj
     if isinstance(input_obj, KnowledgeGetInput):
         try:
