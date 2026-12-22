@@ -8,12 +8,13 @@ added, removed or edited.
 
 A defect these fail on: a body edit read as a signature change (or the reverse), a
 comment, layout or rename that changes the head, a docstring added or removed that moves
-a function's head, a docstring edit that marks a section, a container whose own print
-moves with every member, a class's string statement added, removed or edited that moves
-a vocabulary ref's own print, an edit of its text that leaves a memory link's, an
-f-string that interpolates read as a string statement, a constructor read as a
-container, an inline Rust module read as a leaf, and an unparsed declaration of a name
-whose edit leaves the name's head and docstring-blind prints."""
+a function's head, a docstring edit that marks a section, an attribute docstring's text
+blanked by the docstring-blind print, a container whose own print moves with every
+member, a class's string statement added, removed or edited that moves a vocabulary
+ref's own print, an edit of its text that leaves a memory link's, an f-string that
+interpolates read as a string statement, a constructor read as a container, an inline
+Rust module read as a leaf, and an unparsed declaration of a name whose edit leaves the
+name's head and docstring-blind prints."""
 
 from __future__ import annotations
 
@@ -134,19 +135,6 @@ def test_a_docstring_only_edit_keeps_the_docstring_blind_print() -> None:
     assert was.doc_blind_hash != code.doc_blind_hash
 
 
-def test_an_attribute_docstring_edit_moves_the_docstring_blind_print() -> None:
-    """Only a first-statement docstring's text is blanked: a string after a field is hashed
-    as written, and only the refs' own print leaves it out."""
-    src = (
-        'class Invoice:\n    """Bills."""\n    rate = 2\n    """In percent."""\n\n'
-        "    def total(self):\n        return self.rate\n"
-    )
-    was = _one("a.py", src, "a::Invoice")
-    now = _one("a.py", src.replace("In percent.", "In basis points."), "a::Invoice")
-    assert was.doc_blind_hash != now.doc_blind_hash
-    assert was.docless_own_hash == now.docless_own_hash
-
-
 def test_a_docstring_added_or_removed_keeps_a_functions_head() -> None:
     bare = _one("a.py", "def charge(card):\n    return card.pay()\n", "a::charge")
     documented = _one(
@@ -229,6 +217,14 @@ _DOCUMENTED = (
 _MEMBER_FIRST = _DOCUMENTED.replace("    register(1)\n", "")
 
 
+def test_an_attribute_docstring_edit_moves_the_docstring_blind_print() -> None:
+    """Only a first-statement docstring's text is blanked: a string after a field is hashed
+    as written; the refs' own print leaves it out."""
+    was = _one("a.py", _DOCUMENTED, "a::Invoice")
+    now = _one("a.py", _DOCUMENTED.replace("In percent.", "In basis points."), "a::Invoice")
+    assert was.doc_blind_hash != now.doc_blind_hash
+
+
 @pytest.mark.parametrize(
     ("old", "new"),
     [
@@ -269,8 +265,8 @@ def test_a_string_statement_edit_leaves_the_refs_own_print_and_moves_the_stored_
 ) -> None:
     """Memory links and document anchors store `own_hash`, which keeps a class's string
     statements; a vocabulary ref compares `docless_own_hash`, which leaves them out, so
-    editing, adding or removing one (the docstring, an attribute docstring, a string after
-    a method) leaves it, whatever comes after it."""
+    editing, adding or removing one (such as the docstring, an attribute docstring or a
+    string after a method) leaves it, whatever comes after it."""
     was = _one("a.py", src, "a::Invoice")
     now = _one("a.py", src.replace(old, new), "a::Invoice")
     assert was.docless_own_hash == now.docless_own_hash
