@@ -129,17 +129,6 @@ def within_budget(tokens: Mapping[int, int], budget: int, size: int) -> list[lis
     return batches
 
 
-def _unit_vectors(embedder: _TextEmbedding, texts: list[str], batch_size: int) -> list[list[float]]:
-    """A unit-norm vector per text, from one inference: reading the vectors runs it."""
-    out = []
-    for v in embedder.embed(texts, batch_size=batch_size):
-        vec = v.tolist()
-        # fastembed models are mostly unit-norm already; make it certain.
-        n = math.sqrt(sum(x * x for x in vec)) or 1.0
-        out.append([x / n for x in vec])
-    return out
-
-
 # Where an inference of a model with a token budget or serial batches runs: "batches" for
 # a document's, and for a budgeted model's query past the pin's `query_lane_tokens`;
 # "queries" for its query within them. A serial-batches model's queries use neither lane.
@@ -380,6 +369,19 @@ class LocalEmbedder:
         # model with a token budget; None: `onnx_threads`.
         self._threads: int | None = None
 
+    @staticmethod
+    def _unit_vectors(
+        embedder: _TextEmbedding, texts: list[str], batch_size: int
+    ) -> list[list[float]]:
+        """A unit-norm vector per text, from one inference: reading the vectors runs it."""
+        out = []
+        for v in embedder.embed(texts, batch_size=batch_size):
+            vec = v.tolist()
+            # fastembed models are mostly unit-norm already; make it certain.
+            n = math.sqrt(sum(x * x for x in vec)) or 1.0
+            out.append([x / n for x in vec])
+        return out
+
     def serves(self, spec: str) -> bool:
         """Whether `spec` (`local` or `local:<alias>`) names this embedder's model;
         ValueError on an unknown alias."""
@@ -601,7 +603,7 @@ class LocalEmbedder:
         sent = {i: prefix + texts[i] for i in live}
 
         def _run(part: list[int], batch_size: int) -> None:
-            vectors = _unit_vectors(embedder, [sent[i] for i in part], batch_size)
+            vectors = self._unit_vectors(embedder, [sent[i] for i in part], batch_size)
             for i, vec in zip(part, vectors, strict=True):
                 out[i] = vec
 
@@ -669,7 +671,7 @@ class LocalEmbedder:
         from server.settings import settings
 
         def infer() -> list[float]:
-            (vector,) = _unit_vectors(embedder, [text], 1)
+            (vector,) = self._unit_vectors(embedder, [text], 1)
             return vector
 
         if (key := _lane_key(text)) is None:
