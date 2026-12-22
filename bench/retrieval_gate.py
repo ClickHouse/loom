@@ -99,6 +99,14 @@ def _as_served(value: Any) -> Any:
     return value.strip() if isinstance(value, str) else value
 
 
+def _sides(baseline: bool, treatment: bool) -> str:
+    """The reports a refusal names, so only the run that lacks the arm is repeated: "" when
+    neither."""
+    return " and ".join(
+        side for side, hit in (("baseline", baseline), ("treatment", treatment)) if hit
+    )
+
+
 def _unnamed(value: Any) -> bool:
     """Whether a knob's value names nothing: null, or a string the server strips to
     nothing."""
@@ -129,16 +137,15 @@ def check_pair(
         if differ:
             raise SystemExit(f"the arms differ in more than their arm: on {', '.join(differ)}")
     one, other = arm_values(baseline, treatment, arm_field=arm_field, arm_setting=arm_setting)
-    if arm_field is not None and (_unnamed(one) or _unnamed(other)):
+    if arm_field is not None and (missing := _sides(_unnamed(one), _unnamed(other))):
         raise SystemExit(
-            f"a report names no {arm_field} value: run each arm with --param {arm_field}=VALUE,"
+            f"{missing}: no {arm_field} value; run again with --param {arm_field}=VALUE,"
             " since a knob left out, blank or null runs at the op's default"
         )
-    if arm_setting is not None and any(
-        arm_setting not in r.get("settings", {}) for r in (baseline, treatment)
-    ):
+    unrecorded = [arm_setting not in r.get("settings", {}) for r in (baseline, treatment)]
+    if arm_setting is not None and (missing := _sides(*unrecorded)):
         raise SystemExit(
-            f"a report does not record {arm_setting}: run each arm with --setting {arm_setting}"
+            f"{missing}: no recorded {arm_setting}; run again with --setting {arm_setting}"
         )
     if _as_served(one) == _as_served(other):
         raise SystemExit(f"the arms do not differ in {arm_field or arm_setting}")

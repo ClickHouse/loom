@@ -151,8 +151,10 @@ def test_a_report_that_names_no_value_for_the_field_arm_is_refused(
     pair = [_report(_scores(300, 0.5), params=p) for p in (unnamed, named)]
     if side == "treatment":
         pair.reverse()
-    with pytest.raises(SystemExit, match=f"names no {arm} value: run each arm with --param"):
+    with pytest.raises(SystemExit, match=f"^{side}: no {arm} value; run again with --param"):
         gate(*pair, arm_field=arm)
+    with pytest.raises(SystemExit, match=f"^baseline and treatment: no {arm} value"):
+        gate(*[_report(_scores(300, 0.5), params=unnamed)] * 2, arm_field=arm)
 
 
 @pytest.mark.parametrize(
@@ -194,8 +196,10 @@ def test_a_setting_pair_runs_under_equal_params_and_records_two_values() -> None
         gate(base, {**treated, "params": _arm(literal="auto")}, arm_setting=WEIGHTS)
     with pytest.raises(SystemExit, match="do not differ in search_fusion_weights"):
         gate(base, _report(_scores(300, 0.5), settings=_weights("")), arm_setting=WEIGHTS)
-    with pytest.raises(SystemExit, match="does not record search_fusion_weights"):
+    with pytest.raises(SystemExit, match="^treatment: no recorded search_fusion_weights"):
         gate(base, _report(_scores(300, 0.5)), arm_setting=WEIGHTS)
+    with pytest.raises(SystemExit, match="^baseline and treatment: no recorded"):
+        gate(_report(_scores(300, 0.5)), _report(_scores(300, 0.5)), arm_setting=WEIGHTS)
     moved = _report(
         _scores(300, 0.5), settings=_weights('{"lexical": 1.2}', search_fusion_rrf_k=30)
     )
