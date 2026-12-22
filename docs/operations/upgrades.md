@@ -507,7 +507,9 @@ No migration runs and no setting gates the step: a replica of the release runs i
 its first pass. During the rollout a replica of the previous build purges such a decision
 alone, and no later pass looks for the rows derived from a decision purged that way. A
 rollback leaves the purged rows deleted; a decision a pass left waiting for its derived
-rows is then purged alone by the previous build.
+rows is then purged alone by the previous build. A derived row a pass took out of reads
+but had not purged yet stays out of reads, and its history stays until an erasure or the
+retention window removes it.
 
 ## Outbound host enforcement
 

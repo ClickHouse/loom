@@ -15,6 +15,7 @@ fixtures stand in for, and `REGISTRY_READS`, each with the consistency it is sen
 from __future__ import annotations
 
 import asyncio
+from collections import Counter
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
@@ -76,7 +77,7 @@ from server.live.domain import reduce as live_reduce
 from server.live.store import handles as live_handles
 from server.live.store import sources as live_sources
 from server.live.store import specs as live_specs
-from server.memory.app import decision_people_read, decision_versions_read
+from server.memory.app import decision_cascade_acts, decision_people_read, decision_versions_read
 from server.memory.store import MemoryRow, entity_records, history
 from server.memory.store import decision_purge as decision_purge_store
 
@@ -445,9 +446,27 @@ async def _decision_purge_reads(client: _SettingsRecorder) -> None:
     await decision_purge_store.residue("acme", "team", ["note:a"], {"note:a": {"m1"}}, ch=c)
 
 
+async def _derived_purge_edge_reads(client: _SettingsRecorder) -> None:
+    """The edge reads that decide which rows a provider's terms purge with a decision: the
+    edges into its key, a derived decision's own terms marks, and the edges a wait between
+    decisions is traced along."""
+    acts = decision_cascade_acts
+    head: Any = SimpleNamespace(created_at=datetime(2026, 12, 1, tzinfo=UTC))
+    batch = acts.Batch(
+        "acme", "team", "p1", {"decision:k": head}, {}, lambda ref: True, {}, Counter()
+    )
+    due = datetime(2026, 12, 2, tzinfo=UTC)
+    assert await acts.purge_derived_of(
+        batch, ["decision:k"], cause="rolling_expired", due_by=due
+    ) == {"decision:k"}
+    assert await acts._terms_marked(batch, ["decision:e"]) == set()
+    assert await acts._waiting_on(batch, {"decision:e"}, ["decision:k"]) == set()
+
+
 # Each decision funnel, driven against the recording client.
 FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "decision purge reads": _decision_purge_reads,
+    "derived purge edge reads": _derived_purge_edge_reads,
     "erasure residue census": lambda c: census.residue_census(
         "acme",
         "user_id",

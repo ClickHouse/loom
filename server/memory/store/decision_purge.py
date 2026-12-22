@@ -8,11 +8,12 @@ What a statement binds decides whose rows it reaches. Most name the group's iden
 `'-'`) and its literal keys, or every id the purge read for them, so a repeat is a no-op.
 A few tables name less of a writer: a long value's chunks, the reinforcement and entity
 vector rows go by agent, user and key, a transcript chunk's links by agent, session and
-key. The tables that name no writer go by key: the key links and graph rows only for the
-keys no other identity holds live, the cached answers and precedents citing a key, and in
-the derived purge the procedure runs, learning candidates and suggestions of a key it
-takes whole (every row there is one it purges). So the extractor's purge takes no row of
-another writer, and the derived purge none outside the rows it was given and their keys.
+key, each only at a key no row the caller keeps shares those columns at (`kept`). The
+tables that name no writer go by key: the key links and graph rows only for the keys no
+other identity holds live, the cached answers and precedents citing a key, and in the
+derived purge the procedure runs, learning candidates and suggestions of a key it takes
+whole (no row it keeps is there). So the extractor's purge takes no row of another
+writer, and the derived purge none outside the rows it was given and their keys.
 `loom.memory_versions`, `entity_edge_rows` and `entity_triple_rows` carry projections, so
 they take a mutation (`ALTER TABLE ... DELETE`): sent only when the table holds a row of
 the group and has no unfinished mutation, never waited for; `residue` says when they are
@@ -43,6 +44,8 @@ from server.memory.store.rows import IdentityKey
 
 # A writer's identity in a namespace: (agent, user_id, session_id).
 Identity = tuple[str, str, str]
+# A writer's row at a key: (agent, user_id, session_id, memory_key).
+WriterKey = tuple[str, str, str, str]
 EXTRACTOR: Final[Identity] = (EXTRACTOR_AGENT, "-", "-")
 # The promoted row at a key (`loom.shared`), whose vectors carry this identity.
 SHARED: Final[Identity] = (SHARED_AGENT, "-", "-")
@@ -178,11 +181,21 @@ DERIVED_PURGE_TABLES: Final = {
     "pg:loom.shared_current": "a promoted row's head, by its id, in delete_pg_memory_keys",
     "pg:loom.shared_sources": "the promoted head's sources (ON DELETE CASCADE)",
     "loom.memory_records": "the identity's records of the keys, any schema",
-    "loom.entity_vectors": "by the identity's agent and user and the key",
+    "loom.memory_chunks": (
+        "a long value's chunks: its memory.set session and parent key, by agent and user, at"
+        " a key no kept row holds under them"
+    ),
+    "loom.memory_reinforcement": (
+        "reinforcement rows, by agent, user and key, at a key no kept row holds under them"
+    ),
+    "loom.entity_vectors": (
+        "by the identity's agent and user and the key, at a key no kept row holds under them"
+    ),
     "loom.shared": "the promoted row at the key, in the group of the shared identity",
     "loom.shared_versions": "the promoted row's history, as loom.shared",
     "loom.memory_chunk_sources": (
-        "the transcript chunk links naming the key, by agent, session and key"
+        "the transcript chunk links naming the key, by agent, session and key, at a key no"
+        " kept row holds under them"
     ),
     "loom.memory_user_corrections": "the corrections naming the identity and key",
     "loom.memory_suggestions": (
@@ -242,6 +255,12 @@ _RECORD_FIELDS: Final = (
     _NS + " AND record_id IN {record_ids:Array(UUID)}",
 )
 _RECORD_TABLES: Final = ("loom.memory_record_versions", "loom.memory_records")
+# The group's agent and user at the keys no kept row holds under both (`_partial_keys`):
+# the rows of a table that names no session serve every session of that writer.
+_BY_USER: Final = (
+    _NS + " AND agent = {agent:String} AND user_id = {user:String}"
+    " AND memory_key IN {user_keys:Array(String)}"
+)
 # Each table a lightweight delete takes after the records, in order, with its rows of the
 # group. A long value's chunks carry the session of their `memory.set` (`memory.set:<key>`),
 # not the row's; a conversation's chunks that name the key as their parent stay.
@@ -254,13 +273,10 @@ _DELETES: Final = (
     (
         "loom.memory_chunks",
         _NS + " AND session_id IN {sessions:Array(String)} AND agent = {agent:String}"
-        " AND user_id = {user:String} AND parent_memory_key IN {keys:Array(String)}",
+        " AND user_id = {user:String} AND parent_memory_key IN {user_keys:Array(String)}",
     ),
     ("loom.memory_doc_stats", _MINE),
-    (
-        "loom.memory_reinforcement",
-        _NS + " AND agent = {agent:String} AND user_id = {user:String}" + _KEYS,
-    ),
+    ("loom.memory_reinforcement", _BY_USER),
     ("loom.entity_type_rows", _IDS),
 )
 # The key-link tables, for the keys no other identity holds: a link names a key, no
@@ -274,10 +290,7 @@ _LINKS: Final = (
 # The deletes after the graph: the extractor's entity vectors, by-id refs, and the caches
 # that cite a purged key.
 _AFTER_GRAPH: Final = (
-    (
-        "loom.entity_vectors",
-        _NS + " AND agent = {agent:String} AND user_id = {user:String}" + _KEYS,
-    ),
+    ("loom.entity_vectors", _BY_USER),
     ("loom.memory_code_links", _IDS),
     ("loom.memory_event_refs", _IDS),
     ("loom.memory_instruction_refs", _IDS),
@@ -297,12 +310,14 @@ GRAPH_PAIRS: Final = (
 )
 
 
-# The tables only a derived row fills, by its identity and key: a transcript chunk's links
-# (which name no user) and the corrections.
+# The tables only a derived row fills, by its identity and key: a transcript chunk's links,
+# which name no user, at the keys no kept row holds under the agent and session
+# (`_partial_keys`), and the corrections.
 _DERIVED_DELETES: Final = (
     (
         "loom.memory_chunk_sources",
-        _NS + " AND agent = {agent:String} AND session_id = {session:String}" + _KEYS,
+        _NS + " AND agent = {agent:String} AND session_id = {session:String}"
+        " AND memory_key IN {session_keys:Array(String)}",
     ),
     ("loom.memory_user_corrections", _MINE),
 )
@@ -369,6 +384,30 @@ def _scope(
 
 def _all_ids(ids: Mapping[str, Collection[str]]) -> list[str]:
     return sorted({str(i) for held in ids.values() for i in held})
+
+
+def _partial_keys(
+    keys: Sequence[str], identity: Identity, kept: Collection[WriterKey]
+) -> dict[str, list[str]]:
+    """The keys a statement that binds part of the group's identity takes: `user_keys`
+    for one that binds its agent and user, `session_keys` for its agent and session, each
+    the keys where no row of `kept` holds the same columns."""
+    agent, user_id, session_id = identity
+    by_user = {k for a, u, _s, k in kept if (a, u) == (agent, user_id)}
+    by_session = {k for a, _u, s, k in kept if (a, s) == (agent, session_id)}
+    names = sorted(set(keys))
+    return {
+        "user_keys": [k for k in names if k not in by_user],
+        "session_keys": [k for k in names if k not in by_session],
+    }
+
+
+# The list parameters a statement may bind: one bound to an empty list reaches no row.
+_LISTS: Final = ("ids", "record_ids", "user_keys", "session_keys")
+
+
+def _reaches_none(where: str, params: Mapping[str, Any]) -> bool:
+    return any(f"{{{name}:" in where and not params[name] for name in _LISTS)
 
 
 async def incarnations(
@@ -541,25 +580,25 @@ async def delete_rows(
     *,
     identity: Identity = EXTRACTOR,
     derived: bool = False,
+    kept: Collection[WriterKey] = (),
     ch: _CHClient | None = None,
 ) -> int:
     """The lightweight deletes before the entity mutations: records (with `derived`, of
     any schema), conflicts, a long value's chunks, statistics, reinforcement and entity
     type rows. Answers the statements sent."""
     client = ch or _default_client()
-    scope = _scope(org, namespace, keys, identity)
+    partial = _partial_keys(keys, identity, kept)
     params = {
-        **scope,
-        "sessions": [set_chunk_session_id(k) for k in scope["keys"]],
+        **_scope(org, namespace, keys, identity),
+        **partial,
+        "sessions": [set_chunk_session_id(k) for k in partial["user_keys"]],
         "ids": _all_ids(ids),
         "record_ids": sorted(records),
     }
     of_records = _RECORDS if derived else _DECISION_RECORDS
     sent = 0
     for table, where in (_RECORD_FIELDS, *((t, of_records) for t in _RECORD_TABLES), *_DELETES):
-        if ("{ids:" in where and not params["ids"]) or (
-            "{record_ids:" in where and not params["record_ids"]
-        ):
+        if _reaches_none(where, params):
             continue
         await client.execute(f"DELETE FROM {table} WHERE {where}{_SYNC}", params)
         sent += 1
@@ -661,15 +700,20 @@ async def delete_after_graph(
     ids: Mapping[str, Collection[str]],
     *,
     identity: Identity = EXTRACTOR,
+    kept: Collection[WriterKey] = (),
     ch: _CHClient | None = None,
 ) -> int:
     """The identity's entity vectors, the by-id refs, the cached answers and precedents
     citing a key, and the keys' proposals. Answers the statements sent."""
     client = ch or _default_client()
-    params = {**_scope(org, namespace, keys, identity), "ids": _all_ids(ids)}
+    params = {
+        **_scope(org, namespace, keys, identity),
+        **_partial_keys(keys, identity, kept),
+        "ids": _all_ids(ids),
+    }
     sent = 0
     for table, where in _AFTER_GRAPH:
-        if "{ids:" in where and not params["ids"]:
+        if _reaches_none(where, params):
             continue
         await client.execute(f"DELETE FROM {table} WHERE {where}{_SYNC}", params)
         sent += 1
@@ -699,17 +743,22 @@ async def delete_derived(
     keys: Sequence[str],
     *,
     identity: Identity,
+    kept: Collection[WriterKey] = (),
     ch: _CHClient | None = None,
 ) -> int:
     """The tables only a derived row fills, by its identity and the keys: for the shared
     identity the promoted rows of the keys and their history, for any other its transcript
     chunk links and corrections. Answers the statements sent."""
     client = ch or _default_client()
-    params = _scope(org, namespace, keys, identity)
+    params = {**_scope(org, namespace, keys, identity), **_partial_keys(keys, identity, kept)}
     deletes = [(t, _NS + _KEYS) for t in _SHARED_TABLES] if identity == SHARED else _DERIVED_DELETES
+    sent = 0
     for table, where in deletes:
+        if _reaches_none(where, params):
+            continue
         await client.execute(f"DELETE FROM {table} WHERE {where}{_SYNC}", params)
-    return len(deletes)
+        sent += 1
+    return sent
 
 
 async def suggestion_prints(
@@ -745,7 +794,7 @@ async def delete_key_derived(
     ch: _CHClient | None = None,
 ) -> int:
     """Once a derived purge call, before its groups: the tables that name no writer at the
-    keys of `whole`, every row of which the call purges, and every version of each
+    keys of `whole`, where the call keeps no row, and every version of each
     suggestion `suggestion_prints` finds, with its rejections, by fingerprint (a version
     names only the row of its own write, so deleting the matching versions alone would let
     FINAL serve an older one again). Answers the statements sent."""

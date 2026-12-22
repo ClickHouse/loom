@@ -18,9 +18,10 @@ content refusal is recorded: a purged decision is not refused.
 `purge_derived` runs the same group steps over the rows any writer derived from a decision
 a provider's terms purge (`removals.TERMS_CAUSES`), each group one identity's keys, with
 records of any schema and the tables only a derived row fills (`DERIVED_PURGE_TABLES`),
-after one statement per table that names no writer for the keys it takes whole; it writes
-no edge, and its residue check alone confirms a row. A group that fails is the next
-pass's, and a stopped pass starts no further group.
+after one statement per table that names no writer for the keys it takes whole; a row its
+caller keeps at one of the keys keeps what serves it there. It writes no edge, and its
+residue check alone confirms a row. A group that fails is the next pass's, and a stopped
+pass starts no further group.
 """
 
 from __future__ import annotations
@@ -167,26 +168,30 @@ async def purge_derived(
     namespace: str,
     identities: Sequence[IdentityKey],
     *,
-    whole: Collection[str],
+    kept: Collection[IdentityKey],
     cause: str,
     pass_id: str,
     due_by: datetime,
 ) -> set[IdentityKey]:
     """Remove these rows of `namespace`, any writer's, with every version, under every
-    `memory_id` each ever held, and every copy. First, once, the tables that name no
-    writer at the keys of `whole`, every row of which is among `identities`, and the
-    suggestions of the rows (`store.delete_key_derived`). Then by the steps of
-    `purge_decisions`' groups, one identity's keys a group: the ids and records read first;
-    inside the forget fence, the Postgres authority's rows, the wait for the namespace's
-    content sends, then every table of `DERIVED_PURGE_TABLES`; then the residue check.
-    Vectors join the memory index's purge window, closed no later than `due_by`. A group
-    that fails is logged and noted and left for the next pass, and none starts once the
-    pass is asked to stop. Answers the rows with nothing left. No content refusal is
-    recorded, and no edge is written. Under Postgres the content keys the rows took leave
-    the key partition's file at the rewrite of the decision purge that follows: no
-    decision's edge reads `deleted` before it."""
+    `memory_id` each ever held, and every copy. `kept`: the other rows at their keys,
+    which stay. First, once, the tables that name no writer at the keys no row of `kept`
+    holds, which are taken whole, and the suggestions of the rows
+    (`store.delete_key_derived`). Then by the steps of `purge_decisions`' groups, one
+    identity's keys a group: the ids and records read first; inside the forget fence, the
+    Postgres authority's rows, the wait for the namespace's content sends, then every
+    table of `DERIVED_PURGE_TABLES`, a statement that binds part of a writer's identity
+    leaving a key where a kept row shares it; then the residue check. Vectors join the
+    memory index's purge window, closed no later than `due_by`. A group that fails is
+    logged and noted and left for the next pass, and none starts once the pass is asked to
+    stop. Answers the rows with nothing left. No content refusal is recorded, and no edge
+    is written. Under Postgres the content keys the rows took leave the key partition's
+    file at the rewrite of the decision purge that follows: no decision's edge reads
+    `deleted` before it."""
     if not identities:
         return set()
+    whole = {i[5] for i in identities} - {i[5] for i in kept}
+    others = [i[2:] for i in kept]
     with governance_journal.not_journalled("decision.purge"):
         await store.delete_key_derived(
             org, namespace, sorted(whole), [i[2:] for i in identities if i[5] not in whole]
@@ -198,7 +203,14 @@ async def purge_derived(
         try:
             with governance_journal.not_journalled("decision.purge"):
                 ready = await _purge_group(
-                    org, namespace, identity, group, derived=True, vectors="window", due_by=due_by
+                    org,
+                    namespace,
+                    identity,
+                    group,
+                    derived=True,
+                    kept=others,
+                    vectors="window",
+                    due_by=due_by,
                 )
         except Exception as e:  # noqa: BLE001 — one writer's rows must not keep the others back
             log.warning("decision purge: a writer's derived rows kept: %s", type(e).__name__)
@@ -256,12 +268,13 @@ async def _purge_group(
     group: list[str],
     *,
     derived: bool = False,
+    kept: Collection[store.WriterKey] = (),
     vectors: Literal["now", "window"],
     due_by: datetime | None,
 ) -> list[str]:
     """The group's deletes, then its residue check: the keys with nothing left. The
     extractor's decision records, or with `derived` the identity's records of any schema
-    and the tables only a derived row fills."""
+    and the tables only a derived row fills. `kept`: the rows at the keys that stay."""
     identities = [(org, namespace, *identity, k) for k in group]
     schemas = None if derived else (SCHEMA_NAME,)
     # 1: every id each key ever held, read before any delete, on every call
@@ -327,6 +340,7 @@ async def _purge_group(
                 vectors=vectors,
                 due_by=due_by,
                 derived=derived,
+                kept=kept,
             )
             uncertain(False)
     except lease_writes.FenceUnavailableError as e:
@@ -406,6 +420,7 @@ async def _delete(
     vectors: Literal["now", "window"],
     due_by: datetime | None,
     derived: bool,
+    kept: Collection[store.WriterKey],
 ) -> None:
     """Step 4 inside the fence, a part of the group at a time: every ClickHouse copy, the
     history and the heads last."""
@@ -416,7 +431,14 @@ async def _delete(
             org, namespace, part, vectors=vectors, due_by=due_by, identity=identity
         )
         await store.delete_rows(
-            org, namespace, part, part_ids, part_records, identity=identity, derived=derived
+            org,
+            namespace,
+            part,
+            part_ids,
+            part_records,
+            identity=identity,
+            derived=derived,
+            kept=kept,
         )
         await store.delete_entity_rows(org, namespace, part_ids)
         unshared = [k for k in part if k not in shared]
@@ -424,9 +446,9 @@ async def _delete(
             owned = await store.graph_owned_only(pair, org, namespace, unshared)
             await store.delete_graph(pair, org, namespace, owned)
         await store.delete_links(org, namespace, unshared)
-        await store.delete_after_graph(org, namespace, part, part_ids, identity=identity)
+        await store.delete_after_graph(org, namespace, part, part_ids, identity=identity, kept=kept)
         if derived:
-            await store.delete_derived(org, namespace, part, identity=identity)
+            await store.delete_derived(org, namespace, part, identity=identity, kept=kept)
         # A purged decision's review records go with it (they hold who confirmed it and
         # their reason and note), under every id the key ever held.
         await decision_reviews.delete_by_memory_ids(

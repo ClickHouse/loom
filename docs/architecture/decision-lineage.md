@@ -443,13 +443,19 @@ other privacy cause purges the extractor's decisions only.
   extractor's row at a key the same call purges is that decision's own and is left to
   it. Each live row first leaves every read: a memory head by the cascade's tombstone, a
   promoted row by a demote under the cascade's actor. `decision_purge.purge_derived` then
-  removes them ([the decision purge](#the-decision-purge)). A key is taken whole when
-  every row found there is derived; only such a key loses the tables that name no
-  writer.
+  removes them ([the decision purge](#the-decision-purge)). Every other row found at the
+  keys is kept: one not derived, one past the pass's budget, one that did not leave
+  reads. A key where none is kept is taken whole, and only such a key loses the tables
+  that name no writer.
 - **Another terms decision.** An extractor decision found as a derived row whose own
   edges carry a terms mark that no delete has acted on yet is left to its own cascade,
   which purges what was derived from it first; the decision derived from it waits for
-  it. A keep clears the mark, so no decision waits on one for good.
+  it. A keep clears the mark. Decisions derived from each other, directly or through
+  other decisions such a mark carries, would each wait for another for good, so none
+  waits: when a decision of the call derives, along counted `derived_from` edges through
+  marked decisions, from the one it found, that one is left to its own cascade as a
+  decision of the same call is, and the call goes on. Its reads follow the edges out of
+  the call's keys one hop at a time.
 - **Order.** The decision is purged only once every row derived from it is confirmed
   gone; a row left keeps the decision for the next pass, which reads its edges and the
   history again. Each confirmed row gets its own audit subject: its `memory_id` (for a
@@ -471,7 +477,9 @@ other privacy cause purges the extractor's decisions only.
   from the build that ships it. A build without it purges a terms decision's own rows
   only, and nothing looks for the rows derived from a decision purged that way: the
   `deleted` edges it leaves name no writer, and a later decision can be mined at the
-  same key.
+  same key. A derived row a build with the step took out of reads but had not purged
+  yet stays out of reads on such a build, and its history stays until an erasure or the
+  retention window removes it.
 
 ### Sweeping
 
@@ -796,19 +804,21 @@ reaches:
 - agent, user and key: a long value's chunks (with the session of its `memory.set`,
   `memory.set:<key>`, so a conversation's chunk naming the key as its parent stays), the
   reinforcement rows and the entity vectors; agent, session and key: a transcript chunk's
-  links;
+  links. Each serves every row of those columns at the key, so it leaves a key where a
+  row the call keeps has them;
 - the key alone, for a promoted row (identity `_shared`, `-`, `-`): `loom.shared` and its
   history, and under Postgres the authority's shared head by its own id;
 - the key alone where no writer is named: the key links and graph rows for the keys no
   other identity holds live, and the cached answers and precedents citing a key. Once a
   call, before its groups, the procedure runs and learning candidates of a key taken
-  whole (every row found there is one the call purges), and every version of a
-  suggestion of a purged row, or naming a key taken whole at either end or as the
-  target, with that suggestion's rejections, by fingerprint.
+  whole (no row the call keeps is there), and every version of a suggestion of a purged
+  row, or naming a key taken whole at either end or as the target, with that
+  suggestion's rejections, by fingerprint.
 
 It writes no lineage edge, and under Postgres rewrites no key partition: the decision
 purge that follows rewrites it before any edge reads `deleted`. Its residue check alone
-confirms a row. Its reads run as the extractor's do: sequential, with the condition
+confirms a row. Its reads run as the extractor's do, and so do the cascade's reads of
+the edges and marks that decide which rows it is given: sequential, with the condition
 cache off.
 `DERIVED_NOT_PURGED` names the tables it leaves and why.
 

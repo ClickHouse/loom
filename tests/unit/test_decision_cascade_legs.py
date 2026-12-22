@@ -11,6 +11,7 @@ counts (the kill switch: tests/unit/test_decision_cascade_backfill.py)."""
 
 from __future__ import annotations
 
+import itertools
 from collections import Counter
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -735,7 +736,11 @@ class _Terms:
 
         async def edges_into(org: str, ns: str, keys: Any) -> list[Edge]:
             calls.append(("edges_into", list(keys)))
-            return list(self.edges)
+            return [e for e in self.edges if e.to_key in keys]
+
+        async def counted_edges(org: str, ns: str, keys: Any) -> list[Edge]:
+            calls.append(("counted_edges", list(keys)))
+            return [e for e in self.edges if e.from_key in keys and not e.tombstoned]
 
         async def identities_at(org: str, ns: str, keys: Any) -> dict[Any, Held]:
             calls.append(("derived_identities", list(keys)))
@@ -748,8 +753,9 @@ class _Terms:
         async def rows_by_identity(idents: Any, **kw: Any) -> dict[Any, Any]:
             return {i: self.heads[i] for i in idents if i in self.heads}
 
-        async def fetch_shared(org: str, ns: str, key: str, **kw: Any) -> dict[str, Any]:
-            return {"tombstoned_at": None, "promoted_from": [self.promoted_from]}
+        async def promotion_heads(org: str, ns: str, keys: Any) -> dict[str, Any]:
+            calls.append(("promotion_heads", list(keys)))
+            return {k: {"tombstoned_at": None, "promoted_from": [self.promoted_from]} for k in keys}
 
         async def demote(input: Any) -> None:
             calls.append(("demote", (input.memory_key, input.rationale, pipeline_actor_var.get())))
@@ -763,11 +769,12 @@ class _Terms:
             return purged - self.history
 
         monkeypatch.setattr(acts.operator_edges, "edges_into", edges_into)
+        monkeypatch.setattr(acts.operator_edges, "counted_edges", counted_edges)
         monkeypatch.setattr(acts.decision_purge.store, "identities_at", identities_at)
         monkeypatch.setattr(acts.decision_purge.pg, "enabled", lambda: False)
         monkeypatch.setattr(acts.decision_purge, "purge_derived", purge_derived)
         monkeypatch.setattr(acts, "memory_rows_by_identity_keys", rows_by_identity)
-        monkeypatch.setattr(acts.shared_repo, "fetch_shared", fetch_shared)
+        monkeypatch.setattr(acts.shared_repo, "promotion_heads", promotion_heads)
         monkeypatch.setattr(acts.promote, "handle_memory_demote", demote)
 
     def batch(self, head: Any = "default") -> acts.Batch:
@@ -794,7 +801,7 @@ def _deleted(batch: acts.Batch) -> Counter[str]:
 async def test_a_terms_delete_purges_every_row_derived_from_it_first(terms: _Terms) -> None:
     """Four rows derived from the decision, of four identities: the live heads are
     tombstoned and the promoted row demoted before the purge, which names each row's
-    full identity and takes their keys whole; each gets its own audit subject, then the
+    full identity and keeps no other row; each gets its own audit subject, then the
     decision is purged."""
     batch = terms.batch()
     assert await acts.act_deletes(batch, [(KEY, Verdict("delete", TERMS))], NOW) == []
@@ -808,8 +815,9 @@ async def test_a_terms_delete_purges_every_row_derived_from_it_first(terms: _Ter
     assert (key, why, actor) == ("note:s", f"derived_from:{TERMS}", CASCADE_ACTOR)
     ((idents, kw),) = terms.fake.named("purge_derived")
     assert sorted(idents) == sorted(DERIVED)
+    assert terms.fake.named("promotion_heads") == [["note:s"]]
     assert kw == {
-        "whole": {i[5] for i in DERIVED},
+        "kept": set(),
         "cause": TERMS,
         "pass_id": "p1",
         "due_by": T0 + PURGE_DUE_BY,
@@ -850,7 +858,7 @@ async def test_only_a_counted_derived_from_edge_since_the_decision_is_followed(
 @pytest.mark.asyncio
 async def test_a_row_written_only_before_the_decision_is_left(terms: _Terms) -> None:
     """A row whose every write predates the decision's head cannot be derived from it: it
-    stays, and its key is not taken whole, so a row derived since beside it goes alone."""
+    stays, kept beside the purge, so a row derived since at its key goes alone."""
     late = ("acme", NS, "agent-z", "-", "-", "note:x")
     terms.rows.add(late)
     terms.written = {AGENT_ROW: CREATED - timedelta(seconds=1), late: CREATED}
@@ -858,7 +866,7 @@ async def test_a_row_written_only_before_the_decision_is_left(terms: _Terms) -> 
     assert await acts.act_deletes(batch, [(KEY, Verdict("delete", TERMS))], NOW) == []
     ((idents, kw),) = terms.fake.named("purge_derived")
     assert AGENT_ROW not in idents and late in idents
-    assert "note:x" not in kw["whole"] and "note:p" in kw["whole"]
+    assert kw["kept"] == {AGENT_ROW}
     assert AGENT_ROW in terms.rows
 
 
@@ -922,12 +930,16 @@ async def test_a_batch_key_another_verdict_decides_is_followed(terms: _Terms) ->
 async def test_the_pass_runs_at_most_its_budget_of_derived_groups(
     terms: _Terms, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """Past the budget a writer's rows stay with the decision, and their keys are not
+    taken whole: they are among the rows the purge keeps."""
     monkeypatch.setattr(acts, "DERIVED_GROUPS_PER_PASS", 3)
     batch = terms.batch()
     batch.counts["derived_groups"] = 1
     assert await acts.act_deletes(batch, [(KEY, Verdict("delete", TERMS))], NOW) == [KEY]
-    ((idents, _),) = terms.fake.named("purge_derived")
-    assert {i[2:5] for i in idents} == set(sorted(WRITERS)[:2])
+    ((idents, kw),) = terms.fake.named("purge_derived")
+    taken = set(sorted(WRITERS)[:2])
+    assert {i[2:5] for i in idents} == taken
+    assert kw["kept"] == {i for i in DERIVED if i[2:5] not in taken}
     assert batch.counts["derived_groups"] == 3 and terms.fake.named("purge_decisions") == []
 
     terms.fake.calls.clear()
@@ -1038,3 +1050,83 @@ async def test_a_failed_derived_purge_leaves_the_decision(
     batch = terms.batch()
     assert await acts.act_deletes(batch, [(KEY, Verdict("delete", TERMS))], NOW) == [KEY]
     assert terms.fake.named("purge_decisions") == [] and batch.subjects == []
+
+
+@pytest.mark.asyncio
+async def test_a_row_that_did_not_leave_reads_is_kept_beside_the_purge(
+    terms: _Terms, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A row whose tombstone was contended is still served: its key is not taken whole,
+    and what serves it stays."""
+    from server.memory.app import handlers
+    from server.memory.store.pg_memory import AdmissionContendedError
+
+    async def tombstone(head: Any, **kw: Any) -> None:
+        if head is terms.heads[AGENT_ROW]:
+            raise AdmissionContendedError("contended")
+
+    monkeypatch.setattr(handlers, "_write_tombstone_row", tombstone)
+    batch = terms.batch()
+    assert await acts.act_deletes(batch, [(KEY, Verdict("delete", TERMS))], NOW) == [KEY]
+    ((idents, kw),) = terms.fake.named("purge_derived")
+    assert AGENT_ROW not in idents and kw["kept"] == {AGENT_ROW}
+
+
+@pytest.mark.asyncio
+async def test_a_row_of_the_same_writer_in_another_session_is_kept(terms: _Terms) -> None:
+    """Same agent and user, the key in two sessions, only one row written since the
+    decision: the other is kept beside the purge, which leaves what serves it there."""
+    other = ("acme", NS, "agent-x", "u1", "-", "note:p")
+    terms.rows.add(other)
+    terms.written = {other: CREATED - timedelta(days=1)}
+    batch = terms.batch()
+    assert await acts.act_deletes(batch, [(KEY, Verdict("delete", TERMS))], NOW) == []
+    ((idents, kw),) = terms.fake.named("purge_derived")
+    assert PERSON_ROW in idents and other not in idents
+    assert kw["kept"] == {other}
+
+
+ONE_HOP = ("decision:e",)
+TWO_HOPS = ("decision:f", "decision:e")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path", [ONE_HOP, TWO_HOPS], ids=["pair", "three"])
+async def test_decisions_derived_from_each_other_wait_on_none(
+    terms: _Terms, path: tuple[str, ...]
+) -> None:
+    """Decision e is derived from d (this batch's key), and d from e, directly or through
+    another decision f a provider's terms mark: each would wait for another for good. So
+    d leaves e to its own cascade and is purged at once; on e's own pass, in another
+    batch, e leaves the decision derived from it (d, or f) to its cascade the same way and
+    is purged too."""
+    for key in {KEY, *path}:
+        own = (NS, EXTRACTOR_AGENT, "-", "-", key)
+        terms.fake.stored[own] = [_edge("a.md", key=own, cause=TERMS)]
+    hops = (KEY, *path)
+    terms.edges += [_into(a, to_key=b) for a, b in itertools.pairwise(hops)]
+    # The row e's own pass finds derived from it: d's, or f's through which d derives.
+    d_row = ("acme", NS, EXTRACTOR_AGENT, "-", "-", hops[-2])
+    terms.rows.add(d_row)
+    batch = terms.batch()
+    assert await acts.act_deletes(batch, [(KEY, Verdict("delete", TERMS))], NOW) == []
+    ((idents, _),) = terms.fake.named("purge_derived")
+    assert DECISION_ROW not in idents and DECISION_ROW in terms.rows
+    assert [keys for keys, _ in terms.fake.named("purge_decisions")] == [[batch.key(KEY)]]
+
+    terms.fake.calls.clear()
+    e_key = DECISION_ROW[5]
+    e_own = (NS, EXTRACTOR_AGENT, "-", "-", e_key)
+    batch_e = acts.Batch(
+        org="acme",
+        namespace=NS,
+        pass_id="p2",
+        heads={e_key: _head(memory_key=e_key, created_at=CREATED)},
+        edges={e_key: [_edge("a.md", key=e_own)]},
+        live=lambda ref: ref[1] != "a.md",
+        causes={(e_key, "docs", "a.md"): (TERMS, T0)},
+        counts=Counter(),
+    )
+    assert await acts.act_deletes(batch_e, [(e_key, Verdict("delete", TERMS))], NOW) == []
+    assert d_row in terms.rows and terms.fake.named("purge_derived") == []
+    assert [keys for keys, _ in terms.fake.named("purge_decisions")] == [[e_own]]

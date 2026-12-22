@@ -410,23 +410,27 @@ async def _write_derived(org: str, ns: str) -> None:
 
 async def _derived_left(org: str, ns: str, keys: list[str]) -> dict[str, int]:
     """Rows at `keys` in every ClickHouse table of `DERIVED_PURGE_TABLES` keyed by
-    `memory_key`, and under the Postgres authority the memory and shared heads."""
+    `memory_key` (a long value's chunks by `parent_memory_key`), and under the Postgres
+    authority the memory and shared heads."""
     from server.memory.store.decision_purge import DERIVED_PURGE_TABLES
 
-    keyed = {
-        str(r["table"])
+    column = {
+        str(r["table"]): "memory_key" if "memory_key" in r["names"] else "parent_memory_key"
         for r in await get_client().query_all(
-            "SELECT table FROM system.columns WHERE database = 'loom' AND name = 'memory_key'"
+            "SELECT table, groupArray(name) AS names FROM system.columns"
+            " WHERE database = 'loom' AND name IN ('memory_key', 'parent_memory_key')"
+            " GROUP BY table"
         )
     }
     out: dict[str, int] = {}
     for table in sorted(DERIVED_PURGE_TABLES):
         name = table.removeprefix("loom.")
-        if table.startswith("pg:") or name not in keyed:
+        if table.startswith("pg:") or name not in column:
             continue
         n = await _count(
             table,
-            "org = {org:String} AND namespace = {ns:String} AND memory_key IN {keys:Array(String)}",
+            f"org = {{org:String}} AND namespace = {{ns:String}}"
+            f" AND {column[name]} IN {{keys:Array(String)}}",
             {"org": org, "ns": ns, "keys": keys},
         )
         if n:
@@ -442,6 +446,83 @@ async def _derived_left(org: str, ns: str, keys: list[str]) -> dict[str, int]:
             )
             if n:
                 out[f"pg:loom.{table}"] = int(n)
+    return out
+
+
+async def _write_key_rows(org: str, ns: str) -> tuple[str, str]:
+    """What names the person's derived row or its key beside it: a kind suggestion of the
+    row with its rejection, one of the same writer's session about `note:kept`, a
+    correction of the row, and at `note:p` and `note:x` a procedure run and a learning
+    candidate. Answers the two suggestions' fingerprints."""
+    from uuid import uuid4
+
+    from server.memory.store import link_suggestions
+    from server.memory.store.rows import next_version
+    from tests.integration._suggestions import pending, read_back
+
+    now = datetime.now(UTC)
+    rows = await read_back(org, ns, ["note:p", "note:kept"])
+    writer = {"agent": "agent-x", "user_id": "u1", "session_id": "s1"}
+    derived = {**pending(rows["note:p"], at=now, kind="decision"), **writer}
+    kept = {**pending(rows["note:kept"], at=now, kind="decision"), **writer}
+    await link_suggestions.put_suggestions([derived, kept])
+    await link_suggestions.put_rejections([link_suggestions.rejection_row(derived, now=now)])
+    client = get_client()
+    await client.insert(
+        "loom.memory_user_corrections",
+        [
+            {
+                "org": org,
+                "namespace": ns,
+                **writer,
+                "kind": "correction",
+                "author": "ana@example.com",
+                "event_id": "e-1",
+                "observed_at": now,
+                "memory_key": "note:p",
+                "claim": "Readers fetch one page at a time.",
+                "version": next_version(),
+            }
+        ],
+    )
+    for key in ("note:p", "note:x"):
+        await client.insert(
+            "loom.procedure_runs",
+            [{"org": org, "namespace": ns, "memory_key": key, "agent": "agent-x", "ok": True}],
+        )
+        await client.insert(
+            "loom.learnings_queue",
+            [
+                {
+                    "candidate_id": uuid4(),
+                    "org": org,
+                    "namespace": ns,
+                    "memory_key": key,
+                    "memory_type": "semantic",
+                    "proposed_value": f"What {key} says, as a team fact.",
+                    "supporter_count": 1,
+                    "confidence_avg": 0.5,
+                    "supporters": ["agent-x"],
+                    "status": "pending",
+                    "version": next_version(),
+                }
+            ],
+        )
+    return derived["fingerprint"], kept["fingerprint"]
+
+
+async def _prints_left(org: str, prints: list[str]) -> dict[str, int]:
+    """Rows of the suggestions `prints` in the suggestion and rejection tables, every
+    version."""
+    out: dict[str, int] = {}
+    for table in ("loom.memory_suggestions", "loom.memory_suggestion_rejections"):
+        n = await _count(
+            table,
+            "org = {org:String} AND toString(fingerprint) IN {prints:Array(String)}",
+            {"org": org, "prints": prints},
+        )
+        if n:
+            out[table] = n
     return out
 
 
@@ -493,12 +574,16 @@ async def _settle_jobs(org: str) -> None:
 
 async def test_the_rows_derived_from_a_decision_leave_every_table(org: str) -> None:
     """Every identity at the derived keys is found, the promoted row's included, and
-    purged until each reads clean; nothing of them is left, under either authority, and
-    the namespace's other row and a conversation's chunk naming a derived key stay."""
+    purged until each reads clean; nothing of them is left, under either authority, with
+    the suggestion of the person's row and its rejection, its correction, and a key's
+    procedure runs and learning candidates where the key is taken whole. A key where
+    another row is kept keeps those, and the namespace's other row, another suggestion of
+    the person's session and a conversation's chunk naming a derived key stay."""
     from server.memory.domain.search_types import SHARED_AGENT
 
     ns = "derived"
     await _write_derived(org, ns)
+    derived_print, kept_print = await _write_key_rows(org, ns)
     chunk = await _conversation_chunk(org, ns, "note:p")
     # The cascade reaches a derived row a pass after its promotion.
     await _settle_jobs(org)
@@ -509,13 +594,19 @@ async def test_the_rows_derived_from_a_decision_leave_every_table(org: str) -> N
         (org, ns, SHARED_AGENT, "-", "-", "note:s"),
     }
     assert await _derived_left(org, ns, DERIVED_KEYS)
+    assert await _prints_left(org, [derived_print]) == {
+        "loom.memory_suggestions": 1,
+        "loom.memory_suggestion_rejections": 1,
+    }
+    # Another writer's row at note:p, as the caller keeps it: that key is not taken whole.
+    kept = [(org, ns, "agent-y", "-", "-", "note:p")]
     left = set(found)
     for _ in range(60):
         left -= await decision_purge.purge_derived(
             org,
             ns,
             sorted(left),
-            whole=set(DERIVED_KEYS),
+            kept=kept,
             cause="rolling_expired",
             pass_id="p_dd",
             due_by=datetime.now(UTC),
@@ -524,8 +615,15 @@ async def test_the_rows_derived_from_a_decision_leave_every_table(org: str) -> N
             break
         await asyncio.sleep(0.5)
     assert not left
-    assert await _derived_left(org, ns, DERIVED_KEYS) == {"loom.memory_chunks": 1}
+    assert await _derived_left(org, ns, ["note:x", "note:s"]) == {}
+    assert await _derived_left(org, ns, ["note:p"]) == {
+        "loom.learnings_queue": 1,
+        "loom.memory_chunks": 1,
+        "loom.procedure_runs": 1,
+    }
     assert await _chunk_left(org, chunk) == 1
+    assert await _prints_left(org, [derived_print]) == {}
+    assert await _prints_left(org, [kept_print]) == {"loom.memory_suggestions": 1}
     assert await decision_purge.derived_identities(org, ns, DERIVED_KEYS) == {}
     assert await _derived_left(org, ns, ["note:kept"])
 
