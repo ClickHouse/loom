@@ -1658,6 +1658,9 @@ type DelegationRow = wire.DelegationRow
 // DemonstrationRow is a model used by Loom operations.
 type DemonstrationRow = wire.DemonstrationRow
 
+// DependencyHoldOut is a model used by Loom operations.
+type DependencyHoldOut = wire.DependencyHoldOut
+
 // DerivedFromIn is a model used by Loom operations.
 type DerivedFromIn = wire.DerivedFromIn
 
@@ -1927,6 +1930,9 @@ type FactsTraverseInput = wire.FactsTraverseInput
 
 // FactsTraverseOutput is the response from facts.traverse.
 type FactsTraverseOutput = wire.FactsTraverseOutput
+
+// FailedCountsOut is a model used by Loom operations.
+type FailedCountsOut = wire.FailedCountsOut
 
 // FindingEvidence is a model used by Loom operations.
 type FindingEvidence = wire.FindingEvidence
@@ -2498,6 +2504,12 @@ type KnowledgeIngestOptions = wire.KnowledgeIngestOptions
 // KnowledgeIngestOutput is the response from knowledge.ingest.
 type KnowledgeIngestOutput = wire.KnowledgeIngestOutput
 
+// KnowledgeIngestRetryInput is the request to knowledge.ingest_retry.
+type KnowledgeIngestRetryInput = wire.KnowledgeIngestRetryInput
+
+// KnowledgeIngestRetryOutput is the response from knowledge.ingest_retry.
+type KnowledgeIngestRetryOutput = wire.KnowledgeIngestRetryOutput
+
 // KnowledgeIngestStatusInput is the request to knowledge.ingest_status.
 type KnowledgeIngestStatusInput = wire.KnowledgeIngestStatusInput
 
@@ -2737,6 +2749,9 @@ type KnowledgeSourceCrawlProof = wire.KnowledgeSourceCrawlProof
 
 // KnowledgeSourceCrawlSubject is a model used by Loom operations.
 type KnowledgeSourceCrawlSubject = wire.KnowledgeSourceCrawlSubject
+
+// KnowledgeSourceDisabled is a model used by Loom operations.
+type KnowledgeSourceDisabled = wire.KnowledgeSourceDisabled
 
 // KnowledgeSourceDocument is a model used by Loom operations.
 type KnowledgeSourceDocument = wire.KnowledgeSourceDocument
@@ -3215,6 +3230,9 @@ type LiveParamIn = wire.LiveParamIn
 // LiveParamView is a model used by Loom operations.
 type LiveParamView = wire.LiveParamView
 
+// LivePendingSpec is a model used by Loom operations.
+type LivePendingSpec = wire.LivePendingSpec
+
 // LiveQueryInput is the request to live.query.
 type LiveQueryInput = wire.LiveQueryInput
 
@@ -3223,6 +3241,9 @@ type LiveQueryOutput = wire.LiveQueryOutput
 
 // LiveReceipt is a model used by Loom operations.
 type LiveReceipt = wire.LiveReceipt
+
+// LiveRowHit is a model used by Loom operations.
+type LiveRowHit = wire.LiveRowHit
 
 // LiveSearchHit is a model used by Loom operations.
 type LiveSearchHit = wire.LiveSearchHit
@@ -3283,6 +3304,9 @@ type LiveSourceSetSpecInput = wire.LiveSourceSetSpecInput
 
 // LiveSourceSetSpecOutput is the response from live.source.set_spec.
 type LiveSourceSetSpecOutput = wire.LiveSourceSetSpecOutput
+
+// LiveSpecDiff is a model used by Loom operations.
+type LiveSpecDiff = wire.LiveSpecDiff
 
 // LostName is a model used by Loom operations.
 type LostName = wire.LostName
@@ -9634,6 +9658,20 @@ func (s KnowledgeService) IngestCancel(ctx context.Context, ingestionID string, 
 	return callOperation[KnowledgeIngestCancelOutput](s.client, ctx, "knowledge.ingest_cancel", in)
 }
 
+// IngestRetry calls knowledge.ingest_retry.
+// Use WithInput to supply additional request fields.
+func (s KnowledgeService) IngestRetry(ctx context.Context, ingestionID string, opts ...Option[KnowledgeIngestRetryInput]) (*KnowledgeIngestRetryOutput, error) {
+	in := applyOptions(opts)
+	in.IngestionID = ingestionID
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[KnowledgeIngestRetryOutput](s.client, ctx, "knowledge.ingest_retry", in)
+}
+
 // IngestStatus calls knowledge.ingest_status.
 // Use WithInput to supply additional request fields.
 func (s KnowledgeService) IngestStatus(ctx context.Context, ingestionID string, opts ...Option[KnowledgeIngestStatusInput]) (*KnowledgeIngestStatusOutput, error) {
@@ -14749,6 +14787,7 @@ var operationPolicies = map[string]operationPolicy{
 	"knowledge.grep":                         {idempotent: true, readOnly: true, replays: true},
 	"knowledge.ingest":                       {idempotent: false, readOnly: false, replays: true},
 	"knowledge.ingest_cancel":                {idempotent: true, readOnly: false, replays: true},
+	"knowledge.ingest_retry":                 {idempotent: true, readOnly: false, replays: true},
 	"knowledge.ingest_status":                {idempotent: true, readOnly: true, replays: true},
 	"knowledge.inspect":                      {idempotent: true, readOnly: true, replays: true},
 	"knowledge.legal_hold.get":               {idempotent: true, readOnly: false, replays: true},

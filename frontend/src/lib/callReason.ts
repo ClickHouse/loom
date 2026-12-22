@@ -280,6 +280,15 @@ export const PAGE_OP_MIN_ROLE = {
   "knowledge.source.worker_assign_preview": "admin",
   // A source's Explain access, in its details' Access section: namespace admins.
   "knowledge.access.explain": "admin",
+  // Library → Sources → Live: every reader lists the live sources; a namespace admin adds,
+  // edits, rotates, checks and removes one, and sets and approves its spec.
+  "live.source.list": "viewer",
+  "live.source.add": "admin",
+  "live.source.rotate": "admin",
+  "live.source.check": "admin",
+  "live.source.set_spec": "admin",
+  "live.source.approve": "admin",
+  "live.source.remove": "admin",
 } as const satisfies Record<string, MinRole>;
 
 /** A namespace-gated op a control can be gated on: canCall.ts's table, or the page's own. */

@@ -649,6 +649,23 @@ def repository_trunk(cfg: RepoConfig, entries: Iterable[RepoConfig]) -> RepoConf
     )[0]
 
 
+def under_access(entry: RepoConfig, access: RepoConfig) -> RepoConfig:
+    """Operator entry `entry` under its maintainer's access row: the row's classification
+    and join rule win, and the entry keeps every other field, its token included."""
+    restricted = access.classification == "restricted"
+    return replace(
+        entry,
+        classification=access.classification,
+        public=access.public and not restricted,
+        org_readable=entry.org_readable and not restricted,
+        access_source="registry",
+        # A maintainer's decided value wins; an undecided row leaves the entry's own.
+        inherits_trunk_access=entry.inherits_trunk_access
+        if access.inherits_trunk_access is None
+        else access.inherits_trunk_access,
+    )
+
+
 def _with_registry(env_repos: list[RepoConfig]) -> list[RepoConfig]:
     """The operator's entries first, then the registry's. An entry whose namespace a
     member added from the page, even one removed since, is skipped: that member's
@@ -684,23 +701,7 @@ def _with_registry(env_repos: list[RepoConfig]) -> list[RepoConfig]:
         if unread:
             c = dataclasses.replace(c, org_readable=False)
         access = rows.get((c.org, c.namespace))
-        if access is None:
-            out.append(c)
-            continue
-        restricted = access.classification == "restricted"
-        out.append(
-            dataclasses.replace(
-                c,
-                classification=access.classification,
-                public=access.public and not restricted,
-                org_readable=c.org_readable and not restricted,
-                access_source="registry",
-                # A maintainer's decided value wins; an undecided row leaves the entry's own.
-                inherits_trunk_access=c.inherits_trunk_access
-                if access.inherits_trunk_access is None
-                else access.inherits_trunk_access,
-            )
-        )
+        out.append(c if access is None else under_access(c, access))
     seen = {(c.org, c.namespace) for c in out}
     extra = [c for c in entries if (c.org, c.namespace) not in seen and c.row_kind != "access"]
     return out + extra

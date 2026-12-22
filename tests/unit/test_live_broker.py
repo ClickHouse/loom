@@ -553,8 +553,11 @@ async def test_a_private_leg_leaves_a_row_that_names_its_source_and_nothing_it_r
 
 
 async def test_service_legs_are_audited_as_service_runs_and_kept_out_of_the_request(
-    engine: ScriptedEngine, rows: list[dict[str, Any]]
+    engine: ScriptedEngine, rows: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """Kept out of the leg metrics too, whose shares the leg alerts read for callers."""
+    counted: list[dict[str, Any]] = []
+    monkeypatch.setattr(broker.metrics, "record_live_leg", lambda **kw: counted.append(kw))
     work = request_work.RequestWork()
     with request_work.bind(work):
         await broker.run_service_legs([leg(registration(), engine)], time.monotonic() + 2)
@@ -563,6 +566,9 @@ async def test_service_legs_are_audited_as_service_runs_and_kept_out_of_the_requ
     [row] = rows
     assert (row["event"], row["actor"]) == ("live.service_run", "system:live")
     assert engine.contexts["live:docs"].principal == "service"
+    assert counted == []
+    await broker.run([leg(registration(), engine)], time.monotonic() + 2, reach())
+    assert [c["state"] for c in counted] == ["searched"]
 
 
 async def test_the_request_record_gains_each_run_in_order(engine: ScriptedEngine) -> None:

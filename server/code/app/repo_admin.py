@@ -1356,16 +1356,18 @@ def inherited_rules(src: code_repos.RepoConfig) -> dict[str, Any]:
 
 
 async def _branch_source(input: CodeRepoAddBranchInput) -> tuple[Any, str]:
-    """The entry a branch is added from, with the stem the branch inherits from it, once
-    the entry can be added from at all: a repository index, one this deployment fetches,
-    every build taking the branch claim when a stem is inherited, a sandbox, and the
-    platform admin a git proxy identity asks for."""
+    """The entry a branch is added from (`reg.branch_base`: as its row reads now, not as
+    this process's snapshot holds it), with the stem the branch inherits from it, once the
+    entry can be added from at all: a repository index whose stored token opens, one this
+    deployment fetches, every build taking the branch claim when a stem is inherited, a
+    sandbox, and the platform admin a git proxy identity asks for."""
     from server.code.domain.index.repos import repo_for_namespace
 
     await reg.refresh_db_repos(force=True)
-    src: Any = repo_for_namespace(input.org, input.namespace)
-    if src is None:
+    listed: Any = repo_for_namespace(input.org, input.namespace)
+    if listed is None:
         raise ValidationError(f"{input.namespace} is not a repository index", code="NOT_A_REPO")
+    src = await reg.branch_base(listed)
     # Before the sandbox is asked for: with it or without, no branch of this entry is
     # fetched here.
     if code_repos.externally_indexed(src):

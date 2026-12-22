@@ -79,6 +79,12 @@
       "models": [
         "gpt-4o-mini"
       ]
+    },
+    "vocabulary_delivery": {
+      "fingerprint": "jf1:d10b6d11ba42ad76af807a5eedd044cc",
+      "models": [
+        "gpt-4.1"
+      ]
     }
   },
   "version": 1

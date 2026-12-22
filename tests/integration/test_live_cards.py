@@ -5,9 +5,10 @@ pass, each allowed table has a schema-card document built from its comments and 
 approved card text, which a second run leaves as it is; a column name finds its table's
 card; an operation's purpose finds its catalogue card, whose `next` call runs; card text
 changes only through an approved spec, never through a document write; values join only
-an attested table's card; a remove retires every card and names one a legal hold keeps.
-What a reader of another namespace or outside an operation's audience finds of them is
-in test_cross_principal_leakage.py, which the tenant-isolation check runs under every
+an attested table's card; a remove retires every card and names one a legal hold keeps;
+a search operation's rows join the live legs of `search.query`. What a reader of another
+namespace or outside an operation's audience finds of them is in
+test_cross_principal_leakage.py, which the tenant-isolation check runs under every
 storage authority."""
 
 from __future__ import annotations
@@ -378,3 +379,78 @@ async def test_removing_the_registration_retires_its_cards(
     assert (await _get(served, viewer, org, held))["found"] is True
     hits = await _catalog(served, viewer, org, NS, "errors_by_service")
     assert [h for h in hits if h["type"] in ("operation", "registration")] == []
+
+
+def _search_spec(targets: LiveTargets, audience: list[str] | None = None) -> dict[str, Any]:
+    """The fixture spec with its search operation answering an id, a title, a link and an
+    excerpt, which `search.query` asks with its words; `audience` narrows whom it serves."""
+    raw = _spec(targets)
+    [found] = [o for o in raw["operations"] if o["id"] == "search_events"]
+    found["sql"] = (
+        "SELECT toString(id) AS id, service AS title, "
+        "concat('https://errors.example.com/', toString(id)) AS url, message AS content "
+        "FROM errors WHERE positionCaseInsensitive(message, {query:String}) > 0 "
+        "ORDER BY ts DESC LIMIT 50"
+    )
+    found["columns"] = [{"name": c, "type": "String"} for c in ("id", "title", "url", "content")]
+    if audience:
+        found["audience"] = audience
+    return raw
+
+
+async def _searchable(
+    served: Any, mint: Any, targets: LiveTargets, audience: list[str] | None = None
+) -> str:
+    """An added source whose approved search operation (`_search_spec`) finds one of its
+    two error rows for "timeout": the org."""
+    org, admin = await _added(served, mint, targets)
+    await _drained()
+    targets.ch.command(
+        f"INSERT INTO {targets.database}.errors VALUES "
+        "(1, now64(3), 'api', 'error', 'upstream timeout after 30 s'), "
+        "(2, now64(3), 'web', 'error', 'disk full')"
+    )
+    await _approve(served, admin, org, _search_spec(targets, audience))
+    return org
+
+
+async def _live_search(served: Any, bearer: str, org: str, ns: str) -> dict[str, Any]:
+    body = {
+        "org": org,
+        "namespace": ns,
+        "query": "timeout",
+        "live": True,
+        "sections": ["memory"],
+        "coverage": "full",
+    }
+    r = await post(served, bearer, "search.query", body)
+    assert r.status_code == 200, r.text[:800]
+    return dict(r.json())
+
+
+def _live_legs(out: dict[str, Any]) -> dict[str, Any]:
+    legs = out["coverage"]["legs"]
+    return {leg["leg"]: leg for leg in legs if leg["leg"].startswith("live:")}
+
+
+async def test_a_search_operation_joins_live_search(
+    served: Any, live_targets: LiveTargets, mint_test_token: Any
+) -> None:
+    org = await _searchable(served, mint_test_token, live_targets)
+    viewer = token(mint_test_token, org, NS, "viewer")
+    out = await _live_search(served, viewer, org, NS)
+    assert out["live"]["rows"] == [
+        {
+            "op": f"{NS}/{NAME}/search_events",
+            "namespace": NS,
+            "source": NAME,
+            "id": "1",
+            "title": "api",
+            "url": "https://errors.example.com/1",
+            "content": "upstream timeout after 30 s",
+            "live": True,
+            "source_class": "external",
+        }
+    ]
+    leg = _live_legs(out)[f"live:{NAME}"]
+    assert (leg["state"], leg["hits"]) == ("searched", 1), leg

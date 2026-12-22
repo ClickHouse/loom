@@ -38,6 +38,7 @@ from server.code.domain.index.repos import (
     registry_unread,
     replace_registry_orgs,
     set_registry_repos,
+    under_access,
 )
 from server.code.domain.index.repos import reset_for_tests as reset_snapshot_for_tests
 from server.core import governance_journal, pg, readiness
@@ -587,12 +588,14 @@ async def live_row(cfg: Any, ch: Any | None = None) -> dict[str, Any] | None:
     active row. NOT_A_REPO for a branch added from the page whose row is gone or
     inactive, and for an operator entry whose namespace holds a page row: a member's
     branch, or the entry's own retirement. A decision statement: the answer refuses the
-    access change or is the row its write replaces."""
+    access change or is the row its write replaces, and refuses a branch add or is the
+    row its entry and token are built from."""
     from server.code.store.index import CodeRepo
     from server.core.ch import decision_reads, sequential_reads
     from server.core.errors import ValidationError
 
-    # Sequential: a lagging read must not replace a row with a new one.
+    # Sequential: a lagging read must not replace a row with a new one, nor hand a
+    # branch an access rule or a token the entry no longer stores.
     with sequential_reads(), decision_reads():
         current = await CodeRepo(ch).code_repo_row(cfg.org, cfg.namespace)
     if cfg.source == "config" and (current or {}).get("row_kind") == "page":
@@ -606,6 +609,37 @@ async def live_row(cfg: Any, ch: Any | None = None) -> dict[str, Any] | None:
     if cfg.source != "config":
         raise ValidationError(f"{cfg.namespace} was removed", code="NOT_A_REPO")
     return None
+
+
+async def branch_base(cfg: Any) -> Any:
+    """The entry a branch of `cfg` is added from, built from its row read now (`live_row`:
+    sequential, NOT_A_REPO for an entry removed or retired since) and not from this
+    process's snapshot, which may lag a removal, a name added again or an access change.
+    A registry entry is its row, as a registry read builds it: its remote, proxy identity,
+    access rule, path rules and token are one row's. An operator entry is its
+    configuration, token included, under its maintainer's access row when it has one.
+    CREDENTIAL_REFUSED where the row stores a token no secret of this process opens: the
+    branch would be asked for and registered without one."""
+    from server.core.errors import ValidationError
+
+    row = await live_row(cfg)
+    if row is None:
+        return cfg
+    entry = row_to_config(row)
+    if cfg.source == "config":
+        return under_access(cfg, entry)
+    if row.get("github_token_enc") and not entry.github_token:
+        raise ValidationError(
+            f"the access token stored for {quoted_name(cfg.namespace)} opens with neither "
+            "this deployment's root secret nor its previous one, so its branch would be "
+            "registered without one; ask the operator to set LOOM_JWT_SECRET_PREVIOUS to the "
+            "secret that sealed it and run `loom secrets reseal`, or add the branch with "
+            "code.repo.add, giving the token and this entry's classification, join_policy "
+            "and path filters, none of which that operation inherits (for a closed entry: "
+            "approval, then code.repo.set_access)",
+            code="CREDENTIAL_REFUSED",
+        )
+    return entry
 
 
 async def upsert_access(

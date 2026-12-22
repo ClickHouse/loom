@@ -49,8 +49,9 @@ log = logging.getLogger(__name__)
 # not a setting: the records whose aliases and rows one statement pair writes
 CHUNK_RECORDS: Final = 5_000
 FOREIGN_NAMED_MAX: Final = 100  # not a setting: the keys of other origins a result names
+# not a setting: a held lease is renewed, so its TTL is the takeover wait once a writer died
 _LEASE_TTL_S: Final = 60
-_LEASE_WAIT_S: Final = 30
+_LEASE_WAIT_S: Final = 30  # not a setting: a second write of the kind waits, then answers a retry
 _RECORD_REASONS: Final = frozenset({AliasReason.EXTERNAL_KEY, AliasReason.LOOKUP_FORM})
 
 

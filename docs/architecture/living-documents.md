@@ -399,7 +399,7 @@ A cursor's key writes the org with `%` as `%25` and `/` as `%2F` and the code na
 as it is (`server/core/state_keys.py`). The first `/` after the prefix ends the org, so a
 key names one repository whichever characters either name holds, and the key of an org
 whose name holds neither character joins the two names as they are
-([rolling upgrades](rolling-upgrades.md), rule 642).
+([rolling upgrades](rolling-upgrades.md), rule 644).
 
 Memories' links keep their cursors under the namespace `memory_code_links` and their
 checked head under `memory_links_checked`; documents' anchors under `code_doc_anchors`
