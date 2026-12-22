@@ -128,8 +128,9 @@ async def active_sources(
     stored registration names an owner-only copy mode too, each worker row decoded by the
     caller before it trusts one. A live worker row has no copy, so it is left out here.
     Each row's `discover_org_wide` is whether its stored options set the switch to true,
-    as `sources.discovers_org_wide` reads it, and with `mappings` its `options_json`
-    carries the stored options, whose `reads_as` the caller decodes
+    as `sources.discovers_org_wide` reads it, and its `recheck_after_s` the recheck age
+    they hold, 0 for none or anything but a whole number. With `mappings` its
+    `options_json` carries the stored options, whose `reads_as` the caller decodes
     (`sources.stored_reads_as`)."""
     if not namespaces:
         return []
@@ -141,7 +142,8 @@ async def active_sources(
     return await (ch or _default_client()).query_all(
         "SELECT namespace, name, credential_mode, toString(source_id) AS source_id, "
         "owner_subject, worker_subject, "
-        "JSONExtractRaw(options_json, 'discover_org_wide') = 'true' AS discover_org_wide"
+        "JSONExtractRaw(options_json, 'discover_org_wide') = 'true' AS discover_org_wide, "
+        "JSONExtractInt(options_json, 'recheck_after_s') AS recheck_after_s"
         f"{', options_json' if mappings else ''} FROM loom.knowledge_sources FINAL "
         f"WHERE {_active_where(workers)} ORDER BY namespace, name",
         params={"org": org, "names": sorted(set(namespaces))},

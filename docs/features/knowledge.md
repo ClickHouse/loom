@@ -5232,6 +5232,49 @@ loom call knowledge.search query="release checklist" recheck_permissions:=3 \
   uri_prefix:='["https://wiki.example.com/spaces/team-a/"]'
 ```
 
+### A source's recheck age
+
+A namespace admin can set a source's `recheck_after_s`, so that no read serves a copy on
+an access list older than that without asking the source first. It applies to a source
+whose copies are read per item (a mirrored source the sync writes into the namespace's
+mirror) and holds for every read path: search, fetch and listing. A copy's list is as old
+as the source's last listing, or as its own `checked_at` where its writer stamped one.
+Once that is older than the age, the read asks the source whether the caller may still open
+the item, through the same live re-read as `recheck_permissions`, all such copies at once
+and within the read's deadline:
+
+- **Admitted.** The copy is served.
+- **Revoked.** The copy is left out and counted nowhere.
+- **No answer.** The copy is withheld and counted in `coverage.withheld.recheck_unavailable`.
+  It is not served as last synced, as `recheck_permissions` serves a hit it could not
+  recheck.
+
+A recheck stores nothing: the copy's list moves only at the source's next listing, so a
+later read past the age asks again. Each copy is asked once per request and reader, and a
+`recheck_permissions` render of the same request reuses the answer. Two reads never get an
+answer, so past the age their copies are withheld until the next listing:
+
+1. A read for a bound group audience: the audience's stored admission checked every
+   member, and a live re-read checks one reader.
+2. A read of a connected account's copies by anyone but the account's owner: only the
+   owner's own session reads the account live.
+
+A kind Loom cannot read live is the same: for such a source the age works as a tighter
+bound on its stored lists. `0` turns the age off, and the age is at most
+`knowledge_source_acl_stale_seconds`, the bound within which a copy's list must be read at
+all; a larger value is refused with `VALIDATION_FAILED` naming the bound. The age is set
+alone, by a namespace admin, from the source's Access section, or with:
+
+```bash
+loom knowledge source update --namespace team --name handbook --recheck-after-s 900
+```
+
+Each recheck is one upstream call on the budget the source's sync draws on, so a short age
+on a large source spends that budget on reads. A source assigned to a worker takes no
+recheck age: its copies are bounded by its own `permission_lag_bound_s`. While an upgrade
+is in progress, an age is refused with 503 `rollout_incomplete` until every replica runs
+the build that keeps it ([rolling upgrades](../architecture/rolling-upgrades.md)).
+
 ### Leaving tagged documents out of a list
 
 `tags_none` on `knowledge.list` leaves out every document carrying any one of the tags

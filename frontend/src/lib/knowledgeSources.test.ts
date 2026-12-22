@@ -79,6 +79,7 @@ import {
   syncCounts,
   syncRequestWords,
   unconvertedDetail,
+  takesRecheck,
   workerModeWords,
   type KnowledgeSourceSync,
   type SourceCaller,
@@ -1325,6 +1326,7 @@ describe("accessRuleWords", () => {
         limits: [],
         token: "",
         bound: "",
+        recheck: "",
         copy: "",
         later: "",
       });
@@ -1349,6 +1351,26 @@ describe("accessRuleWords", () => {
     // No bound: a source that is not a mirrored assignment, or a server that does not say.
     expect(words(null)).toBe("");
     expect(words(undefined, true)).toBe("");
+  });
+
+  it("words a source's recheck age in its largest whole unit, and nothing without one", () => {
+    const words = (recheck_after_s?: number) =>
+      accessRuleWords({ reader_policy: "source_permission_checked", recheck_after_s }, "namespace").recheck;
+    expect(words(900)).toBe(
+      "A copy whose access list is older than 15 minutes is checked with the source before it is shown, and held back when the source does not answer.",
+    );
+    expect(words(3600)).toContain("older than 1 hour is");
+    // Not rounded to a unit that would read as no age at all.
+    expect(words(90)).toContain("older than 90 seconds is");
+    expect(words(0)).toBe("");
+    expect(words(undefined)).toBe("");
+  });
+
+  it("offers a recheck age only for a source whose copies are read per item", () => {
+    expect(takesRecheck({ kind: "gdrive", access: "mirrored" })).toBe(true);
+    expect(takesRecheck({ kind: "gdrive", access: "namespace" })).toBe(false);
+    // A source worker's copies, assigned or its own, are judged by their own lists' age.
+    expect(takesRecheck({ kind: "mcp", access: "mirrored" })).toBe(false);
   });
 
   it("says whether a copy is kept and whether later matches are imported only when the server answers", () => {
@@ -1381,6 +1403,7 @@ describe("accessRuleWords", () => {
         // A worker source has no permission listing for a token to read through.
         token: "",
         bound: "",
+        recheck: "",
         copy: "Read from the provider when asked; no copy is kept.",
         later: "Only the selected resources; nothing is added later.",
       });

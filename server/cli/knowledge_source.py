@@ -512,8 +512,9 @@ def _register_update(ssub: Any) -> None:
         help="Add and remove a source's items, read a Slack channel again, confirm the notice "
         "of its followed channels or change its backfill window, change its file kinds or "
         "turn its decision mining on or off, the added items probed with the stored "
-        "credential; pause or resume a worker source; set a source's card; or declare its "
-        "upstream rate (knowledge.source.update).",
+        "credential; pause or resume a worker source; set a source's card; declare its "
+        "upstream rate; or set the age past which its copies are rechecked live "
+        "(knowledge.source.update).",
         # A flag is spelled out: `--confirm` is no `--confirm-channel`, which starts reading.
         allow_abbrev=False,
     )
@@ -572,7 +573,23 @@ def _register_update(ssub: Any) -> None:
         "is N days old (kind_options.rolling_days)",
     )
     _rating(p_update, clears=True)
+    p_update.add_argument(
+        "--recheck-after-s",
+        type=_recheck_seconds,
+        default=None,
+        metavar="SECONDS",
+        help="A source whose copies are read per item: once a copy's access list is older "
+        "than this, a read asks the source before serving it and withholds it when the "
+        "source gives no answer; 0 turns it off. Given alone",
+    )
     p_update.set_defaults(func=_cmd_update)
+
+
+def _recheck_seconds(value: str) -> int:
+    """`--recheck-after-s`: a whole number of seconds; the server holds it to its bound."""
+    if not value.isdecimal():
+        raise argparse.ArgumentTypeError("the recheck age is a whole number of seconds")
+    return int(value)
 
 
 def _backfill_days(value: str) -> int:
@@ -2775,6 +2792,7 @@ _UPDATE_CHANGES = (
     "rolling_days",
     "config",
     "participants_notified",
+    "recheck_after_s",
     *_RATE_OPTIONS,
 )
 # The dests of the card options of `update`, each None, [] or False when not given.
@@ -3020,9 +3038,22 @@ def _rate_update(args: argparse.Namespace) -> int:
     return check.exit_code(_call(args, "knowledge.source.update", body, show=check, whole=True))
 
 
+def _recheck_update(args: argparse.Namespace) -> int:
+    """`update --recheck-after-s`: the flag alone, as the server takes it."""
+    others = [d for d in _UPDATE_CHANGES if d != "recheck_after_s"]
+    if args.paused is not None or any(getattr(args, d) not in (None, []) for d in others):
+        print("--recheck-after-s is given alone, with no other change", file=sys.stderr)
+        return 2
+    body: dict[str, Any] = {"name": args.name, "recheck_after_s": args.recheck_after_s}
+    check = _AppliedCheck(body)
+    return check.exit_code(_call(args, "knowledge.source.update", body, show=check, whole=True))
+
+
 def _cmd_update(args: argparse.Namespace) -> int:
     if _card_asked(args):
         return _card_update(args)
+    if args.recheck_after_s is not None:
+        return _recheck_update(args)
     if any(getattr(args, d) not in (None, []) for d in _RATE_OPTIONS):
         return _rate_update(args)
     if args.paused is not None:

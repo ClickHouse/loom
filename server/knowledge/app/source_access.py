@@ -1,4 +1,11 @@
-"""Explicit checked mirror legs; ordinary stores do not widen their reads."""
+"""Explicit checked mirror legs; ordinary stores do not widen their reads.
+
+A copy the stored list admits whose list was read longer ago than its source's recheck
+age (`recheck_after_s`) is asked of its source before any read path serves it
+(`ReadPlan._rechecked`), so search, fetch and listing agree: a copy the source no longer
+lets the reader open is left out uncounted, and one the source gives no answer for is
+withheld and counted `recheck_unavailable`. A recheck stores nothing: the copy's list
+moves only at its source's next listing."""
 
 from __future__ import annotations
 
@@ -29,7 +36,7 @@ from server.core.ch import decision_reads, sequential_reads, set_query_tag
 from server.core.diagnostics import private_work
 from server.core.naming import is_mirror_name, is_reserved_name
 from server.core.principals import SERVICE_ACCOUNT
-from server.knowledge.app import coverage_tally
+from server.knowledge.app import coverage_tally, permission_recheck
 from server.knowledge.domain import access_list
 from server.knowledge.domain.access_list import (
     UNREAD,
@@ -50,6 +57,7 @@ from server.knowledge.domain.sources import (
     mapped_users,
     stored_reads_as,
 )
+from server.knowledge.store import documents
 from server.knowledge.store import mirrors as mirrors_repo
 from server.knowledge.store import source_access as store
 from server.observability import degradations
@@ -171,6 +179,10 @@ class ReadPlan:
     # The (mirror, source id) of each bound source whose writer classes its lists, a
     # worker's: an `anyone` entry stored with no class is read as shared by link.
     classified: frozenset[tuple[str, str]] = frozenset()
+    # The (mirror, source id) of each bound source whose admins set a recheck age, to its
+    # seconds: a copy whose list was read longer ago is asked of its source before it is
+    # served (`_rechecked`).
+    recheck_ages: dict[tuple[str, str], int] = field(default_factory=dict)
     marked: bool = False
     unread: bool = False
     failed: bool = False
@@ -493,6 +505,9 @@ class ReadPlan:
             if self.stale_sources.get(key) == original
         }
         self.opted_in, self.classified = snapshot.opted_in, snapshot.classified
+        self.recheck_ages = {
+            key: age for key, age in snapshot.recheck_ages.items() if key in self.sources
+        }
         self.reader, self.mappings = snapshot.reader, snapshot.mappings
 
     async def _check(self, candidates: list[dict[str, Any]], *, chunks: bool) -> list[Admitted]:
@@ -504,7 +519,49 @@ class ReadPlan:
             elif self.keeps_stale and self.stale_counted(item):
                 # Refused only for a group read's age, its listing's or its own list's.
                 coverage_tally.add_withheld("acl_stale", [_address(item)])
-        return out
+        return await self._rechecked(out)
+
+    def _recheck_due(self, item: Admitted, at: datetime) -> bool:
+        """Whether `item`'s list was read longer ago than its source's recheck age: by its
+        own `checked_at` when its writer stamped one, else by its source's listing."""
+        evidence = AccessEvidence.from_admitted(item)
+        key = (evidence.namespace, evidence.source_id)
+        age = self.recheck_ages.get(key)
+        if not age:
+            return False
+        if item.access.checked_at:
+            return not access_list.fresh(item.access, bound_s=age, now=at)
+        return not fresh(self.listing_starts.get(key), at, age)
+
+    async def _rechecked(self, admitted: list[Admitted]) -> list[Admitted]:
+        """`admitted` less the copies past their source's recheck age (`_recheck_due`) that
+        the source, asked now, does not let the reader open: one it denies is left out
+        uncounted, and one it gives no answer for (no reader for its kind, a connected
+        account the reader does not own, a bound audience, an upstream failure, the
+        deadline) is withheld and counted `recheck_unavailable`. Every copy due is asked
+        at once, each address once per request and reader (`permission_recheck.recheck`),
+        so a later render of the same request reuses the answer."""
+        at = now()
+        due = {_address(item): item for item in admitted if self._recheck_due(item, at)}
+        if not due:
+            return admitted
+        rows = {
+            (row["namespace"], row["source_uri"]): row
+            for row in await documents.page_documents(self.org, list(due))
+        }
+        asked = [address for address in due if address in rows]
+        answers = await permission_recheck.recheck(
+            self.org,
+            [(due[address].namespace, rows[address]) for address in asked],
+            auth=self._auth,
+            deadline=permission_recheck.deadline(),
+        )
+        # A copy whose row is gone since it was admitted has no answer either.
+        outcomes = dict.fromkeys(due, "unavailable") | dict(zip(asked, answers, strict=True))
+        coverage_tally.add_withheld(
+            "recheck_unavailable", [a for a, got in outcomes.items() if got == "unavailable"]
+        )
+        return [item for item in admitted if outcomes.get(_address(item), "admits") == "admits"]
 
     async def _items(
         self, candidates: list[dict[str, Any]], sources: dict[tuple[str, str], str], *, chunks: bool
@@ -750,6 +807,14 @@ def opts_in(row: dict[str, Any]) -> bool:
     """Whether an `active_sources` row sets `discover_org_wide`: search and listing show
     its admitted copies whatever their class."""
     return bool(row.get("discover_org_wide"))
+
+
+def recheck_age(row: dict[str, Any]) -> int:
+    """An `active_sources` row's recheck age in seconds, 0 for none: a worker's row takes
+    none, whatever its stored options hold."""
+    if row.get("credential_mode") == "worker":
+        return 0
+    return max(0, int(row.get("recheck_after_s") or 0))
 
 
 def classifies(row: dict[str, Any]) -> bool:
@@ -1138,6 +1203,7 @@ async def _prepare(plan: ReadPlan, sources: list[dict[str, Any]], subject: str) 
         plan.mappings = {pair: m for pair, m in kept.items() if m != NO_MAPPING}
     plan.opted_in = frozenset(pair for pair, s in rows_of.items() if opts_in(s))
     plan.classified = frozenset(pair for pair, s in rows_of.items() if classifies(s))
+    plan.recheck_ages = {pair: age for pair, s in rows_of.items() if (age := recheck_age(s))}
     # An assigned source's copies carry their own list's time: no listing is read.
     assigned = {pair for pair, original in pairs.items() if (original, pair[1]) in bounds}
     rows = await store.listings(plan.org, [pair for pair in pairs if pair not in assigned])

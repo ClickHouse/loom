@@ -15536,6 +15536,27 @@ in ClickHouse as before.
      N stores it, and that N-1 then refuses a code search of the repository under that
      group while serving the caller alone.
 
+680. **A source's recheck age** (`355_source_recheck_age_gate.sql`, no statement;
+     `sources.RECHECK_AGE_MIGRATION`). N keeps `recheck_after_s` in a mirrored native
+     source's `options_json`, and every read on N asks the source live before it serves
+     a copy whose list is older, withholding it when the source gives no answer. N-1
+     rewrites a native row's options from the keys it knows, which would drop the age,
+     and parses a crawl row's options strictly, so a key it does not know leaves the
+     crawl with no selectors. So `knowledge.source.update` stores an age only once
+     `machines.fleet_at` says every live replica runs the migration: until then a call
+     that sends a positive `recheck_after_s` answers 503 `OVERLOADED`
+     (`reason: "rollout_incomplete"`) and writes nothing, while `0` on a source that
+     holds none writes nothing either. An N-1 replica that receives the field names it in
+     `ignored_args` and stores nothing. The new `withheld` reason `recheck_unavailable`
+     is written by N only, in answers N-1 never reads. Rolled back to N-1 with ages
+     stored: N-1 ignores the key on a native row and serves each copy within its
+     listing's bound, as before, and its next rewrite of the row drops the age. A crawl
+     source holding one reads on N-1 as having no selectors, which its crawl authority
+     refuses, so N-1 serves none of its copies: an operator sets each crawl source's age
+     to 0 before rolling back.
+     `tests/unit/test_source_recheck.py` checks the gate; the mixed-version gate does
+     not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

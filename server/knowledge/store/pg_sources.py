@@ -766,21 +766,30 @@ _DISCOVERS = (
     "THEN (options_json::jsonb -> 'discover_org_wide') = 'true'::jsonb END, false) "
     "AS discover_org_wide"
 )
+# The recheck age a row's stored options hold, as ClickHouse's `JSONExtractInt` reads it
+# (`source_access.active_sources`): 0 for options that do not parse, no key, or a value
+# that is no whole number.
+_RECHECK_AFTER = (
+    "COALESCE(CASE WHEN pg_input_is_valid(options_json, 'jsonb') "
+    "THEN CASE WHEN jsonb_typeof(options_json::jsonb -> 'recheck_after_s') = 'number' "
+    "AND pg_input_is_valid(options_json::jsonb ->> 'recheck_after_s', 'bigint') "
+    "THEN (options_json::jsonb ->> 'recheck_after_s')::bigint END END, 0) AS recheck_after_s"
+)
 
 
 async def mirrored_registrations(
     org: str, namespaces: Sequence[str], *, mappings: bool = False
 ) -> list[dict[str, Any]]:
     """The active mirrored rows of `namespaces`: the native ones and every worker row, with
-    its config, worker subject and `discover_org_wide`, which the caller filters
-    (`source_access`), and with `mappings` its stored options."""
+    its config, worker subject, `discover_org_wide` and `recheck_after_s`, which the
+    caller filters (`source_access`), and with `mappings` its stored options."""
     names = _names(namespaces)
     if not names or not _held(org):
         return []
     found = await pg.fetch(
         "SELECT namespace, name, credential_mode, source_id::text AS source_id, owner_subject, "
-        f"worker_subject, config_json, {'options_json, ' if mappings else ''}{_DISCOVERS} "
-        f"FROM {TABLE} WHERE org = $1 "
+        f"worker_subject, config_json, {'options_json, ' if mappings else ''}{_DISCOVERS}, "
+        f"{_RECHECK_AFTER} FROM {TABLE} WHERE org = $1 "
         "AND namespace = ANY($2::text[]) AND active AND access = 'mirrored' "
         f"AND (NOT {WORKER_HISTORY} OR credential_mode = 'worker') ORDER BY namespace, name",
         org,

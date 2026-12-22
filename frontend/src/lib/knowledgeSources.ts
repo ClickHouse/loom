@@ -296,6 +296,9 @@ export interface AccessRule {
   permission_lag_bound_s?: number | null;
   /** The source's own bound is above the deployment's cap, which reads apply instead. */
   capped?: boolean;
+  /** A source whose copies are read per item: the age of a copy's access list, in seconds,
+   *  past which a read asks the source before serving it; 0 or absent when off. */
+  recheck_after_s?: number;
 }
 
 /** One team of a tracker source of team or workspace items, as its sync turns left it. */
@@ -1333,6 +1336,8 @@ export interface AccessRuleWords {
   /** How long each copy's access list is trusted, and whether the deployment's cap cuts
    *  the source's own bound; "" unless the server answers a bound. */
   bound: string;
+  /** When a copy is rechecked with the source before it is shown; "" with no recheck age. */
+  recheck: string;
   /** Whether Loom keeps a copy; "" when the server does not say. */
   copy: string;
   /** Whether later matches are imported; "" when the server does not say. */
@@ -1407,6 +1412,7 @@ export function accessRuleWords(rule: AccessRule | null | undefined, noun: Place
       limits: [],
       token: "",
       bound: "",
+      recheck: "",
       copy: "",
       later: "",
     };
@@ -1440,6 +1446,9 @@ export function accessRuleWords(rule: AccessRule | null | undefined, noun: Place
         ? "An agent's or a service account's token reads as no person: it gets only what the provider shares with anyone."
         : "",
     bound: boundWords(rule),
+    recheck: rule.recheck_after_s
+      ? `A copy whose access list is older than ${intervalWords(rule.recheck_after_s)} is checked with the source before it is shown, and held back when the source does not answer.`
+      : "",
     copy:
       rule.stores_copy === true
         ? "Loom keeps a copy of each document."
@@ -3979,6 +3988,7 @@ export const SOURCE_FIELD_LABELS: Readonly<Record<string, string>> = {
   secret_policy: "the secret policy",
   secret_allow_patterns: "the allow patterns",
   exclude_authors: "the authors to leave out",
+  recheck_after_s: "the recheck age",
 };
 
 /** The `exclude_authors` entry that leaves posts whose metadata event type is `loom_answer`
@@ -3990,6 +4000,19 @@ export const ANSWER_APP_AUTHOR = "answer_app";
 export function excludedAuthors(app: boolean, ids: string): string[] {
   const typed = nonBlankLines(ids).filter((id) => id !== ANSWER_APP_AUTHOR);
   return [...new Set([...(app ? [ANSWER_APP_AUTHOR] : []), ...typed])];
+}
+
+/** A source's recheck age, as its place's administrator sets it on the Access section. */
+export const RECHECK_LABEL = "Recheck after (minutes)";
+export const RECHECK_HINT =
+  "Once a copy's access list is older than this, Loom asks the source whether the reader may still open it before showing it, and holds it back when the source does not answer. 0 turns rechecks off. Two reads never get an answer, so past this age their copies are held back until the next sync reads the lists again: a read for a group audience, and a read of a connected account's copies by anyone but its owner. A source Loom cannot read live holds back every copy past this age.";
+export const SAVE_RECHECK = "Save recheck age";
+export const RECHECK_SAVED = "Recheck age saved.";
+
+/** Whether a source takes a recheck age: its copies are read per item, each through its own
+ *  access list. A source worker's copies, assigned or its own, take none. */
+export function takesRecheck(s: Pick<KnowledgeSource, "kind" | "access">): boolean {
+  return s.access === "mirrored" && !isWorkerSource(s);
 }
 
 /** The secret policies a namespace admin picks from, in the order the dialog lists them. */

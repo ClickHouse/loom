@@ -99,6 +99,7 @@ from server.knowledge.domain.sources import (
     NAMESPACE_ACCESS,
     PASSED_STATUSES,
     READS_AS,
+    RECHECK_AFTER_S,
     REMOVAL_MARK,
     STATE_KEY_PREFIX,
     SYNC_STATE_CONSUMER,
@@ -113,6 +114,7 @@ from server.knowledge.domain.sources import (
     items_from_config,
     json_object,
     options_in,
+    recheck_after,
     retired,
     state_key,
     stored_config,
@@ -333,16 +335,19 @@ async def _invalidate_crawl_approvals(org: str, *, ch: _CHClient) -> None:
 
 
 def _crawl_options(row: dict[str, Any]) -> dict[str, Any]:
-    """A crawl row's selectors. `discover_org_wide` shares the column and is read apart
-    (`discovers_org_wide`), so it is left out here when true; any other value of it
-    makes the selectors unread."""
+    """A crawl row's selectors. `discover_org_wide` and the recheck age share the column
+    and are read apart (`discovers_org_wide`, `recheck_after`), so each is left out here
+    when set; any other value of either makes the selectors unread."""
     if row.get("credential_mode") != "crawl":
         return {}
     raw = str(row.get("options_json") or "{}")
     try:
         stored = json.loads(raw)
-        if isinstance(stored, dict) and stored.get(DISCOVER_ORG_WIDE) is True:
-            del stored[DISCOVER_ORG_WIDE]
+        if isinstance(stored, dict):
+            if stored.get(DISCOVER_ORG_WIDE) is True:
+                del stored[DISCOVER_ORG_WIDE]
+            if recheck_after(stored):
+                del stored[RECHECK_AFTER_S]
         return Options.parse(stored).stored()
     except (ValueError, RecursionError):
         # A retired row holds no selectors: this build's retirement keeps only the
@@ -449,6 +454,7 @@ def _source(row: dict[str, Any]) -> KnowledgeSource:
         discover_org_wide=discovers_org_wide(stored),
         reads_as=mapping or {},
         reads_as_unread=mapping is None,
+        recheck_after_s=recheck_after(native),
         created_by=str(row.get("created_by") or ""),
         active=bool(row.get("active")),
         pending_delete=bool(row.get("pending_delete")),
@@ -1092,6 +1098,8 @@ def _raw_columns(src: KnowledgeSource) -> dict[str, str]:
         }
     if src.discover_org_wide:
         stored[DISCOVER_ORG_WIDE] = True
+    if src.recheck_after_s:
+        stored[RECHECK_AFTER_S] = src.recheck_after_s
     return {
         "kind": src.kind if id_list_config(src) is not None else "",
         "source_kind": src.kind,

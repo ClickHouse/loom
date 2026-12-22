@@ -25371,6 +25371,7 @@ class KnowledgeSourceAccessRule(TypedDict, total=False):
     limits: NotRequired[list[str]]
     permission_lag_bound_s: NotRequired[Optional[int]]
     capped: NotRequired[bool]
+    recheck_after_s: NotRequired[int]
 
 
 class KnowledgeSourceCheckInput(TypedDict, total=False):
@@ -26659,6 +26660,7 @@ class KnowledgeSourceUpdateInput(TypedDict, total=False):
     reads_as: NotRequired[Optional[dict[str, list[str]]]]
     dry_run: NotRequired[bool]
     preview_sha256: NotRequired[str]
+    recheck_after_s: NotRequired[Optional[int]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -26735,6 +26737,7 @@ class KnowledgeSourceUpdateBody(TypedDict, total=False):
     reads_as: NotRequired[Optional[dict[str, list[str]]]]
     dry_run: NotRequired[bool]
     preview_sha256: NotRequired[str]
+    recheck_after_s: NotRequired[Optional[int]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
