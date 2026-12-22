@@ -2292,7 +2292,7 @@ user on
 
 Two steps of a user erasure rewrite rows of any writer in place rather than remove the
 user's own: `pg_verified_by.scrub` writes `<erased>` where a memory head or journal row
-names the user as its verifier, and `documents.tombstone` (`scrub_pg_document_people`)
+names the user as its verifier, and `document_people.scrub` (`scrub_pg_document_people`)
 where a document head or owed row names the user in a people column. Neither is paged.
 Each is one transaction that locks, by key, every head of the organization naming the
 user, then those rows' deliveries, and holds the locks until it commits: the verifier step

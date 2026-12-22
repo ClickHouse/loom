@@ -298,6 +298,14 @@ class ServiceBackend:
     async def still_bound(self, binding: SyncBinding) -> bool:
         return binding.profile_digest in self._profiles
 
+    def declared_contract(self, binding: SyncBinding) -> dict[str, Any] | None:
+        """The contract the bound profile's `conformance` block declares; None for none."""
+        profile = self._profiles.get(binding.profile_digest)
+        conformance = profile.conformance if profile is not None else None
+        if conformance is None or conformance.contract is None:
+            return None
+        return conformance.contract.wire()
+
     def qualification_plan(self, binding: SyncBinding) -> Subject | None:
         """The bound profile as the conformance harness qualifies it: over a recorded
         epoch, a new reader of the profile whose requests the epoch answers with no delay

@@ -2988,6 +2988,11 @@ send the same `query_id`. A carried insert prefixes it with `loom-carry/<process
 statement-shape hash and the first 200 characters; a statement that carries a secret, or
 one run as the analyst, gets the hash alone. A new background loop calls
 `server.core.ch.set_query_tag(...)`; work scheduled from a request keeps the request's tag.
+A step whose reads are told apart from the rest of its request runs them under
+`server.core.ch.query_step_tag(<step>)`, which adds the step's name after the request's
+tag and so keeps the operation and the request id first: `namespace.tune <id>
+code.domain_types` for the reads that draft entity types from code, and `facts.traverse
+<id> memory.facts_closure` for a closure's hops.
 
 ```sql
 -- ClickHouse work per operation over the last hour
@@ -3356,9 +3361,10 @@ token or a reader a row's access list leaves out, or passes an erasure with rows
 live. Such a statement runs inside `ch.decision_reads()`, which adds
 `use_query_condition_cache = 0` over a caller's own value as each statement in the block is
 built, tasks spawned inside it included, or sends `ch.decision_settings()` itself. The
-funnels that do are the erasure residue census, the speaker erasure's census, the org
-deletion's residue count, the residue count of a released hold's documents and the whole
-speaker release runner, the directory read of a person's spellings, the revocation
+funnels that do are the erasure residue census, the speaker erasure's census and its read
+of the copies below the head of a passage gone since the preview, the org deletion's
+residue count, the residue count of a released hold's documents and the whole speaker
+release runner, the directory read of a person's spellings, the revocation
 snapshot and the keyed and outright revocation reads, the grant load, the reads of the
 restricted or closed directory rows of one org and of several, the provisioning decision
 of a cell that requires SCIM provisioning (under the Postgres authority its reads of the

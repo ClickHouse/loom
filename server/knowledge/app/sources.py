@@ -119,6 +119,8 @@ from server.knowledge.api.models_sources import (
 )
 from server.knowledge.app import (
     catalog_admin,
+    contract_admin,
+    contract_view,
     copy_bounds,
     copy_freshness,
     document_rules,
@@ -649,6 +651,14 @@ def _sync(src: KnowledgeSource, state: dict[str, str] | None) -> KnowledgeSource
 def _state_detail(state: Mapping[str, str] | None) -> dict[str, Any]:
     """The `detail` of a source's stored sync state as a JSON object; {} without one."""
     return domain.json_object((state or {}).get("detail", ""))
+
+
+async def sync_detail(src: KnowledgeSource) -> dict[str, Any]:
+    """The `detail` of the source's stored sync state without its maps, read
+    sequentially; {} without one."""
+    with sequential_reads():
+        states = await store.read_states(src.org, src.namespace, {src.name: src.source_id})
+    return _state_detail(states.get(src.name))
 
 
 def _participants(detail: dict[str, Any]) -> dict[str, Any]:
@@ -1221,12 +1231,20 @@ async def handle_knowledge_source_list(
     cards = await catalog_admin.cards_of(
         found, op="knowledge.source.list", admin=lambda: viewer.admin(found[0])
     )
+    sync_details = {s.name: _state_detail(states.get(s.name)) for s in found}
+    contracts = await contract_view.views(
+        found,
+        sync_details,
+        cards.contracts,
+        admin=lambda: viewer.admin(found[0]),
+        op="knowledge.source.list",
+    )
     rated: list[KnowledgeSource] = []  # the sources whose budget the caller may be shown
     for s in found:
         owned, details = await _source_access(s, caller)
         if _rate_shown(s, details):
             rated.append(s)
-        detail = _state_detail(states.get(s.name))
+        detail = sync_details[s.name]
         assigned, assignment = _assignment(s, detail)
         registration = await _worker_registration(s, viewer, states.get(s.name))
         excluded = _exclusions(s, lists.get(s.name))
@@ -1266,7 +1284,8 @@ async def handle_knowledge_source_list(
                 **options_shown(s, shown=details),
                 worker=registration.worker,
                 excluded=len(_shown_exclusions(s, excluded)),
-                card=cards.get(s.name),
+                card=cards.summaries.get(s.name),
+                contract=contracts.get(s.name),
                 **_participants(detail),
                 **slack,
             )
@@ -1478,6 +1497,13 @@ async def handle_knowledge_source_inspect(
         cards = await catalog_admin.cards_of(
             [src], op="knowledge.source.inspect", admin=lambda: viewer.admin(src), items=True
         )
+        contracts = await contract_view.views(
+            [src],
+            {src.name: detail},
+            cards.contracts,
+            admin=lambda: viewer.admin(src),
+            op="knowledge.source.inspect",
+        )
         output = KnowledgeSourceInspectOutput(
             name=src.name,
             kind=domain.wire_kind(src),
@@ -1509,7 +1535,8 @@ async def handle_knowledge_source_inspect(
             exclusions=[
                 KnowledgeSourceExclusion(**e._asdict()) for e in _shown_exclusions(src, excluded)
             ],
-            card=cards.get(src.name),
+            card=cards.summaries.get(src.name),
+            contract=contracts.get(src.name),
             **_participants(detail),
             **slack,
         )
@@ -4148,7 +4175,7 @@ def _card_audit(input: KnowledgeSourceAddInput | KnowledgeSourceUpdateInput) -> 
         sent["archived_on"] = str(card["archived_on"])  # '' clears it
     if "preferred_sources" in card:
         sent["preferred_sources"] = list(card["preferred_sources"])
-    return sent
+    return sent | contract_admin.audited(card)
 
 
 def _screening_audit(input: KnowledgeSourceUpdateInput) -> dict[str, Any]:
@@ -4329,6 +4356,7 @@ __all__ = [
     "retire_sources_of",
     "request_full_sync",
     "save_sync_detail",
+    "sync_detail",
     "assigned_interval",
     "erasure_open",
     "slack_team_ids",

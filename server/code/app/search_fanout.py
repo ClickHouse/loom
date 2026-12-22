@@ -28,6 +28,7 @@ import asyncio
 import time
 from collections import deque
 from collections.abc import Awaitable, Callable
+from contextlib import nullcontext
 from functools import partial
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -36,6 +37,7 @@ from server.code.app import shipments
 from server.code.app.search_legs import resolve_deadline_ms
 from server.code.domain import deadline as code_deadline
 from server.code.domain.repo_groups import MAX_GROUP_MEMBERS
+from server.core import cut_deadline
 from server.core.ch import stops_when_cut
 from server.core.listed_names import quoted_name, quoted_names
 from server.memory.domain.rerank_names import BUILTIN_PICK
@@ -254,7 +256,9 @@ async def run_all(
     under one deadline that covers the wait for a slot. Each search gets what is left of
     `request_budget` when its slot frees. A namespace still running or
     waiting at the deadline is cancelled and listed as dropped, and its reads stop in
-    ClickHouse (`stops_when_cut`); a namespace that failed raises its own error."""
+    ClickHouse (`stops_when_cut`); a namespace that failed raises its own error. A
+    deadline `timeout_ms` sets before `request_budget` ends is declared to the searches
+    (`cut_deadline`)."""
 
     def search(ns: str) -> Awaitable[tuple[str, CodeSearchOutput, int]]:
         sub = inp.model_copy(
@@ -263,12 +267,22 @@ async def run_all(
         return _timed(ns, single(sub))
 
     slots = asyncio.Semaphore(fanout_cap())
-    with stops_when_cut():
+    loop = asyncio.get_running_loop()
+    ends = loop.time() + max(0.001, timeout_ms / 1000.0)
+    # The members are cut at `ends`. Set by the fan-out's own timeout, before the request's
+    # budget ends, it is a fixed cut declared to them (`cut_deadline`): a member's wait for
+    # the local reranker's slot ends before it, no wait is taken for an inference that
+    # would end past it, and a head it shortens is the deployment's cut. Set by the
+    # budget, it is already each member's own deadline (`budget_left`), which the slot
+    # judges by and whose cut names what it shortens (`partial_reason`).
+    own = request_budget is None or timeout_ms < request_budget.left_ms()
+    cut = cut_deadline.cut_at(ends) if own else nullcontext()
+    with stops_when_cut(), cut:
         tasks = {
             ns: asyncio.ensure_future(bounded(slots, partial(search, ns))) for ns in namespaces
         }
     try:
-        done, pending = await asyncio.wait(tasks.values(), timeout=max(0.001, timeout_ms / 1000.0))
+        done, pending = await asyncio.wait(tasks.values(), timeout=max(0.0, ends - loop.time()))
     except BaseException:
         # the caller was cancelled: `wait` leaves its tasks running
         for t in tasks.values():

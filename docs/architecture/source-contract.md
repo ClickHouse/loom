@@ -4,14 +4,16 @@ A source's contract says what its reader can prove about the upstream, what the
 upstream's terms let Loom keep, which read mode follows from both and an admin's choice,
 and how stale each of its four clocks may get. This page covers the capability words and
 how a qualification report proves them, the terms, the mode ladder and its step-down
-rule, the quality tiers, the four clocks, the words each native kind declares and how a
-kind's listing is proven per person.
+rule, an admin's choice and the contract view every answer shows, the quality tiers, the
+four clocks, the words each native kind declares and how a kind's listing is proven per
+person.
 
 The contract is pure code with no I/O and no settings: a caller passes the bounds it
 reads. `loom knowledge source worker-capabilities` prints its eight worker words in
 contract order. No path serves by mode, so a source reads as its kind and its settings
-decide. The catalogue shows each source's mode, from the words its spec declares and
-those a qualification proved ([qualification](#qualification)), and its clocks
+decide. List, inspect and the catalogue show each source's mode, from the words its spec
+declares, those a qualification proved ([qualification](#qualification)) and an admin's
+choice ([the admin's choice](#the-admins-choice)), and the catalogue its clocks
 ([clocks on a card](#clocks-on-a-card)).
 
 ## Capability words
@@ -164,7 +166,8 @@ word and outcome ([telemetry](../features/observability/telemetry.md)).
 A source's terms are one of `allowed` (copies with no bound), `bounded` (copies kept for
 a number of days) or `forbidden` (no copies). An admin may tighten the spec's terms and
 never loosen them: `tighter_terms` keeps the stricter of the two, and of two bounded
-terms the fewer days.
+terms the fewer days. An admin's terms as strict as the spec's are kept, so the admin's
+note is the one shown; `looser_terms` judges the storage and days alone, never the note.
 
 ## Modes
 
@@ -218,6 +221,98 @@ as itself.
 | `cache(ttl)` | `cached`                                                           |
 | `live`       | `live`                                                             |
 | `none`       | `fetch_only` when an address can still be fetched, else none       |
+
+## The admin's choice
+
+A namespace admin sets three parts of a source's contract with `knowledge.source.update`,
+or with `knowledge.source.worker_assign` when assigning a worker source. Each is stored as
+canonical JSON in a column of the source's card (`mode_choices`, `lag_bounds`,
+`terms_override`) by the one card write, beside any other card field of the call:
+
+- `modes`: the rung of each named data set, in the shape of a card's `RungView`, so a
+  rung read from a card is sent back unchanged. `null` for a data set removes its
+  choice, also for a data set the spec no longer declares; leaving the field out keeps
+  every choice.
+- `lag_bounds`: the bound of each clock in seconds (`content_s`, `permissions_s`,
+  `discoverability_s`, `deletion_s`), 60 to 31,536,000.
+- `terms`: `allowed`, `bounded` with `bounded_days`, or `forbidden`, with an optional
+  `note`. The note is card text: `catalog_admin.check_note` runs the card's lint on it,
+  with no link allowed since the view reads no origin of the source, and a refusing
+  finding refuses the call with reason `description_lint` before the checks below.
+
+```bash
+loom call knowledge.source.update namespace=support name=team-wiki \
+  modes:='{"documents": {"name": "rolling", "days": 28}}'
+```
+
+`contract_choice.validate_change` checks a change against the source's declared
+contract and the words it is proven to keep, and refuses the first check that fails with
+422 `BAD_CONFIG` and a `detail.reason`; nothing is written:
+
+| Reason                 | Refused when                                                                                                                                         |
+| ---------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `unknown_data_set`     | a rung for a data set the source does not declare; the message lists those it does                                                                   |
+| `mode_not_built`       | the reserved rung `delegated`                                                                                                                        |
+| `lag_bound_looser`     | a bound above the spec's, or the deployment's when the spec declares none; the deletion bound also above `knowledge_source_deletion_lag_max_seconds` |
+| `terms_looser`         | terms looser than the spec's by storage or days (`looser_terms`); the note is not compared                                                           |
+| `rung_unproven`        | a rung none of whose word sets is proven; `detail.missing` names the cheapest set's unproven words and the message every way to prove it             |
+| `terms_ceiling`        | a rung above what the terms allow, `rolling(60)` under terms bounded to 30 days for example                                                          |
+| `cache_ttl_over_bound` | a `cache` sent with a `ttl_s` above the permissions bound the change leaves, or a stored one of a declared data set when the change moves that bound |
+
+An unproven rung on a worker source says to qualify the source and set the rung again; on
+a native kind it names the kind and the highest rung its release proves. A new
+assignment's spec has no report yet, so any rung but `none` is refused until a turn
+qualifies it. Bounds and terms are judged against the spec's, never against an earlier
+choice, so an admin who tightened one can set it back up to the spec's. A stored cache
+of a declared data set is held to the permissions bound only by a change that moves that
+bound, which is refused unless the same call shortens or removes the cache; a bound
+tightened without the admin, by a new spec or the deployment's setting, cuts the cache
+in the view and refuses no change. The choice of a data set the spec no longer declares, after a new
+spec or while a new assignment has no contract stored, is not read and binds no check;
+it applies again, held to the ceilings and the permission bound, if a later spec
+declares that data set. A stored choice this build cannot read reads as `none` for every
+data set and is replaced whole by the next `modes`; unreadable terms read as `forbidden`
+until terms are sent, and an unreadable bound as the spec's. The audit row of either op
+names the values sent, the terms' note only as sent or not.
+
+### The declared contract
+
+A native kind's contract is its release's: one data set, `documents`, holding the words
+the kind declares ([native kinds](#native-kinds)), the deployment's bounds and the kind's
+terms. A worker spec declares its own in its `conformance` block (`contract`: data sets
+and the words claimed for each, lag bounds, terms and credential mode), which the
+profile digest covers. Every done commit of a turn sends it as `contract` to a server
+whose claim answer lists `contract_declared`, and the server stores it in the source's
+sync state for the assigned digest, so a commit an older replica dropped is repaired by
+the next one. A contract of another digest, or none, gives one data set, `documents`, the
+deployment's bounds and terms that allow copies. A stored contract is read ignoring keys
+this build does not know, so one a later build stored keeps its data sets, bounds and
+terms after a rollback; one this build still cannot read gives one data set,
+`documents`, the deployment's bounds and terms that forbid copies. A declared bound only
+tightens the deployment's, a data set that names no word holds every word the report
+claims, and a word this build does not know is ignored. The contract declares; only a
+report proves.
+
+## The contract view
+
+`knowledge.source.list`, `knowledge.source.inspect`, a write of a contract field and the
+catalogue's card answer one `contract`, built by `contract_view.view` from the source,
+its sync state and its card's columns: the engine, each word's state, the effective lag
+bounds and terms (the tighter of the spec's and the admin's), the credential mode, and
+each data set's mode with its ceilings and the admin's choice. The card's `mode`,
+`capabilities` and `data_sets` are read from it, so the list and the catalogue cannot
+disagree; the card's `mode` is its lowest data set's (`card_mode`), so it never shows more
+than every data set serves. A stored `cache` choice is cut to the permissions bound
+before the mode is computed (`within_bound`), so a bound tightened after the choice also
+shortens the cache. A namespace admin alone is shown the spec digest of a worker source,
+the stored qualification report (`qualification`) and why a word is unproven; anyone
+else gets `''` for the digest. The terms' note is `''` while the card's lint refuses it,
+so a note a later lint rule catches, or one a spec declares, is never shown unchecked.
+The catalogue fills `contract` only when `fields` names it, since it repeats the card's
+mode, words and data sets. When the cards cannot be read, list and inspect answer no
+`contract` and note the answer partial (`contract_unread`) rather than show a mode
+without the admin's choice. The clocks on a card are judged against the deployment's
+bounds.
 
 ## The four clocks
 
@@ -535,10 +630,10 @@ A result reads `proven`, `failed: <probe> (<rule>)` or `not run`, and enumeratio
 
 - `server/knowledge/domain/source_contract.py`: `Word`, `WORDS`, `WORKER_WORDS`,
   `parse_report`, `capabilities_from`, `Capabilities`, `Terms`, `tighter_terms`,
-  `LagBounds`, `default_bounds`, `tighter_bounds`, `clamp_deletion`, `DataSet`,
+  `looser_terms`, `LagBounds`, `default_bounds`, `tighter_bounds`, `clamp_deletion`, `DataSet`,
   `Contract`, `NATIVE_WORDS`, `PARTIAL_WORDS`, `FRESHNESS_TARGET_S`.
-- `server/knowledge/domain/modes.py`: `Rung`, `ORDER`, `REQUIRES`, `required`,
-  `provable`, `capability_ceiling`, `terms_ceiling`, `mode_for`, `mode`, `check_choice`,
+- `server/knowledge/domain/modes.py`: `Rung`, `ORDER`, `rung_key`, `REQUIRES`, `required`,
+  `held`, `provable`, `capability_ceiling`, `terms_ceiling`, `mode_for`, `mode`, `check_choice`,
   `quality_tier`, `clock_state`, `deletion_incident`.
 - `server/cli/knowledge_source.py` (`_show_capabilities`): the worker words in order.
 - `source_worker/loom_source_worker/person_listing.py`: `GroundTruth`,
@@ -548,9 +643,14 @@ A result reads `proven`, `failed: <probe> (<rule>)` or `not run`, and enumeratio
 - `server/knowledge/app/catalog_stats.py`: `bounds_for`, `clocks_of`, `refresh`; and
   `server/knowledge/app/catalog.py`: the card's mode and clocks.
 - `server/knowledge/app/conformance.py`: `qualify_due`, `recorded`, `spec_digest`,
-  `capabilities_for`; `server/knowledge/domain/native_proof.py`: `NATIVE_PROVEN`,
-  `native_digest`.
-- `source_worker/loom_source_worker/conformance/`: `spec.Conformance`,
+  `qualified`, `shown`, `contract_recorded`, `contract_for`;
+  `server/knowledge/domain/native_proof.py`: `NATIVE_PROVEN`, `native_digest`.
+- `server/knowledge/domain/contract_choice.py`: `validate_change`, `card_contract`,
+  `columns_of`, `effective_bounds`, `effective_terms`, `within_bound`;
+  `server/knowledge/app/contract_admin.py` (`changes`),
+  `server/knowledge/app/contract_view.py` (`view`, `views`, `card_mode`) and
+  `server/knowledge/api/models_contract.py`.
+- `source_worker/loom_source_worker/conformance/`: `spec.Conformance`, `spec.Contract`,
   `fixtures.load_fixtures`, `fixtures.fixtures_digest`, `fake_upstream.Recorded`,
   `criteria.CRITERIA`, `harness.qualify`, and the `qualify` command (`cli.py`).
 

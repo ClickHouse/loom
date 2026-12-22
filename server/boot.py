@@ -207,6 +207,19 @@ async def warn_collection_named_namespaces() -> list[str]:
     return names
 
 
+async def load_entity_key() -> None:
+    """Load the deployment's entity hash key, or draw and store it under a cluster lease
+    when no replica has (`server.memory.app.entity_key`), waiting for that lease while
+    another replica holds it. A failure is logged, not fatal: every write and read that
+    hashes an entity value loads it again first."""
+    from server.memory.app import entity_key
+
+    try:
+        await entity_key.ensure()
+    except Exception as e:  # noqa: BLE001 — a key that does not load yet must not stop boot
+        logging.getLogger(__name__).warning("the entity hash key did not load: %s", e)
+
+
 async def warn_newer_schema() -> list[str]:
     """Log one WARNING naming the ledger's migrations this build does not
     carry: an older build booting on a newer schema (a rolling upgrade's N-1,

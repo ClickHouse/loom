@@ -263,9 +263,10 @@ CODE_INDEX_TABLES: tuple[str, ...] = (
 )
 
 # The code tables whose rows a change's author wrote, or that read a change by its author
-# (`code_pr_decision_reads`, by the change's number). A person's census counts their rows
-# by the code-host logins matched to the person (`speaker_code_rows`), so a person erasure
-# with such a row left fails; no step of it erases them.
+# (`code_pr_decision_reads`, by the change's number): a person erasure's step for them
+# strips the text of the rows of the code-host logins matched to the person, and its
+# census (`speaker_saga.speaker_residue`) counts those that still hold text.
+CODE_ROWS_STEP = "speaker.code_rows"
 CODE_AUTHOR_TABLES: tuple[str, ...] = tuple(CODE_ROWS)
 
 _CENSUS: tuple[Substrate, ...] = (
@@ -517,6 +518,12 @@ _CENSUS: tuple[Substrate, ...] = (
         "entity_decisions.scrub",
         sequential=True,
     ),
+    # Entity records: the identity rows of a namespace's entity kinds, written by catalogues
+    # and identity streams, their match-key values keyed hashes only. A namespace erasure
+    # deletes them. No user axis: a person kind's records are refused until a user's
+    # erasure reaches them, so no record holds a person's contact, and the writer stores
+    # a pipeline's own actor only, never a principal.
+    Substrate("loom.entity_records", None, "entity_records.delete", None, sequential=True),
     # The entity boost's table, deleted by `entity_vectors.delete`.
     Substrate(
         "loom.entity_vectors",
@@ -849,8 +856,18 @@ _CENSUS: tuple[Substrate, ...] = (
         "projection_failures.delete",
     ),
     # The repository index, counted for a namespace scope and owned by `code_index.purge`; no
-    # user axis (the rows are the repository's, not a subject's).
-    *(Substrate(table, None, "code_index.purge", None) for table in CODE_INDEX_TABLES),
+    # user axis (the rows are the repository's, not a subject's). The change history names
+    # its authors by their code-host logins, so a person erasure counts those tables too.
+    *(
+        Substrate(
+            table,
+            None,
+            "code_index.purge",
+            None,
+            speaker_step=CODE_ROWS_STEP if table in CODE_AUTHOR_TABLES else "",
+        )
+        for table in CODE_INDEX_TABLES
+    ),
     # The vocabulary refs anchored in a code namespace hold copies of its declaration heads
     # and member lines, no memory content: they leave with the code namespace, as its
     # index does. Its `namespace` column is the vocabulary's namespace, whose erasure
@@ -1149,7 +1166,8 @@ STEP_ONLY_TABLES: dict[str, tuple[str, ...]] = {
     # speaker erasure rewrites a document rule's note that names the person
     # (source_rules.retitle_document_notes), so no title naming an erased speaker stays.
     # And the source cards: an admin's description and tags of a source and its items,
-    # and who wrote them; no memory content.
+    # the contract choices and note on the terms an admin set, and who wrote them; no
+    # memory content.
     "knowledge_sources.retire": (
         "loom.knowledge_sources",
         "loom.knowledge_source_controls",
@@ -1246,6 +1264,10 @@ NO_MEMORY_CONTENT: dict[str, str] = {
     "loom.knowledge_hold_key": (
         "One row: the deployment's sealed key that held values are keyed under; no org, "
         "namespace or content."
+    ),
+    "loom.entity_hash_key": (
+        "One row: the deployment's sealed key that entity records' match keys and person "
+        "keys are keyed under; no org, namespace or content."
     ),
     "loom.sql_access": (
         "Which (org, namespace) each SQL user of the SQL surface reads: ClickHouse user "
@@ -1502,7 +1524,7 @@ NO_MEMORY_CONTENT: dict[str, str] = {
     "loom.namespace_policies": "admin-authored access policies (effect, actions, condition).",
     "loom.namespace_ontology": (
         "admin-registered kinds/names for the ontology, with the usage notes and code refs "
-        "an admin declared."
+        "an admin declared, and the entity kinds' specs: patterns and field names, no values."
     ),
     "loom.namespace_snapshots": (
         "counts and the source namespace of each snapshot; the payload is returned "
@@ -1548,12 +1570,7 @@ _REQUESTER = (
 # tests/unit/test_every_table_is_classified.py finds each such table by its columns.
 PERSON_ID_TABLES: Mapping[str, str] = {
     "loom.assistant_service": "none: the assistant's own service account address",
-    **dict.fromkeys(
-        CODE_AUTHOR_TABLES,
-        "none: no person erasure step erases the code plane's rows; the person's census "
-        "counts those of the code-host logins matched to the person, and fails while one "
-        "is left",
-    ),
+    **dict.fromkeys(CODE_AUTHOR_TABLES, CODE_ROWS_STEP),
     "loom.code_repo_groups": "none: its members are repository namespaces, not people",
     # A Loom user's connected upstream account: its id and sealed address.
     "loom.connected_accounts": _PRINCIPALS,
@@ -1563,6 +1580,11 @@ PERSON_ID_TABLES: Mapping[str, str] = {
         ("loom.document_marks", "loom.document_open_marks"),
         "none: the marked code's last commit author as the repository records it; the "
         "namespace's erasure deletes the mark",
+    ),
+    # A person kind's records hold its person keys, and its contact match keys are
+    # `<name>:<person key>`.
+    "loom.entity_records": (
+        "none: person kinds are refused until a person erasure step reaches their records"
     ),
     "loom.erasure_requests": (
         "none: who asked for each erasure, kept with the ledger for 90 days; a person "
