@@ -9,11 +9,15 @@ is a new answer, with its own spend.
             print(event.text, end="")
         else:  # the AssistantAnswer, last
             print(event.support, [c.text for c in event.citations if c.verified])
+
+The answer's `completion` says how it ran: its cost (None when unknown, never 0 for
+unknown), time, usage, ids and the client's outcome.
 """
 
 from __future__ import annotations
 
 import json
+import math
 from collections.abc import AsyncIterator, Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
@@ -83,6 +87,41 @@ class AssistantStep:
 
 
 @dataclass(frozen=True)
+class AssistantUsage:
+    """The tokens of an answer's model turns, summed: input read uncached, output, input
+    read from and written to the provider's cache, and reasoning (None unless every turn
+    reported a count)."""
+
+    input: int = 0
+    output: int = 0
+    cache_read: int = 0
+    cache_write: int = 0
+    reasoning: int | None = None
+
+
+@dataclass(frozen=True)
+class AssistantCompletion:
+    """How the answer ran: what it cost in USD (`cost_usd`, None when unknown, never 0 for
+    unknown) and how sure that cost is (`cost_status`: `reported`, `estimated` or
+    `unknown`; a value this SDK does not know reads as `unknown`), how long it took
+    (`duration_ms`) and waited to start (`queue_ms`), its `usage`, model turns (`steps`)
+    and tool calls, its `run_id`, `model` and `request_id`, and the client's `outcome`:
+    `ok`, `ok_partial`, `ok_unsupported`, `no_answer` or `needs_choice`."""
+
+    cost_usd: float | None
+    cost_status: str
+    duration_ms: int
+    queue_ms: int
+    usage: AssistantUsage
+    steps: int
+    tool_calls: int
+    run_id: str
+    model: str
+    request_id: str
+    outcome: str
+
+
+@dataclass(frozen=True)
 class AssistantText:
     """The next piece of the answer's text."""
 
@@ -106,7 +145,12 @@ class AssistantAnswer:
     "all sources" or "team-wiki (kind wiki; created since 2026-01-01)". `coverage`: the
     union of its searches' coverage blocks (`complete`, `legs`, `sources`, `summary` and
     the rest), None when it made no search that reports one. Both are empty, and None,
-    from an older server."""
+    from an older server.
+
+    `completion`: how it ran (`AssistantCompletion`), None from an older server.
+    `ignored_args`: the options sent that the server did not read, such as `loom.colour`;
+    the answer stands without them. A server that predates options sends no completion,
+    so with `completion` None the options sent may not have been read."""
 
     text: str
     run_id: str
@@ -120,6 +164,8 @@ class AssistantAnswer:
     steps_cut: bool = False
     searched: tuple[str, ...] = ()
     coverage: dict[str, Any] | None = field(default=None, hash=False)
+    completion: AssistantCompletion | None = None
+    ignored_args: tuple[str, ...] = ()
 
     @property
     def verified(self) -> tuple[AssistantCitation, ...]:
@@ -141,6 +187,8 @@ class _Reading:
     steps_cut: bool = False
     searched: tuple[str, ...] = ()
     coverage: dict[str, Any] | None = None
+    completion: AssistantCompletion | None = None
+    ignored_args: tuple[str, ...] = ()
 
     def answer(self) -> AssistantAnswer:
         return AssistantAnswer(
@@ -156,6 +204,8 @@ class _Reading:
             self.steps_cut,
             self.searched,
             self.coverage,
+            self.completion,
+            self.ignored_args,
         )
 
 
@@ -203,6 +253,46 @@ def _steps(raw: Any) -> tuple[AssistantStep, ...]:
     )
 
 
+# The statuses of a known cost; any other reads as `unknown`, with no cost.
+_KNOWN_COSTS = ("reported", "estimated")
+
+
+def _completion(raw: Any) -> AssistantCompletion | None:
+    """The completion `loom.done` carried; None when it holds none."""
+    if not isinstance(raw, dict):
+        return None
+    usage = raw["usage"] if isinstance(raw.get("usage"), dict) else {}
+    cost, status = raw.get("cost_usd"), raw.get("cost_status")
+    cost_usd: float | None = None
+    if (
+        status in _KNOWN_COSTS
+        and isinstance(cost, int | float)
+        and not isinstance(cost, bool)
+        and math.isfinite(cost)
+    ):
+        cost_usd = float(cost)
+    reasoning = usage.get("reasoning")
+    return AssistantCompletion(
+        cost_usd=cost_usd,
+        cost_status=str(status) if cost_usd is not None else "unknown",
+        duration_ms=_int(raw.get("duration_ms")),
+        queue_ms=_int(raw.get("queue_ms")),
+        usage=AssistantUsage(
+            _int(usage.get("input")),
+            _int(usage.get("output")),
+            _int(usage.get("cache_read")),
+            _int(usage.get("cache_write")),
+            _int(reasoning) if reasoning is not None else None,
+        ),
+        steps=_int(raw.get("steps")),
+        tool_calls=_int(raw.get("tool_calls")),
+        run_id=str(raw.get("run_id") or ""),
+        model=str(raw.get("model") or ""),
+        request_id=str(raw.get("request_id") or ""),
+        outcome=str(raw.get("outcome") or ""),
+    )
+
+
 def _messages(question: str, history: Sequence[dict[str, str]] | None) -> list[dict[str, str]]:
     return [*(history or []), {"role": "user", "content": question}]
 
@@ -221,15 +311,19 @@ class AssistantClient:
         *,
         history: Sequence[dict[str, str]] | None = None,
         namespace: str | None = None,
+        answer_chars: int | None = None,
         read_timeout_s: float = DEFAULT_READ_TIMEOUT_S,
     ) -> AsyncIterator[AssistantText | AssistantAnswer]:
         """The answer to `question` about `namespace` (default: this agent's), with
         the earlier turns in `history` (`{"role": "user" | "assistant", "content"}`):
         an `AssistantText` for each piece as it is written, then one `AssistantAnswer`.
-        A refusal before the answer starts raises its typed error; a failure once it
-        has started (The native assistant failing, the answer limit) raises the same way, after
-        the text written so far."""
-        body = {"stream": True, "messages": _messages(question, history)}
+        `answer_chars`: about how many characters the answer should be, a hint the
+        model is told, never a cut. A refusal before the answer starts raises its typed
+        error; a failure once it has started (The native assistant failing, the answer
+        limit) raises the same way, after the text written so far."""
+        body: dict[str, Any] = {"stream": True, "messages": _messages(question, history)}
+        if answer_chars is not None:
+            body["loom"] = {"answer_chars": answer_chars}
         reading = _Reading()
         complete = False
         async with self._agent.transport.stream(
@@ -273,11 +367,16 @@ class AssistantClient:
         *,
         history: Sequence[dict[str, str]] | None = None,
         namespace: str | None = None,
+        answer_chars: int | None = None,
         read_timeout_s: float = DEFAULT_READ_TIMEOUT_S,
     ) -> AssistantAnswer:
         """`stream`, whole: the `AssistantAnswer` once the answer ends."""
         async for event in self.stream(
-            question, history=history, namespace=namespace, read_timeout_s=read_timeout_s
+            question,
+            history=history,
+            namespace=namespace,
+            answer_chars=answer_chars,
+            read_timeout_s=read_timeout_s,
         ):
             if isinstance(event, AssistantAnswer):
                 return event
@@ -300,6 +399,12 @@ def _read(event: dict[str, Any], reading: _Reading) -> str:
             tuple(s for s in searched if isinstance(s, str)) if isinstance(searched, list) else ()
         )
         reading.coverage = coverage if isinstance(coverage, dict) else None
+        return ""
+    if kind == "loom.done":
+        # How the answer ran, which the answer carries: no event of its own.
+        reading.completion = _completion(event.get("completion"))
+        ignored = event.get("ignored_args")
+        reading.ignored_args = tuple(str(a) for a in ignored) if isinstance(ignored, list) else ()
         return ""
     if isinstance(kind, str) and kind.startswith("loom."):
         # The steps so far while the answer streams, which the answer carries; the end of
@@ -341,6 +446,8 @@ __all__ = [
     "AssistantAnswer",
     "AssistantCitation",
     "AssistantClient",
+    "AssistantCompletion",
     "AssistantStep",
     "AssistantText",
+    "AssistantUsage",
 ]

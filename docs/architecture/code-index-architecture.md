@@ -209,8 +209,10 @@ operator entry keeps the directories its configuration names.
   whatever `LOOM_GIT_HISTORY` says: a pass that cloned its mirror publishes the bound of
   what it indexed, and a host without the directory starts no git and leaves the row to
   a pass on a host that has it.
-- **An entry indexed by another Loom instance** (`indexer: "external"` on an entry of
-  `LOOM_CODE_REPOS_JSON`, `repos.externally_indexed`) has no mirror on any host. For it
+- **An entry indexed by another Loom instance** (an entry whose `indexer` is `external`,
+  configured in `LOOM_CODE_REPOS_JSON` or added with
+  [`code.repo.add`](../features/code-index/repositories.md#an-index-another-loom-instance-builds);
+  `repos.externally_indexed`) has no mirror on any host. For it
   the gate answers `no_git_mirror: <entry> is indexed by another Loom instance` before it
   reads `LOOM_GIT_HISTORY` or the disk, so a directory left at its `git_dir` serves no
   read, and `present_dir` and `dir_on_disk` answer that there is none. No loop names its

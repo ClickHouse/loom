@@ -10072,6 +10072,11 @@ fn assistant_ask() {
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "assistant.ask:coverage"
     );
+    assert_eq!(
+        encoded["completion"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "assistant.ask:completion"
+    );
 }
 #[test]
 fn decision_record() {

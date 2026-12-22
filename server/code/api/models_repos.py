@@ -293,7 +293,9 @@ class CodeRepoAddInput(BaseModel):
     """Add a repository's branch as a new read-only index. Any signed-in person of the
     org may; they become its first maintainer. The remote must answer `git ls-remote`
     for the branch with the token given (or none, for a public repository) before
-    anything is written."""
+    anything is written. With `indexer: external` another Loom instance builds the index
+    and ships it here: no remote is read, and the entry takes the namespace and indexing
+    fields of the indexer's own entry, so its shipments fit it."""
 
     org: str
     repo: str = Field(..., description="GitHub owner/name or an HTTPS/SSH Git URL.")
@@ -334,10 +336,27 @@ class CodeRepoAddInput(BaseModel):
     # tsconfig / package.json → typescript, a root CMakeLists.txt → clang, pyproject →
     # python, a root pom.xml, Gradle build or settings file, or build.sbt → jvm)
     scip_producer: Literal["", "go", "typescript", "clang", "python", "jvm"] = ""
+    # Globs indexed but never described or embedded (`tests/**`); blank entries are dropped.
+    embed_exclude: list[str] = Field(default_factory=list, fail_fast=True)
+    # Index `contrib/` paths, which the built-in rules leave out.
+    include_contrib: bool = False
+    # `contrib/` prefixes indexed while `include_contrib` is off (`contrib/weave`).
+    include_contrib_paths: list[str] = Field(default_factory=list, fail_fast=True)
+    # The repository's own ignore file, whose patterns are never indexed; '' honours none.
+    # Unset: `.loomignore`.
+    ignore_file: str | None = None
     # More branches chosen at add time, each its own index sharing the mirror and
-    # inheriting rule, token, git proxy identity and paths; per-branch refusals come
-    # back in `skipped`, never undoing the ones registered.
+    # inheriting rule, token, git proxy identity, paths and indexing fields; per-branch
+    # refusals come back in `skipped`, never undoing the ones registered.
     branches: list[str] = Field(default_factory=list, max_length=12)
+    # Who builds the index: `local` (this deployment clones and indexes the repository)
+    # or `external` (another Loom instance indexes it and ships the index here with
+    # code.paths_ingest). An external add needs an explicit `branch`, reads no remote and
+    # takes no `access_token`, `git_proxy_identity` or `branches`.
+    indexer: Literal["local", "external"] = "local"
+    # With `indexer: external`, the namespace of the indexer's own entry, which a shipment
+    # must match; blank gives the namespace a local add would get. A local add names none.
+    index_namespace: str = ""
 
 
 class CodeRepoRemoteBranchesInput(ReplyChars):
