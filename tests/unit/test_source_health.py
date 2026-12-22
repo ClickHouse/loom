@@ -265,6 +265,13 @@ async def test_a_row_carries_its_failed_items_by_class_as_its_readers_see_them(
     world: World,
 ) -> None:
     counts = {"item": 1, "dependency": 2, "queued": 3}
+    # counted from the waits when read: one given up for the item, two for a dependency
+    waits = {
+        "i1": ["r", 3, "write_refused:invalid"],
+        "d1": ["r", 3, "unreachable"],
+        "d2": ["r", 3, "http_503"],
+        **{f"q{n}": ["r", 1, "unreachable"] for n in range(3)},
+    }
     recent = NOW - timedelta(minutes=10)
     world.sources = [
         _source("a", "counted"),
@@ -273,7 +280,7 @@ async def test_a_row_carries_its_failed_items_by_class_as_its_readers_see_them(
     ]
     for name in ("counted", "mirrored"):
         state = _state("ok", recent)
-        state["detail"] = json.dumps({**json.loads(state["detail"]), "failed_counts": counts})
+        state["detail"] = json.dumps({**json.loads(state["detail"]), "file_waits": waits})
         world.states[("b" if name == "mirrored" else "a", name)] = state
     world.states[("a", "unread")] = _state("ok", recent)
     rows = {r.name: r for r in (await _list()).sources}

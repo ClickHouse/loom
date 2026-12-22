@@ -26,6 +26,7 @@ from datetime import date, datetime, timedelta
 from typing import Any, Literal
 
 from server.core.errors import BadConfigError
+from server.knowledge.domain import failures
 from server.knowledge.domain.access_list import AccessList
 from server.settings import settings
 from server.tracker.domain.sources import SOURCE_NAME_RE
@@ -1233,9 +1234,8 @@ SYNC_FIELDS: dict[str, type] = {
     "secrets_masked": int,
     "secrets_held": int,
     "documents_refused": int,
-    # The failed items by class (`failures.failed_counts`), and the dependency a held
-    # turn waits for.
-    "failed_counts": dict,
+    # The dependency a held turn waits for, shown while the status names it
+    # (`dependency_hold_of`). The failed items by class are counted when read (`sync_of`).
     "dependency_hold": dict,
     # The links the last turn's writes stored, tombstoned, refused for an attribute or an
     # address, cut at the per-item cap, and refused by the relation registry by reason.
@@ -1270,8 +1270,14 @@ def sync_of(detail: str) -> dict[str, Any]:
 
 
 def sync_of_state(state: dict[str, Any]) -> dict[str, Any]:
-    """`sync_of` of a stored sync state already decoded."""
+    """`sync_of` of a stored sync state already decoded. The failed items by class are
+    counted from the waits it keeps (`failures.failed_counts`), so a build that rewrites
+    the waits and knows no counts never leaves stale ones beside them."""
     shown = {k: v for k, t in SYNC_FIELDS.items() if isinstance(v := state.get(k), t)}
+    if dependency_hold_of(state) is None:
+        shown.pop("dependency_hold", None)
+    if isinstance(waits := state.get("file_waits"), dict):
+        shown["failed_counts"] = failures.failed_counts(waits)
     cut_at = state.get("cut_at")
     of_last_turn = isinstance(cut_at, str) and cut_at == state.get("last_synced_at")
     if not of_last_turn or shown.get("cut_reason") not in CUT_REASONS:
@@ -1283,6 +1289,15 @@ def sync_of_state(state: dict[str, Any]) -> dict[str, Any]:
     if isinstance(blocked, list) and (reasons := [r for r in blocked if isinstance(r, str)]):
         shown["status"], shown["reason"] = "blocked", reasons[0]
     return shown
+
+
+def dependency_hold_of(state: Mapping[str, Any]) -> dict[str, Any] | None:
+    """The dependency hold a sync state records, while its status names it: a build that
+    knows no hold rewrites the status and leaves the key, which then holds nothing."""
+    held = state.get("dependency_hold")
+    if not isinstance(held, dict) or state.get("status") != "dependency_hold":
+        return None
+    return held
 
 
 def checks_held_shown(state: dict[str, Any]) -> dict[str, Any]:
@@ -1470,6 +1485,7 @@ __all__ = [
     "channel_ids",
     "check_filters",
     "config_from_items",
+    "dependency_hold_of",
     "discovers_org_wide",
     "fits_id_list",
     "governed",

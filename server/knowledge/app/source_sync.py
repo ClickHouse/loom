@@ -219,6 +219,7 @@ from server.knowledge.domain.sources import (
     TURN_LEASE_TTL_S,
     KnowledgeSource,
     checks_held_in,
+    dependency_hold_of,
     follow_item,
     governed,
     has_home,
@@ -817,7 +818,7 @@ def _upstream_held(states: dict[str, dict[str, str]], src: KnowledgeSource, now:
     hold = _stored_hold(detail)
     if hold is None or hold.until <= now:
         return False
-    read = detail["dependency_hold"].get("request_read")
+    read = (dependency_hold_of(detail) or {}).get("request_read")
     return str(detail.get("requested_at") or "") == str(read or "")
 
 
@@ -1437,9 +1438,10 @@ def _upstream_kept(turn: TurnResult, asked: object) -> dict[str, Any] | None:
 
 
 def _stored_hold(detail: dict[str, Any]) -> dependency_holds.Hold | None:
-    """The upstream hold the source's last turn recorded, which the next one doubles."""
-    held = detail.get("dependency_hold")
-    if not isinstance(held, dict) or held.get("dependency") != "upstream":
+    """The upstream hold the source's last turn recorded, which the next one doubles; none
+    once a turn of a build that knows no hold rewrote the status (`dependency_hold_of`)."""
+    held = dependency_hold_of(detail)
+    if held is None or held.get("dependency") != "upstream":
         return None
     since, until = parse_iso_aware(held.get("since")), parse_iso_aware(held.get("until"))
     backoff = held.get("backoff_s")
@@ -3306,7 +3308,7 @@ def _recovery_request(
     record: no dependency recovered, no item given up names one, or a request waiting
     already asks for as much (`request_over`)."""
     recovered = set(dependency_holds.recovered_since(parse_iso_aware(read.get("last_synced_at"))))
-    if isinstance(held := read.get("dependency_hold"), dict):
+    if (held := dependency_hold_of(read)) is not None:
         recovered.add(str(held.get("dependency")))
     if isinstance(kept := detail.pop(_RECOVERED, None), list):
         recovered.update(str(d) for d in kept)
@@ -3377,7 +3379,6 @@ def _record_turn(detail: dict[str, Any], turn: TurnResult, now: str) -> None:
         detail.pop("blocked", None)
     if turn.waits_read:
         detail["file_waits"] = turn.waits
-        detail["failed_counts"] = failures.failed_counts(turn.waits)
         # The files given up for their size, kept with the waits until each changes.
         detail["too_large"] = sum(_spent(w) and w[2] == "too_large" for w in turn.waits.values())
         if turn.waits_reset_for:

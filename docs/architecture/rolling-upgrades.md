@@ -158,6 +158,9 @@ in ClickHouse as before.
    serves, it counts a held source as failing, reads its health as `unknown` and classes
    a held job `bad_content`
    ([failure and recovery](failure-and-recovery.md#document-ingest-and-source-sync-while-a-dependency-is-down)).
+   An N-1 turn rewrites a sync state's status and waits and keeps its `dependency_hold`
+   key, so N reads that hold only beside the `dependency_hold` status, and counts the
+   failed items by class from the waits when it reads them, storing no counts.
 4. **Wire formats** (cursors, session and run ids, worker resume cursors, JSON stored in
    rows): N reads the old and the new format, and only N+1 writes the new one. Exception:
    a cursor for a request N-1 answers for `namespace` alone (a `knowledge.list` naming

@@ -33,6 +33,7 @@ from server.knowledge.domain.sources import (
     MIRRORED_ACCESS,
     KnowledgeSource,
     items_from_config,
+    sync_of_state,
     sync_shown,
 )
 from server.knowledge.workers import ingest as ingest_worker
@@ -617,6 +618,12 @@ def _fetched(world: _World, file_id: str) -> int:
     return sum(file_id in r.url.path for r in world.requests)
 
 
+def _counts(detail: dict[str, Any]) -> dict[str, int]:
+    """The failed items by class a reader is shown, counted from the stored waits."""
+    counts: dict[str, int] = sync_of_state(detail)["failed_counts"]
+    return counts
+
+
 def _expire_hold(world: _World) -> None:
     detail = _detail(world)
     past = (datetime.now(UTC) - timedelta(seconds=1)).isoformat()
@@ -640,7 +647,7 @@ def test_an_upstream_that_does_not_answer_holds_the_source_and_charges_no_item(
     hold = detail["dependency_hold"]
     assert (hold["dependency"], hold["backoff_s"]) == ("upstream", failures.HOLD_FIRST_S)
     assert detail["file_waits"] == {}, "no item charged"
-    assert detail["failed_counts"] == {"item": 0, "dependency": 0, "queued": 0}
+    assert _counts(detail) == {"item": 0, "dependency": 0, "queued": 0}
     assert world.states["decks"]["state_value"] == "", "the stamp holds"
     # The hold keeps the source out of the next pass, and the shared ones stay clear. That
     # pass is not idle: the source turns again at the next one, not the idle one after.
@@ -767,10 +774,32 @@ def test_a_mirrored_source_s_readers_see_its_upstream_hold_and_none_of_its_count
         "status": "dependency_hold",
         "dependency_hold": held,
         "error": "upstream unavailable",
-        "failed_counts": {"item": 1, "dependency": 2, "queued": 0},
+        "file_waits": {"f1": ["r", 3, "unreachable"], "f2": ["r", 1, "unreachable"]},
     }
     shown = sync_shown(_source(access=MIRRORED_ACCESS), json.dumps(detail))
     assert shown == {"status": "dependency_hold", "dependency_hold": held}
+
+
+def test_a_hold_and_counts_an_older_build_left_beside_its_own_turn_hold_nothing() -> None:
+    """A build that knows no hold or counts rewrites a state's status and waits and keeps
+    the keys it does not know: its readers see no hold and the counts of the waits it
+    wrote, a pass skips nothing, the next hold starts over, and the stale hold reads as no
+    recovery."""
+    src = _source()
+    detail = {
+        "status": "ok",
+        "dependency_hold": _upstream_hold_record(),
+        "failed_counts": {"item": 0, "dependency": 0, "queued": 4},
+        "file_waits": {"f1": ["r", 3, "unreachable"]},
+    }
+    shown = sync_shown(src, json.dumps(detail))
+    assert "dependency_hold" not in shown
+    assert shown["failed_counts"] == {"item": 0, "dependency": 1, "queued": 0}
+    states = {source_sync._cursor_of(src): {"detail": json.dumps(detail)}}
+    assert not source_sync._upstream_held(states, src, datetime.now(UTC))
+    assert source_sync._stored_hold(detail) is None
+    clean = source_sync.TurnResult()
+    assert source_sync._recovery_request(detail, dict(detail), clean) is None
 
 
 def test_a_mirrored_turn_keeps_its_upstream_hold_in_the_namespace_row(
@@ -813,12 +842,12 @@ def test_an_upstream_that_answers_its_check_charges_the_item_with_class_dependen
     detail = _detail(world)
     assert asked == ["upstream"] and "dependency_hold" not in detail
     assert detail["status"] == "failed" and detail["file_waits"]["bad1"][1:] == [1, "http_503"]
-    assert detail["failed_counts"] == {"item": 0, "dependency": 0, "queued": 1}
+    assert _counts(detail) == {"item": 0, "dependency": 0, "queued": 1}
     for _ in range(failures.GIVE_UP_PASSES - 1):
         asyncio.run(source_sync.run_sync())
     detail = _detail(world)
     assert detail["status"] == "ok"
-    assert detail["failed_counts"] == {"item": 0, "dependency": 1, "queued": 0}
+    assert _counts(detail) == {"item": 0, "dependency": 1, "queued": 0}
 
 
 def test_an_answer_the_fetch_cannot_use_is_charged_to_the_item_with_no_check(
@@ -1040,7 +1069,7 @@ def test_an_extractor_s_configuration_is_charged_to_the_item_with_no_check(
     assert asked == [] and "dependency_hold" not in detail
     reason = f"fetch_failed:{type(refusal).__name__}"
     assert detail["file_waits"]["pdf1"][1:] == [failures.GIVE_UP_PASSES, reason]
-    assert detail["failed_counts"] == {"item": 1, "dependency": 0, "queued": 0}
+    assert _counts(detail) == {"item": 1, "dependency": 0, "queued": 0}
 
 
 @pytest.mark.parametrize("entry", [["r", "3", "http_503"], ["r", None, "http_503"], ["r", 3]])
@@ -1251,7 +1280,7 @@ def test_a_clean_turn_after_a_hold_retries_the_items_given_up_on_a_dependency(
     world.file_answers["bad1"] = httpx.Response(503)
     for _ in range(failures.GIVE_UP_PASSES):
         asyncio.run(source_sync.run_sync())
-    assert _detail(world)["failed_counts"]["dependency"] == 1
+    assert _counts(_detail(world))["dependency"] == 1
 
     _down(monkeypatch, "upstream")
     world.files.append(_file("bad2", DOCS, "2026-01-02T00:00:00.000Z"))
@@ -1273,7 +1302,7 @@ def test_a_clean_turn_after_a_hold_retries_the_items_given_up_on_a_dependency(
     detail = _detail(world)
     assert _fetched(world, "bad1") == failures.GIVE_UP_PASSES + 1
     assert not {"requested_at", "retry_classes", "retry_for"} & set(detail)
-    assert detail["failed_counts"] == {"item": 0, "dependency": 0, "queued": 0}
+    assert _counts(detail) == {"item": 0, "dependency": 0, "queued": 0}
 
 
 @pytest.mark.parametrize(
@@ -1293,7 +1322,7 @@ def test_a_shared_recovery_retries_the_failures_it_caused_after_a_clean_turn_onl
     for _ in range(failures.GIVE_UP_PASSES):
         asyncio.run(source_sync.run_sync())
     detail = _detail(world)
-    assert detail["failed_counts"]["dependency"] == 1 and "requested_at" not in detail
+    assert _counts(detail)["dependency"] == 1 and "requested_at" not in detail
     dependency_holds.hold_shared(recovered)  # type: ignore[arg-type]
     dependency_holds.answered(recovered)  # type: ignore[arg-type]
     if fails:
