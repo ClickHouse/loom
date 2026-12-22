@@ -52,14 +52,15 @@ def _values(metadata: Mapping[str, Any], path: str) -> list[Any]:
 
 def _target(rule: LinkFieldRule, value: str) -> str:
     """The address a field value names under `rule`. ValueError("contact_in_clear") for a
-    value holding a contact, whatever the rule's `to`: an address keeps its value in clear,
-    so no link may carry one. ValueError("address_invalid") for a key no entity address
-    takes."""
-    if contains_contact(value):
+    value that, in the rule's template, holds a contact, whatever the rule's `to`: the
+    value's own, or one the template forms (`{value}@example.com`). An address keeps its
+    value in clear, so no link may carry one. ValueError("address_invalid") for a key no
+    entity address takes."""
+    filled = rule.template.replace("{value}", value)
+    if contains_contact(filled):  # the value's own contact is still one in the template
         raise ValueError("contact_in_clear")
     if rule.to == "person":
         return person_address(value)
-    filled = rule.template.replace("{value}", value)
     if rule.to == "entity":
         return entity_address(rule.entity_kind or "", filled)
     return filled

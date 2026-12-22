@@ -32,10 +32,12 @@ FIXED_BY = {"id": "fixed_by", "field": "fixed_by", "relation": "fixed_by"}
 def _profile(store: Store, version: int = 1, **keys: Any) -> None:
     """The live profile rows of the `docs` source, replacing any before."""
     p = SourceProfile.model_validate(keys)
+    store.registered[(NS, "docs")] = SOURCE.source_id
     store.profiles = [
         {
             "namespace": NS,
             "source_name": "docs",
+            "source_id": SOURCE.source_id,
             "kind": kind,
             "rule_id": rule_id,
             "value": json.dumps(value),
@@ -57,6 +59,17 @@ async def test_fixed_by_field_stores_change_fixes_issue(links: Store) -> None:
     assert (row["from_address"], row["to_address"]) == (CHANGE, ISSUE)
     assert (row["authority"], row["authority_rule"]) == ("strong", "own")
     assert ("stated:text", "references", f"{CHANGE}/deploy") in links.live(ISSUE)
+
+
+async def test_a_later_source_of_the_name_derives_under_the_defaults(links: Store) -> None:
+    """Profile rows an earlier source of the name left are not the registered source's:
+    its items derive under the defaults, so no field rule of the earlier one writes."""
+    _profile(links, version=3, links=[FIXED_BY], trust=[{"id": "own", "rule": "fixed_by"}])
+    links.registered[(NS, "docs")] = "id-docs-later"
+    await on_wave([stored(_issue(fixed_by=CHANGE))])
+    assert {asserter for asserter, *_ in links.live(ISSUE)} == {"stated:text"}
+    record = links.record(ISSUE)
+    assert record is not None and record["profile_version"] == 0
 
 
 async def test_resync_of_unchanged_item_writes_no_link_alias_or_record(links: Store) -> None:
@@ -210,10 +223,12 @@ async def test_a_move_before_the_gate_writes_nothing(
 
 
 async def test_unreadable_profile_defers_and_writes_nothing(links: Store) -> None:
+    links.registered[(NS, "docs")] = SOURCE.source_id
     links.profiles = [
         {
             "namespace": NS,
             "source_name": "docs",
+            "source_id": SOURCE.source_id,
             "kind": "profile",
             "rule_id": "p_profile",
             "value": "[]",

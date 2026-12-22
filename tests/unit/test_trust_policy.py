@@ -10,6 +10,7 @@ import asyncio
 from typing import Any
 
 import pytest
+from pydantic import ValidationError as PydanticValidationError
 
 from server.identity.domain import relations
 from server.identity.domain.relations import RelationDef
@@ -107,8 +108,12 @@ def test_a_container_is_kept_in_canonical_form() -> None:
     entry = _entry("home", container="HTTPS://Tracker.Example.com/acme/")
     assert entry.container == "https://tracker.example.com/acme/"
     assert TrustEntry.model_validate(entry.model_dump()) == entry
-    with pytest.raises(ValueError, match="address prefix"):
+    with pytest.raises(PydanticValidationError) as e:
         _entry("home", container="entity:person/")
+    # The field is the error's location: the text does not name it again.
+    (error,) = e.value.errors()
+    assert error["loc"] == ("container",)
+    assert error["msg"] == "Value error, an address prefix of an item"
 
 
 def test_a_lead_relation_stays_a_lead_whatever_the_policy_said(

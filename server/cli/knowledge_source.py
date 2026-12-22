@@ -2035,10 +2035,7 @@ _ACCESS_NOT_STORED = (
 )
 # A widening refused for a `preview_sha256` its preview no longer matches.
 _PREVIEW_CHANGED = "what the change does has changed since its preview; run it again with --dry-run"
-_PROFILE_NOT_ADDED = (
-    "Set the profile once every replica runs this build: loom knowledge source update "
-    "--name <name> --profile-file <file> --apply"
-)
+_PROFILE_NOT_ADDED = "Set the profile once every replica runs this build with:"
 _FOLLOW_NOT_ADDED = (
     "This server can't apply follow-the-store yet. Turn it on in Privacy and retention… "
     "after the upgrade."
@@ -2087,6 +2084,13 @@ def _retention_command(args: argparse.Namespace) -> str:
     words = ["loom", "sources", "retention", *option("--namespace", args.namespace)]
     words += [*option("--name", args.name), *_retention_flags(args)]
     return printed_command(words, sdk_words(args))
+
+
+def _profile_command(args: argparse.Namespace) -> str:
+    """The update that sets the profile an add sent, from the same file, in the run's
+    namespace, org and server (`_again`)."""
+    flags = ["--name", args.name, "--profile-file", args.profile_file, "--apply"]
+    return _again(args, "update", flags, notified=False)
 
 
 def _add_items(args: argparse.Namespace) -> dict[str, Any] | None:
@@ -2223,6 +2227,8 @@ def _cmd_add(args: argparse.Namespace) -> int:
         if args.dry_run or body["config"].get("participants_notified") is not True:
             return _notice_dry_run(args, body, confirm=_PARTICIPANTS)
     after = {"retention": f"  {_retention_command(args)}"} if "retention" in body else {}
+    if args.profile_file is not None:
+        after["profile"] = f"  {_profile_command(args)}"
     # A dry run stores nothing, so its line asks for the add again after the upgrade.
     check = _AppliedCheck(body, after, stored=not args.dry_run)
     code = _call(args, "knowledge.source.add", body, show=check, refused=_add_refusal, whole=True)

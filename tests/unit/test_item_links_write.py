@@ -103,6 +103,8 @@ class Store:
         # the live profile rows of every source, and each read's (namespace, names)
         self.profiles: list[dict[str, Any]] = []
         self.profile_reads: list[tuple[str, list[str]]] = []
+        # the id each (namespace, source name) is registered under, as the registry holds it
+        self.registered: dict[tuple[str, str], str] = {}
 
     def install(self, monkeypatch: pytest.MonkeyPatch) -> Store:
         for name in (
@@ -119,6 +121,7 @@ class Store:
         ):
             monkeypatch.setattr(store, name, self._tagged(getattr(self, name)))
         monkeypatch.setattr(source_rules_store, "profile_rows", self.profile_rows)
+        monkeypatch.setattr(item_links_write.sources_store, "source_kinds", self.source_kinds)
         return self
 
     def _tagged(self, call: Callable[..., Awaitable[Any]]) -> Callable[..., Awaitable[Any]]:
@@ -127,6 +130,15 @@ class Store:
             return await call(*args, **kwargs)
 
         return tagged
+
+    async def source_kinds(
+        self, org: str, names: Sequence[tuple[str, str]], ids: Sequence[str], **_: Any
+    ) -> list[tuple[str, str, str, str]]:
+        return [
+            (ns, n, self.registered[(ns, n)], "gdrive")
+            for ns, n in names
+            if (ns, n) in self.registered
+        ]
 
     async def profile_rows(
         self, org: str, namespace: str, names: Sequence[str], kinds: Sequence[str], **_: Any

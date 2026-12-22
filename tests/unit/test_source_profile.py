@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+from dataclasses import replace
 from typing import Any
 
 import pytest
@@ -447,6 +448,39 @@ async def test_an_apply_that_waited_on_a_removal_writes_nothing(
     assert profile_world.rows == [] and profile_world.audits == []
 
 
+async def test_a_later_source_of_the_name_starts_from_the_defaults(
+    profile_world: ProfileWorld,
+) -> None:
+    """A source retired with its profile rows left active (an owner gone for good blanks
+    none) leaves them under its name: the next source of the name reads and inspects the
+    defaults at version 0, its first apply merges over the defaults, and the rows left
+    are written removed."""
+    profile_world.store(
+        _profile(person_edges=True, links=[FIXED_BY], trust=[OWN, {"id": "ada", "author": "ada"}]),
+        3,
+    )
+    for row in profile_world.rows:
+        row["created_by"] = "bo@acme.com"
+    later = replace(SOURCE, source_id="11111111-2222-4333-8444-000000000002")
+    profile_world.source = later
+    assert await source_profile.read(later) == StoredProfile(SourceProfile())
+    out = KnowledgeSourceInspectOutput(name="tickets", kind="linear", namespace="eng")
+    await sources._fill_profile(later, out)
+    assert (out.profile, out.profile_version) == (SourceProfile(), 0)
+
+    answer = await source_profile.apply(later, _profile(trust=[OWN]))
+    assert (answer.profile_version, answer.changed) == (1, True)
+    live = profile_world.live()
+    assert {(r["rule_id"], r["source_id"], r["created_by"]) for r in live} == {
+        ("p_profile", later.source_id, "ops@acme.com"),
+        ("p_trust_own", later.source_id, "ops@acme.com"),
+    }
+    stored = profiles.decode(live)
+    assert stored.profile == _profile(trust=[OWN]) and stored.version == 1
+    removed = [r for r in profile_world.inserts[0] if r["state"] == "removed"]
+    assert [(r["rule_id"], r["value"]) for r in removed] == [("p_trust_ada", "{}")]
+
+
 @pytest.mark.parametrize("call", [source_profile.apply, source_profile.preview])
 async def test_a_change_over_an_unreadable_row_is_refused_and_names_it(
     profile_world: ProfileWorld, call: Any
@@ -602,8 +636,9 @@ async def test_a_trust_change_lists_the_links_it_rewrites_apart_from_new_ones(
     uri = "https://tracker.example.com/acme/41"
     change = "https://code.example.com/acme/app/changes/9"
     row = _ticket(uri, "no address in the text", fixed_by=change)
+    links.registered[("eng", "tickets")] = SOURCE.source_id
     links.profiles = [
-        {"namespace": "eng", "source_name": "tickets", **r}
+        {"namespace": "eng", "source_name": "tickets", "source_id": SOURCE.source_id, **r}
         for r in _rows(_profile(links=[FIXED_BY]))
     ]
     await item_links_write.on_wave([stored(row)])

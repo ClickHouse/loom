@@ -714,13 +714,14 @@ run; `trust` lists the origins whose links are strong. The guide is
 **Contributors.** `declared_links.declared` reads each field rule's values from the
 stored metadata, at most 100 a rule, and asserts one link a value under `field:<name>`,
 from the item to the value's address (`reverse`: the other way). A value that is not
-text or a number, names no valid address or holds a contact is counted (`field_value`,
-`address_invalid`, `contact_dropped`), never asserted, whatever the rule's `to`, so no
-link end holds a contact in clear. `declared_links.stated` asserts one `references` link
-under `stated:text` to each absolute URL of the item's prose (fenced code and frontmatter
-skipped), at most 500: each address once over the stored forms a person may paste of the
-same document (`document_addresses`), and none to the item's own address. Both read the
-stored row only.
+text or a number, names no valid address or holds a contact, alone or in the rule's
+template, is counted (`field_value`, `address_invalid`, `contact_dropped`), never
+asserted, whatever the rule's `to`, so no link end holds a contact in clear.
+`declared_links.stated` asserts one `references` link under `stated:text` to each
+absolute URL of the item's prose (fenced code and frontmatter skipped), at most 500:
+each address once over the stored forms a person may paste of the same document
+(`document_addresses`), and none to the item's own address. Both read the stored row
+only.
 
 **Trust.** Each contributor builds a link's origin with `trust_policy.origin_of` (the
 rule id, the field, the item's canonical address and its stored author) and asks
@@ -731,30 +732,34 @@ relation's authority class is settled afterwards, once, in the writer's plan
 entry's id is the link's `authority_rule`.
 
 **Storage.** A profile is rows of `loom.knowledge_source_rules` under the source's
-registration namespace, of kinds `profile` (one row, `p_profile`, with the switches, the
-field rules, the version and the digest) and `trust` (one row per entry, its position
-kept), both in `PROFILE_RULE_KINDS`, which the exclusion reader skips. A source with no
-row runs the defaults at version 0. An apply runs under the namespace's sources lease:
-it reads the live rows, merges the patch, checks it against the namespace's relation
-registry (`source_profile.validate`: a reserved id, a person rule while `person_edges`
-is off, a template, an unknown or retired relation, ends the relation's types refuse, an
-attribute it does not define), audits `knowledge.source.profile_changed` with each rule's
-id and hash and no rule text, and writes the rows at the next version. A profile equal to
-the stored one writes nothing. Keys and kinds of a later build are kept as read; a row
-of a kind this build runs that it cannot decode refuses an apply and a dry run (409
+registration namespace and its id, of kinds `profile` (one row, `p_profile`, with the
+switches, the field rules, the version and the digest) and `trust` (one row per entry,
+its position kept), both in `PROFILE_RULE_KINDS`, which the exclusion reader skips. A
+source with no row of its id runs the defaults at version 0. A reader takes the rows of
+the source's own id alone, as an exclusion rule's reader does, so rows a retired source
+left under its name are no later source's, which starts from the defaults, and an apply
+writes them removed. An apply runs under the namespace's sources lease: it reads the
+live rows, merges the patch, checks it against the namespace's relation registry
+(`source_profile.validate`: a reserved id, a person rule while `person_edges` is off, a
+template, an unknown or retired relation, ends the relation's types refuse, an attribute
+it does not define), audits `knowledge.source.profile_changed` with each rule's id and
+hash and no rule text, and writes the rows at the next version. A profile equal to the
+stored one writes nothing. Keys and kinds of a later build are kept as read; a row of a
+kind this build runs that it cannot decode refuses an apply and a dry run (409
 `profile_unreadable`, naming the row), since a change merged over the defaults would
 drop what that row holds. A governance drop of the source writes its profile rows
 removed with its rules.
 
 **Derivation.** A derive reads the profiles of its wave's sources once (`for_sources`,
-one statement per namespace, kept for the sync pass), and each derivation record keeps
-the profile version and a digest per class it ran (`links=<16 hex>`, over the class's
-fields and `trust`). `behind` marks a copy whose record's digest differs from the stored
-profile's for the classes this build runs, so a profile change derives unchanged copies
-again from their stored text; a class another build runs is not compared, and a build
-that runs no class marks none behind. A profile row that does not decode, or a read of
-the profiles that fails, fails the wave, as a failed derive does; a store that cannot
-answer stops the turn's catch-up, and a row that does not decode defers that wave alone.
+one statement per namespace, plus one for the registered ids of the names that hold rows,
+kept for the sync pass), and each derivation record keeps the profile version and a
+digest per class it ran (`links=<16 hex>`, over the class's fields and `trust`).
+`behind` marks a copy whose record's digest differs from the stored profile's for the
+classes this build runs, so a profile change derives unchanged copies again from their
+stored text; a class another build runs is not compared, and a build that runs no class
+marks none behind. A profile row that does not decode, or a read of the profiles that
+fails, fails the wave, as a failed derive does; a store that cannot answer stops the
+turn's catch-up, and a row that does not decode defers that wave alone.
 
 A record a build before the profile writers wrote holds no digest, and the defaults'
 `links` digest is not empty, so the first turns after the upgrade mark every stored copy

@@ -127,7 +127,7 @@ class TrustEntry(ClosedModel):
         try:
             return canonical(v)
         except ValueError as e:
-            raise ValueError("container: an address prefix of an item") from e
+            raise ValueError("an address prefix of an item") from e
 
     @model_validator(mode="after")
     def _matches_something(self) -> Self:

@@ -150,6 +150,10 @@ def test_address_rule_drops_a_contact() -> None:
         _input(metadata={"reporter": ["ada@example.com", "<Bo@Example.com>"]}, links=[rule])
     )
     assert got.links == () and got.counts == {"contact_dropped": 2}
+    # A value that holds none, filled into a template that makes one.
+    mailbox = {**rule, "template": "{value}@example.com"}
+    formed = declared(_input(metadata={"reporter": "ada"}, links=[mailbox]))
+    assert formed.links == () and formed.counts == {"contact_dropped": 1}
 
 
 def test_a_trusted_rule_is_strong_with_its_entry() -> None:

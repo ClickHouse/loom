@@ -4,10 +4,11 @@ admin's change under the sources lease, and the preview of a change over a stabl
 of the source's stored items, read as the caller may read them.
 
 A profile is stored under the source's registration namespace, never a mirror, as rows
-of the rules table of the kinds `source_profile.RUN_KINDS` names. A change is a patch:
-each top-level key sent replaces that part of the stored profile, a key left out keeps
-it, so a build never clears a kind its caller did not send, and the rows and profile-row
-keys of kinds this build does not run are written back as they were."""
+of the rules table under the source's id, of the kinds `source_profile.RUN_KINDS` names.
+A change is a patch: each top-level key sent replaces that part of the stored profile, a
+key left out keeps it, so a build never clears a kind its caller did not send, and the
+rows and profile-row keys of kinds this build does not run are written back as they
+were."""
 
 from __future__ import annotations
 
@@ -96,12 +97,31 @@ async def read_profile_rows(
     return out
 
 
+def _of(rows: Iterable[Mapping[str, Any]], source_id: str) -> list[Mapping[str, Any]]:
+    """The rows one source id wrote. A source's profile is the rows of its own id, as its
+    exclusion rules are (`source_rules.decoded`): rows a retired source left under its
+    name are no later source's, which starts from the defaults."""
+    return [r for r in rows if str(r.get("source_id") or "") == source_id]
+
+
+async def _registered(org: str, keys: Sequence[tuple[str, str]]) -> dict[tuple[str, str], str]:
+    """The id each (namespace, name) of `keys` is registered under now, active or not:
+    one statement."""
+    found = await sources_store.source_kinds(org, keys, ())
+    return {(ns, name): source_id for ns, name, source_id, _ in found}
+
+
 async def for_sources(
-    org: str, keys: Iterable[tuple[str, str]]
+    org: str,
+    keys: Iterable[tuple[str, str]],
+    *,
+    ids: Mapping[tuple[str, str], str] | None = None,
 ) -> dict[tuple[str, str], StoredProfile]:
     """The profile of each (registration namespace, source name) of `keys`: the one a
-    derive of its items applies and `behind` compares their records with. One statement
-    per namespace, memoised in the bound sync pass; a key with no rows reads the
+    derive of its items applies and `behind` compares their records with, from the rows
+    of the source's own id (`_of`). That id is the one `ids` gives, else the one the name
+    is registered under now, read for the keys that hold rows alone. One statement per
+    namespace, memoised in the bound sync pass; a key with no rows of its id reads the
     defaults. ProfileUnreadable for a row that does not decode, so nothing is derived
     under it; a failed read raises as the store raised it, so a retry may pass."""
     memo = _PASS.get()
@@ -112,31 +132,40 @@ async def for_sources(
             found[(ns, name)] = memo[(org, ns, name)]
         else:
             missing.setdefault(ns, []).append(name)
+    if not missing:
+        return found
+    held: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    owners = dict(ids or {})
     with query_tag("knowledge.source.profile"):
         for ns, names in missing.items():
-            rows = await read_profile_rows(org, ns, names)
-            for name in names:
-                found[(ns, name)] = profiles.decode(rows.get(name, []))
-                if memo is not None:
-                    memo[(org, ns, name)] = found[(ns, name)]
+            by_name = await read_profile_rows(org, ns, names)
+            held.update({(ns, name): by_name[name] for name in names})
+        if unknown := [k for k, rows in held.items() if rows and k not in owners]:
+            owners.update(await _registered(org, unknown))
+    for k, rows in held.items():
+        found[k] = profiles.decode(_of(rows, owners.get(k, "")))
+        if memo is not None:
+            memo[(org, *k)] = found[k]
     return found
 
 
 async def read(src: KnowledgeSource) -> StoredProfile:
     """The source's profile (`for_sources`), the defaults at version 0 while none is
     stored."""
-    return (await for_sources(src.org, [(src.namespace, src.name)]))[(src.namespace, src.name)]
+    key = (src.namespace, src.name)
+    return (await for_sources(src.org, [key], ids={key: src.source_id}))[key]
 
 
 async def _stored(src: KnowledgeSource) -> tuple[list[dict[str, Any]], StoredProfile]:
-    """The source's live profile rows, read in order with the caller's last write, and
-    the profile they hold: what a change is merged over. A row that does not decode
-    refuses the change (409 `profile_unreadable`, naming the row): a later release wrote
-    it, and a change merged over the defaults would drop what it holds."""
+    """The live profile rows of the source's name, read in order with the caller's last
+    write, and the profile its own id's rows hold (`_of`): what a change is merged over.
+    A row of its id that does not decode refuses the change (409 `profile_unreadable`,
+    naming the row): a later release wrote it, and a change merged over the defaults
+    would drop what it holds."""
     with sequential_reads():
         rows = (await read_profile_rows(src.org, src.namespace, [src.name]))[src.name]
     try:
-        return rows, profiles.decode(rows)
+        return rows, profiles.decode(_of(rows, src.source_id))
     except profiles.ProfileUnreadable as e:
         raise PreconditionFailedError(
             f"this server cannot read the stored profile row {e.row}; change the profile "
@@ -235,9 +264,10 @@ async def apply(src: KnowledgeSource, sent: SourceProfile) -> ProfileAnswer:
     (a removed one is not found, one added again under its name is refused), the audit
     row first (each rule's kind, id, version, hash and length before and after; never a
     rule's text), then the rows of the kinds this build runs at one version, the trust
-    rows dropped from the policy written removed. A merged profile equal to the stored
-    one writes nothing, and a stored row this build cannot read refuses it (`_stored`).
-    Each item's links follow at the next sync pass, from its stored text."""
+    rows dropped from the policy and the rows another source of the name left written
+    removed (`_rows`). A merged profile equal to the stored one writes nothing, and a
+    stored row this build cannot read refuses it (`_stored`). Each item's links follow at
+    the next sync pass, from its stored text."""
     # Imported here: the sources handlers import this module.
     from server.knowledge.app import sources as source_ops
 
@@ -288,11 +318,13 @@ def _rows(
     row_version: int,
 ) -> list[dict[str, Any]]:
     """The rows of `p` at `version`, each keeping who first wrote it, then a removed row
-    for each stored trust row the policy no longer holds."""
+    for each stored row they leave: a trust entry the policy no longer holds, and any row
+    another source of the name left (`_of`)."""
     now = utc_now()
-    first = {str(r["rule_id"]): r for r in stored}
+    first = {str(r["rule_id"]): r for r in _of(stored, src.source_id)}
+    encoded = profiles.encode(p, version, extra=before.extra)
     out = []
-    for kind, rule_id, value in profiles.encode(p, version, extra=before.extra):
+    for kind, rule_id, value in encoded:
         was = first.get(rule_id, {})
         out.append(
             source_rules.profile_row(
@@ -305,11 +337,12 @@ def _rows(
                 version=row_version,
             )
         )
-    kept = {profiles.trust_row_id(e.id) for e in p.trust}
+    written = {rule_id for _, rule_id, _ in encoded}
     out += [
         source_rules.removed_from_read(src, r, actor=actor, version=row_version)
         for r in stored
-        if r.get("kind") == profiles.TRUST_KIND and str(r["rule_id"]) not in kept
+        if str(r["rule_id"]) not in written
+        and (r.get("kind") == profiles.TRUST_KIND or str(r.get("source_id")) != src.source_id)
     ]
     return out
 
@@ -342,12 +375,6 @@ async def preview(src: KnowledgeSource, sent: SourceProfile) -> ProfilePreview:
     return sample.answer(rules)
 
 
-def _tag(src: KnowledgeSource) -> str:
-    if src.access == domain.MIRRORED_ACCESS:
-        return domain.source_id_tag(src.source_id)
-    return domain.source_tag(src.name)
-
-
 async def _readable(src: KnowledgeSource, namespace: str) -> AsyncIterator[list[DocumentRow]]:
     """The first PREVIEW_ITEMS stored items of the source the caller may read, a chunk at a
     time, so a preview plans each chunk before it reads the next text: those a read of the
@@ -362,7 +389,9 @@ async def _readable(src: KnowledgeSource, namespace: str) -> AsyncIterator[list[
     uris = await copy_freshness.served(
         src.org,
         namespace,
-        await sources_store.sample_source_uris(src.org, namespace, _tag(src), 2 * PREVIEW_ITEMS),
+        await sources_store.sample_source_uris(
+            src.org, namespace, domain.copy_tag(src), 2 * PREVIEW_ITEMS
+        ),
     )
     if not uris:
         return

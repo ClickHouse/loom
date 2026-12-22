@@ -36,6 +36,8 @@ class ProfileWorld:
         self.admin = True
         self.gate = True
         self.removed = False
+        # the source the registry holds under the name
+        self.source = SOURCE
 
     def store(self, p: SourceProfile, version: int, extra: dict[str, Any] | None = None) -> None:
         """`p` stored at `version` by an earlier apply."""
@@ -94,7 +96,7 @@ class ProfileWorld:
 
     async def get_source(self, org: str, namespace: str, name: str, **_: Any) -> Any:
         """The registry as a read under the lease finds it."""
-        return None if self.removed or name != SOURCE.name else SOURCE
+        return None if self.removed or name != self.source.name else self.source
 
 
 @pytest.fixture

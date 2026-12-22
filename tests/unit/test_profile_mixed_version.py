@@ -38,8 +38,10 @@ async def test_n_minus_1_derive_over_n_rows_writes_zero_rows(
     links: Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     p = SourceProfile.model_validate({"links": [FIXED_BY]})
+    links.registered[(NS, "docs")] = SOURCE.source_id
     links.profiles = [
-        {"namespace": NS, "source_name": "docs", "kind": k, "rule_id": i, "value": json.dumps(v)}
+        {"namespace": NS, "source_name": "docs", "source_id": SOURCE.source_id}
+        | {"kind": k, "rule_id": i, "value": json.dumps(v)}
         for k, i, v in profiles.encode(p, 1, extra={})
     ]
     row = doc("https://tracker.example.com/acme/41", content=f"see {CHANGE}/x")

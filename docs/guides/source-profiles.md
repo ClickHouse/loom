@@ -49,9 +49,9 @@ A field rule turns each value of one metadata field into one link from the item:
 | `attributes`  | Attributes the relation defines, written on every link of the rule                                                             |
 
 A value that is not text or a number, names no valid address, or holds a contact such as
-an email address is counted under the item, never written. A person rule is skipped
-while `person_edges` is off, and its links name the person by the principal the field
-holds.
+an email address, alone or once its template is filled in, is counted under the item,
+never written. A person rule is skipped while `person_edges` is off, and its links name
+the person by the principal the field holds.
 
 ## URL links
 

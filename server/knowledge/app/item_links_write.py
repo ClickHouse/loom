@@ -1086,7 +1086,9 @@ async def behind(src: KnowledgeSource, copies: list[dict[str, str]]) -> None:
         # the profile a derive applies (`source_profile.for_sources`), as `_derive` reads it
         wanted = class_digests((await source_profile.read(src)).profile, classes) if classes else {}
     except Exception as e:  # noqa: BLE001 — unread records mark nothing; the next pass reads them again
-        log.warning("derivation records of a source in %s unread: %s", src.org, type(e).__name__)
+        log.warning(
+            "derivation records or profile of a source in %s unread: %s", src.org, type(e).__name__
+        )
         return
     since = _failed_since()
     for c in copies:

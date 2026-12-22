@@ -3388,7 +3388,12 @@ def test_add_sends_the_profile_and_names_the_update_when_it_was_not_stored(
     sent = _answers(monkeypatch, 200, {"name": "decks", "ignored_args": ["profile"]})
     add = ["add", "--namespace", "docs", "--name", "decks", "--kind", "gdrive", "--link", LINK]
     add += ["--org", "acme", "--credential-file", str(key)]
-    add += ["--profile-file", _profile_file(tmp_path)]
+    path = _profile_file(tmp_path)
+    add += ["--profile-file", path]
     assert _run(add) == 1
     assert sent[0]["profile"] == PROFILE
-    assert "--profile-file <file> --apply" in capsys.readouterr().err
+    assert capsys.readouterr().err.splitlines()[-2:] == [
+        "Set the profile once every replica runs this build with:",
+        "  loom knowledge source update --server-url http://x --org acme --namespace docs "
+        f"--name decks --profile-file {path} --apply",
+    ]

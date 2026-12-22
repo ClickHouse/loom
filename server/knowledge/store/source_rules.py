@@ -75,15 +75,15 @@ async def profile_rows(
     *,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
-    """The live profile rows of `kinds` of the sources among `names`: one statement for
-    each _PROFILE_NAMES of them, over the table key's (org, namespace, source_name)
-    prefix."""
+    """The live profile rows of `kinds` of the sources among `names`, each with the source
+    id that wrote it: one statement for each _PROFILE_NAMES of them, over the table key's
+    (org, namespace, source_name) prefix."""
     client = ch or _default_client()
     out: list[dict[str, Any]] = []
     for part in batched(sorted(set(names)), _PROFILE_NAMES):
         rows = await client.query_all(
-            "SELECT source_name, kind, rule_id, value, state, version, created_by, created_at "
-            f"FROM {TABLE} FINAL "
+            "SELECT source_name, toString(source_id) AS source_id, kind, rule_id, value, state, "
+            f"version, created_by, created_at FROM {TABLE} FINAL "
             "WHERE org = {org:String} AND namespace = {ns:String} "
             "AND source_name IN {names:Array(String)} AND kind IN {kinds:Array(String)} "
             "AND state = 'active' "
