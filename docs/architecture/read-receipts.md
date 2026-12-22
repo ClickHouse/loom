@@ -53,13 +53,13 @@ Two things meet when a receipted op returns (`records_receipts` in
 | `memory.search`                                     | the hits returned                                                                                 | the fact leg, the term leg, a whole-body read                                            |
 | `memory.ask`                                        | the hits returned, and the document passages of the block the model was given                     | the same search; the document search                                                     |
 | `memory.brief`                                      | the hits its evidence is made from, and the passages of its ask                                   | the same searches                                                                        |
-| `search.query`                                      | the memory hits and document hits it keeps                                                        | the memory search; the document search                                                   |
+| `search.query`                                      | the memory hits and document hits it keeps, and the copies those list                             | the memory search; the document search                                                   |
 | `memory.get`, `memory.get_by_id`, `memory.bulk_get` | the rows served                                                                                   | the handler                                                                              |
 | `context.pack`                                      | the stored rows its text prints, and the document passages its knowledge and stack sections print | its searches, its pinned and recent row reads; the document search, the stack's render   |
 | `memory.stack`                                      | its pinned, recent and procedure entries, and the passage of each knowledge entry                 | its row reads; its render, for a knowledge entry                                         |
 | `memory.for_file`                                   | the rows its block prints                                                                         | the handler, over the rows its reads return                                              |
 | `procedure.match`                                   | the procedures matched                                                                            | its row read                                                                             |
-| `knowledge.search`                                  | the chunks returned                                                                               | where the search builds its hits                                                         |
+| `knowledge.search`                                  | the chunks returned, and the copies they list                                                     | where the search builds its hits                                                         |
 | `knowledge.get`                                     | the document, or the source's copy it serves                                                      | the handler, for an ordinary document; the answer names a copy                           |
 | `knowledge.list`                                    | each document listed, a source's copy where its mirror stores it                                  | none: each entry carries its revision                                                    |
 | `memory.list`                                       | each entry listed                                                                                 | none: each entry carries its version                                                     |
@@ -72,6 +72,13 @@ the search reads the dispute. `memory.brief` serves an evidence entry for each h
 other definition, so its items are the hits alone. `context.pack` lists the guidance of
 each hit it printed beside its text, so its items include the other definitions that
 guidance carries, in the namespace of the row they were listed with.
+
+A document hit that copies of its passage folded into lists them in its `alternates`
+([copies](../features/knowledge.md#copies-seen-hits-and-one-hit-per-document)). Each one
+is an item of the answer too, a `document` receipt at the chunk and revision the
+alternate names, noted where the search read it: the answer names the copy and serves
+its passage, as the same text or as its replacement, and `exclude` takes the copy as
+read. A copy listed by a hit a reply budget's cut left out has none.
 
 The op the caller invoked writes the receipts. A handler another op runs (the search
 inside `memory.ask`, the stack inside `context.pack`) notes into the outer op's notes and

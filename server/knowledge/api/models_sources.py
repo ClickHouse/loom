@@ -2670,38 +2670,8 @@ class KnowledgeSourceAssignedItem(BaseModel):
     id: str = Field(..., max_length=MAX_ITEM_ID_BYTES)
 
 
-class KnowledgeSourceWorkerAssignInput(BaseModel):
-    """Assign a document source to a worker subject, or change that assignment: the
-    subject's own token then syncs the source into this namespace, where every reader of
-    the namespace reads its copies, or with `access: mirrored` into the namespace's
-    mirror, where each copy is read by the readers its upload's access list admits; a
-    mirrored assignment answers 503 OVERLOADED `rollout_incomplete` until every live
-    process stores access lists. Another `access` switches a held source: its copies at
-    the previous home are retired and its next turn, once they are gone, sends every
-    document again to the new one. A switch to `mirrored` applies at once; a switch to
-    `namespace` widens who reads the copies, so it needs the `preview_sha256` of
-    knowledge.source.worker_assign_preview for the switch (409 PRECONDITION_FAILED,
-    `reason` `preview_required` without it, `preview_changed` when the preview no longer
-    holds); a switch while the previous one's copies are being retired answers
-    SOURCE_RETIRING, and one that waits for every live process to read a switch answers
-    503 OVERLOADED `rollout_incomplete`. A namespace administrator other than the worker
-    subject assigns, and the subject's kind decides the namespace
-    (SOURCE_WORKER_NAMESPACE): an agent's subject syncs only the agent's own namespace;
-    any other subject, a service account that runs a worker for a team, syncs only a
-    shared namespace, one that is no agent's own and takes a shared source. Only a
-    service account calling as itself is ever given a sync pass, so a source that names
-    a person is accepted and never synced. The assignment names a reader, the host's id
-    of a connection and the documents; its own fields hold no address, tool name or
-    credential, which the host's tool channel adds, and an item id is the host's opaque
-    id, shown to every reader of the namespace. A call that changes nothing writes
-    nothing. Only the subject that assigned the source changes it
-    (SOURCE_MANAGED_BY_REGISTRANT); another worker subject, reader or connection is a
-    remove and a new assignment (SOURCE_REPLACED), under another name or, once the
-    removed source's copies are retired, the same one: until then the name answers
-    SOURCE_RETIRING. Refused while the agent has lent its namespace to another agent
-    (SOURCE_WORKER_NAMESPACE_SHARED). `modes`, `lag_bounds` and `terms` set the source's
-    contract as knowledge.source.update does; a new profile digest has no qualification
-    report yet, so any rung but `none` waits for one (BAD_CONFIG `rung_unproven`)."""
+class WorkerAssignFields(BaseModel):
+    """What knowledge.source.worker_assign and its preview send."""
 
     org: str = Field(..., description="The org.")
     namespace: str = Field(
@@ -2791,6 +2761,40 @@ class KnowledgeSourceWorkerAssignInput(BaseModel):
 AccessSwitch = Literal["", "narrow", "widen"]
 
 
+class KnowledgeSourceWorkerAssignInput(PerItemInput, WorkerAssignFields):
+    """Assign a document source to a worker subject, or change that assignment: the
+    subject's own token then syncs the source into this namespace, where every reader of
+    the namespace reads its copies, or with `access: mirrored` into the namespace's
+    mirror, where each copy is read by the readers its upload's access list admits; a
+    mirrored assignment answers 503 OVERLOADED `rollout_incomplete` until every live
+    process stores access lists. Another `access` switches a held source: its copies at
+    the previous home are retired and its next turn, once they are gone, sends every
+    document again to the new one. A switch to `mirrored` applies at once; a switch to
+    `namespace` widens who reads the copies, so it needs the `preview_sha256` of
+    knowledge.source.worker_assign_preview for the switch (409 PRECONDITION_FAILED,
+    `reason` `preview_required` without it, `preview_changed` when the preview no longer
+    holds); a switch while the previous one's copies are being retired answers
+    SOURCE_RETIRING, and one that waits for every live process to read a switch answers
+    503 OVERLOADED `rollout_incomplete`. A namespace administrator other than the worker
+    subject assigns, and the subject's kind decides the namespace
+    (SOURCE_WORKER_NAMESPACE): an agent's subject syncs only the agent's own namespace;
+    any other subject, a service account that runs a worker for a team, syncs only a
+    shared namespace, one that is no agent's own and takes a shared source. Only a
+    service account calling as itself is ever given a sync pass, so a source that names
+    a person is accepted and never synced. The assignment names a reader, the host's id
+    of a connection and the documents; its own fields hold no address, tool name or
+    credential, which the host's tool channel adds, and an item id is the host's opaque
+    id, shown to every reader of the namespace. A call that changes nothing writes
+    nothing. Only the subject that assigned the source changes it
+    (SOURCE_MANAGED_BY_REGISTRANT); another worker subject, reader or connection is a
+    remove and a new assignment (SOURCE_REPLACED), under another name or, once the
+    removed source's copies are retired, the same one: until then the name answers
+    SOURCE_RETIRING. Refused while the agent has lent its namespace to another agent
+    (SOURCE_WORKER_NAMESPACE_SHARED). `modes`, `lag_bounds` and `terms` set the source's
+    contract as knowledge.source.update does; a new profile digest has no qualification
+    report yet, so any rung but `none` waits for one (BAD_CONFIG `rung_unproven`)."""
+
+
 class KnowledgeSourceWorkerAssignOutput(BaseModel):
     # The source assigned.
     name: str
@@ -2815,7 +2819,7 @@ class KnowledgeSourceWorkerAssignOutput(BaseModel):
     )
 
 
-class KnowledgeSourceWorkerAssignPreviewInput(KnowledgeSourceWorkerAssignInput):
+class KnowledgeSourceWorkerAssignPreviewInput(WorkerAssignFields):
     """Preview an assignment of a document source to a worker subject and write nothing.
     Send the exact input of knowledge.source.worker_assign: the call makes every check
     the assignment makes, answers the refusal the assignment would, and otherwise says

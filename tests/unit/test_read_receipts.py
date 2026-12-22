@@ -2022,6 +2022,46 @@ def test_a_document_search_receipts_each_chunk_at_its_revision(
     ]
 
 
+def test_a_document_search_receipts_the_copies_its_hits_list(
+    written: list[list[dict[str, Any]]],
+) -> None:
+    """Fails when a copy folded into a served hit, which the answer names and whose
+    passage it serves, is read without a receipt, on `knowledge.search` or on
+    `search.query`, whose knowledge section holds the hits dumped."""
+    from server.core.evidence import Alternate
+    from server.knowledge.api.models_knowledge import KnowledgeSearchInput, KnowledgeSearchOutput
+    from server.memory.api.models_loom_search import SearchInput, SearchOutput
+
+    copy = Alternate(
+        ref="doc:copy",
+        namespace="m",
+        source_uri="doc://copy",
+        chunk_idx=6,
+        revision=4,
+        why="same_text",
+    )
+    hits = [_document_hit(alternates=[copy])]
+
+    def note() -> None:
+        rr.note_document("n", "doc://a", revision=3, doc_version=11)
+        rr.note_document("m", "doc://copy", revision=4, doc_version=7)
+
+    expected = [
+        _receipt(DOCUMENT, "n", "doc://a", 3, "", 11, 2),
+        _receipt(DOCUMENT, "m", "doc://copy", 4, "", 7, 6),
+    ]
+    out = KnowledgeSearchOutput(results=hits, embedding_model="e")
+    _run(
+        _op(note, out, rr.knowledge_items), KnowledgeSearchInput(org="o", namespace="n", query="q")
+    )
+    assert _receipts(written) == expected
+    wire = SearchOutput.model_validate(
+        {"knowledge": out.model_dump(mode="json"), "coverage": SEARCHED}
+    )
+    _run(_op(note, wire, rr.search_query_items), SearchInput(org="o", namespace="n", query="q"))
+    assert _receipts(written)[2:] == expected
+
+
 def test_a_versionless_answer_records_the_hash_of_a_row_read_through_two_tables(
     written: list[list[dict[str, Any]]],
 ) -> None:
@@ -2783,6 +2823,20 @@ def test_a_document_passage_left_out_loses_its_receipt_and_its_neighbour_keeps_i
     assert not keep(Item(DOCUMENT, "n", "doc/a", 1, 1))
     assert not keep(Item(DOCUMENT, "n", "doc/b", 1, 0))
     assert keep(Item(DOCUMENT, "n", "doc/c", 1, 0)), "an item no dropped entry names"
+
+
+def test_a_kept_hits_copy_keeps_no_other_passage_of_its_address() -> None:
+    """Fails when a copy a kept hit lists names every chunk of its address: a dropped hit
+    at another chunk of that address would keep its receipt, and the copy of a dropped
+    hit would keep its own."""
+    copy = {"ref": "doc:c", "source_uri": "doc/b", "chunk_idx": 0, "revision": 1}
+    kept = {"results": [{"source_uri": "doc/a", "chunk_idx": 0, "alternates": [copy]}]}
+    gone = {**copy, "ref": "doc:d", "source_uri": "doc/c"}
+    dropped = [{"source_uri": "doc/b", "chunk_idx": 2, "alternates": [gone]}]
+    keep = rr._not_left_out(dropped, kept)
+    assert keep(Item(DOCUMENT, "n", "doc/b", 1, 0)), "the kept hit's copy"
+    assert not keep(Item(DOCUMENT, "n", "doc/b", 1, 2)), "the dropped hit"
+    assert not keep(Item(DOCUMENT, "n", "doc/c", 1, 0)), "the dropped hit's copy"
 
 
 def _knowledge_hit(uri: str, chunk: int) -> dict[str, Any]:
