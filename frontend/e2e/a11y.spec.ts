@@ -2,6 +2,7 @@ import { expect, test, type Page } from "@playwright/test";
 import { violations } from "./axe";
 import {
   boxOf,
+  catalogPages,
   codeReposFixture,
   HEALTH_WARNING,
   installApi,
@@ -991,7 +992,9 @@ for (const width of [1400, 375]) {
 
     for (const query of ["sources=open", "sources=open&sources_tab=catalogue", "sources=open&sources_tab=live"]) {
       test(`/library?${query} has no WCAG A/AA violations`, async ({ page }) => {
-        await installApi(page, { memoryRows: 8, knowledgeRows: 4, knowledgeSources: sources });
+        // The Catalogue shows a namespace admin's cards: spend, rate and lint.
+        const catalog = [catalogPages().admin];
+        await installApi(page, { memoryRows: 8, knowledgeRows: 4, knowledgeSources: sources, catalog });
         await page.goto(`/library?${query}`);
         await expect(page.getByRole("tablist", { name: "Document sources" })).toBeVisible();
         await page.waitForLoadState("networkidle");
@@ -1008,6 +1011,19 @@ for (const width of [1400, 375]) {
       await page.getByRole("button", { name: "design-docs", exact: true }).click();
       const dialog = page.getByRole("dialog", { name: "design-docs" });
       await expect(dialog.getByRole("heading", { name: "Jobs", exact: true })).toBeVisible();
+      expect(await violations(page)).toEqual([]);
+    });
+
+    test("a source's Edit card dialog", async ({ page }) => {
+      await installApi(page, { knowledgeRows: 4, knowledgeSources: sources, catalog: [catalogPages().admin] });
+      await page.route("**/v1/knowledge.source.inspect", (route) =>
+        route.fulfill({ json: { ...sources[0], documents: [], card: { description: "Design notes.", tags: [] } } }),
+      );
+      await page.goto("/library?sources=open");
+      await page.getByRole("button", { name: "design-docs", exact: true }).click();
+      await page.getByRole("dialog", { name: "design-docs" }).getByRole("button", { name: "Edit card…" }).click();
+      const card = page.getByRole("dialog", { name: "Edit card: design-docs" });
+      await expect(card.getByLabel("Description")).toHaveValue("Design notes.");
       expect(await violations(page)).toEqual([]);
     });
 
@@ -1076,5 +1092,20 @@ for (const width of [1400, 375]) {
       await expect(dialog.getByRole("tab", { name: "General" })).toHaveAttribute("aria-selected", "true");
       expect(await violations(page)).toEqual([]);
     });
+  });
+}
+
+// Add document with an audio file picked: its transcription options, at desktop and phone width.
+for (const width of [1400, 375]) {
+  test(`Add document's transcription options for an audio file at ${width} px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 });
+    await open(page, "/documents");
+    await page.getByRole("main").getByRole("button", { name: "Add document", exact: true }).first().click();
+    const dialog = page.getByRole("dialog", { name: "Add document", exact: true });
+    await dialog
+      .getByLabel("Choose a file to upload")
+      .setInputFiles({ name: "standup.m4a", mimeType: "audio/mp4", buffer: Buffer.from("audio") });
+    await expect(dialog.getByRole("group", { name: "Transcription" })).toBeVisible();
+    expect(await violations(page)).toEqual([]);
   });
 }

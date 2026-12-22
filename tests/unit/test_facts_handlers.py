@@ -273,8 +273,8 @@ async def test_facts_traverse_typed_walk_uses_triples_with_relation_filter(
     assert (
         params["rels"]
         == [
-            facts_handlers._query_relation("Modifies"),
-            facts_handlers._query_relation("wait on by"),
+            facts_handlers.query_relation("Modifies"),
+            facts_handlers.query_relation("wait on by"),
         ]
         == ["modifi", "wait_on_by"]
     )

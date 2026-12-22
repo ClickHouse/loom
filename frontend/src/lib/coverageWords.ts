@@ -50,6 +50,8 @@ export const REASON_WORDS: Readonly<Record<string, string>> = {
   not_configured: "not configured",
   sources_unread: "source states could not be read",
   cards_unread: "source cards could not be read",
+  sets_pending: "document sets not counted yet",
+  sets_unread: "document sets could not be read",
   lexical_capped: "very common words ranked over a sample",
   budget: "too many live calls at once",
   registration_refused: "its checks failed",

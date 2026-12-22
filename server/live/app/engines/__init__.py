@@ -3,8 +3,9 @@
 An adapter says what its engine accepts on an add (its credential modes, the fields it
 needs and the ones it refuses, the defaults a field left unset takes), whether it seals a
 secret, how it keeps its own options, which checklist proves a candidate, and how it
-parses a spec and proves its operations with their golden parameters. The handlers name
-no engine: they read the adapter.
+parses a spec and proves its operations with their golden parameters, and which runners
+run an approved operation and an ad hoc statement. The handlers name no engine: they read
+the adapter.
 """
 
 from __future__ import annotations
@@ -17,9 +18,10 @@ from typing import Any
 from server.live.api.models_sources import LiveSourceAddInput
 from server.live.app import checklist
 from server.live.app.checklist import Candidate
+from server.live.app.engines import clickhouse
 from server.live.domain import spec
 from server.live.domain.checks import CheckResult
-from server.live.domain.model import Spec
+from server.live.domain.model import Runner, Spec
 from server.live.domain.spec import SpecRefusal
 
 # (candidate, secret, *, principal) -> (results, the target's version, objects JSON)
@@ -62,6 +64,10 @@ class EngineAdapter:
     # no spec.
     parse_spec: SpecParser | None = None
     check_spec: SpecCheck | None = None
+    # What runs one approved operation of a leg; None: the engine runs none.
+    runner: Runner | None = None
+    # What runs one ad hoc statement that a reader wrote; None: the engine runs none.
+    sql_runner: Runner | None = None
 
 
 def _always(_: Candidate) -> bool:
@@ -79,6 +85,8 @@ ENGINES: dict[str, EngineAdapter] = {
         defaults=MappingProxyType({"port": 8443, "database": "default"}),
         parse_spec=spec.parse_spec,
         check_spec=checklist.check_spec,
+        runner=clickhouse.run_operation,
+        sql_runner=clickhouse.run_sql_leg,
     ),
 }
 

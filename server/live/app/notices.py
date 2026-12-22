@@ -25,7 +25,7 @@ _NOTES: Final[Mapping[NoticeKind, str]] = {
     "refused": (
         "Live source {name} in {namespace} stopped serving: its checklist failed ({items}). "
         "live.source.list shows each item and its fix; after the fix, run "
-        '`loom call live.source.check --namespace {namespace} --data \'{{"name": "{name}"}}\'`.'
+        "`loom live source check --namespace {namespace} --name {name}`."
     ),
 }
 

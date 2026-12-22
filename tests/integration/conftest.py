@@ -59,6 +59,7 @@ import pytest
 import pytest_asyncio
 
 from tests import _loop_state
+from tests._per_item_scope import handlers_run_as_a_read  # noqa: F401 — a fixture
 from tests.integration import _moved_tables
 from tests.integration._redact import redact
 from tests.integration._resources import (
@@ -363,12 +364,16 @@ async def _store_state_on_the_shared_loop(
     tests after it do not fail on it instead (`tests/_loop_state.py`). Then close the pool
     the test left on the shared loop: while it is open, a close on any other loop refuses,
     `_in_process.run`'s among them. The close runs after the forgetting, since state on
-    another loop makes it refuse too. No autouse fixture takes `monkeypatch`, so what a
-    test patched is put back before it reads."""
+    another loop makes it refuse too, and under the Postgres authority after the work the
+    test left running, which would open the pool again. No autouse fixture takes
+    `monkeypatch`, so what a test patched is put back before it reads."""
     from server.core import pg
+    from tests.integration import _in_process
 
     yield
     forgotten = _loop_state.forget_state_off(_shared_loop, _ch_connected_on)
+    if pg.enabled():
+        await _in_process.drain()
     await pg.close_pool()
     if forgotten:
         pytest.fail(forgotten, pytrace=False)

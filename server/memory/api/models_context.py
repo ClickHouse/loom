@@ -9,7 +9,7 @@ conversation snippets.
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import (
     BaseModel,
@@ -20,19 +20,23 @@ from pydantic import (
 )
 
 from server.code.domain.event_coverage import EventCoverage, OutOfDateGap
+from server.core.content_tag import CONTENT
 from server.core.naming import SENTINEL
-from server.core.read_envelope import Coverage
+from server.core.read_envelope import Applied, Coverage
+from server.identity.api.models_vocabulary import VocabularyManifest
+from server.identity.domain.vocabulary_match import MATCH_TEXT_CHARS
 from server.knowledge.api.models_discussion import DiscussionHit
 from server.memory.api.models_common import IdentityName, _Identity
 from server.memory.api.models_kinds import KindStateOptional
 from server.memory.api.models_trust import DecisionTrustOptional, without_unset_trust
 from server.memory.domain.event_refs import EventFlag
 from server.memory.domain.use_guidance import UseGuidance
+from server.operations.arguments import PerItemInput
 from server.operations.base import MCP_HIDDEN
 from server.operations.reply_shape import ReplyChars
 
 
-class ContextPackInput(_Identity, ReplyChars):
+class ContextPackInput(_Identity, ReplyChars, PerItemInput):
     # The user the pack reads for; "-" reads every user in the memories, profile,
     # procedures, runs and other_namespaces sections, and the rows filed under no user
     # in the stack and working-memory sections.
@@ -113,10 +117,11 @@ class ContextPackInput(_Identity, ReplyChars):
     )
     # Optional caller-specified block ordering. Values are section names: skills,
     # other_namespaces, working_memory, profile, namespace_health, namespace_guide,
-    # mentor, memory_stack, memories, taken_up_memories, procedures, decisions,
-    # knowledge, conversations, runs. Empty keeps Loom's default ordering. An order that
-    # puts a section ahead of skills or other_namespaces lets the pack's cut fall inside
-    # them; taken_up_memories follows memories by default, and the cut can fall inside it.
+    # mentor, vocabulary, memory_stack, memories, taken_up_memories, procedures,
+    # decisions, knowledge, conversations, runs. Empty keeps Loom's default ordering. An
+    # order that puts a section ahead of skills or other_namespaces lets the pack's cut
+    # fall inside them; taken_up_memories follows memories by default, and the cut can
+    # fall inside it.
     block_order: list[str] = Field(
         default_factory=list, max_length=16, json_schema_extra=MCP_HIDDEN
     )
@@ -145,8 +150,9 @@ class ContextPackInput(_Identity, ReplyChars):
             "mentor",
             "other_namespaces",
             "skills",
+            "vocabulary",
         ]
-    ] = Field(default_factory=list, max_length=14)
+    ] = Field(default_factory=list, max_length=15)
     # Decision-typed hits leave the memories block and render as their own
     # tagged <decisions> section carrying the structured record (scenario,
     # outcome, realized outcome). Same search, one more plane on the wire.
@@ -169,6 +175,25 @@ class ContextPackInput(_Identity, ReplyChars):
     # leaves the memories it lists out of its own sections, because the hook prints them
     # in slot 1. The MCP transport always sends false.
     attention_slot: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
+    # The "Team vocabulary" section: None serves it in every mode unless only_sections
+    # leaves it out; true adds it even when only_sections leaves it out, and always
+    # answers section_meta.vocabulary (`none` when nothing is delivered here, `dropped`
+    # when it could not be decided); false leaves it out.
+    include_vocabulary: bool | None = Field(default=None, json_schema_extra=MCP_HIDDEN)
+    # Vocabulary entries ('<kind>/<name>') the session already holds: not served again,
+    # and still counted as held when a governed definition of the same term is weighed.
+    # At most 200.
+    vocabulary_seen: list[Annotated[str, Field(max_length=420)]] = Field(
+        default_factory=list, max_length=200, json_schema_extra=MCP_HIDDEN
+    )
+    # The text the vocabulary is matched against when it is not `query`: a coding-agent
+    # plugin sends the prompt here when its recall searches other words.
+    vocabulary_query: str | None = Field(
+        default=None, max_length=MATCH_TEXT_CHARS, json_schema_extra=MCP_HIDDEN
+    )
+    # Startup only: also return `vocabulary_manifest`, what a coding-agent plugin needs to
+    # match prompts and files itself.
+    vocabulary_manifest: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
 
 
 class ScopedEnded(BaseModel):
@@ -184,7 +209,7 @@ class OutOfDateItem(BaseModel):
     memory_id: str
     # 'Out of date: project/auth-refactor "Auth refactor in progress; …" — PR #4127 merged
     # 2026-12-09.', at most 128 characters.
-    line: str
+    line: Annotated[str, CONTENT]
     event: EventFlag
 
 
@@ -214,7 +239,7 @@ class OutOfDateSlot(BaseModel):
 class ContextBlock(BaseModel):
     label: str
     section: str
-    rendered: str
+    rendered: Annotated[str, CONTENT]
     tokens_estimate: int
     citations: list[str] = Field(default_factory=list)
     priority: int = 0
@@ -264,9 +289,9 @@ class ContextPackOutput(BaseModel):
     # The pack as one text: each non-empty section in a `<name>` tag, in block order,
     # cut to `token_budget` plus the `skills`, `other_namespaces` and `taken_up_memories`
     # sections (at most 200, 400 plus 500 its guides share, and 300 tokens).
-    rendered: str
+    rendered: Annotated[str, CONTENT]
     # Each section's body by name, in block order; sections that rendered nothing are absent.
-    sections: dict[str, str]
+    sections: Annotated[dict[str, str], CONTENT]
     # One entry per non-empty section: label, body, token estimate, citations,
     # source count, and `priority` (its position in block order).
     blocks: list[ContextBlock] = Field(default_factory=list)
@@ -349,3 +374,10 @@ class ContextPackOutput(BaseModel):
     # section read and how current each is, the copies it left out for their state, and
     # one sentence.
     coverage: Coverage | None = None
+    # Startup with vocabulary_manifest: the compiled team vocabulary for local matching;
+    # null when the namespace delivers no entry or delivery is off.
+    vocabulary_manifest: VocabularyManifest | None = None
+    # Request options served differently from how they were asked: the
+    # `include_per_item` entry, with how many mirrored documents the caller may read
+    # that the knowledge section and the memory stack left out.
+    applied: list[Applied] = Field(default_factory=list)

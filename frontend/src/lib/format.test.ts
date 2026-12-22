@@ -14,6 +14,7 @@ import {
   truncate,
   sentenceCase,
   andList,
+  commaEntries,
   utcDay,
 } from "./format";
 
@@ -211,6 +212,14 @@ describe("andList", () => {
     expect(andList(["a"])).toBe("a");
     expect(andList(["a", "b"])).toBe("a and b");
     expect(andList(["a", "b", "c"])).toBe("a, b and c");
+  });
+});
+
+describe("commaEntries", () => {
+  // Fails when a typed list keeps a blank entry, a space around a name or a repeat.
+  it("reads a comma-separated field as trimmed entries, once each", () => {
+    expect(commaEntries("")).toEqual([]);
+    expect(commaEntries(" team:docs ,, kind:faq, team:docs ,")).toEqual(["team:docs", "kind:faq"]);
   });
 });
 

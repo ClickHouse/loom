@@ -114,7 +114,7 @@ overview](system-overview.md#deployment-topology).
   client and the migration runner pin `session_timezone = 'UTC'` and bind aware params
   in UTC: a server whose `<timezone>` is something else reads and writes the same
   instants.
-- **Retries never duplicate.** Every insert carries an `insert_deduplication_token` from
+- **Retries never duplicate.** An insert carries an `insert_deduplication_token` from
   the batch and a per-batch nonce (`insert_dedup_token`), so a retry after a dropped socket
   lands the batch once. An async insert is deduplicated by that token only, never by
   content, so two identical rows in one flush window both land. The token takes the
@@ -122,7 +122,14 @@ overview](system-overview.md#deployment-topology).
   given batched settings under a lease, or into a table whose writes carry unknown
   columns, is sent synchronously and deduplicated as a synchronous one. A caller that
   passes its own token names the row's identity instead, so two writers of one row land it
-  once: `conversation.save_message` writes a new transcript row this way.
+  once: `conversation.save_message` writes a new transcript row this way. An
+  `INSERT … SELECT` whose retry selects again what is left, such as a page of a source's
+  link retraction, is sent with no token (`execute(dedup=False)`): ClickHouse names each
+  block of a tokened insert by its index, so a retry after an attempt that committed some
+  blocks would drop as many of its own, whatever they hold. The retraction's retry starts
+  at the page a cut attempt was in, and its link statement writes again the tombstones
+  that attempt committed on the page, so their end rows land even when the view's block
+  was lost ([writing links](links.md#writing-links)).
 
 ### Batched inserts
 
@@ -536,17 +543,17 @@ conversations and the graph have no TTL. They leave only by an explicit delete, 
 writer-set expiry (`ttl_seconds`, applied by `memory_expiry_sweep` per the row's
 `on_expire`) or erasure. Tables with a schema TTL hold telemetry, caches or runner state:
 
-| Window     | Tables                                                                                                                                     |
-| ---------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
-| 60 minutes | `code_search_memo`                                                                                                                         |
-| 3 days     | `memory_webhook_outbox`, `memory_webhook_attempts`                                                                                         |
-| 7 days     | `llm_response_cache`, `code_scip_parts`                                                                                                    |
-| 30 days    | `events`, `embedding_cache`, `memory_drops`, `memory_extraction_queue`, `memory_ask_precedents`, `worker_status`, `code_scip_batches`      |
-| 90 days    | `erasure_requests`, `oauth_state`, `policy_decisions`                                                                                      |
-| 180 days   | `search_trace_log`, `memory_exposures`, `memory_exposure_breadth_hourly`, `consolidation_runs`, `code_search_trace`, `code_search_outcome` |
-| 400 days   | `loom_telemetry.sli_minute`                                                                                                                |
-| 5 years    | `erasure_reversals`                                                                                                                        |
-| other      | `idempotency` (at `expires_at`), `revoked_tokens` (10 days past token expiry), `context_blobs` (1 day past `expires_at`)                   |
+| Window     | Tables                                                                                                                                                      |
+| ---------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 60 minutes | `code_search_memo`                                                                                                                                          |
+| 3 days     | `memory_webhook_outbox`, `memory_webhook_attempts`                                                                                                          |
+| 7 days     | `llm_response_cache`, `code_scip_parts`, `code_paths_parts`                                                                                                 |
+| 30 days    | `events`, `embedding_cache`, `memory_drops`, `memory_extraction_queue`, `memory_ask_precedents`, `worker_status`, `code_scip_batches`, `code_paths_batches` |
+| 90 days    | `erasure_requests`, `oauth_state`, `policy_decisions`                                                                                                       |
+| 180 days   | `search_trace_log`, `memory_exposures`, `memory_exposure_breadth_hourly`, `consolidation_runs`, `code_search_trace`, `code_search_outcome`                  |
+| 400 days   | `loom_telemetry.sli_minute`                                                                                                                                 |
+| 5 years    | `erasure_reversals`                                                                                                                                         |
+| other      | `idempotency` (at `expires_at`), `revoked_tokens` (10 days past token expiry), `context_blobs` (1 day past `expires_at`)                                    |
 
 Operators can add retention to `audit_log`, `agent_events`, `memory`, `memory_embeddings`,
 `conversations`, `chunks` and `documents` with `LOOM_RETENTION_<TABLE>_DAYS`, and tiering
@@ -577,7 +584,9 @@ A TTL deletes in a merge that rewrites the parts holding expired rows, and a par
 takes one at most every `merge_with_ttl_timeout`. `agent_events`, `agent_events_private`
 and `memory_usage_events` set it to a day (4 hours is the default): their monthly
 partitions are the largest, and a month whose rows expire over 30 days takes about 30
-rewrites rather than about 180. An expired row stays up to a day.
+rewrites rather than about 180. An expired row stays up to a day. `live_handles` sets
+it to 900 s, so a part whose rows are all past their TTL drops within 15 minutes
+([live handles](live-broker.md#reply-shares-and-handles)).
 
 ### Retention stamps
 
@@ -2732,6 +2741,11 @@ versions.
   erasure. The other tables are narrow and keep `ALTER TABLE … DELETE`: its rewrite is
   cheap, and the bytes leave when it finishes. The saga polls each mutation by an embedded
   tag, and a residue census checks the result.
+- **A user erasure's verifier rewrite** (`verified_by.scrub`) is an `ALTER TABLE … UPDATE`
+  of `verified_by` alone on `loom.memory` and `loom.memory_versions`, over the rows of
+  any writer in the org that name the user as their verifier. It keeps each row's
+  version, so a `FINAL` read serves the same row with `<erased>` as its verifier, and the
+  census counts the rows that still name the user.
 - **A refused knowledge write's own chunks**: under the Postgres authority, a write
   refused because an erasure removed the document it was built from deletes the chunk
   rows it inserted (lightweight `DELETE FROM loom.chunks` by source and version,
@@ -2974,6 +2988,11 @@ send the same `query_id`. A carried insert prefixes it with `loom-carry/<process
 statement-shape hash and the first 200 characters; a statement that carries a secret, or
 one run as the analyst, gets the hash alone. A new background loop calls
 `server.core.ch.set_query_tag(...)`; work scheduled from a request keeps the request's tag.
+A step whose reads are told apart from the rest of its request runs them under
+`server.core.ch.query_step_tag(<step>)`, which adds the step's name after the request's
+tag and so keeps the operation and the request id first: `namespace.tune <id>
+code.domain_types` for the reads that draft entity types from code, and `facts.traverse
+<id> memory.facts_closure` for a closure's hops.
 
 ```sql
 -- ClickHouse work per operation over the last hour
@@ -3356,9 +3375,12 @@ commands require, its reads are Postgres statements), a mirror's per-row permiss
 and its admission of the access lists a catalogue count is kept by
 (`ReadPlan.admits`), the source retirement listing, a document source's reads of its
 stored copies, the idempotency replay read, the keyed revision lookup of a memory
-update resend and the read of the instance transfers' org index a reconcile after a
-Postgres restore ends a transfer by (`tests/unit/test_ch_decision_settings.py`, where a new
-decision statement adds its own).
+update resend, the read of the instance transfers' org index a reconcile after a
+Postgres restore ends a transfer by and the repository registry's reads of whether a
+namespace is a repository's, which the authorization gate asks before platform or org
+admin authority covers a namespace and the vocabulary reconcile pass asks under a retired
+repository's lease before it deletes the repository's ref rows
+(`tests/unit/test_ch_decision_settings.py`, where a new decision statement adds its own).
 Other reads keep the cache: a sequential read is not a decision read, so the mirror
 candidate stream, whose every candidate still passes the permission check, keeps what the
 cache skips. No statement under `server/` turns the query cache or the condition cache on,

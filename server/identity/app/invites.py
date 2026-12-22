@@ -57,6 +57,7 @@ from server.core.principals import (
     USER,
     end_user_revocation_subject,
     has_aliases,
+    is_public,
     is_reserved_subject,
     principal_id,
 )
@@ -74,7 +75,7 @@ from server.identity.api.models_grants import (
     _InviteEntry,
 )
 from server.identity.app import mail
-from server.identity.app.grants import enforce_principal_target, store_grant
+from server.identity.app.grants import enforce_principal_target, public_reserved, store_grant
 from server.identity.domain import invites as domain
 from server.identity.domain.grants import GrantState
 from server.identity.domain.join_policy import CODE_KIND, code_role_ceiling_violation, role_word
@@ -139,6 +140,8 @@ def _shown_name(subject: str) -> str:
 def _person(to: str) -> str:
     """`to` as a person's spelling, or a refusal that names the op for the others."""
     person = to.strip()
+    if is_public(person):
+        raise public_reserved()
     if not has_aliases(person.lower()) or is_reserved_subject(person):
         raise ValidationError(
             "invite a person by login handle or email; grants.create grants a service account "

@@ -14,9 +14,9 @@ from __future__ import annotations
 import re
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from functools import lru_cache
 from typing import Any, Final, NamedTuple, Protocol
 
+from server.core.ttl_cache import memo
 from server.memory.domain.graph_quality import canonical_entity_text
 from server.memory.domain.lineage import FLAGS_MAX, CheckFlag, Quote
 
@@ -451,7 +451,7 @@ def _osa(a: str, b: str, cap: int) -> int:
     return prev[-1]
 
 
-@lru_cache(maxsize=16)
+@memo(maxsize=16)
 def _speaker_patterns(speakers: tuple[str, ...]) -> _Speakers:
     """`names`: each speaker label and participant name that names somebody, and each of
     its words of two or more letters that is no generic label word, a full name winning
@@ -486,7 +486,7 @@ def _phrase_pattern(phrases: Iterable[str]) -> re.Pattern[str] | None:
     return re.compile(rf"(?<![\w])(?:{alternatives})(?![\w])", re.IGNORECASE)
 
 
-@lru_cache(maxsize=16)
+@memo(maxsize=16)
 def _glossary(terms: tuple[str, ...]) -> tuple[re.Pattern[str] | None, _Near]:
     """The glossary's exact-term pattern (whole words, any case, the longest first) and
     its near-term buckets: built once per run, whose decisions share it."""

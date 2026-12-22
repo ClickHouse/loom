@@ -13,7 +13,9 @@ channel the follow item waits on (`--confirm-channel`) or widens the backfill wi
 (`--backfill-days`, 0 to 3,650) needs `--members-notified`: without it the command prints
 the notice to post in each channel and the command that confirms it, and writes nothing.
 An add of a follow item alone needs none, since nothing of a followed channel is read
-before its notice is confirmed. A field an older server did not apply ends the command
+before its notice is confirmed. `add --private-channels members|namespace` reads private
+channels on a restricted namespace, and `namespace` access needs `--audience-attested`;
+both are set when the source is added. A field an older server did not apply ends the command
 with 1. `add --retention-days` and `--retention-scope` set the retention a source starts
 with, `add --rule-json` the exclusion rules, and `--follow-store` makes a recording
 source delete what Zoom deleted, read back with `knowledge.source.inspect` after the add;
@@ -373,9 +375,47 @@ def _register_add(ssub: Any) -> None:
         "0-3,650 (default 30); change it with update",
     )
     _attesting(p_add)
+    _private_channels(p_add)
     _kind_option(p_add)
     _rating(p_add)
     p_add.set_defaults(func=_cmd_add)
+
+
+def _private_channels(p: argparse.ArgumentParser) -> None:
+    # On add only: a source's access is set when it is added.
+    p.add_argument(
+        "--private-channels",
+        choices=("members", "namespace"),
+        default=None,
+        help="slack, on a restricted namespace when the deployment allows it: read the private "
+        "channels the app is in; members: each copy is readable by the channel's current "
+        "members only; namespace: by every reader of the namespace, which needs "
+        "--audience-attested",
+    )
+    p.add_argument(
+        "--audience-attested",
+        action="store_true",
+        default=False,
+        help="slack: state that the namespace's readers are the intended audience of the "
+        "private channels the source reads; only a person gives it",
+    )
+
+
+def _private_options(args: argparse.Namespace) -> dict[str, Any]:
+    """The `kind_options` the private-channel flags give."""
+    out: dict[str, Any] = {}
+    if access := getattr(args, "private_channels", None):
+        out["private_channels"] = {"access": access}
+    if getattr(args, "audience_attested", False):
+        out["audience_attested"] = True
+    return out
+
+
+def _private_flags(args: argparse.Namespace) -> list[str]:
+    """The run's private-channel flags, for a command that runs it again."""
+    access = getattr(args, "private_channels", None)
+    flags = option("--private-channels", access) if access else []
+    return [*flags, "--audience-attested"] if getattr(args, "audience_attested", False) else flags
 
 
 def _register_rotate(ssub: Any) -> None:
@@ -930,7 +970,8 @@ def _carding(p: argparse.ArgumentParser) -> None:
         default=[],
         metavar="KEY=TEXT",
         help="An item's description, by its item key such as channel:<id>; KEY= removes it; "
-        "repeatable",
+        "repeatable. KEY is the `key` of an `items` entry in "
+        "`loom sources catalog --source NAME --json`.",
     )
     p.add_argument(
         "--item-tag",
@@ -938,7 +979,8 @@ def _carding(p: argparse.ArgumentParser) -> None:
         default=[],
         metavar="KEY=TAG",
         help="Tag an item, KEY=TAG; repeat for more tags on one item. The tags given for an "
-        "item replace its stored tags; KEY= removes them.",
+        "item replace its stored tags; KEY= removes them. KEY is the `key` of an `items` "
+        "entry in `loom sources catalog --source NAME --json`.",
     )
     p.add_argument(
         "--authority",
@@ -1509,6 +1551,38 @@ def _paused_lines(out: dict[str, Any]) -> list[str]:
     return _source_lines(out, lines_of)
 
 
+def _link_lines(out: dict[str, Any]) -> list[str]:
+    """For each listed source whose last sync pass counted any link: what it wrote,
+    tombstoned, refused by reason, found invalid and cut at the per-item cap. An answer
+    without the fields, an older server's, names none."""
+
+    def count(sync: dict[str, Any], name: str) -> int:
+        value = sync.get(name)
+        return value if isinstance(value, int) and not isinstance(value, bool) else 0
+
+    def lines_of(source: dict[str, Any], sync: dict[str, Any]) -> list[str]:
+        found = sync.get("links_refused")
+        refused = {
+            str(k): v
+            for k, v in (found if isinstance(found, dict) else {}).items()
+            if isinstance(v, int) and not isinstance(v, bool) and v > 0
+        }
+        counts = [count(sync, f"links_{n}") for n in ("written", "retracted", "invalid", "capped")]
+        if not any(counts) and not refused:
+            return []
+        written, retracted, invalid, capped = counts
+        reasons = ", ".join(f"{_one_line(r)} {n}" for r, n in sorted(refused.items()))
+        name = _one_line(str(source.get("name") or ""))
+        when = _one_line(str(sync.get("last_synced_at") or ""))
+        return [
+            f"{name}: links last pass ({when}): {written} written, {retracted} retracted, "
+            f"{sum(refused.values())} refused{f' ({reasons})' if reasons else ''}, "
+            f"{invalid} invalid, {capped} capped"
+        ]
+
+    return _source_lines(out, lines_of)
+
+
 def _reader_option_lines(out: dict[str, Any]) -> list[str]:
     """For each listed source whose worker reported its reader's options: each option
     that is set, a nested one as its first value with the rest in parentheses. An
@@ -1669,6 +1743,7 @@ def _cmd_list(args: argparse.Namespace) -> int:
             + _tags_pending_lines(out)
             + _governance_lines(args, out)
             + _access_lines(out.get("sources") or [])
+            + _link_lines(out)
         )
 
     return _call(args, "knowledge.source.list", {}, notes=notes)
@@ -1804,6 +1879,8 @@ def _cmd_add(args: argparse.Namespace) -> int:
         if options is None:
             return 2
         body["kind_options"] = options
+    if private := _private_options(args):
+        body["kind_options"] = {**body.get("kind_options", {}), **private}
     budget = _flag_rate(args)
     if _rate_refused(args, budget or {}):
         return 2
@@ -1963,7 +2040,8 @@ def _add_flags(args: argparse.Namespace, out: dict[str, Any]) -> tuple[list[str]
     """The flags of the add command a Slack dry run prints, and the window its answer
     names, as the answer's words."""
     flags = ["--name", args.name, "--kind", args.kind, *_item_flags(args)]
-    flags += [*_option_flags(args), "--credential-file", args.credential_file]
+    flags += [*_option_flags(args), *_private_flags(args)]
+    flags += ["--credential-file", args.credential_file]
     if args.no_mining:
         flags.append("--no-mining")
     flags += _retention_flags(args)

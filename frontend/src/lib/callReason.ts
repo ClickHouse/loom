@@ -51,6 +51,8 @@ export const PAGE_OP_MIN_ROLE = {
   "namespace.get": "viewer",
   "namespace.taxonomy": "viewer",
   "knowledge.list": "viewer",
+  // Library → Sources' Catalogue tab and a source's Overview: every reader of the namespace.
+  "knowledge.catalog": "viewer",
   // The speaker erasure page's preview: the registry's writer; the handler asks admin on
   // each namespace it names.
   "erasure.speaker_preview": "writer",
@@ -177,6 +179,7 @@ export const PAGE_OP_MIN_ROLE = {
   "profile_schema.set": "admin",
   "profile_schema.clear": "admin",
   "namespace.register_ontology": "admin",
+  "namespace.confirm_ontology": "admin",
   "namespace.register_category": "writer",
   // Settings → Structure's Entity identity panel, the Graph view's Identity section and the
   // memory drawer's entity chip: anyone who reads the namespace reads identity, and a

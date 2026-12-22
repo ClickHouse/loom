@@ -94,6 +94,11 @@ WRITE_PATHS: dict[str, tuple[str, str]] = {
         "one row (id 0) drawn by the first write that holds a value, under the key's lease; "
         "a reseal re-inserts it whole at a higher version",
     ),
+    "entity_hash_key": (
+        "insert_once",
+        "one row (id 0) drawn by a boot or the first entity write, under the key's lease; "
+        "a reseal re-inserts it whole at a higher version",
+    ),
     "analysis_secrets": (
         "insert_once",
         "one row written by the first boot under the analysis lease; a reseal re-inserts it "
@@ -136,6 +141,7 @@ WRITE_PATHS: dict[str, tuple[str, str]] = {
     "code_gh_items": ("gap", "code"),
     "code_hook_events": ("builder", "test_code_hook_events.py"),
     "code_index_state": ("gap", "code"),
+    "code_paths_batches": ("builder", "test_repository_column_sets_match_schema.py"),
     "code_pr_decision_reads": ("builder", "test_repository_column_sets_match_schema.py"),
     "code_pr_history": ("gap", "code"),
     "code_pr_reviews": ("gap", "code"),
@@ -164,6 +170,14 @@ WRITE_PATHS: dict[str, tuple[str, str]] = {
     "document_anchors": ("builder", "test_repository_column_sets_match_schema.py"),
     "document_links": ("builder", "test_repository_column_sets_match_schema.py"),
     "document_link_targets": ("view", "document_link_targets_mv"),
+    "item_links": ("builder", "test_repository_column_sets_match_schema.py"),
+    "item_link_ends": ("view", "item_link_ends_mv"),
+    "address_aliases": ("builder", "test_repository_column_sets_match_schema.py"),
+    "address_alias_owners": ("view", "address_alias_owners_mv"),
+    "item_derivations": ("builder", "test_repository_column_sets_match_schema.py"),
+    "document_facets": ("builder", "test_repository_column_sets_match_schema.py"),
+    "document_facet_items": ("view", "document_facet_items_mv"),
+    "link_audit_labels": ("builder", "test_repository_column_sets_match_schema.py"),
     "document_drafts": ("builder", "test_repository_column_sets_match_schema.py"),
     "document_marks": ("builder", "test_repository_column_sets_match_schema.py"),
     "document_open_marks": ("builder", "test_repository_column_sets_match_schema.py"),
@@ -178,6 +192,7 @@ WRITE_PATHS: dict[str, tuple[str, str]] = {
     "entity_canonical_map": ("gap", "memory"),
     "entity_communities": ("gap", "memory"),
     "entity_decisions": ("builder", "test_entity_decisions_erasure.py"),
+    "entity_records": ("builder", "test_repository_column_sets_match_schema.py"),
     "entity_edge_memories": ("gap", "memory"),
     "entity_edge_rows": ("builder", "test_triple_row_links.py"),
     "entity_name_keys": (
@@ -234,6 +249,7 @@ WRITE_PATHS: dict[str, tuple[str, str]] = {
     "namespace_grants": ("gap", "platform"),
     "namespace_invites": ("builder", "test_grants_invite.py"),
     "namespace_ontology": ("builder", "test_repository_column_sets_match_schema.py"),
+    "ontology_code_refs": ("builder", "test_repository_column_sets_match_schema.py"),
     "namespace_policies": ("builder", "test_repository_column_sets_match_schema.py"),
     "namespace_types": ("gap", "platform"),
     "namespace_visits": ("gap", "platform"),

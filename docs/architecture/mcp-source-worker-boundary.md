@@ -74,9 +74,15 @@ authentication (`LOOM_AUTH_REQUIRED`) and mirrored sources
 answers `denied`. Version 1 of the JSON file contains a `workers` list. Each entry names
 a `worker_id`, HTTPS `origin`, grant `issuer`, and a `profiles` map from exact
 organization names to lists of profile entries. Each entry lists a `digest`, approved
-`modes` (any of `live`, `snapshot` and `selected_refresh`), and optional `team_access`
-and `person_authorization`. `person_authorization` is the operator's statement that the
-worker's profile carries an authorization block, so a person connects their own account
+`modes` (any of `live`, `snapshot` and `selected_refresh`), and optional `team_access`,
+`person_authorization` and `fields`. `fields` is the operator's statement of the
+profile's [field profile](mcp-source-worker.md#field-profiles), `keep` paths and
+`redact` lines as the worker's `profile_fields` prints them, at most 500 of each: Loom
+shows it to the administrator who approves the profile and enforces nothing with it,
+since the worker applies its own. A server one release behind refuses a routes file
+that holds the key, so it is added once every server replica runs a build that reads
+it. `person_authorization` is the operator's statement that the worker's profile
+carries an authorization block, so a person connects their own account
 on it from a browser ([a person's own authorization](#a-persons-own-authorization)); the
 file is refused when a worker entry holds such a profile and no
 `enrollment_verifier_file`, since the account is linked through an enrollment.
@@ -114,8 +120,9 @@ pages through the profiles the routes file provisions for the organization, up t
 a time, ordered by worker and digest. Each entry gives the provisioned modes and team
 access, the modes and team access the collection approves within that provision, whether
 the worker has an enrollment key, whether the stored approval is active even when the
-provision no longer allows any of its modes, and the approval generation as exact
-decimal text, `0` when the collection has none. It returns opaque identifiers only,
+provision no longer allows any of its modes, the field profile the routes file states
+(`fields`, null for none), and the approval generation as exact decimal text, `0` when
+the collection has none. It returns opaque identifiers only,
 never origins, certificates, keys or upstream credentials. The pages also hold the
 collection's active approvals of profiles the routes file no longer provisions, in the
 same order, with no provisioned or approved modes and their stored generation, so the

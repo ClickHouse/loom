@@ -4,7 +4,7 @@ authn → early rate charge (`charge_call`) and one of the org's in-flight slots
 (`tenant_slot`; a call whose token names no org takes its slot once authorized)
 → authz target → authz → the namespace `*` refusal (`wildcard_refusal`) → traffic
 class → namespace rate tier → what an admitted call leaves (`admitted`) → read scope →
-history policy → dispatch. HTTP and MCP
+per-item scope → history policy → dispatch. HTTP and MCP
 each verify the token and render refusals in their own protocol (a status +
 detail, an `isError` tool result); the decisions in between are made here, once:
 
@@ -36,7 +36,8 @@ detail, an `isError` tool result); the decisions in between are made here, once:
 - `authorize`: the refusal of `@me` and of a mirror's name first, then the call's
   write deadline (`server.core.write_deadline`), the cell's complete person and
   acted-for check (`authz.check_acted_for`) and the tenancy check
-  (`tenancy.ensure_held`), in that order in `tenancy.acted_for_and_held`, then
+  (`tenancy.ensure_held`), in that order in `tenancy.acted_for_and_held`, then a
+  grants-only bot's refusal (`bot_flags_gate`), then
   first-contact provisioning, the role + namespace gate (`authorize_op`, raising
   PermissionError / IdentityIncompleteError; a scoped token in its own org gets a
   refused default's own refusal instead, and where the deployment sets no default, its
@@ -65,6 +66,10 @@ detail, an `isError` tool result); the decisions in between are made here, once:
   the gate for that namespace (`policy_gate.gate_row`).
 - `read_scope`: the read scope (token ceiling and pin, narrowed by the
   request), resolved once and bound for the handler's store reads.
+- `per_item`: the per-item scope (`server.core.per_item_scope`), resolved once from the
+  op's census class, the call's `include_per_item`, the client's build and the automatic
+  mark, and bound for the handler's reads; `handled` puts its `applied` entry in the
+  answer.
 - `scope_completes`: whether the request's read scope would pass `read_scope` on
   another op, which the transports hand the mentor so that a narrowed call is pointed
   only at an op it is served. It binds nothing.
@@ -89,9 +94,11 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, Any, Final
+from typing import TYPE_CHECKING, Any, Final, Literal
 
-from server.auth import agents, org_host, tenancy
+from pydantic import BaseModel
+
+from server.auth import agents, bot_flags, org_host, tenancy
 from server.clients._http_errors import ConfigurationRefused, provider_refusal
 from server.code.app.common import (
     NoCodeNamespaceError,
@@ -102,7 +109,7 @@ from server.code.app.common import (
     plane_namespace_for,
     plane_org_for,
 )
-from server.core import fail_open, request_work
+from server.core import fail_open, per_item_scope, request_work
 from server.core.errors import (
     BackendUnavailableError,
     IdentityIncompleteError,
@@ -118,6 +125,7 @@ from server.core.naming import (
     is_reserved_name,
     present,
 )
+from server.observability.metrics import record_auth_refusal
 
 if TYPE_CHECKING:
     from server.auth.jwt import AuthInfo
@@ -182,18 +190,30 @@ class Target:
 
 def authz_target(op: Operation, *, org: Any, namespace: Any, auth: AuthInfo | None) -> Target:
     """The authorization target of a call whose request carries `org` /
-    `namespace`. Raises IdentityIncompleteError when an authenticated call
-    names a namespace with no resolvable org (auth off authorizes nothing)."""
+    `namespace`. Raises IdentityIncompleteError when a call names a namespace with no
+    resolvable org: an authenticated one, and one without a token on a server whose
+    identity provider is not `single-user` (sign-in off under another provider, or MCP in
+    open mode), where `caller_org` gives none and a `code.*` call takes only
+    `LOOM_CODE_ORG` (`plane_org_for`). Refusing it keeps rows out of an empty org."""
+    from server.settings import settings
+
     named_ns = present(namespace)
     resolved_org = resolve_org(op, org, auth)
     note_gate_default_refused(None)
     resolved_ns = named_ns or present(_plane_default(op, resolved_org))
     authz_ns = None if op.skip_namespace_authz else resolved_ns
-    if auth is not None and authz_ns is not None and resolved_org is None:
-        raise IdentityIncompleteError(
-            f"{op.name} names namespace {quoted_name(authz_ns)} but no org, and the token has no "
-            "single org to take it from; put `org` in the request"
-        )
+    if authz_ns is not None and resolved_org is None:
+        if auth is not None:
+            raise IdentityIncompleteError(
+                f"{op.name} names namespace {quoted_name(authz_ns)} but no org, and the token "
+                "has no single org to take it from; put `org` in the request"
+            )
+        if settings.effective_identity_provider() != "single-user":
+            raise IdentityIncompleteError(
+                f"{op.name} names namespace {quoted_name(authz_ns)} but no org, and a call "
+                "without a token takes one only on a single-user server; put `org` in the "
+                "request"
+            )
     return Target(
         org=resolved_org,
         namespace=authz_ns,
@@ -469,6 +489,7 @@ async def authorize(
     if auth is None:
         _note_admitted(target)
         return
+    bot_flags_gate(op, auth, target, transport=transport)
     from server.auth.answer_tokens import is_answer_token
     from server.auth.authz import scope_flags
     from server.auth.gateway import is_end_user
@@ -523,6 +544,19 @@ async def authorize(
         await _end_with_instead(op, e, auth, target)
         raise
     _note_admitted(target)
+
+
+def bot_flags_gate(op: Operation, auth: AuthInfo, target: Target, *, transport: str) -> None:
+    """A grants-only bot's answer, before anything is read or provisioned for the call
+    (`bot_flags.refusal`): the grant ops pass to their own checks, the person erasure's
+    ops are refused 403 `grants_only` by name, a content read as a missing namespace, and
+    every other op 403 `grants_only`. Raised before `authorize_op`, so no next step is
+    added."""
+    refused = bot_flags.refusal(auth, op, target.org or auth.org, target.namespace)
+    if refused is None:
+        return
+    record_auth_refusal(refused, transport=transport, surface="op")
+    raise refused
 
 
 async def _end_with_instead(
@@ -607,27 +641,29 @@ async def admitted(op: Operation, auth: AuthInfo | None, target: Target, *, tran
     unauthorized or rate-limited write registers nothing; an op that skips the namespace
     check registers nothing here, its handler authorizes what it names). The registration
     raises NewNameRefused for a new name of another alphabet than the rule's
-    (`namespace_autoregister.refuse_new_name`), which each transport answers. Nothing with
-    auth off. Both are waits the op's budget does not price (`request_work.gate_wait`)."""
-    if auth is None:
-        return
+    (`namespace_autoregister.refuse_new_name`), which each transport answers. A call
+    without a token leaves only the registration, and only on a single-user server. Both
+    are waits the op's budget does not price (`request_work.gate_wait`)."""
     from server.identity.app.namespace_autoregister import maybe_autoregister
     from server.identity.app.restricted_access import note_restricted_access
 
     with request_work.gate_wait():
-        await note_restricted_access(
-            auth, op=op.name, org=target.org, namespace=target.namespace, transport=transport
-        )
+        if auth is not None:
+            await note_restricted_access(
+                auth, op=op.name, org=target.org, namespace=target.namespace, transport=transport
+            )
         await maybe_autoregister(op, org=target.org, namespace=target.namespace, auth=auth)
 
 
 async def handled(
     op: Operation, auth: AuthInfo | None, target: Target | None, input_obj: Any, *, transport: str
 ) -> Any:
-    """The handler's answer. Once the handler has answered or failed, the call leaves
-    what its handler's own admission leaves (`_row_admitted`). A call a history rule
-    refuses in its handler, after the handler's check (`policy_gate.gate_row`), leaves it
-    too, as a call `policy` refuses has left what `admitted` wrote."""
+    """The handler's answer, with the per-item scope's `applied` entry when a read of the
+    request counted and the answer has `applied` (`per_item_scope.applied_entry`). Once the
+    handler has answered or failed, the call leaves what its handler's own admission
+    leaves (`_row_admitted`). A call a history rule refuses in its handler, after the
+    handler's check (`policy_gate.gate_row`), leaves it too, as a call `policy` refuses
+    has left what `admitted` wrote."""
     try:
         # A check that admits the caller on a namespace is kept only while the handler
         # runs: the stored answer of the call records what its handler asked.
@@ -637,7 +673,17 @@ async def handled(
         await _row_admitted(op, auth, target, transport=transport)
         raise
     await _row_admitted(op, auth, target, transport=transport)
-    return result
+    return _with_per_item_entry(result)
+
+
+def _with_per_item_entry(result: Any) -> Any:
+    """`result` with the per-item scope's `applied` entry after its own, in a copy; as it
+    is when no read of the request counted or the answer has no `applied`."""
+    entry = per_item_scope.applied_entry()
+    held = getattr(result, "applied", None)
+    if entry is None or not isinstance(result, BaseModel) or not isinstance(held, list):
+        return result
+    return result.model_copy(update={"applied": [*held, entry]})
 
 
 async def _row_admitted(
@@ -844,6 +890,27 @@ def _would_act_as_nobody(op: Operation) -> bool:
     return carries_identity and (not op.read_only or op.name == "cost.summary")
 
 
+def per_item(
+    op: Operation,
+    auth: AuthInfo | None,
+    input_obj: Any,
+    *,
+    transport: Literal["http", "mcp"],
+    sdk: str | None = None,
+    read: str | None = None,
+) -> None:
+    """Resolve the call's per-item scope and bind it for the request
+    (`server.core.per_item_scope`): from the op's census class, the `include_per_item` the
+    call sent and the call's facts (`per_item_facts.request_facts`): the client build `sdk`
+    names (`X-Loom-SDK`) and whether the client made the read on its own (`read`,
+    `X-Loom-Read: automatic`), neither of which an MCP tool call passes. Reads no store."""
+    from server.identity.app.per_item_facts import request_facts
+
+    facts = request_facts(op.name, auth, input_obj, transport=transport, sdk=sdk, read=read)
+    sent = getattr(input_obj, per_item_scope.FIELD, None)
+    per_item_scope.bind(per_item_scope.resolve(op.census_class, sent, facts))
+
+
 def scope_completes(op_name: str) -> bool:
     """Whether a call of `op_name` by the current caller would pass `read_scope`: one that
     names the user and session of the request's own read scope in each of the two fields
@@ -879,16 +946,13 @@ async def traffic_class(
     op: Operation, auth: AuthInfo | None, target: Target, args: Any
 ) -> tuple[str, str]:
     """The call's traffic class and where it came from, published on the
-    request context. An anonymous call reads only the process cache, never
-    the namespace registry. Fails open to `interactive`."""
-    from server.identity.app.traffic_class_registry import classify, classify_cached
+    request context. A call without a principal is classed by its hint, never
+    by the namespace registry (`classify`). Fails open to `interactive`."""
+    from server.identity.app.traffic_class_registry import classify
     from server.observability.traffic_class import set_current_traffic_class
 
     try:
-        if auth is None:
-            cls, source = classify_cached(auth, target.org, target.namespace, args)
-        else:
-            cls, source = await classify(auth, target.org, target.namespace, args)
+        cls, source = await classify(auth, target.org, target.namespace, args)
     except Exception as e:  # noqa: BLE001 — FAILS OPEN: classification never refuses a call
         fail_open.note("traffic_class", op.name, e)
         cls, source = "interactive", "default"

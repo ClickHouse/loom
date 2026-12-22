@@ -195,6 +195,20 @@ _DOCUMENT_DRAFTS = ("document_drafts.delete", ((L, "loom.document_drafts"),))
 # The turn maps, lightweight deletes: a user's by whole key.
 _DISCUSSION_TURNS_USER = ("discussion_turns.delete_by_user", ((L, "loom.discussion_turns"),))
 _DISCUSSION_TURNS_NS = ("discussion_turns.delete", ((L, "loom.discussion_turns"),))
+# The tables derived from one item, each owner-keyed table after the one holding its rows
+# in another order, lightweight; a user's rows by whole key, every version.
+_LINK_TABLES = (
+    (L, "loom.item_link_ends"),
+    (L, "loom.item_links"),
+    (L, "loom.address_aliases"),
+    (L, "loom.address_alias_owners"),
+)
+_FACET_TABLES = ((L, "loom.document_facets"), (L, "loom.document_facet_items"))
+_ITEM_LINKS = (
+    ("item_links.delete", _LINK_TABLES),
+    ("document_facets.delete", (*_FACET_TABLES, (L, "loom.item_derivations"))),
+    ("link_audits.delete", ((L, "loom.link_audit_labels"),)),
+)
 # The archive import decisions naming the user rewritten without the name, then their older
 # versions deleted; a namespace's jobs and decisions whole.
 _ARCHIVE_IMPORTS_USER = (
@@ -243,6 +257,7 @@ NS_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     ("entity_canonical_map.tombstone", ((D, "loom.entity_canonical_map"),)),
     ("entity_name_keys.delete", ((D, "loom.entity_name_keys"),)),
     ("entity_decisions.delete", ((D, "loom.entity_decisions"),)),
+    ("entity_records.delete", ((D, "loom.entity_records"),)),
     ("derived_facts.delete", ((D, "loom.derived_facts"),)),
     ("memory_reinforcement.delete", ((D, "loom.memory_reinforcement"),)),
     (
@@ -337,6 +352,7 @@ NS_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     _LIVING_DOCUMENTS_NS,
     _release_erased(1),
     _DISCUSSION_TURNS_NS,
+    *_ITEM_LINKS,
     (
         "conversations.tombstone",
         (
@@ -366,6 +382,7 @@ NS_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
             (L, "loom.code_hook_events"),
         ),
     ),
+    ("live_handles.delete", ((L, "loom.live_handles"),)),
     ("search_misses.delete", ((D, "loom.search_misses"),)),
     ("knowledge_gaps.delete", ((D, "loom.knowledge_gaps"),)),
     (
@@ -446,6 +463,15 @@ NS_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
         ),
     ),
     ("code_index.purge", ()),
+    (
+        # the vocabulary refs anchored in the code namespace, under its refs lease
+        "ontology_code_refs.purge",
+        (
+            ("OTHER", "INSERT"),  # the lease taken
+            (L, "loom.ontology_code_refs"),
+            (D, "loom._migration_lock"),  # and released
+        ),
+    ),
     ("authority_copy.forget", ()),
     ("knowledge_source_listings.delete", ((D, "loom.knowledge_source_listings"),)),
     ("knowledge_source_stats.delete", ((D, "loom.knowledge_source_stats"),)),
@@ -629,6 +655,7 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     _DOCUMENT_DRAFTS,
     _LIVING_DOCUMENTS_USER,
     _DISCUSSION_TURNS_USER,
+    *_ITEM_LINKS,
     _ARCHIVE_IMPORTS_USER,
     # The user's email aliases, then their name off the aliases they entered for others,
     # under the org's alias lease.
@@ -644,6 +671,7 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     ("grants.revoke", ((D, "loom.namespace_grants"),)),
     ("stewardship.scrub", ((U, "loom.stewardship_events"),)),
     ("decision_reviews.scrub", ((U, "loom.decision_reviews"),)),
+    ("verified_by.scrub", ((U, "loom.memory"), (U, "loom.memory_versions"))),
     (
         "source_rules.blank_requester",
         ((U, "loom.knowledge_source_rules"), (U, "loom.knowledge_source_changes")),
@@ -700,6 +728,7 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
             (L, "loom.code_hook_events"),
         ),
     ),
+    ("live_handles.delete", ((L, "loom.live_handles"),)),
     ("search_misses.delete", ((D, "loom.knowledge_gaps"), (D, "loom.search_misses"))),
     (
         "knowledge_reports.delete",
@@ -806,6 +835,8 @@ async def test_namespace_saga_trace(
     want = [
         ("memory.refusals", _SILENT),
         _SOURCES_RETIRE,
+        # A count of the open audio and video jobs: it changes nothing.
+        ("media_jobs.cut", _SILENT),
         _ARCHIVE_IMPORTS_NS,
         _push_delete(1 if scope_type == "namespace" else 2),
         (

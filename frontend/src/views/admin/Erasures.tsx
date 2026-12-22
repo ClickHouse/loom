@@ -10,6 +10,7 @@ import {
   getErasureStatus,
   listErasures,
   requestErasure,
+  type CopyReached,
   type ErasureExport,
   type ErasureListRow,
   type ErasureScope,
@@ -27,7 +28,7 @@ import { NO_NAMESPACE_PICKED, needsRole, useNamespaceRoleRead } from "../../lib/
 import { ACCESS_LOADING, roleGap, rolesUnseen } from "../../lib/callReason";
 import { useAbortableEffect } from "../../lib/hooks";
 import { ApiError } from "../../lib/errors";
-import { listTime } from "../../lib/format";
+import { listTime, listTimeTitle } from "../../lib/format";
 import { humanizeError } from "../../lib/errorWords";
 import { NameBadge } from "../../components/AgentBadge";
 import { ListState } from "../../components/ui/ListState";
@@ -43,6 +44,7 @@ import {
   MetaList,
   MetaRow,
   SectionHeading,
+  Summary,
   TipTarget,
   Unavailable,
   fieldError,
@@ -62,7 +64,7 @@ const ERASURE_STATE: Record<string, BadgeState> = { completed: "success", failed
 
 type ScopeKind = ErasureScope["scope_type"];
 /** A scope the Erase dialog offers: one the saga erases, or the preview of one person's
- *  words in meetings and chats, which opens its page. */
+ *  words and items across sources, which opens its page. */
 type Choice = ScopeKind | "speaker";
 
 /** The speaker page's start that a removal request's Start a speaker preview left for this
@@ -422,7 +424,7 @@ const STILL_RUNNING = "The erasure may still be running; it shows below as in pr
 const SCOPE_LABEL: Record<Choice, string> = {
   namespace: "This namespace",
   user_id: "One user id, across the org",
-  speaker: "A person's words in meetings and chats",
+  speaker: "A person's words and items across sources",
 };
 
 // What each scope of the Erase dialog does.
@@ -430,9 +432,9 @@ const ERASE_WORDS: Record<Choice, string> = {
   namespace:
     "Removes every memory, document, conversation and event Loom holds for the scope, then checks that none is left.",
   user_id:
-    "Removes every memory, document and agent conversation filed under this user id, the end user an agent or app named when it wrote them, in every namespace, then checks that none is left. What a person wrote with their own account is filed under another user id and stays: only an erasure of its namespace removes it. Their words in meetings and Slack threads stay too: 'A person's words in meetings and chats' removes those.",
+    "Removes every memory, document and agent conversation filed under this user id, the end user an agent or app named when it wrote them, in every namespace, then checks that none is left. What a person wrote with their own account is filed under another user id and stays: only an erasure of its namespace removes it. Their words in meetings and Slack threads stay too: 'A person's words and items across sources' removes those.",
   speaker:
-    "Removes one person's turns and messages from meeting transcripts and Slack threads, and the decisions that quote them. Does not remove their memories, documents or agent conversations: 'One user id, across the org' removes what is filed under their user id, and only an erasure of its namespace removes what they wrote with their own account.",
+    "Removes one person's turns and messages from meeting transcripts, Slack threads and issue threads, and the decisions that quote them. The preview also lists the accounts matched, their change-history rows and the mirrors that keep copies; this erasure leaves those. Does not remove their memories, documents or agent conversations: 'One user id, across the org' removes what is filed under their user id, and only an erasure of its namespace removes what they wrote with their own account.",
 };
 
 const UNCOUNTED = "Couldn't count the memories this person wrote under their own account";
@@ -669,7 +671,10 @@ function ErasureDetails({
     },
     [erasureId],
   );
-  const residue = Object.entries(status?.residue ?? {}).filter(([, n]) => n > 0);
+  // Stores with what they left, by label; a receipt written without them, by census key.
+  const residue: [string, number][] = status?.copies_reached
+    ? status.copies_reached.filter((c) => (c.residue ?? 0) > 0).map((c) => [c.label || c.store, c.residue ?? 0])
+    : Object.entries(status?.residue ?? {}).filter(([, n]) => n > 0);
   return (
     <Modal open onOpenChange={(v) => !v && onClose()} title="Erasure details" className="w-full max-w-[560px]">
       {!!error && <Alert role="alert" state="danger" text={humanizeError(error, { read: true })} />}
@@ -733,13 +738,18 @@ function ErasureDetails({
                 onClose={onClose}
               />
             ) : (
-              residue.map(([table, n]) => (
-                <div key={table} className="font-mono text-xs">
-                  {table}: {n}
+              residue.map(([store, n]) => (
+                <div key={store} className={status.copies_reached ? "text-xs" : "font-mono text-xs"}>
+                  {store}: {n}
                 </div>
               ))
             )}
           </MetaRow>
+          {status.copies_reached && status.copies_reached.length > 0 && (
+            <MetaRow label="Stores reached">
+              <StoresReached copies={status.copies_reached} />
+            </MetaRow>
+          )}
           <WrittenLeft status={status} />
         </MetaList>
       )}
@@ -747,7 +757,7 @@ function ErasureDetails({
       <ModalFooter>
         {status?.found && status.scope_type === "user_id" && status.status === "completed" && onSpeaker && (
           <Button type="secondary" htmlType="button" onClick={() => onSpeaker(userSpeakerStart(status.scope_value))}>
-            Also erase their words in meetings and chats…
+            Also erase their words and items across sources…
           </Button>
         )}
         <Button type="secondary" htmlType="button" onClick={onClose}>
@@ -755,6 +765,59 @@ function ErasureDetails({
         </Button>
       </ModalFooter>
     </Modal>
+  );
+}
+
+/** A store's note in words: why it is counted as it is. */
+function reachNote(copy: CopyReached): string {
+  const note = copy.note ?? "";
+  if (note.startsWith("noncurrent_days:")) {
+    const days = Number(note.slice("noncurrent_days:".length));
+    return `expire after ${days} day${days === 1 ? "" : "s"}`;
+  }
+  return REACH_NOTES[note] ?? "";
+}
+
+const REACH_NOTES: Record<string, string> = {
+  no_noncurrent_expiry: "no noncurrent expiry",
+  not_versioned: "not versioned: a delete is final",
+  lifecycle_unreadable: "bucket rules unreadable",
+  keys_not_listed: "keys not listed",
+  ttl: "expire by time",
+  codes_only: "mirrors: codes only",
+};
+
+/** One line per store an erasure reached, by label: what it left, when a copy that
+ *  expires by itself is gone, and why it is counted as it is. The stores that hold
+ *  nothing and say nothing more are folded under a count. */
+function StoresReached({ copies }: { copies: CopyReached[] }) {
+  const line = (c: CopyReached) =>
+    [
+      `${c.label || c.store}: ${c.residue ?? "not counted"}`,
+      c.gone_by ? `gone by ${listTimeTitle(c.gone_by)}` : "",
+      reachNote(c),
+    ]
+      .filter(Boolean)
+      .join(" · ");
+  const plain = (c: CopyReached) => c.residue === 0 && !c.gone_by && !c.note;
+  const shown = copies.filter((c) => !plain(c));
+  const folded = copies.filter(plain);
+  return (
+    <div className="space-y-1 text-xs">
+      {shown.map((c) => (
+        <div key={c.store}>{line(c)}</div>
+      ))}
+      {folded.length > 0 && (
+        <details>
+          <Summary>
+            {folded.length.toLocaleString()} more {folded.length === 1 ? "store" : "stores"} with nothing left
+          </Summary>
+          {folded.map((c) => (
+            <div key={c.store}>{line(c)}</div>
+          ))}
+        </details>
+      )}
+    </div>
   );
 }
 

@@ -3,9 +3,13 @@ digests behind a namespace, as portable rows."""
 
 from __future__ import annotations
 
-from pydantic import BaseModel, Field
+from typing import Annotated
 
+from pydantic import BaseModel, Field, model_validator
+
+from server.core.content_tag import CONTENT
 from server.memory.domain.okf_evidence import IMPORT_MAX_ITEMS
+from server.operations.arguments import PerItemInput
 from server.operations.reply_shape import ReplyChars
 
 
@@ -29,10 +33,10 @@ class EvidenceChunk(BaseModel):
 
 class EvidenceDigest(BaseModel):
     session_id: str
-    summary_text: str
+    summary_text: Annotated[str, CONTENT]
     agent: str = "-"
     user_id: str = "-"
-    key_facts: list[str] = Field(default_factory=list, fail_fast=True)
+    key_facts: Annotated[list[str], CONTENT] = Field(default_factory=list, fail_fast=True)
     derived_from: list[str] = Field(default_factory=list, fail_fast=True)
     valid_at: str = ""
     created_at: str = ""
@@ -40,17 +44,18 @@ class EvidenceDigest(BaseModel):
 
 class EvidenceEdge(BaseModel):
     """One live typed link of `loom.operator_edges`, once whichever authors hold it: the
-    bundle writes it as `relates_to` and the importer re-creates it with memory.link."""
+    bundle writes it as `relates_to` and the importer re-creates it with memory.link. Under
+    `own` it is the caller's row of the link, with that row's fields."""
 
     from_key: str
     to_key: str
     relation: str
     confidence: float = 1.0
-    explanation: str = ""
+    explanation: Annotated[str, CONTENT] = ""
     created_at: str = ""
 
 
-class MemoryExportEvidenceInput(ReplyChars):
+class MemoryExportEvidenceInput(ReplyChars, PerItemInput):
     org: str
     namespace: str
     # `edges` pages the namespace's live operator_edges.
@@ -62,6 +67,16 @@ class MemoryExportEvidenceInput(ReplyChars):
     # Include high chunks and history-held digests. A digest still needs complete,
     # current, eligible source proof; this flag never overrides that requirement.
     include_high: bool = False
+    # With `kind: edges`: True lists only the links the caller holds a live row of (one
+    # its token's subject authored), each with that row's fields, and leaves out a link
+    # only other authors hold. Default False: every live link, once.
+    own: bool = False
+
+    @model_validator(mode="after")
+    def _own_reads_edges(self) -> MemoryExportEvidenceInput:
+        if self.own and self.kind != "edges":
+            raise ValueError("own lists the caller's typed links: send it with kind edges")
+        return self
 
 
 class MemoryExportEvidenceOutput(BaseModel):
@@ -77,6 +92,9 @@ class MemoryExportEvidenceOutput(BaseModel):
     next_cursor: str = ""
     # Chunks or digests of this page left out as 'high' (see `include_high`).
     held_high: int = 0
+    # True when `edges` holds the caller's own rows alone, as `own` asked. An answer
+    # without it lists every author's links.
+    own: bool = False
 
 
 class MemoryImportEvidenceInput(BaseModel):

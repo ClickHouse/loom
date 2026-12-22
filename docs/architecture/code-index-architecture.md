@@ -22,10 +22,12 @@ is in [code index operations](../operations/code-index-operations.md).
 A code namespace is one repository branch at one commit. It has `kind='code'` in
 `loom.namespaces` (`code/app/index/registry.py`, `ensure_registered`), holds no
 memories, and keys every `code_*` row by `(org, namespace)`. Loom keeps one bare git
-mirror per repository, a cache of the remote recorded in ClickHouse: `code_ingest` clones
-a missing one (or `loom code init` does, ahead of time) and fetches it on every pass.
+mirror per repository, and per org for a repository added with `code.repo.add`, a cache
+of the remote recorded in ClickHouse: `code_ingest` clones a missing one (or
+`loom code init` does, ahead of time) and fetches it on every pass.
 `server/code/app/index/gitrepo.py` shells out to `git`; it has no working tree and writes
-nothing except `fetch`. Branches of one repository share the mirror.
+nothing except `fetch`. Branches of one repository share the mirror, within one org for
+a repository added with `code.repo.add`.
 
 CLI backfills resolve sibling imports and re-exports from the mirror at the pinned
 backfill commit, including their edge reconciliation pass. Search chunks can carry
@@ -167,15 +169,22 @@ can read.
 Every serving process can answer a history read (blame, bisect, citations, PR
 overlays, commit coverage), so every host keeps its own bare mirrors
 (`code/app/index/mirrors.py`). A mirror is a cache of its remote: ClickHouse names the
-remote, and any host can rebuild the mirror from it.
+remote, and any host can rebuild the mirror from it. For a repository added with
+`code.repo.add`, the mirror's directory is named for the org and the repository's registry
+key (`<name>_<digest>.git`, `<name>` the key's last path part in lower-case letters,
+digits and hyphens, cut to 40 characters) and the compiler-tier checkout's for the org and
+the namespace (`checkout-<namespace>_<digest>`), each digest the first 32 hex characters of
+the SHA-256 of the JSON list of the two, written without spaces and ASCII-escaped; an
+operator entry keeps the directories its configuration names.
 
 - **Warm-up.** At boot each process clones the mirrors of the indexed entries it lacks,
   `LOOM_CODE_MIRROR_WARMUP_CONCURRENCY` at a time, each after a random wait of up to
   30 s, so N replicas starting together do not all clone from GitHub at once. Clones
   run in the background: readiness does not wait for them.
 - **The cost of a new disk.** A host with an empty `LOOM_CODE_REPOS_ROOT` makes a full
-  bare clone of every indexed repository (several GB for a large one) before its
-  history reads answer. Warm-up stays on by default because a new replica must build
+  bare clone of every indexed repository (several GB for a large one), one per org for a
+  repository added with `code.repo.add`, before its history reads answer. Warm-up stays
+  on by default because a new replica must build
   its caches without an operator; put `LOOM_CODE_REPOS_ROOT` on a volume that outlives
   a rollout to pay it once per volume, not once per pod. The clones are full, not
   `--filter=blob:none`: a partial clone fetches each missing blob from the remote while
@@ -226,8 +235,9 @@ remote, and any host can rebuild the mirror from it.
   a read's) holds the mirror's `.fetch-lock`; the pass's fetch also counts as the host's
   round for the interval. The same loop runs `git gc --no-prune` when due and sweeps
   `LOOM_CODE_REPOS_ROOT`: mirrors, `checkout-*` trees and mirror lock files no active
-  entry names (restricted entries included) and half-done clones. It sweeps nothing
-  when the registry cannot be read.
+  entry names (restricted entries included) and half-done clones. It leaves a mirror
+  while a clone, a fetch or a gc holds one of its locks, and sweeps nothing when the
+  registry cannot be read.
 - **Sandbox.** A host without the repository-job sandbox clones or fetches a
   self-registered entry with a network remote only where
   `LOOM_CODE_SELF_SERVICE_GIT_UNSANDBOXED` is set, on the read path as in the worker
@@ -698,7 +708,8 @@ answers when its own cache misses. The entry is served only when the caller may 
 source, both namespaces share one restriction and one visibility, and every cited and shown
 file hashes the same in the branch; a copy is then stored in the branch. A branch added from
 the Repositories page takes the namespace it was added from as its vector source
-(`code_repos.base_namespace`) and never reads that namespace's cached answers.
+(`code_repos.base_namespace`), and its first index the nearest indexed sibling of the
+repository instead (`bootstrap.reuse_source`); it never reads that namespace's cached answers.
 
 Bulk passes leave extra copies per key until a merge. `code/app/index/compaction.py`
 runs `OPTIMIZE … FINAL` on the twin tables after a bulk pass. `code_chunks` is compacted
@@ -1647,7 +1658,8 @@ saturation. Per-symbol deduplication still removes repeated chunks of one defini
 and continuation pages retain the final served order.
 
 A reranker (`rerank` in the request, or `LOOM_CODE_SEARCH_RERANK_DEFAULT`) orders the
-units it reads and leaves their scores as they were, so the scores of a reranked page
+units through the last one its reply scores, or all of them when a reply with no scores
+changes the order, and leaves their scores as they were, so the scores of a reranked page
 do not descend. The reply serves those units in the reranker's order, apart from the
 named definitions:
 
@@ -2095,6 +2107,63 @@ deadline. Both read as unknown, so a slow mirror never turns a link positive and
 costs the memories that were checked at the head. The indexed head is read again after the
 ancestry checks, and a namespace whose head moved meanwhile reads as unknown.
 
+## Definition prints
+
+A link or anchor that follows a definition compares prints of it taken at two commits.
+`code.domain.definitions` gives each definition of a file these prints, from its
+tree-sitter parse where its language has a grammar (`declaration.has_grammar`: Python,
+TypeScript, JavaScript, Go, Java, Rust, C and C++):
+
+| Print            | What it covers                                             | What leaves it                                       |
+| ---------------- | ---------------------------------------------------------- | ---------------------------------------------------- |
+| `body_hash`      | every token, overloads and `#if` branches joined           | a comment, a reformat                                |
+| `sig_hash`       | the head: the tokens before the body, the name written `_` | a body edit, a rename                                |
+| `doc_blind_hash` | every token, docstrings left empty                         | a docstring edit                                     |
+| `own_hash`       | a container's tokens, each member as one placeholder       | a member's body edit, a rename or retype of a member |
+| `member_prints`  | each member's name and fingerprint                         | an edit to another member                            |
+| `members_sig`    | each direct member's name and head, in source order        | a member's body edit                                 |
+
+`member_lines` keeps the line each of those members is named on, for a reviewer. The
+members print also lists members the other prints leave out, as stored links and anchors
+hold those: a Go struct's fields and an interface's methods (its type has no body and no
+own print), a Rust tuple struct's fields (named by their index), a TypeScript interface's
+properties and its index, call and construct signatures, the members of a TypeScript,
+Java, Rust or C++ enum, and the declarations after a Java enum's constants. A member's
+head there ends before the body of the function a TypeScript field is bound to
+(`close = (r) => {`), and holds a Rust variant's fields. A member with no name token to
+single out (a tuple struct's field, a call signature, a bare TypeScript enum member) has
+every token as its head.
+
+Memory links and document anchors store and compare `body_hash`, `sig_hash`,
+`doc_blind_hash`, `own_hash` and `member_prints`, under the rules `fingerprint_version`
+names. They do not read `members_sig` or `member_lines`, so those change no stored link or
+anchor. `members_sig` tells a container whose member was renamed, retyped or given other
+parameters from one whose member bodies changed, which the own print cannot: it writes
+every member as the same placeholder.
+
+A language without a grammar has no parse to print from. Memory links and document
+anchors print a definition there by its whole text, so any edit to it, a comment
+included, changes its body, head and docstring-blind prints for them.
+`code.domain.symbol_prints` prints such a definition from its lines, under
+`PRINTS_VERSION`, for a follower that checks `has_grammar`; memory links and document
+anchors do not call it. One scan per language blanks its comments (`COMMENT_SYNTAX`: `--`
+and a dbt model's `{# #}` for SQL, `//` and `/* */` for C#, Kotlin, proto and Prisma, `#`
+for GraphQL and Ruby, …) and skips its strings. The prints come from what is left: the
+text, the text with its whitespace folded, the head with the name written `_`, the text
+with each direct child definition written as its name and head, and those children
+alone. A head runs from the definition's first line through the attribute and annotation
+lines before the line naming it (`[HttpGet]`, `@Throws(...)`), on through the lines a
+parameter list stays open over, and stops at the body: `{`, `=>`, or `=` after the
+parameter list (`fun total() = a + b`). Where it names, nests and ends is read outside
+strings, so `@GetMapping("/orders")` is an annotation over `fun orders(...)`, not the
+line naming it. A SQL function's or procedure's head runs through its parameters and
+what it returns, to `AS`, `IS`, `BEGIN` or `$$`; a ClickHouse function's parameters
+follow its `AS` (`AS (x, k) -> k * x`), so its head runs to the `->`. Any other SQL head
+and a Markdown head is its first line, as a SQL table's `(` opens its columns. A proto or
+Prisma field, a C# auto-property and a GraphQL field other than a root operation type's
+are not definitions in the index, so they stay in the container's own text. A language
+with no comment syntax there (Markdown, plain text) only has its whitespace folded.
+
 ## The code hook
 
 The coding-agent plugins run one code hook, `hooks/loom-code-shunt.mjs` (under OpenCode,
@@ -2501,12 +2570,14 @@ are in `lib/code-contract.mjs`. The server keeps the same reasons
 | `server/code/app/read_bundle.py`; `server/code/domain/bundle.py`; `server/code/store/index/bundle.py`                              | Scope bundles.                                                                                |
 | `server/code/domain/dir_scope.py`                                                                                                  | The `prefix` normalizer that scope bundles and module diagrams share.                         |
 | `server/code/app/rename/`, `server/code/domain/rename/`                                                                            | Rename plans.                                                                                 |
+| `server/code/domain/declaration.py`, `definitions.py`, `symbol_prints.py`                                                          | Definition prints.                                                                            |
 
 ## Related
 
 - [Code index overview](../features/code-index/overview.md) (languages and tiers),
   [freshness](../features/code-index/freshness.md),
   [history and PRs](../features/code-index/history-and-prs.md).
+- [Repositories with several branches](repository-branches.md) (shared chunk storage, the trunk and repository memories).
 - [Code index operations](../operations/code-index-operations.md).
 - [Adding language support](../development/adding-language-support.md).
 - [ClickHouse](clickhouse.md), [operations reference](../reference/operations.md#code).

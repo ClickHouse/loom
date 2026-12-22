@@ -13,12 +13,16 @@ This test reads every module under server/ with ast (function-level imports
 included), classifies both ends of each server import by path, and checks the
 rules below. Imports that break a rule today are listed in
 package_contract_allowlist.txt; the test fails on a new violation and on an
-allow-list line that no longer occurs, so the list only shrinks.
+allow-list line that no longer occurs, so the list only shrinks. It also
+imports the memory read paths first in a fresh process, where an import cycle
+shows that a test session, which imports them after other modules, hides.
 """
 
 from __future__ import annotations
 
 import ast
+import os
+import subprocess
 import sys
 from pathlib import Path
 
@@ -70,6 +74,7 @@ CORE_IO = (
     "server.core.hosts",
     "server.core.webhooks",
     "server.core.leases",
+    "server.core.sealed_keys",
     "server.core.governance_journal",
     "server.core.store",
     "server.core.object_store",
@@ -313,3 +318,19 @@ def test_the_follow_engine_imports_only_the_code_plane_and_the_core() -> None:
         if name.partition(".")[0] == "server"
         and not name.startswith(("server.code.", "server.core."))
     ]
+
+
+def test_the_memory_read_paths_import_first_in_a_fresh_process() -> None:
+    # `attribution_settings` imports `attribution_optout` where it calls it: imported at
+    # module load, it closed a cycle through the memory read paths and the namespace
+    # registry, and `consolidate` imported first failed on a partially initialized module.
+    done = subprocess.run(
+        [sys.executable, "-c", "import server.memory.app.consolidate"],
+        cwd=ROOT,
+        env={**os.environ, "LOOM_ENV_FILE": ""},
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+    assert done.returncode == 0, done.stderr[-2000:]

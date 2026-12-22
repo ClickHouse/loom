@@ -11,6 +11,7 @@ repository's reads, a lesson read asks `mirror_here` or `mirrors.present_dir`, a
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
@@ -41,6 +42,7 @@ from server.code.domain.index.repos import (
 from server.code.domain.index.state import StateEntry
 from server.code.store.index import CodeRepo
 from server.code.store.index.files import GLOB_PREFIXES_MAX
+from server.core import governance_journal
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -104,20 +106,45 @@ def configured_code_namespaces() -> list[list[str]]:
 
 
 async def indexed_head(org: str, namespace: str) -> str:
-    """The commit the namespace's fast tier has ingested; '' before its first pass."""
+    """The commit the namespace's fast tier has ingested; '' before its first pass. For
+    an entry another Loom instance indexes, read inside a code call that read its state,
+    the head of those rows (`shipments.recorded_state`): the call makes no other read of
+    that state."""
+    from server.code.app import shipments
+
+    if shipments.external(org, namespace):
+        state = shipments.recorded_state(org, namespace)
+        if state is not None:
+            return shipments.watch_of(state).head
     return await CodeRepo().get_state(org, namespace, "git_head")
 
 
 async def caught_up_heads(org: str, namespaces: Sequence[str]) -> dict[str, str]:
-    """Indexed heads that include the latest fetched tip of their branch."""
+    """Indexed heads that include the latest fetched tip of their branch. An entry
+    whose shipped index is half applied is not caught up: its head and tip name the
+    commit before, over rows of the shipment's commit (`shipment_unfinished`).
+
+    Another process applies a shipment and writes the row that names it, so a replica
+    that is behind that process must not answer for such an entry. When any namespace
+    asked is another Loom instance's to index, the read is sequentially consistent: the
+    one statement, for every namespace asked."""
     from server.code.app.common import mirror_fetch_overdue
     from server.code.app.index_status import published_clone_head
+    from server.code.domain.index.state import shipment_unfinished
+    from server.core.ch import sequential_reads
 
-    states = await CodeRepo().all_state_many([(org, ns) for ns in namespaces])
+    cfgs = {ns: repo_for_namespace(org, ns) for ns in namespaces}
+    shipped = any(externally_indexed(cfg) for cfg in cfgs.values())
+    with sequential_reads() if shipped else contextlib.nullcontext():
+        states = await CodeRepo().all_state_many([(org, ns) for ns in namespaces])
     caught_up = {}
     for (_, ns), state in states.items():
-        cfg = repo_for_namespace(org, ns)
-        if cfg is None or mirror_fetch_overdue((state.get("clone_head") or {}).get("updated_at")):
+        cfg = cfgs.get(ns)
+        fetched = (state.get("clone_head") or {}).get("updated_at")
+        external = externally_indexed(cfg)
+        if cfg is None or mirror_fetch_overdue(fetched, external=external):
+            continue
+        if shipment_unfinished(state, external=external):
             continue
         tip = published_clone_head(state, cfg.git_branch)
         if tip and (state.get("git_head") or {}).get("value") == tip:
@@ -350,10 +377,38 @@ async def file_candidates(
 ) -> list[Definition]:
     """`candidates` defined in `path`, read from that file's rows alone: a bare name the
     whole repository defines costs what its definitions in `path` cost."""
+    found = await indexed_file_definitions(
+        org, namespace, path, names=names, qualified_names=qualified_names
+    )
+    return [d for d, _ in found]
+
+
+# not a setting: the stored signature of a definition, its overloads' together
+SIGNATURE_CHARS = 500
+
+
+async def indexed_file_definitions(
+    org: str, namespace: str, path: str, *, names: list[str], qualified_names: list[str]
+) -> list[tuple[Definition, str]]:
+    """`file_candidates` with each definition's signature: the signatures of the name's
+    overloads in `path` in line order, joined by a newline and cut at `SIGNATURE_CHARS`,
+    so the same rows give the same text on every read."""
     rows = await CodeRepo().file_parser_definitions(
         org, namespace, path, names=names, qualified_names=qualified_names
     )
-    return _definitions(rows)
+    signatures: dict[str, list[str]] = {}
+    for r in rows:
+        signatures.setdefault(str(r["qualified_name"]), []).append(str(r.get("signature") or ""))
+    return [
+        (d, "\n".join(signatures[d.qualified_name])[:SIGNATURE_CHARS]) for d in _definitions(rows)
+    ]
+
+
+async def names_in_file(org: str, namespace: str, path: str, *, limit: int) -> list[str]:
+    """The names of the live symbols `path` defines, each once, in name order, from at
+    most `limit` rows."""
+    rows = await CodeRepo().symbol_names_for_paths(org, namespace, [path], limit=limit)
+    return list(dict.fromkeys(str(r["name"]) for r in rows))
 
 
 def _definitions(rows: Iterable[Mapping[str, Any]]) -> list[Definition]:
@@ -741,6 +796,9 @@ async def write_worker_cursors(values: Mapping[str, str], *, namespace: str) -> 
 
 
 async def delete_worker_cursors(names: Sequence[str], *, namespace: str) -> None:
-    """Every version of those cursors."""
+    """Every version of those cursors. A worker's cursors and owed items are its own
+    rows, which no reader is served, so their delete is housekeeping whichever pass or op
+    calls it; a delete of any other state row stays outside this path."""
     if names:
-        await CodeRepo().delete_state_keys("", namespace, list(names))
+        with governance_journal.not_journalled("store.settled"):
+            await CodeRepo().delete_state_keys("", namespace, list(names))

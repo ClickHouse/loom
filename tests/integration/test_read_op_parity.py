@@ -7,6 +7,7 @@ A module fixture writes the rows the requests name into a fresh org: the memory
 leg reads with a viewer token of that one namespace, and the vector's org is replaced by
 the fixture's. MCP answers in its own shape, so its leg is compared with the HTTP answer
 after the server's MCP shaping; an op MCP keeps off answers `OP_NOT_ON_MCP` there instead.
+An answer past the MCP reply ceiling is read page by page through its `cut.next`.
 
 Skips without LOOM_BASE_URL (tests/integration/conftest.py); the `knowledge.query` and
 `knowledge.get` cases also without LOOM_CH_HOST, since they write in this process.
@@ -68,6 +69,9 @@ def _mcp_op_shape(op: str) -> Callable[[dict[str, Any], dict[str, Any]], Any]:
 _MCP_SHAPE: dict[str, Callable[[dict[str, Any], dict[str, Any]], Any]] = {
     "search.query": lambda answer, args: lean_results.lean_search_result(answer, args, NAMESPACE),
 }
+# The ops whose answer is past the MCP reply ceiling, by the list a cut shortens: each page
+# names the next in `cut.next`, and the pages together list what HTTP answers.
+_MCP_PAGED = {"ops.capabilities": "ops"}
 
 
 @dataclass(frozen=True)
@@ -259,6 +263,25 @@ def _mcp_call(p: Parity, op: str, body: dict[str, Any]) -> tuple[dict[str, Any],
     return args, result
 
 
+def _mcp_pages(p: Parity, first: dict[str, Any], key: str) -> dict[str, Any]:
+    """The last page of an answer the MCP reply ceiling cut, read by following each page's
+    `cut.next`, holding the items at `key` of every page."""
+    assert first.get("cut", {}).get("reason") == "transport_ceiling", first.get("cut")
+    page, items = first, list(first[key])
+    while "cut" in page:
+        call = page["cut"]["next"]
+        # Through `loom_op` when the listing does not carry the op's own tool.
+        sent = call["arguments"]["arguments"] if call["tool"] == "loom_op" else call["arguments"]
+        assert page["next_cursor"] == sent["cursor"], page["cut"]
+        session = _session(p.base, p.viewer)
+        params = {"name": call["tool"], "arguments": call["arguments"]}
+        result = _mcp(p.base, p.viewer, "tools/call", params, session).json()["result"]
+        assert result["isError"] is False, result
+        page = result["structuredContent"]
+        items += page[key]
+    return {**page, key: items}
+
+
 @pytest.mark.parametrize("vector", list(VECTORS.values()), ids=list(VECTORS))
 def test_every_leg_gives_the_same_answer(
     parity: Parity,
@@ -298,6 +321,8 @@ def test_every_leg_gives_the_same_answer(
         assert result["isError"] is True and shown["code"] == http[1], result
     else:
         assert result["isError"] is False, result
+        if op in _MCP_PAGED:
+            shown = _mcp_pages(parity, shown, _MCP_PAGED[op])
         shaped = _MCP_SHAPE.get(op, _mcp_op_shape(op))(answered, args)
         # Each continuation as the `all` listing calls it.
         listing = Listing(transport="mcp", tools=parity.tools, writes=True)

@@ -140,22 +140,19 @@ def test_a_batch_reads_one_org_in_key_order_past_its_cursor() -> None:
 
 def test_a_deliveries_batch_moves_the_audit_row_of_the_journal_row_each_points_at() -> None:
     """No foreign key deletes a delivery with its revision: the deliveries' own batch does,
-    first, and each one owing its audit row moves the row its journal row holds, or else
-    the one of the revision an older build wrote, to the outbox. The revisions' batch after
-    it is a plain delete."""
-    deliveries, revisions = org_scope.PG_ORG_BATCHES[:2]
+    first, and each one owing its audit row moves the row its journal row holds to the
+    outbox."""
+    deliveries = org_scope.PG_ORG_BATCHES[0]
     assert deliveries.table == "loom.memory_deliveries" and deliveries.leased
     sql = org_scope._batch_sql(deliveries, ["ns", "7"])
     assert "DELETE FROM loom.memory_deliveries d USING batch b" in sql
-    assert "coalesce(j.payload->'audit', r.audit) AS audit" in sql
+    assert "j.payload->'audit' AS audit" in sql
     assert (
         "LEFT JOIN loom.memory_journal j ON (j.org, j.namespace, j.seq, j.committed_at) "
         "= (gone.org, gone.namespace, gone.seq, gone.committed_at)"
     ) in sql
     assert "INSERT INTO loom.audit_outbox" in sql
     assert "+ $5)" in sql  # the insert bound follows the cursor
-    assert revisions.table == "loom.memory_revisions" and not revisions.leased
-    assert "audit_outbox" not in org_scope._batch_sql(revisions, ["ns", "7"])
 
 
 async def test_a_journal_batch_locks_its_rows_before_it_deletes_them() -> None:
@@ -217,6 +214,37 @@ async def test_the_registry_batch_marks_the_org_changed_when_it_deleted_rows() -
     for conn, batch in ((Conn(0), registry), (Conn(2), org_scope.PG_ORG_BATCHES[0])):
         await org_scope.delete_pg_batch(conn, "acme", batch, None, 100)
         assert len(conn.sent) == 1, batch.table
+
+
+async def test_the_content_keys_batch_counts_a_key_delete_when_it_deleted_keys() -> None:
+    """A decision purge's next call then rewrites the key partition (`key_rewrite`)."""
+    from server.core import key_rewrite
+
+    class Conn:
+        def __init__(self, n: int) -> None:
+            self.n = n
+            self.sent: list[tuple[str, tuple[Any, ...]]] = []
+
+        async def fetchrow(self, sql: str, *args: Any) -> dict[str, Any]:
+            self.sent.append((sql, args))
+            return {"n": self.n, "left_s": None, "last": None}
+
+        async def execute(self, sql: str, *args: Any) -> None:
+            self.sent.append((sql, args))
+
+    (keys,) = [b for b in org_scope.PG_ORG_BATCHES if b.table == "loom.content_keys"]
+    deleted, none = Conn(2), Conn(0)
+    await org_scope.delete_pg_batch(deleted, "acme", keys, None, 100)
+    await org_scope.delete_pg_batch(none, "acme", keys, None, 100)
+    assert deleted.sent[1:] == [(key_rewrite._COUNT_DELETE, ("acme",))]
+    assert len(none.sent) == 1
+    # The answer keys' batch counts on the table of answer keys, which the deletion rewrites.
+    (answer_keys,) = [b for b in org_scope.PG_ORG_BATCHES if b.table == key_rewrite.ANSWER_KEYS]
+    deleted, none = Conn(1), Conn(0)
+    await org_scope.delete_pg_batch(deleted, "acme", answer_keys, None, 100)
+    await org_scope.delete_pg_batch(none, "acme", answer_keys, None, 100)
+    assert deleted.sent[1:] == [(key_rewrite._COUNT_ANSWER_KEY_DELETE, ())]
+    assert len(none.sent) == 1
 
 
 def test_the_batch_moves_audit_rows_by_the_deliveries_audit_bit() -> None:
@@ -1115,6 +1143,33 @@ async def test_a_failed_delete_counts_as_a_round_until_the_org_is_stuck(
     assert "loom.chunks keeps failing: Code: 241" in record.cursor["failed"]
     assert "clear that delete first" in caplog.text  # erase alone would go stuck again
     assert chs.deletes == [("loom.chunks", ["acme"])]  # later passes found it failing
+
+
+async def test_under_postgres_the_erase_rewrites_the_key_tables_after_the_batches(
+    job: tuple[_Store, _Tables], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The org's content keys and answer keys went in its batches: its key partition and the
+    table of answer keys are rewritten, so no copy of them stays in a file."""
+    from server.core import key_rewrite
+
+    rewritten: list[str] = []
+
+    async def partition(org: str) -> None:
+        rewritten.append(f"partition of {org}")
+
+    async def answer_keys() -> None:
+        rewritten.append("answer keys")
+
+    async def no_outbox(org: str) -> int:
+        return 0
+
+    monkeypatch.setattr(org_scope, "outbox_pending", no_outbox)
+    monkeypatch.setattr(org_delete.pg, "enabled", lambda: True)
+    monkeypatch.setattr(key_rewrite, "rewrite", partition)
+    monkeypatch.setattr(key_rewrite, "rewrite_answer_keys", answer_keys)
+    record = Deletion(org="acme", stop_from=NOW, d_s=0.0, step="erase")
+    assert await org_delete._erase_one(record) and record.step == "delete"
+    assert rewritten == ["partition of acme", "answer keys"]
 
 
 async def test_on_a_cell_the_erase_waits_for_a_pending_audit_row_but_not_a_parked_one(

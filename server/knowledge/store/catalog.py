@@ -23,11 +23,12 @@ from typing import Any, Literal, TypedDict, cast
 
 from server.core import ch_params
 from server.core.datetimes import utc_now
-from server.core.naming import not_reserved_sql
+from server.core.naming import MIRROR_PREFIX, not_reserved_sql
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.core.rmt_carry import register
 from server.core.versions import next_version
-from server.knowledge.domain.catalog_card import CHANNEL_ITEM
+from server.knowledge.domain import card_tags
+from server.knowledge.domain.catalog_card import CHANNEL_ITEM, COST_WINDOW_DAYS
 from server.knowledge.domain.slack import ADDRESS_PREFIX as CHAT_PREFIX
 from server.knowledge.domain.source_fields import (
     AUTHOR_KEY,
@@ -51,6 +52,10 @@ CARD_DEFAULTS: dict[str, Any] = {
     "examples": "[]",
     "archived_on": None,
     "preferred_sources": [],
+    # The contract an admin set, each canonical JSON (`contract_choice.columns_of`).
+    "mode_choices": "{}",
+    "lag_bounds": "{}",
+    "terms_override": "",
 }
 ROW_COLUMNS = (
     "org",
@@ -107,6 +112,9 @@ class CardRow(TypedDict):
     examples: str
     archived_on: date | None
     preferred_sources: list[str]
+    mode_choices: str
+    lag_bounds: str
+    terms_override: str
 
 
 def card_row(
@@ -411,7 +419,10 @@ TABLE_STATS = "loom.knowledge_source_stats"
 STATS_MIGRATION = 301  # the migration that creates the stats table
 STATS_READ_MAX = 100_000  # not a setting: rows one read of the stats returns, a statement's bound
 STATS_SOURCES_READ_MAX = 100_000  # not a setting: an org's sources one per-source read returns
-StatKind = Literal["item", "count", "clocks", "probe", "fields"]
+# A namespace's document sets are rows of no source (`source_id` ''): `sets` names the
+# generation of its `pushed` and `repo_set` rows that stands (`catalog_sets`).
+StatKind = Literal["item", "count", "clocks", "probe", "fields", "sets", "pushed", "repo_set"]
+SETS_SOURCE = ""  # the source id of a namespace's document set rows
 # Every column a stats row is written with but STAT_IDENTITY and the version (the column's
 # DEFAULT), with the value of a row that does not set it.
 STAT_DEFAULTS: dict[str, Any] = {
@@ -487,6 +498,7 @@ class ShownStat(TypedDict):
     item_private: bool
     follow_state: str
     confirmation: str
+    pending_since: datetime | None
     listing_state: str
     content_state: str
     content_at: datetime | None
@@ -663,31 +675,135 @@ def _clocked(rows: Sequence[Mapping[str, Any]]) -> dict[tuple[str, str, str], Cl
     }
 
 
+# A read pinned to the rows a first page read: those written at or before its time.
+_AT_OR_BEFORE = " AND computed_at <= {at:DateTime64(3, 'UTC')}"
+
+
+def _pinned(where: str, params: dict[str, Any], at_or_before: datetime | None) -> str:
+    if at_or_before is None:
+        return where
+    params["at"] = at_or_before
+    return where + _AT_OR_BEFORE
+
+
 async def newest_clocks_of(
     org: str,
     namespaces: Sequence[str],
     source_ids: Sequence[str],
     *,
+    at_or_before: datetime | None = None,
     ch: _CHClient | None = None,
 ) -> dict[tuple[str, str], Clocked]:
     """{(namespace, source id): newest clocks row} of `source_ids` in `namespaces`, which
-    says when each source was last refreshed and which item and count generations stand.
-    No FINAL: a generation has one clocks row (`_newest_sql`)."""
+    says when each source was last refreshed and which item and count generations stand;
+    the newest written `at_or_before` when given, so later pages of one catalogue read the
+    generations its first page read. No FINAL: a generation has one clocks row
+    (`_newest_sql`)."""
     if not namespaces or not source_ids:
         return {}
-    rows = await (ch or _default_client()).query_all(
-        _newest_sql(
-            "kind = 'clocks' AND org = {org:String} AND namespace IN {nss:Array(String)}"
-            " AND source_id IN {ids:Array(String)}"
-        ),
+    params: dict[str, Any] = {
+        "org": org,
+        "nss": sorted(set(namespaces)),
+        "ids": sorted(set(source_ids)),
+        "limit": len(set(namespaces)) * len(set(source_ids)),
+    }
+    where = _pinned(
+        "kind = 'clocks' AND org = {org:String} AND namespace IN {nss:Array(String)}"
+        " AND source_id IN {ids:Array(String)}",
+        params,
+        at_or_before,
+    )
+    rows = await (ch or _default_client()).query_all(_newest_sql(where), params=params)
+    return {key[1:]: clocked for key, clocked in _clocked(rows).items()}
+
+
+async def newest_sets(
+    org: str,
+    namespaces: Sequence[str],
+    *,
+    at_or_before: datetime | None = None,
+    ch: _CHClient | None = None,
+) -> dict[str, Clocked]:
+    """{namespace: newest `sets` row} of `namespaces`, which says when its document sets
+    were last read and which generation of their rows stands; the newest written
+    `at_or_before` when given. No FINAL, as `newest_clocks_of`."""
+    if not namespaces:
+        return {}
+    params: dict[str, Any] = {
+        "org": org,
+        "nss": sorted(set(namespaces)),
+        "none": SETS_SOURCE,
+        "limit": len(set(namespaces)),
+    }
+    where = _pinned(
+        "kind = 'sets' AND org = {org:String} AND namespace IN {nss:Array(String)}"
+        " AND source_id = {none:String}",
+        params,
+        at_or_before,
+    )
+    rows = await (ch or _default_client()).query_all(_newest_sql(where), params=params)
+    return {key[1]: clocked for key, clocked in _clocked(rows).items()}
+
+
+async def pushed_sets(
+    org: str,
+    namespace: str,
+    *,
+    reserved: str,
+    actors: Sequence[str],
+    top: int,
+    ch: _CHClient | None = None,
+) -> list[dict[str, Any]]:
+    """The `top` tags with the most live documents of `namespace` that every reader of it
+    may read (no access list, no user) and none of `actors` wrote, each with its count and
+    newest date: the sets pushed to the namespace. A tag `reserved` matches (a prefix Loom
+    writes) is none. FINAL: the tags of the newest versions."""
+    return await (ch or _default_client()).query_all(
+        "SELECT t AS tag, count() AS documents, max(dated_at) AS newest_at"
+        " FROM loom.documents FINAL"
+        " ARRAY JOIN arrayFilter(x -> NOT match(x, {reserved:String}), tags) AS t"
+        " WHERE org = {org:String} AND namespace = {ns:String} AND superseded_at IS NULL"
+        " AND actor NOT IN {actors:Array(String)} AND access_json = '' AND user_id = '-'"
+        " GROUP BY t ORDER BY documents DESC, newest_at DESC, t LIMIT {top:UInt32}",
         params={
             "org": org,
-            "nss": sorted(set(namespaces)),
-            "ids": sorted(set(source_ids)),
-            "limit": len(set(namespaces)) * len(set(source_ids)),
+            "ns": namespace,
+            "reserved": reserved,
+            "actors": sorted(set(actors)),
+            "top": int(top),
         },
     )
-    return {key[1:]: clocked for key, clocked in _clocked(rows).items()}
+
+
+async def repo_sets(
+    org: str,
+    namespace: str,
+    *,
+    root: str,
+    actor: str,
+    limit: int,
+    ch: _CHClient | None = None,
+) -> list[dict[str, Any]]:
+    """At most `limit` repository document sets of `namespace`, by their `repo:<id>` tag:
+    the live documents at addresses under `root` that `actor` wrote and every reader of
+    the namespace may read, counted with their newest date. FINAL, as `pushed_sets`."""
+    return await (ch or _default_client()).query_all(
+        "SELECT t AS tag, count() AS documents, max(dated_at) AS newest_at"
+        " FROM loom.documents FINAL"
+        " ARRAY JOIN arrayFilter(x -> startsWith(x, {tag:String}), tags) AS t"
+        " WHERE org = {org:String} AND namespace = {ns:String}"
+        " AND startsWith(source_uri, {root:String}) AND superseded_at IS NULL"
+        " AND actor = {actor:String} AND access_json = '' AND user_id = '-'"
+        " GROUP BY t ORDER BY documents DESC, t LIMIT {limit:UInt32}",
+        params={
+            "org": org,
+            "ns": namespace,
+            "tag": card_tags.REPO_PREFIX,
+            "root": root,
+            "actor": actor,
+            "limit": int(limit),
+        },
+    )
 
 
 async def newest_clocks(
@@ -844,3 +960,83 @@ async def contract_incidents(
         params={**scope_params, "org": org, "n": STATS_SOURCES_READ_MAX},
     )
     return [dict(r) for r in rows]
+
+
+# ---- the spend of a source: the ledger rows its turns (worker rows, a mirror's among them)
+# and its own operations (`knowledge.source.*`, such as its worker's puts) book to it
+# (`args['source_id']`)
+
+# Read first, on the narrow columns, so the args map is decoded for those rows alone.
+_BOOKED_SQL = (
+    "(kind = 'worker' OR startsWith(operation, 'knowledge.source.')) AND upstream_cost_usd > 0"
+)
+# A row's embedding share: its embedding models' entries of `cost_by_model`; a row with no
+# entry (no model call, or a build that did not write them) is embedding when it made no
+# model call. The rest of a row's spend is its model calls', which extraction makes.
+_EMBEDDING_USD_SQL = (
+    "if(empty(cost_by_model), if(llm_calls = 0, toFloat64(upstream_cost_usd), 0),"
+    " arraySum(e -> if(tupleElement(e, 'kind') = 'embedding',"
+    " toFloat64(tupleElement(e, 'cost')), 0), cost_by_model))"
+)
+# Spend in dollars of each source: (embedding, extraction).
+SourceCosts = dict[str, tuple[float, float]]
+
+
+async def _costs(
+    table: str,
+    scope: str,
+    params: Mapping[str, Any],
+    source_ids: Sequence[str],
+    ch: _CHClient | None,
+) -> SourceCosts:
+    wanted = sorted(set(source_ids))
+    if not wanted:
+        return {}
+    rows = await (ch or _default_client()).query_all(
+        "SELECT args['source_id'] AS source_id,"
+        f" sum({_EMBEDDING_USD_SQL}) AS embedding_usd,"
+        " greatest(sum(toFloat64(upstream_cost_usd)) - embedding_usd, 0) AS extraction_usd"
+        f" FROM {table} PREWHERE {_BOOKED_SQL}"
+        f" WHERE org = {{org:String}} AND {scope}"
+        " AND ts >= now64(3) - toIntervalDay({days:UInt16})"
+        " AND args['source_id'] IN {ids:Array(String)}"
+        " GROUP BY source_id LIMIT {n:UInt32}",
+        params={**params, "days": COST_WINDOW_DAYS, "ids": wanted, "n": len(wanted)},
+    )
+    return {
+        str(r["source_id"]): (float(r["embedding_usd"]), float(r["extraction_usd"])) for r in rows
+    }
+
+
+async def source_costs(
+    org: str, namespace: str, source_ids: Sequence[str], *, ch: _CHClient | None = None
+) -> SourceCosts:
+    """{source id: (embedding, extraction) dollars} of `source_ids` over the last
+    COST_WINDOW_DAYS, from the rows of `namespace`, the sources' own; a source with no
+    spend is absent. A mirrored source's mirror rows are `mirror_costs_of`'s. The ledger's
+    sort key `(org, namespace, agent, ts)` holds no source, so the read scans up to every
+    row of the namespace in the window's one or two monthly partitions, narrow columns
+    first: its cost follows the namespace's traffic, not the number of sources asked for."""
+    return await _costs(
+        "loom.agent_events",
+        "namespace = {ns:String}",
+        {"org": org, "ns": namespace},
+        source_ids,
+        ch,
+    )
+
+
+async def mirror_costs_of(
+    org: str, source_ids: Sequence[str], *, ch: _CHClient | None = None
+) -> SourceCosts:
+    """`source_costs` of the org's mirror rows in loom.agent_events_private: the spend of
+    mirrored sources' copies, which shows to platform admins alone. The `source_id` filter
+    leaves out the table's marked requests, whose args carry no source id; the mirror
+    prefix bounds the read to the mirror namespaces' range of the sort key."""
+    return await _costs(
+        "loom.agent_events_private",
+        "startsWith(namespace, {mirror:String})",
+        {"org": org, "mirror": MIRROR_PREFIX},
+        source_ids,
+        ch,
+    )

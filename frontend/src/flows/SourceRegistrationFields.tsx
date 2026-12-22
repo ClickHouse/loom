@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { Checkbox } from "@clickhouse/click-ui/Checkbox";
 import { NumberField } from "@clickhouse/click-ui/NumberField";
 import { PasswordField } from "@clickhouse/click-ui/PasswordField";
@@ -311,6 +312,7 @@ export function SourceRegistrationFields({
   allowShared,
   destination,
   repos,
+  slackPrivate,
 }: {
   form: SourceForm;
   set: SetField;
@@ -324,6 +326,8 @@ export function SourceRegistrationFields({
   destination?: SourceDestination;
   /** The repositories the person reads, which a shared source's documents may describe. */
   repos: readonly CodeRepoSummary[];
+  /** A shared slack source's Private channels section, under its channels. */
+  slackPrivate?: ReactNode;
 }) {
   const whoami = useStore((s) => s.whoami);
   const connected = form.credentialMode === "connected";
@@ -459,6 +463,7 @@ export function SourceRegistrationFields({
             ) : (
               <SourceFields form={form} set={set} />
             )}
+            {form.kind === "slack" && form.credentialMode === "shared" && slackPrivate}
             {/* A connected account's copies are mirrored, which are never mined: no switch. */}
             {form.credentialMode === "shared" && (
               <div>

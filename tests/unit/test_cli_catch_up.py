@@ -16,11 +16,12 @@ from typing import Any
 
 import httpx
 import pytest
-from loom import cli, cli_catch_up, cli_person
+from loom import _checkout, cli, cli_catch_up, cli_person
 from loom.cli_person import AGENT_MARKERS, TEXT
 
 from server.cli.login import SDK_COMMANDS
 from tests.unit.git_repo import git
+from tests.unit.test_checkout import NOT_SENT, SENT, reads_alike
 from tests.unit.test_cli_curator import _wired
 
 RUN = {
@@ -231,6 +232,50 @@ def test_a_repo_url_whose_user_name_holds_an_at_sign_is_sent_as_its_host_owner_a
     code, _, err = _catch_up(capsys, "src/", "--repo", url)
     assert (code, err) == (0, "")
     assert [sent["repo"] for sent in server.sent] == ["github.com/acme/other"]
+
+
+@pytest.mark.parametrize(("typed", "sent"), SENT)
+def test_a_repo_goes_as_a_text_both_builds_read_as_the_typed_repository(
+    monkeypatch, tmp_path, outside, capsys, typed: str, sent: str | None
+) -> None:
+    """Fails when `--repo` sends the host and path of a value written `host:path` whose
+    path holds a `:`, a text the two builds that serve during an upgrade read as two
+    repositories, so a position kept with `--remember` is kept under the repository
+    each reads in the value: such a value goes as read, and one that holds an `@` ends
+    the command with the line that holds none of it."""
+    kept = {**LISTED, "remembered": True, "remember_cause": ""}
+    server = _wired(monkeypatch, tmp_path, _Server(kept))
+    code, out, err = _catch_up(capsys, "src/", "--repo", typed, "--remember")
+    if sent is None:
+        assert (code, out, err) == (2, "", f"loom catch-up: {NOT_SENT}\n") and not server.sent
+        return
+    assert (code, err) == (0, "")
+    assert [(body["repo"], body["remember"]) for body in server.sent] == [(sent, True)]
+    assert reads_alike(typed, sent)
+
+
+@pytest.mark.parametrize(("origin", "sent"), SENT)
+def test_the_checkout_goes_as_a_text_both_builds_read_as_its_origin(
+    monkeypatch, tmp_path, checkout, capsys, origin: str, sent: str | None
+) -> None:
+    """Fails when the command names the checkout it reads, with no `--repo` or with one
+    that names it, by the host and path of an origin written `host:path` whose path
+    holds a `:`: the origin goes as read, and one that holds an `@` ends the command
+    with the line that offers `repo:<id>` and a code namespace and holds none of it."""
+    git(checkout, "remote", "set-url", "origin", origin)
+    server = _wired(monkeypatch, tmp_path, _Server(LISTED))
+    # A `--repo` that reads as the checkout: the origin's host and path with the `.git`
+    # the reduction cuts, so a name that ends in `.git` keeps it.
+    named = _checkout.host_and_path(origin) + ".git"
+    for argv in (["a.py"], ["a.py", "--repo", named]):
+        code, out, err = _catch_up(capsys, *argv)
+        if sent is None:
+            assert (code, out, err) == (2, "", f"loom catch-up: {_checkout.ORIGIN_NOT_SENT}\n")
+            continue
+        assert (code, err) == (0, "")
+        assert server.sent[-1] == {"path": "src/a.py", "limit": 100, "repo": sent}
+        assert reads_alike(origin, sent)
+    assert len(server.sent) == (0 if sent is None else 2)
 
 
 def test_a_server_without_the_op_exits_2(monkeypatch, tmp_path, outside, capsys) -> None:

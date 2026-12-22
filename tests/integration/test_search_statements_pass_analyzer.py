@@ -631,9 +631,8 @@ async def test_key_match_statements_pass_the_analyzer(ch_client) -> None:
 
 
 async def test_lexical_union_statement_passes_the_analyzer(ch_client) -> None:
-    """The lexical union leg (`hasAnyTokens` over the three
-    text columns, `ORDER BY lex_score DESC, distance ASC, memory_key`) keeps
-    its vector and its plain WHERE."""
+    """The lexical union leg's ranking (`hasAnyTokens` over the three text columns,
+    `ORDER BY lex_score DESC` then the key) keeps its plain WHERE."""
     from server.memory.app.retrieval.side_legs import _lexical_recall_fallback
 
     ch = StubCH()
@@ -642,7 +641,7 @@ async def test_lexical_union_statement_passes_the_analyzer(ch_client) -> None:
     assert len(ch.query_all_calls) == 1, "one statement: the lexical union read"
     sql, params = ch.query_all_calls[0]
     assert "PREWHERE" not in sql and "hasAnyTokens(" in sql
-    assert "ORDER BY lex_score DESC, distance ASC, e.memory_key ASC" in sql
+    assert "ORDER BY lex_score DESC, e.memory_key ASC" in sql
     try:
         ch_client.query(f"EXPLAIN QUERY TREE {sql}", parameters=params)
     except Exception as exc:  # pragma: no cover - the assertion message is the point

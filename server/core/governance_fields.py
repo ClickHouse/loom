@@ -87,10 +87,14 @@ class FieldRule:
 @dataclass(frozen=True)
 class TableKey:
     """A governance table's key, the ClickHouse type of each key column (for the stored-row
-    read), and whether the table is a Postgres head under the Postgres authority."""
+    read), whether the table is a Postgres head under the Postgres authority, and the
+    DEFAULT of each governed or write-once column whose DEFAULT is not its type's empty
+    value: what an insert that omits the column commits (tests/unit/test_governance_fields.py
+    ties the key and the defaults to `schemas/schema.sql`)."""
 
     columns: tuple[tuple[str, str], ...]
     in_postgres: bool = False
+    defaults: Mapping[str, Any] = field(default_factory=dict)
 
     @property
     def names(self) -> tuple[str, ...]:
@@ -119,10 +123,19 @@ _UNSET: Final = (None, 0)
 _NS_REDO = "namespace.register"
 _SA_REDO = "/v1/me/service_accounts.create"
 _BOT_REDO = "/v1/admin/bots.create"
+# The ClickHouse migration that adds a bot's flag columns, the one constant naming it
+# (schemas/migrations/321_bot_flags.sql; tests/unit/test_bot_flags.py ties it to the file).
+BOT_FLAG_COLUMNS_MIGRATION: Final = 321
 _SETTINGS_REDO = "/v1/admin/settings.set"
 _LIVE_GRANT = {"status": "active", "revoked_at": None}
 _OPEN_INVITE = {"state": "open"}
 _EXCLUSION = {"kind": EXCLUSION_RULE_KINDS}
+
+
+def _bot_flag(kind: FieldKind, **rule: Any) -> FieldRule:
+    """A bot flag column's rule: filed on the bot's org, journalled from its migration."""
+    return FieldRule(kind, "org", _BOT_REDO, since=BOT_FLAG_COLUMNS_MIGRATION, **rule)
+
 
 GOVERNED_FIELDS: Final[Mapping[tuple[str, str], FieldRule]] = {
     # -- grants: a live grant is active with no revocation stamp
@@ -356,6 +369,28 @@ GOVERNED_FIELDS: Final[Mapping[tuple[str, str], FieldRule]] = {
         "limit", "org", _BOT_REDO, default=3600
     ),
     ("loom.machine_identities", "max_agents"): FieldRule("limit", "org", _BOT_REDO, default=1000),
+    # A bot's flags (server/auth/bot_flags.py): a narrowing flag set restricts, and an
+    # attribute that lets it act for more widens.
+    **{
+        ("loom.machine_identities", flag): _bot_flag("flag_on_restrictive", default=False)
+        for flag in ("read_only", "grants_only", "require_audience")
+    },
+    ("loom.machine_identities", "grants_only_max_role"): _bot_flag(
+        "rank", order=("", "writer"), default=""
+    ),
+    ("loom.machine_identities", "acting_for"): _bot_flag(
+        "per_value",
+        values={"": "widening", "attribution": "widening", "strict": "restrictive"},
+        default="",
+    ),
+    ("loom.machine_identities", "delegation"): _bot_flag(
+        "per_value", values={"": "restrictive", "consented": "widening"}, default=""
+    ),
+    ("loom.machine_identities", "public_client"): _bot_flag("flag_off_restrictive", default=False),
+    **{
+        ("loom.machine_identities", attribute): _bot_flag("set_diff")
+        for attribute in ("redirect_uris", "reads_as", "audience_groups")
+    },
     # -- blacklist: a lifted pattern lets its matches be written again
     ("loom.blacklist", "tombstoned_at"): FieldRule(
         "presence", "namespace", "blacklist.add", set_restricts=False
@@ -726,6 +761,7 @@ ORDINARY_FIELDS: Final[Mapping[tuple[str, str], str]] = {
         "claims",
         "agent_claim",
         "jwks_uri",
+        "client_id_url",
     ),
     **_ordinary("loom.machine_identities", _BOOK, "updated_by", "updated_at", "version"),
     **_ordinary("loom.blacklist", _KEY, "org", "namespace", "pattern_id"),
@@ -780,9 +816,20 @@ EXPECTED_GOVERNANCE_TABLES: Final[Mapping[str, str]] = {
 
 TABLE_KEYS: Final[Mapping[str, TableKey]] = {
     "loom.namespace_grants": TableKey(
-        (("org", "String"), ("namespace", "String"), ("subject", "String")), in_postgres=True
+        (("org", "String"), ("namespace", "String"), ("subject", "String")),
+        in_postgres=True,
+        defaults={"status": "active"},
     ),
-    "loom.namespaces": TableKey((("org", "String"), ("namespace", "String")), in_postgres=True),
+    "loom.namespaces": TableKey(
+        (("org", "String"), ("namespace", "String")),
+        in_postgres=True,
+        defaults={
+            "active": True,
+            "visibility": "private",
+            "classification": "standard",
+            "join_policy": "inherit",
+        },
+    ),
     "loom.legal_holds": TableKey(
         (("org", "String"), ("namespace", "String"), ("hold_no", "UInt32"))
     ),
@@ -797,30 +844,46 @@ TABLE_KEYS: Final[Mapping[str, TableKey]] = {
         )
     ),
     "loom.knowledge_sources": TableKey(
-        (("org", "String"), ("namespace", "String"), ("name", "String")), in_postgres=True
+        (("org", "String"), ("namespace", "String"), ("name", "String")),
+        in_postgres=True,
+        defaults={"active": True, "access": "namespace"},
     ),
     "loom.principal_groups": TableKey((("org", "String"), ("group_id", "String"))),
     "loom.knowledge_group_members": TableKey(
         (("org", "String"), ("namespace", "String"), ("source_id", "String"), ("group", "String"))
     ),
     "loom.scim_users": TableKey((("id", "String"),)),
-    "loom.service_accounts": TableKey((("org", "String"), ("name", "String")), in_postgres=True),
+    "loom.service_accounts": TableKey(
+        (("org", "String"), ("name", "String")),
+        in_postgres=True,
+        defaults={"inherit_creator_grants": True, "ns_roles": "{}"},
+    ),
     "loom.sso_links": TableKey(
         (("email", "String"), ("org", "String"), ("namespace", "String")), in_postgres=True
     ),
-    "loom.code_repos": TableKey((("org", "String"), ("namespace", "String")), in_postgres=True),
+    "loom.code_repos": TableKey(
+        (("org", "String"), ("namespace", "String")),
+        in_postgres=True,
+        defaults={"classification": "standard", "join_policy": "open", "active": True},
+    ),
     "loom.code_repo_groups": TableKey((("org", "String"), ("repo_group", "String"))),
     "loom.org_admins": TableKey((("org", "String"), ("subject", "String")), in_postgres=True),
     "loom.org_retention": TableKey((("org", "String"),), in_postgres=True),
     "loom.namespace_invites": TableKey(
-        (("org", "String"), ("namespace", "String"), ("invite_id", "String")), in_postgres=True
+        (("org", "String"), ("namespace", "String"), ("invite_id", "String")),
+        in_postgres=True,
+        defaults={"state": "open"},
     ),
-    "loom.machine_identities": TableKey((("name", "String"),)),
+    "loom.machine_identities": TableKey(
+        (("name", "String"),),
+        defaults={"max_token_s": 3600, "max_agents": 1000, "max_access_token_s": 3600},
+    ),
     "loom.blacklist": TableKey(
         (("org", "String"), ("namespace", "String"), ("pattern_id", "UUID"))
     ),
     "loom.speaker_suppressions": TableKey(
-        (("org", "String"), ("namespace", "String"), ("entry_id", "String"))
+        (("org", "String"), ("namespace", "String"), ("entry_id", "String")),
+        defaults={"counts": "{}"},
     ),
     "loom.runtime_overrides": TableKey((("kind", "String"), ("key", "String")), in_postgres=True),
 }
@@ -854,10 +917,38 @@ def canon(value: Any) -> Any:
     return value
 
 
-def _column_default(value: Any) -> Any:
-    """What a version-row insert commits for a column the row omits: the empty value of
-    the stored one's type."""
-    return type(value)() if isinstance(value, list | dict | str | int | bool) else None
+def _column_default(table: str, name: str, stored: Any) -> Any:
+    """What a version-row insert commits for a column the row omits: the DEFAULT the
+    table's definition names (`TableKey.defaults`), else the empty value of the stored
+    one's type."""
+    defaults = TABLE_KEYS[table].defaults
+    if name in defaults:
+        return defaults[name]
+    return type(stored)() if isinstance(stored, list | dict | str | int | bool) else None
+
+
+def _committed(
+    table: str, old: Mapping[str, Any] | None, new: Mapping[str, Any] | None
+) -> Mapping[str, Any] | None:
+    """`new` as its insert commits it, which a field and the columns its `live_when` names
+    then read: a governed or write-once column it omits takes its column default. Over a
+    stored row that is each such column `old` holds (`_column_default`); a new row takes
+    each DEFAULT the table names, and any other field reads as its rule's default. Any
+    other key of `old` is a column nothing compares, or a read alias."""
+    if new is None:
+        return None
+    if old is None:
+        omitted = {n: v for n, v in TABLE_KEYS[table].defaults.items() if n not in new}
+    else:
+        omitted = {
+            name: _column_default(table, name, value)
+            for name, value in old.items()
+            if name not in new
+            and (
+                (table, name) in GOVERNED_FIELDS or ORDINARY_FIELDS.get((table, name)) == WRITE_ONCE
+            )
+        }
+    return {**new, **omitted} if omitted else new
 
 
 def _decoded(value: Any) -> Any:
@@ -905,7 +996,8 @@ def _members(rule: FieldRule, value: Any) -> set[str]:
 
 def _digest(value: Any) -> str:
     text = value if isinstance(value, str) else json.dumps(canon(value), sort_keys=True)
-    return hashlib.sha256(text.encode()).hexdigest()
+    # A lone surrogate (half a UTF-16 pair) has no strict UTF-8 form.
+    return hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()
 
 
 def _limit(rule: FieldRule, value: Any) -> float | None:
@@ -1107,24 +1199,27 @@ def _rules(table: str, row: Mapping[str, Any]) -> list[tuple[str, FieldRule]]:
     return [(f, r) for (t, f), r in GOVERNED_FIELDS.items() if t == table]
 
 
-def unclassified_fields(
-    table: str, old: Mapping[str, Any] | None, new: Mapping[str, Any] | None
-) -> list[str]:
-    """The committed fields in neither list, and the write-once columns a stored and a
-    committed row differ in (a column the committed row omits reads as its default)."""
-    out = [
+def unclassified_fields(table: str, row: Mapping[str, Any] | None) -> list[str]:
+    """The columns of a committed row in neither list."""
+    return [
         name
-        for name in new or ()
+        for name in row or ()
         if (table, name) not in GOVERNED_FIELDS and (table, name) not in ORDINARY_FIELDS
     ]
-    if old is not None and new is not None:
-        out += [
-            name
-            for name, value in old.items()
-            if ORDINARY_FIELDS.get((table, name)) == WRITE_ONCE
-            and canon(new.get(name, _column_default(value))) != canon(value)
-        ]
-    return sorted(set(out))
+
+
+def _rewritten(
+    table: str, old: Mapping[str, Any] | None, new: Mapping[str, Any] | None
+) -> list[str]:
+    """The write-once columns a stored row and its committed one (`_committed`, which
+    holds each one the stored row does) differ in."""
+    if old is None or new is None:
+        return []
+    return [
+        name
+        for name, value in old.items()
+        if ORDINARY_FIELDS.get((table, name)) == WRITE_ONCE and canon(new.get(name)) != canon(value)
+    ]
 
 
 def _field_change(
@@ -1135,7 +1230,8 @@ def _field_change(
     new: Mapping[str, Any] | None,
     default: Any,
 ) -> Effects | None:
-    """The effects of one field between the rows, None when its value did not change."""
+    """The effects of one field between the rows (`new` as committed, `_committed`), None
+    when its value did not change."""
     if table == "loom.runtime_overrides":
         kind = str((new or old or {}).get("kind") or "")
         before = override_value(old, kind, rule, default)
@@ -1146,10 +1242,7 @@ def _field_change(
             shown = [None if v is UNREAD else canon(v) for v in (before, after)]
             return {"restrictive", "widening"}, {"old": shown[0], "new": shown[1]}
     else:
-        before = _read(rule, name, old)
-        if old is not None and new is not None and name in old and name not in new:
-            new = {**new, name: _column_default(old.get(name))}
-        after = _read(rule, name, new)
+        before, after = _read(rule, name, old), _read(rule, name, new)
         if old is not None and new is not None and _live(rule, old) != _live(rule, new):
             if _settled(table, rule, new):
                 return None
@@ -1180,17 +1273,18 @@ def classify(
     default: Any = UNREAD,
 ) -> Classified:
     """Compare a key's stored row (`old`, None for a new row) with the committed one
-    (`new`, None for a removal), field by field through `canon`; a column `old` holds and
-    `new` omits is committed as its default, and a key of `old` the inventory does not
-    name is a read alias. A table with a row rule records a created or removed row by that
-    rule alone. Elsewhere a new row records only what it widens against the defaults, and
-    a removed one only what it restricts: a new row restricts nothing that existed. A
+    (`new`, None for a removal), field by field through `canon`; a column `new` omits is
+    committed as its column default (`_committed`), and a key of `old` the inventory does
+    not name is a read alias. A table with a row rule records a created or removed row by
+    that rule alone. Elsewhere a new row records only what it widens against the defaults,
+    and a removed one only what it restricts: a new row restricts nothing that existed. A
     `per_value` field set to a value its rule does not list, on a new row too, records
     nothing and is returned in `unlisted`. `default`: what a runtime override reads as with
     no row or a cleared one."""
     sides: dict[Effect, dict[str, Any]] = {"restrictive": {}, "widening": {}}
     filed: dict[Effect, FiledOn] = {}
     unlisted: list[tuple[str, str]] = []
+    new = _committed(table, old, new)
     rules = _rules(table, new if new is not None else old or {})
     row_rule = dict(rules).get("")
     created, removed = old is None, new is None
@@ -1232,7 +1326,7 @@ def classify(
         sides["restrictive"],
         sides["widening"],
         filed,
-        tuple(unclassified_fields(table, old, new)),
+        tuple(sorted({*unclassified_fields(table, new), *_rewritten(table, old, new)})),
         tuple(unlisted),
     )
 

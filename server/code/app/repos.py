@@ -29,7 +29,8 @@ from server.code.domain.index.remote import (
     stated_repo_key,
     without_user_info,
 )
-from server.code.domain.index.state import STAGE_KEY, shown_detail
+from server.code.domain.index.repos import externally_indexed
+from server.code.domain.index.state import SHIPMENT_UNFINISHED_KEY, STAGE_KEY, shown_detail
 from server.code.store.index import CodeRepo
 from server.core import pg, pg_registry
 from server.core.errors import IdentityIncompleteError
@@ -60,10 +61,13 @@ def repo_slug(value: str) -> str:
     repository identity (`identity_parts`), and for a path with no `@` in its first
     part, the key holds no `@` and is the owner/name the Python client names a checkout
     by (`owner_name` in loom/_checkout.py); a value with no identity, which a registry
-    entry can hold, is keyed by the same two parts. A key that holds no `:`, does not
-    end in `.git`, written with an `i` or with a dotless one (U+0131), and has no white
-    space at either end is its own key, so it names the entry it is the key of. '' when
-    the value has fewer than two parts: a bare name, or a URL with a host alone."""
+    entry can hold, is keyed by the same two parts. A key whose owner holds no `:`
+    outside a host in brackets, that does not end in `.git`, written with an `i` or with
+    a dotless one (U+0131), and that has no white space at either end is its own key, so
+    it names the entry it is the key of: a `:` in the name stays there, and one in the
+    owner of a key has no host before it, so that key reads as a host and a path. ''
+    when the value has fewer than two parts: a bare name, or a URL with a host alone,
+    one that ends with its port included."""
     read = without_user_info(value or "")
     # The reduction reads a login only where a value starts, and a path starts with `/`.
     is_path = ":" not in read.partition("/")[0]
@@ -262,7 +266,12 @@ async def _code_repo_rows(input: CodeReposInput, wanted: set[str] | None) -> lis
                 chunks_total=st.chunks_total,
                 chunks_embedded=st.chunks_embedded,
                 embedding_coverage=st.embedding_coverage,
-                searchable=is_searchable(st.embedding_coverage),
+                # an entry another Loom instance indexes is searchable once a shipment
+                # has published its head, and not while the next one is half applied
+                searchable=is_searchable(st.embedding_coverage)
+                and (
+                    not externally_indexed(cfg) or (bool(st.git_head) and not _shipment_named(st))
+                ),
                 has_maintainer=has_maintainer,
                 docs_namespace=trunk_ns,
                 primary_namespace=trunk_ns,
@@ -310,18 +319,31 @@ async def _code_repo_rows(input: CodeReposInput, wanted: set[str] | None) -> lis
 _StatusOf = Callable[[Any], Awaitable[CodeIndexStatusOutput]]
 
 
+def _shipment_named(st: CodeIndexStatusOutput) -> bool:
+    """Whether the status's state names a shipment that is half applied."""
+    return bool((st.state.get(SHIPMENT_UNFINISHED_KEY) or {}).get("value"))
+
+
 async def _warm_statuses(entries: list[Any]) -> tuple[_StatusOf, dict[tuple[str, str], str]]:
     """Every entry's status warmed concurrently (cache misses only), and beside them its
     mirror's default branch, so the listing's rows read both without a round trip each:
     (the reader of an entry's status, the default branches by (org, namespace)). Every
     namespace's state, the shared counts row included, is read in one statement, handed to
     each status computation, so a cold listing issues one read for the table instead of two
-    per namespace (74 statements → a handful)."""
-    cold = [c for c in entries if (c.org, c.namespace) not in _status_cache]
+    per namespace (74 statements → a handful). An entry another Loom instance indexes is
+    never kept (`_repo_status_cached`): its status is built from this read, sequentially
+    consistent, since another process applies its shipments."""
+    from server.code.app import watches
+
+    cold = [
+        c for c in entries if externally_indexed(c) or (c.org, c.namespace) not in _status_cache
+    ]
     states: dict[tuple[str, str], dict[str, Any]] = {}
     if cold:
         try:
-            states = await CodeRepo().all_state_many([(c.org, c.namespace) for c in cold])
+            states = await watches.read_states(
+                CodeRepo(), [(c.org, c.namespace) for c in cold], cold
+            )
         except Exception as e:  # noqa: BLE001 — each status then reads its own state
             logger.debug("code.repos: batched state read failed, per-namespace reads follow: %s", e)
     # The rows read the warmed statuses from here, not the cache: a listing of more entries

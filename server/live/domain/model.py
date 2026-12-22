@@ -23,6 +23,7 @@ from server.core.read_envelope import LegState
 
 if TYPE_CHECKING:
     from server.core.upstream_budget import Declared
+    from server.live.domain.sqltext import Lexed
 
 CredentialMode = Literal["service", "connected", "obo", "none"]
 CheckState = Literal["pending", "ready", "refused"]
@@ -39,6 +40,11 @@ type JsonValue = str | int | float | bool | None | list[JsonValue] | dict[str, J
 
 # A registration's name in its namespace.
 NAME_PATTERN: Final = r"^[a-z][a-z0-9_-]{1,63}$"
+# An operation's id in its spec.
+OPERATION_PATTERN: Final = r"^[a-z][a-z0-9_]{1,63}$"
+# The operation id an ad hoc statement is logged under on the target and audited under,
+# which a spec may not give an operation.
+ADHOC_OPERATION: Final = "adhoc"
 # An unquoted identifier: a column or a login a fix statement may name as it is.
 COLUMN_PATTERN: Final = r"^[A-Za-z_][A-Za-z0-9_]{0,127}$"
 # A qualified table or view, `<db>.<table>`.
@@ -199,6 +205,12 @@ class SourceRow:
     def limits(self) -> Limits:
         return Limits.of(json.loads(self.limits_json or "{}"))
 
+    @property
+    def required_filters(self) -> dict[str, str]:
+        """`{table: column}` every statement over the table must filter on."""
+        filters: dict[str, str] = json.loads(self.required_filters_json or "{}")
+        return filters
+
     def registration(self) -> Registration:
         return Registration(
             org=self.org,
@@ -245,7 +257,7 @@ class Param:
 class Operation:
     """One admin-approved operation of a registration's spec, as the broker sees it."""
 
-    # [a-z][a-z0-9_]{1,63}
+    # OPERATION_PATTERN
     id: str
     kind: OpKind
     title: str
@@ -319,6 +331,39 @@ class LegStats:
     rows_read: int | None = None
     bytes_read: int | None = None
     remote_query_id: str = ""
+    # Whether the statement stopped at the leg's deadline was proven stopped on the
+    # upstream; None for a leg that sent no stop.
+    cancel_confirmed: bool | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class Estimate:
+    """What an operation's statement would read, from the upstream's own estimate taken
+    before it runs. The counts are None unless every table the estimate names is one an
+    admin attested no row policy restricts: the estimate counts rows before any policy
+    filters them."""
+
+    rows: int | None
+    marks: int | None
+    parts: int | None
+    # The most rows the call may read; a larger estimate refuses it.
+    ceiling: int
+    # False when the upstream gave no estimate: a source with no marks, or an engine or
+    # operation kind that has none.
+    estimable: bool
+    counts_withheld: bool
+
+    @classmethod
+    def unestimated(cls, ceiling: int) -> Estimate:
+        """The estimate of an engine or operation kind that has none."""
+        return cls(
+            rows=None,
+            marks=None,
+            parts=None,
+            ceiling=ceiling,
+            estimable=False,
+            counts_withheld=False,
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -361,6 +406,15 @@ class EngineAnswer:
     reason: str | None = None
     # Fixed words only: an error class and a declared identifier.
     detail: Mapping[str, str] = field(default_factory=dict)
+    # When the upstream read the answer's data.
+    as_of: datetime | None = None
+    # What the statement would read, taken before it ran.
+    estimate: Estimate | None = None
+    # How to fix a refusal: the fixed keys of its reason (`outcomes`).
+    rewrite: Mapping[str, Any] | None = None
+    # As `LegFailure.breaker`: None lets the broker judge the answer by the one breaker
+    # rule; False frees the breaker's probe whatever the state.
+    breaker: bool | None = None
 
     @classmethod
     def unavailable(cls, reason: str) -> EngineAnswer:
@@ -371,8 +425,22 @@ class EngineAnswer:
         return cls(state="skipped", reason=reason)
 
     @classmethod
-    def refused(cls, reason: str) -> EngineAnswer:
-        return cls(state="refused", reason=reason)
+    def refused(
+        cls,
+        reason: str,
+        *,
+        rewrite: Mapping[str, Any] | None = None,
+        estimate: Estimate | None = None,
+        stats: LegStats | None = None,
+    ) -> EngineAnswer:
+        return cls(state="refused", reason=reason, rewrite=rewrite, estimate=estimate, stats=stats)
+
+    @classmethod
+    def estimated(cls, estimate: Estimate, *, upstream_calls: int) -> EngineAnswer:
+        """The answer of a call that asks only for its estimate: no rows. With
+        `upstream_calls` 0 nothing reached the upstream, so the broker's breaker learns
+        nothing from it."""
+        return cls(estimate=estimate, stats=LegStats(elapsed_ms=0, upstream_calls=upstream_calls))
 
 
 class LegFailure(Exception):
@@ -380,7 +448,9 @@ class LegFailure(Exception):
     and detail onto the leg's result, and runs the leg once more when it is `transient`
     and time is left. `breaker=None` lets the broker judge the outcome by the one breaker
     rule (`outcomes.breaker_verdict`); False frees the breaker's probe whatever the
-    state."""
+    state. `code`: the error code the upstream answered with, when it named one.
+    `sent_before`: the statements the attempt sent before the one that failed, which the
+    broker counts with it."""
 
     def __init__(
         self,
@@ -391,6 +461,7 @@ class LegFailure(Exception):
         retry_after_s: float | None = None,
         breaker: bool | None = None,
         detail: Mapping[str, str] | None = None,
+        code: int | None = None,
     ) -> None:
         super().__init__(state, reason)
         self.state: LegState = state
@@ -399,6 +470,11 @@ class LegFailure(Exception):
         self.retry_after_s = retry_after_s
         self.breaker = breaker
         self.detail: Mapping[str, str] = detail or {}
+        self.code = code
+        # The leg's estimate, set when its estimate statement answered before this failure:
+        # the failed leg keeps it.
+        self.estimate: Estimate | None = None
+        self.sent_before = 0
 
 
 class Runner(Protocol):
@@ -418,6 +494,9 @@ class Leg:
     params: Mapping[str, Any] = field(default_factory=dict, repr=False)
     # Ad hoc statement text: digested, never logged.
     statement: str | None = field(default=None, repr=False)
+    # The ad hoc statement as the guard's text rules passed it when the call resolved, so
+    # the runner never reads the text again.
+    lexed: Lexed | None = field(default=None, repr=False)
     # A search leg's query.
     query: str | None = field(default=None, repr=False)
     # The rows the call reads at most; None: the operation's own bound.
@@ -439,6 +518,8 @@ class Leg:
     # The address of the one item a re-read leg reads, whatever its outcome; '' for any
     # other leg, whose hits name themselves (`LiveItem.locator`).
     locator: str = ""
+    # Answer the call's estimate and read no data; never answered from or kept in the cache.
+    estimate_only: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -451,7 +532,7 @@ class LegResult:
     registration_id: str
     source_name: str
     engine: Engine
-    # '' for a search leg; 'adhoc' for an ad hoc statement.
+    # '' for a search leg; ADHOC_OPERATION for an ad hoc statement.
     operation_id: str
     credential_mode: CredentialMode
     state: LegState
@@ -473,3 +554,8 @@ class LegResult:
     from_cache: bool = False
     # Fixed words; never in the audit row.
     detail: Mapping[str, str] = field(default_factory=dict)
+    # When the upstream read the result's data; a cached result keeps its read's time.
+    as_of: datetime | None = None
+    estimate: Estimate | None = None
+    # How to fix a refusal the runner answered.
+    rewrite: Mapping[str, Any] | None = None

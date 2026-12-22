@@ -72,3 +72,10 @@ a client message whose block repeats its text, a link preview, a bot's alert car
 that repeats the text, rich text lists, a quote and code, and a section beside preformatted code. Each message is
 written by hand in the store's message format with invented ids, names and links; add a message for a new shape rather
 than changing one a test pins.
+
+## The live command census inputs
+
+`live/` holds the files the `loom live source` rows of `tests/unit/dedicated_commands.json` pass to their commands, read
+by `test_dedicated_commands.py`: `credential.txt`, a value that is no credential, for `--credential-file`, and
+`spec.json`, a spec with one operation, for `--spec-file`. The scripted server never reads either; edit them only with
+those rows.

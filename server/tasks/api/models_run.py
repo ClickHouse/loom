@@ -29,11 +29,13 @@ from pydantic import (
 
 from server.code.domain.index.remote import READ_REFERENCE, OptionalRepoReference, RepoReference
 from server.code.domain.run_links import COMMITS_PER_CALL, PR_NUMBER_MAX, SUBJECT_CHARS
+from server.core.content_tag import CONTENT
 from server.core.naming import SENTINEL, named, names_session
 from server.core.read_envelope import Coverage
 from server.knowledge.api.models_knowledge import NamedNamespaces
 from server.memory.api.models_common import IdentityName, version_number
 from server.memory.api.models_decision import DecisionRow
+from server.operations.arguments import PerItemInput
 from server.operations.base import MCP_HIDDEN
 from server.operations.read_projection import ProjectedRow
 from server.operations.reply_shape import ReplyChars
@@ -90,9 +92,9 @@ class Requirement(BaseModel):
 
 class RunSummary(BaseModel):
     # What the run did.
-    done: str = Field(default="", max_length=DONE_CHARS)
+    done: Annotated[str, CONTENT] = Field(default="", max_length=DONE_CHARS)
     # What it set out to do and dropped, each one sentence.
-    dropped: list[Annotated[str, Field(max_length=DROPPED_CHARS)]] = Field(
+    dropped: Annotated[list[Annotated[str, Field(max_length=DROPPED_CHARS)]], CONTENT] = Field(
         default_factory=list, max_length=DROPPED_ITEMS
     )
 
@@ -164,7 +166,7 @@ class CheckRowView(BaseModel):
     # What ran.
     name: str
     # The command line, masked.
-    command: str = ""
+    command: Annotated[str, CONTENT] = ""
     # How it ended.
     result: str
     # What it found, masked.
@@ -202,7 +204,7 @@ class RunCommit(BaseModel):
     # The branch it was made on; "" when unknown.
     branch: str = ""
     # Its subject line, masked.
-    subject: str = ""
+    subject: Annotated[str, CONTENT] = ""
     # When it was made, ISO UTC; "" when unknown.
     committed_at: str = ""
     # The pull request it belongs to; 0 while pending, and for a push straight to the trunk.
@@ -309,7 +311,7 @@ class LinkedRun(BaseModel):
     # How the run is linked: `explicit`, `trailer`, `sha`, `branch` or `direct`.
     link_source: str = ""
     # The run's goal, its first 200 characters; on a run the caller reads.
-    goal: str | None = None
+    goal: Annotated[str | None, CONTENT] = None
     # What the run did and dropped; on a run the caller reads.
     summary: RunSummary | None = None
     # The run's requirements with their coverage.
@@ -684,7 +686,7 @@ class RunProgressOutput(BaseModel):
     skipped: list[str] = Field(default_factory=list)
 
 
-class RunIntentInput(BaseModel):
+class RunIntentInput(PerItemInput):
     """Record what a run is changing (files, symbols, a diff) and hear of the other active
     runs on the same code: the same file, the same symbol, or a caller of a changed
     symbol."""
@@ -735,9 +737,9 @@ class Overlap(BaseModel):
     direction: OverlapDirection = ""
     # Your file the overlap is on: the file both runs change, or on `calls` your file that
     # calls the symbol; "" on `called_by` and for a symbol no code index places in a file.
-    path: str = ""
+    path: Annotated[str, CONTENT] = ""
     # The symbol the overlap is on; "" for a file.
-    symbol: str = ""
+    symbol: Annotated[str, CONTENT] = ""
     # True when the other run is not shown to you (you read its repository's code index
     # but not its namespace): only your own `path` or `symbol` is named, and no id,
     # person, branch or other path.
@@ -755,7 +757,7 @@ class Overlap(BaseModel):
     branch: str | None = None
     last_activity_at: str | None = None
     # The other run's files that meet yours, at most 5. Absent on a hidden overlap.
-    their_paths: list[str] | None = None
+    their_paths: Annotated[list[str] | None, CONTENT] = None
     # What the other run declared it plans to change, on `run.intent`. Absent on a hidden
     # or presence overlap, and on every overlap of `run.active`'s `intents`.
     summary: str | None = None
@@ -776,7 +778,7 @@ class IntentSummary(BaseModel):
     # How many files the run reported changing (path intents), as kept for 30 days.
     paths: int = 0
     # Up to 10 of those files.
-    sample: list[str] = Field(default_factory=list)
+    sample: Annotated[list[str], CONTENT] = Field(default_factory=list)
     # The run's overlaps with the other live runs of the listed runs' repositories, the
     # closest first, at most 20, as `run.intent` answers them but with no `summary`: a
     # live run is an active one of a namespace the call reads, or of another namespace
@@ -799,7 +801,7 @@ class VisibleTo(BaseModel):
 
 class TrunkChange(BaseModel):
     # One of your files that changed on trunk since the run's base commit.
-    path: str
+    path: Annotated[str, CONTENT]
     # The PR that changed it; 0 when it is known from the repository's history alone.
     pr_number: int = 0
     # When that PR merged, ISO UTC; "" with no PR.
@@ -831,9 +833,9 @@ class IntentView(BaseModel):
     # changes, another repository of its group.
     repo_id: str
     # The file, repository-relative; "" for a symbol the code index does not place.
-    path: str
+    path: Annotated[str, CONTENT]
     # The symbol; "" for a file.
-    symbol: str = ""
+    symbol: Annotated[str, CONTENT] = ""
     # `edited` or `declared`.
     source: str
     # `path`, `symbol` or `radius` (a file that calls a symbol the run changes).
@@ -894,9 +896,9 @@ class RunRow(ProjectedRow):
     agent: str = ""
     user_id: str = "-"
     session_id: str = "-"
-    goal: str = ""
-    user_request: str = ""
-    expected_outcome: str = ""
+    goal: Annotated[str, CONTENT] = ""
+    user_request: Annotated[str, CONTENT] = ""
+    expected_outcome: Annotated[str, CONTENT] = ""
     environment: str = ""
     model: str = ""
     consumer: str = ""
@@ -904,14 +906,15 @@ class RunRow(ProjectedRow):
     started_at: str = ""
     completed_at: str = ""
     duration_ms: int = 0
-    final_response: str = ""
+    final_response: Annotated[str, CONTENT] = ""
     confidence: float = 0.0
     # The graded outcome run.grade set after close ('' =
     # not graded). `status` says the run ended; `grade` says whether its
     # result held up.
     grade: str = ""
     grade_source: str = ""
-    grade_reason: str = ""
+    # Why the grade was given, in the grader's words.
+    grade_reason: Annotated[str, CONTENT] = ""
     grade_ref: str = ""
     graded_at: str = ""
     memories_used: list[str] = Field(default_factory=list)
@@ -921,7 +924,7 @@ class RunRow(ProjectedRow):
     # The memory_keys written under the run's id, read live from `loom.memory` by run.get;
     # a run.list row has those the run's close counted, none while the run is active.
     memories_written: list[str] = Field(default_factory=list)
-    metadata: dict[str, Any] = Field(default_factory=dict)
+    metadata: Annotated[dict[str, Any], CONTENT] = Field(default_factory=dict)
     # The budget run.begin set; 0 = none.
     budget_usd: float = 0.0
     budget_seconds: int = 0
@@ -992,7 +995,7 @@ class RunGradeOutput(BaseModel):
     proposals_decided: list[RunGradeProposal] = Field(default_factory=list)
 
 
-class RunGetInput(ReplyChars):
+class RunGetInput(ReplyChars, PerItemInput):
     org: str
     namespace: str
     run_id: str = Field(min_length=1, max_length=128)
@@ -1037,9 +1040,9 @@ class RunStateView(BaseModel):
     # When the run last reported anything, ISO UTC.
     last_activity_at: str = ""
     # What the run said it is doing, one sentence.
-    doing: str = ""
+    doing: Annotated[str, CONTENT] = ""
     # The run's last action, a few words.
-    last_action: str = ""
+    last_action: Annotated[str, CONTENT] = ""
     # The run's choice of whether people outside its namespace may see that it runs: `on`
     # shows its presence to its repository's maintainers (`LOOM_RUN_PRESENCE_SCOPE`).
     presence: Presence = "off"
@@ -1118,10 +1121,10 @@ class RunGetOutput(BaseModel):
     visible_to: list[VisibleTo] | None = None
     # The run's working directory, as its client recorded it, on your own run only; null
     # on another's and when none was recorded.
-    cwd: str | None = None
+    cwd: Annotated[str | None, CONTENT] = None
 
 
-class RunActiveInput(ReplyChars):
+class RunActiveInput(ReplyChars, PerItemInput):
     org: str
     namespace: str
     # Other namespaces whose runs are listed beside `namespace`'s, at most 20 (`@me` is
@@ -1242,11 +1245,11 @@ class ActiveRun(BaseModel):
     # The task the run works on; "" when none.
     task_id: str | None = None
     # The run's goal, its first 200 characters.
-    goal: str | None = None
+    goal: Annotated[str | None, CONTENT] = None
     # What the run said it is doing, one sentence.
-    doing: str | None = None
+    doing: Annotated[str | None, CONTENT] = None
     # The run's last action, a few words.
-    last_action: str | None = None
+    last_action: Annotated[str | None, CONTENT] = None
     # When the run closed, ISO UTC; "" while it is active.
     closed_at: str | None = None
     # True when the run is the caller's own: its principal is one of the caller's
@@ -1254,7 +1257,7 @@ class ActiveRun(BaseModel):
     own: bool | None = None
     # The run's working directory, as its client recorded it (`metadata.cwd`); only on
     # the caller's own runs, and absent when the client recorded none.
-    cwd: str | None = None
+    cwd: Annotated[str | None, CONTENT] = None
     # The pull request the call named with `pr_number`, which the run is linked to;
     # absent from a call without one.
     pr_numbers: list[int] | None = None
@@ -1310,7 +1313,7 @@ class RunActiveOutput(BaseModel):
     generated_at: str = ""
 
 
-class RunRelianceInput(ReplyChars):
+class RunRelianceInput(ReplyChars, PerItemInput):
     """What run `run_id`, or the one request `request_id`, was served, at which revisions, and
     what the run's client reported relying on.
 
@@ -1376,7 +1379,7 @@ class RunRelianceServed(BaseModel):
     withheld: Literal["", "refused", "high"] = ""
     # Set when the revision was redacted or anonymized: the marker stands for the text.
     redacted_at: datetime | None = None
-    redaction_reason: str = ""
+    redaction_reason: Annotated[str, CONTENT] = ""
     # The stored version, as decimal text; a document's revision number.
     version: str = ""
     # When that version was recorded.
@@ -1478,7 +1481,7 @@ class RunRelianceOutput(BaseModel):
     coverage: Coverage | None = None
 
 
-class RunListInput(ReplyChars):
+class RunListInput(ReplyChars, PerItemInput):
     org: str
     namespace: str
     # Only this agent's runs; "", "*" or "-" = every agent.

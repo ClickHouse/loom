@@ -73,11 +73,12 @@ schema version, the format asked for, each block's type, a unique id and a paren
 block share its keys and per-chunk work stays linear), locator spans that are ranges, coverage counts within their
 total, strings that are valid Unicode, numbers that are JSON (no `NaN` or `Infinity`; signed 64-bit integers (-2^63 to
 2^63-1), other numbers within a double), each table's shape (a unique id, at most 16,384 typed columns named in at most
-500 characters, rows as long as its columns of scalars or cell errors, and a sheet and rows that are a locator), and
-nesting depth in `attrs` and `options` (16; the reference TOML parser leaves out the `attrs.value` of a value nested
-deeper than 8, whose text the block keeps). `complete` is recomputed from the counts, failures and losses, and an
-artifact whose flag disagrees is refused. A field the contract does not name is dropped. The server addresses the
-artifact by the SHA-256 of its own serialization, not the service's bytes.
+500 characters, rows as long as its columns of scalars or cell errors, and a sheet and rows that are a locator), each
+block's hidden-text mark (exactly a `reason` from the contract's twelve and a `place` of at most 200 characters, never
+on a heading), and nesting depth in `attrs` and `options` (16; the reference TOML parser leaves out the `attrs.value` of
+a value nested deeper than 8, whose text the block keeps). `complete` is recomputed from the counts, failures and
+losses, and an artifact whose flag disagrees is refused. A field the contract does not name is dropped. The server
+addresses the artifact by the SHA-256 of its own serialization, not the service's bytes.
 
 **Isolation in the reference extractor.** Every `/v1` call carries `Authorization: Bearer <token>`; the service
 refuses to start without a token of at least 16 characters. Each extraction runs in a child process, and on Linux,
@@ -636,6 +637,24 @@ recognized without a hint. A job wants 2 cores; its model process needs 6 GiB of
 an FFmpeg of audio decoders and demuxers only, configured without GPL parts, and its model files, about 700 MB, under
 `/models`, owned by root and read-only to the service ([`extractor/README.md`](../../extractor/README.md#the-transcriber)).
 
+**The remote backend.** With `LOOM_EXTRACTOR_STT_BACKEND=openai_compatible` the model process finds the speech regions
+and clusters the speakers as above and recognizes nothing. The service's own process, never a child, posts each region
+to `<LOOM_EXTRACTOR_STT_REMOTE_URL>/audio/transcriptions`, four at a time, as WAV of at most 30 s with the model, word
+and segment timestamps, temperature 0, the primary subtag of the call's language (`pt` for `pt-BR`) unless it is
+`auto`, and its vocabulary joined by commas as the prompt. A piece under 250 ms, such as the pad a cut leaves alone,
+holds less speech than voice activity keeps and is not sent. So the endpoint receives speech regions, never the media
+file, its name or the caller's other options. The client follows no redirect and takes no proxy or CA setting from its
+environment, and reads the bearer token from `LOOM_EXTRACTOR_STT_REMOTE_TOKEN_FILE` at each job, so a rotated file
+needs no restart. A 429, a 5xx, a timeout or a failed connection is tried again after 1 s and then 4 s, or after the
+`Retry-After` it names, up to 30 s; any other status, an answer over 1 MiB, 20,000 characters or 5,000 words or
+segments, a timed word over 200 characters, a time more than 1 s past its region's end, or a job's answers over
+200,000 words in all (the model process's bound) fails the job as `503 remote_unavailable`. Words are rebased to the recording and held inside their region. An answer with segments and
+no word times gives untimed words, a run of more than 200 characters with no space (Japanese, Chinese or Thai) cut into
+words of 200, and the startup check then declares no `word_times`; the endpoint's words carry no confidence, so
+`word_confidence` is never declared. The image's qualification record measures the local models only, so the remote
+backend declares a format only with `LOOM_EXTRACTOR_STT_QUALIFICATION_FILE`, a record of the endpoint's model
+(`parser_version` `1+cpu+openai_compatible+<model>`).
+
 ## Hidden text
 
 An original can hold text its reader never sees: a Word run set vanished, an element styled `display:none`, PDF text
@@ -969,29 +988,31 @@ past pending; the transcribe lane's audio and video jobs past pending, and those
 the ingest queue with their transcript, so a namespace whose call just ended takes its next turn after the others.
 Under the Postgres authority the lane's open jobs have an index of their own (`knowledge_jobs_transcribe_open`).
 
-The `knowledge_transcribe` worker (`server/knowledge/workers/transcribe.py`) runs the transcribe lane. On a
-deployment whose extractor routes (`LOOM_DOCUMENT_EXTRACTORS_JSON`) name no audio or video format or media type, a pass
-reads nothing: no such job is queued there, and one queued before its route was removed waits for a route. A pass reads
-the gate (every live replica runs migration 313, `media.MEDIA_MIGRATION`), then the due jobs, then takes one lease per
-job of the deployment's `LOOM_KNOWLEDGE_STT_JOBS_IN_FLIGHT` slots and runs the jobs at once, each under its own job
-lease. It reads the gate again before each fill, so once a replica that does not transcribe appears, jobs wait rather
-than run. A fill whose queue read or slot take fails starts nothing and gives back the slots it took; the calls running
-go on, and the next fill asks again. A pass that started no call is followed by the next after
-`LOOM_KNOWLEDGE_TRANSCRIBE_IDLE_INTERVAL_SECONDS` (30 s), and within a pass a fill that found nothing to start is
+The `knowledge_transcribe` worker (`server/knowledge/workers/transcribe.py`) runs the transcribe lane. On a deployment
+whose extractor routes (`LOOM_DOCUMENT_EXTRACTORS_JSON`) name no audio or video format or media type, a pass starts
+nothing and reads only the queue's age (below): no such job is queued there, and one queued before its route was removed
+waits for a route. A pass reads the gate (every live replica runs migration 313, `media.MEDIA_MIGRATION`), then the due
+jobs, then takes one lease per job of the deployment's `LOOM_KNOWLEDGE_STT_JOBS_IN_FLIGHT` slots and runs the jobs at
+once, each under its own job lease. It reads the gate again before each fill, so once a replica that does not transcribe
+appears, jobs wait rather than run. A fill whose queue read or slot take fails starts nothing and gives back the slots
+it took; the calls running go on, and the next fill asks again. A pass that started no call is followed by the next
+after `LOOM_KNOWLEDGE_TRANSCRIBE_IDLE_INTERVAL_SECONDS` (30 s), and within a pass a fill that found nothing to start is
 followed by the next after the same interval rather than `LOOM_KNOWLEDGE_TRANSCRIBE_INTERVAL_SECONDS` (5 s): under the
-ClickHouse authority the queue read scans every open job. A call that ends wakes the pass at once, so its slot is
-filled from the queue without that wait. A pass starts calls only during its first longest-call span (the length bound times
-`LOOM_KNOWLEDGE_STT_TIMEOUT_FACTOR`, plus 300 s and a lease's TTL; about 4.1 hours with the defaults) and then waits
-for the calls it started, so it ends within two spans and the next pass reads the settings and the queue again. The
-pass deadline is those two spans under the settings read when the pass starts (`max_pass_seconds`, about 8.2 hours
-with the defaults): a pass still running then is wedged, and the supervisor cuts it, freeing its slots for other
-replicas. The worker's `stalled` state allows one interval plus that deadline.
+ClickHouse authority the queue read scans every open job. A call that ends wakes the pass at once, so its slot is filled
+from the queue without that wait. A pass starts calls only during its first longest-call span (the length bound times
+`LOOM_KNOWLEDGE_STT_TIMEOUT_FACTOR`, plus 300 s and a lease's TTL; about 4.1 hours with the defaults) and then waits for
+the calls it started, so it ends within two spans and the next pass reads the settings and the queue again. The pass
+deadline is those two spans under the settings read when the pass starts (`max_pass_seconds`, about 8.2 hours with the
+defaults): a pass still running then is wedged, and the supervisor cuts it, freeing its slots for other replicas. The
+worker's `stalled` state allows one interval plus that deadline.
 
 A run (`ingest_run._transcribe`) counts its attempt and then, before any spend:
 
 1. judges an upload's job as the ingest queue does (the review and the org's documents limit, `_refuse_early`);
-2. reads the format's route (`extractors.media_route`): none fails `no_extractor`, one whose capabilities cannot be
-   read waits `extractor_unavailable`;
+2. reads the format's route (`extractors.media_route`): none fails `no_extractor`; when its capabilities cannot be read,
+   the checks of step 3 that need no route run (`app_media.held`): `original_gone` and `too_large` fail as with the
+   route up, a job its namespace's quota or spend share holds keeps that wait through the outage, and any other job
+   waits `extractor_unavailable`, one with a remote route and no price among them (`stt_unpriced` needs the route);
 3. admits the call (`app_media.admit`): a remote route with no `LOOM_KNOWLEDGE_STT_PRICE_PER_MINUTE_USD` fails
    `stt_unpriced`; stored media past `LOOM_KNOWLEDGE_STT_MAX_MEDIA_BYTES` fails `too_large` (an upload no longer stored
    fails `original_gone` first); a namespace whose audio seconds in the last 24 hours reach
@@ -1039,6 +1060,38 @@ supervisor then counts the pass in its private streak and publishes no failure s
 mirror job hides a pass-level failure of the public jobs beside it from the streak alert. Each job still ends in its own
 state, and every job failure ends in one, so a pass-level failure is rare.
 
+An erasure of a running transcription cuts its call. A namespace erasure deletes the jobs of the namespace and of
+every mirror it had, in the step that deletes jobs in the store that holds them (`pg_knowledge.delete` under the
+Postgres authority, else `documents.tombstone`), and a user erasure deletes the user's. A running call reads its job
+within 15 s, finds it gone and closes its stream, so the transcriber stops the job and frees its slot; the run stores
+no transcript and books no call. Before those steps, right after the sources' retirement, so no turn queues another,
+the namespace step `media_jobs.cut` counts the scope's audio and video jobs that wait for or run their transcription
+(not one whose transcript is stored and waits for its parse): its `rows_affected`, on the receipt's `steps` and on the
+`erasure.completed` audit row, is how many transcriptions the erasure cut or kept from starting. A mirror-marked
+receipt withholds its steps from every reader, platform admins included; a platform admin reads the mirror's erased
+jobs in the census. The step changes nothing, so a saga a build without it resumes skips it, and that receipt has no
+`media_jobs.cut` row, which reads as not counted. A saga such a build started and this one resumes past a step that
+deletes jobs records no count either, as the count would read none. A job row a run saves back after the delete is
+residue of the job store's census key (`loom.knowledge_ingestions`, or `pg:loom.knowledge_jobs` under the Postgres
+authority), which runs the deleting step again.
+
+The stage reports itself without a file's name or text. `loom.knowledge.stt.jobs` counts each run's end by `state`
+(`transcribed`, `waiting`, `retried`, `failed` or `cut`) and the route's `backend`, and
+`loom.knowledge.stt.audio_seconds` the seconds each answered call measured. The span `knowledge.transcribe` covers the
+call, with its backend, model, seconds and outcome: `answered`, the transcriber's code of a refusal, `cut` for a call an
+erasure or the job's cancel stopped, `busy`, `unavailable`, `no_extractor`, `source_read` for the store's read of the
+media, `lease_lost`, `stopped` for a call whose own run was cancelled (its worker stopping, or its pass cut), else
+`error`. At most once a minute, at its next turn, behind the rollout gate and with no audio or video route set too, the
+pass reads for audio and video each the age of the oldest open job of the format waiting for its transcript and whether
+a route the format can go to declares it: its own route, else each media type's route that names it, each read within
+5 s and, once unread, not read again for a minute (`loom.knowledge.stt.queue_age_seconds`, by `format` and `route` up or
+down). `LoomTranscriberQueueOld` fires when a format's age passes an hour with its route down. The age counts only jobs
+a run could take: a job its namespace's quota or spend share holds back (`over_quota`, `over_budget`) waits whatever the
+route until its `next_attempt_at`, and keeps that wait when its recheck finds the route down (`app_media.held`); no pass
+takes a job of an org it refuses (suspended, being deleted or deleted: `org_registry.takes_work`, as the fill asks), so
+neither is in it, and a pass that cannot read the refused orgs reads no age. A job in a mirror records none of them, and
+the age leaves mirrors out ([alerts](../operations/alerts.md#loomtranscriberqueueold)).
+
 ## Faults
 
 Each fault below meets the next revision of a source that already serves one: the job ends in the state shown, its
@@ -1047,19 +1100,19 @@ transient fault puts the job back to `pending` with `retrying` until `LOOM_KNOWL
 fails it `retries_exhausted`. The cases are
 `tests/unit/test_knowledge_ingest.py::test_a_fault_on_the_next_revision_fails_typed_and_the_earlier_one_keeps_serving`.
 
-| Fault                                                                                           | Job ends                                   |
-| ----------------------------------------------------------------------------------------------- | ------------------------------------------ |
-| Extractor unreachable                                                                           | retried, then `failed` `retries_exhausted` |
-| Extractor slower than `LOOM_DOCUMENT_EXTRACTOR_TIMEOUT_S`                                       | retried, then `failed` `retries_exhausted` |
-| Extractor answers compressed (any `Content-Encoding`)                                           | retried, then `failed` `retries_exhausted` |
-| Extractor refuses the source past its own time limit                                            | `failed` `timeout`                         |
-| No extractor configured, or the service has no parser for it                                    | `failed` `format_unavailable`              |
-| Artifact over `LOOM_DOCUMENT_EXTRACTOR_MAX_ARTIFACT_BYTES`                                      | `failed` `resource_limit`                  |
-| Artifact not JSON, out of contract, a block under a missing parent, a locator past the original | `failed` `invalid_artifact`                |
-| Object store fails the original's read or the artifact's write                                  | retried, then `failed` `retries_exhausted` |
-| Embedder down or past its deadline                                                              | retried, then `failed` `retries_exhausted` |
-| Embedder defect (any other error)                                                               | `failed` `internal`                        |
-| The store refuses the document row after the chunks                                             | `failed` `internal`                        |
+| Fault                                                                                                                                                                                                                                   | Job ends                                   |
+| --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------ |
+| Extractor unreachable                                                                                                                                                                                                                   | retried, then `failed` `retries_exhausted` |
+| Extractor slower than `LOOM_DOCUMENT_EXTRACTOR_TIMEOUT_S`                                                                                                                                                                               | retried, then `failed` `retries_exhausted` |
+| Extractor answers compressed (any `Content-Encoding`)                                                                                                                                                                                   | retried, then `failed` `retries_exhausted` |
+| Extractor refuses the source past its own time limit                                                                                                                                                                                    | `failed` `timeout`                         |
+| No extractor configured, or the service has no parser for it                                                                                                                                                                            | `failed` `format_unavailable`              |
+| Artifact over `LOOM_DOCUMENT_EXTRACTOR_MAX_ARTIFACT_BYTES`                                                                                                                                                                              | `failed` `resource_limit`                  |
+| Artifact not JSON, out of contract, a block under a missing parent, a locator past the original, a block marked with a [screen](../features/knowledge.md#secret-screening) reason (`markup_comment`, `invisible_markup`, `secret_held`) | `failed` `invalid_artifact`                |
+| Object store fails the original's read or the artifact's write                                                                                                                                                                          | retried, then `failed` `retries_exhausted` |
+| Embedder down or past its deadline                                                                                                                                                                                                      | retried, then `failed` `retries_exhausted` |
+| Embedder defect (any other error)                                                                                                                                                                                                       | `failed` `internal`                        |
+| The store refuses the document row after the chunks                                                                                                                                                                                     | `failed` `internal`                        |
 
 An original gone from the store fails `original_gone` (in the same file).
 `tests/integration/test_knowledge_ingest_faults_live.py` runs the extractor down, a block under a missing parent, the

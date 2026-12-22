@@ -110,7 +110,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "plugin_hook",
     ),
     "code.examples": ("sdk_method",),
-    "code.files": ("sdk_method",),
+    "code.files": (
+        "sdk_method",
+        "dashboard",
+    ),
     "code.first_build": ("sdk_method",),
     "code.grep": (
         "sdk_method",
@@ -147,8 +150,11 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     "code.outline": (
         "sdk_method",
         "plugin_hook",
+        "dashboard",
     ),
     "code.path_guards": ("sdk_method",),
+    "code.paths_ingest": ("sdk_method",),
+    "code.paths_status": ("sdk_method",),
     "code.pr_check": ("sdk_method",),
     "code.read": (
         "sdk_method",
@@ -234,6 +240,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     ),
     "code.search": (
         "sdk_method",
+        "sdk_example",
         "plugin_hook",
         "dashboard",
     ),
@@ -465,6 +472,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     ),
     "erasure.status": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "erasure.suppressions_list": (
@@ -522,6 +530,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     ),
     "grants.create": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "grants.invite": (
@@ -624,7 +633,11 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
-    "knowledge.catalog": ("sdk_method",),
+    "knowledge.catalog": (
+        "sdk_method",
+        "sdk_example",
+        "dashboard",
+    ),
     "knowledge.citations.check": (
         "sdk_method",
         "dashboard",
@@ -843,11 +856,16 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     ),
     "knowledge.source.inspect": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "knowledge.source.list": (
         "sdk_method",
         "sdk_example",
+        "dashboard",
+    ),
+    "knowledge.source.list_org": (
+        "sdk_method",
         "dashboard",
     ),
     "knowledge.source.live": ("sdk_method",),
@@ -902,9 +920,15 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "sdk_example",
     ),
-    "knowledge.source.worker.put": ("sdk_method",),
+    "knowledge.source.worker.put": (
+        "sdk_method",
+        "sdk_example",
+    ),
     "knowledge.source.worker.renew": ("sdk_method",),
-    "knowledge.source.worker.stored": ("sdk_method",),
+    "knowledge.source.worker.stored": (
+        "sdk_method",
+        "sdk_example",
+    ),
     "knowledge.source.worker_accounts": (
         "sdk_method",
         "dashboard",
@@ -998,10 +1022,14 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
+    "live.query": ("sdk_method",),
     "live.source.add": ("sdk_method",),
     "live.source.approve": ("sdk_method",),
     "live.source.check": ("sdk_method",),
-    "live.source.list": ("sdk_method",),
+    "live.source.list": (
+        "sdk_method",
+        "dashboard",
+    ),
     "live.source.remove": ("sdk_method",),
     "live.source.rotate": ("sdk_method",),
     "live.source.set_spec": ("sdk_method",),
@@ -1391,6 +1419,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
+    "namespace.confirm_ontology": (
+        "sdk_method",
+        "dashboard",
+    ),
     "namespace.delete": (
         "sdk_method",
         "dashboard",
@@ -1439,6 +1471,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
+    "namespace.list_accessible": ("sdk_method",),
     "namespace.list_categories": (
         "sdk_method",
         "dashboard",
@@ -1487,6 +1520,11 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     "namespace.summary": ("sdk_method",),
     "namespace.taxonomy": (
         "sdk_method",
+        "dashboard",
+    ),
+    "namespace.try_ontology": (
+        "sdk_method",
+        "plugin_hook",
         "dashboard",
     ),
     "namespace.tune": (
@@ -1938,6 +1976,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     ),
     "webhook.register": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "webhook.remove": (

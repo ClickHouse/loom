@@ -30,9 +30,11 @@ from pydantic import (
 from server.core import gcra
 from server.core.input_bounds import ClosedModel
 from server.knowledge.api.models_access import AccessListIn
+from server.knowledge.api.models_contract import DeclaredContractField
 from server.knowledge.domain.assigned_source import MAX_ITEM_ID_BYTES
 from server.knowledge.domain.source_contract import WORDS, Word
 from server.knowledge.domain.source_exclusions import MAX_ENTRIES
+from server.knowledge.domain.source_fields import MAX_AUTHOR_CHARS, MAX_DATE_CHARS
 from server.knowledge.domain.source_worker_observations import (
     MAX_PAYLOAD_CHARS,
     MAX_TAG_CHARS,
@@ -271,7 +273,9 @@ class KnowledgeSourceWorkerClaimOutput(BaseModel):
     # `budget`, and `knowledge.source.worker.renew` is served. `access_lists`: a put takes
     # `access` and stores it, and a mirrored source's turn is offered. `discoverability`:
     # a put's `access` takes `discoverability` and stores it. `contract_v2`: a turn may
-    # name `qualify`, and the last commit's `qualification` is stored.
+    # name `qualify`, and the last commit's `qualification` is stored. `put_dates`: a put
+    # takes `created_at` and `source_author` and stores them. `contract_declared`: a done
+    # commit's `contract` is stored.
     server_features: list[str] = Field(default_factory=list, max_length=32)
     # With `claimed` and `budget_want_rps`: the turn's share of its source's upstream budget.
     budget: KnowledgeSourceWorkerBudget | None = _share()
@@ -289,6 +293,13 @@ class KnowledgeSourceWorkerCounts(BaseModel):
     failed: int = Field(default=0, ge=0, description="Documents the worker could not read or send.")
     over_cap: int = Field(
         default=0, ge=0, description="Documents not imported: the source is at its limit."
+    )
+    over_cap_moved: int = Field(
+        default=0,
+        ge=0,
+        description="Documents among `over_cap` that moved and hold a copy the limit left as "
+        "it was made: at the id listed, when the limit kept out the id they moved to, or at "
+        "the id they moved to, when the id listed holds none.",
     )
     over_budget: int = Field(
         default=0,
@@ -313,6 +324,28 @@ class KnowledgeSourceWorkerCounts(BaseModel):
         ge=0,
         description="Documents the worker kept back: they carry an access list and the "
         "server stores none.",
+    )
+    fields_dropped: int = Field(
+        default=0,
+        ge=0,
+        description="Fields the reader's field profile left out of the records it read.",
+    )
+    redactions_domain: int = Field(
+        default=0,
+        ge=0,
+        description="Values the field profile replaced with an email address's domain.",
+    )
+    redactions_mask: int = Field(
+        default=0, ge=0, description="Values the field profile replaced with `masked`."
+    )
+    redactions_drop: int = Field(
+        default=0, ge=0, description="Values the field profile deleted from a kept field."
+    )
+    profile_refused: int = Field(
+        default=0,
+        ge=0,
+        description="Documents not sent: their record does not have the shape the reader's "
+        "field profile needs.",
     )
 
 
@@ -478,6 +511,22 @@ class KnowledgeSourceWorkerCommitInput(BaseModel):
         "that reported none: the turn's time cut its absence check, so a held retirement "
         "stays held; any other commit is refused.",
     )
+    absence_checked: bool = Field(
+        False,
+        description="With `done`, where an `absent` observation is accepted: the turn's "
+        "absence check ran to its end over a listing its reader read whole, so every copy "
+        "the listing did not name was reported `absent`. Without it, as after a listing "
+        "resumed from a checkpoint, the listing clears neither a held retirement nor "
+        "`profile_changed`. Read on no other commit, nor with `absence_cut`.",
+    )
+    fields_digest: str | None = Field(
+        None,
+        pattern=r"^([0-9a-f]{64})?$",
+        description="The digest of the field profile the turn's reader reads through, '' "
+        "for a reader without one; a digest other than the one the source's last commit "
+        "named marks it `profile_changed`. None, from a turn that bound no reader, changes "
+        "nothing.",
+    )
     reader_options: Annotated[dict[_ReaderKey, _ReaderOptionValue], _ReaderKeys] | None = Field(
         default=None,
         description="With `done`: the reader profile's options as the worker reads them, "
@@ -497,6 +546,7 @@ class KnowledgeSourceWorkerCommitInput(BaseModel):
         "report of the spec the turn ran, stored when its `spec_digest` is the assigned "
         "profile's digest.",
     )
+    contract: DeclaredContractField = None
     budget_want_rps: float | None = _want_rps()
     rate_limit_answers: list[KnowledgeSourceWorkerRateLimitAnswer] = _rate_limit_answers()
 
@@ -646,9 +696,22 @@ class KnowledgeSourceWorkerPutInput(BaseModel):
     )
     modified_at: str = Field(
         "",
-        max_length=40,
+        max_length=MAX_DATE_CHARS,
         description="When the host last changed the document, ISO 8601 with an offset; "
         "'' for unknown, and not stored when before 1970 or from 2100 on.",
+    )
+    created_at: str = Field(
+        "",
+        max_length=MAX_DATE_CHARS,
+        description="When the host created the document, ISO 8601 with an offset; '' for "
+        "unknown, and not stored at the epoch instant, before 1970 or from 2100 on.",
+    )
+    source_author: str = Field(
+        "",
+        max_length=512,
+        description="Who created the document at the host, as a display name; stored on one "
+        f"line cut at {MAX_AUTHOR_CHARS} characters, and not stored when it holds an email "
+        "address.",
     )
     tags: list[Annotated[str, StringConstraints(min_length=1, max_length=MAX_TAG_CHARS)]] = Field(
         default_factory=list,

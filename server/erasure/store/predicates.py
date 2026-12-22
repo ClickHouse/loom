@@ -13,10 +13,13 @@ with a subquery on a replicated table. Its step reads the subquery
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
+from typing import Any
 
 from server.core.principals import SERVICE_ACCOUNT, UNMAPPED, USER
 from server.erasure.domain.scopes import ERASED, PERSON_COLUMNS
+from server.knowledge.domain.addresses import key, person_address
+from server.knowledge.domain.item_links import person_asserter
 from server.memory.domain.curator import REPORT_SOURCE_PREFIX
 from server.memory.domain.definitions import CURATOR_DRAFT_KIND
 from server.memory.domain.trust import HUMAN_PREFIX, PROCESS_PREFIX, fold_principal
@@ -354,6 +357,11 @@ DRAFT_PERSON = (
 )
 # A document naming the user in one of `PERSON_COLUMNS`, under any of their spellings.
 DOCUMENT_PERSON = "(" + " OR ".join(names_user(c) for c in PERSON_COLUMNS) + ")"
+# A memory version of any writer whose attestation names the user as its verifier, under
+# any of their spellings: a person's confirmation, or a check by a token of their spelling.
+VERIFIED_BY_USER = names_user("verified_by")
+# The same, for an attestation made before the time bound as `{cut}`.
+VERIFIED_BY_USER_BEFORE = f"({VERIFIED_BY_USER} AND verified_at < {{cut:DateTime}})"
 # A receipt naming the user: as the end user the read ran as, the token's subject, the
 # person the read was made for, or a `user:` member of its audience, under any of the
 # user's spellings (`spellings`, as for `MISS_ASKER`). The columns keep the case the token
@@ -461,6 +469,9 @@ CODE_CALLER = f"({UID} OR {LABEL_ACTOR})"
 # recorded in, as for `RECEIPT_READER_UP_TO`. The step deletes every one it finds; a user
 # who keeps making code calls writes more behind it, and those must not fail the census.
 CODE_CALLER_UP_TO = f"({CODE_CALLER} AND ts <= {{recorded_at:DateTime}})"
+# The pages of the live results the user's calls cut, up to the second the erasure was
+# recorded in, as for `CODE_CALLER_UP_TO`: a user who keeps calling stores more behind it.
+HANDLE_CALLER_UP_TO = f"({CODE_CALLER} AND created_at <= {{recorded_at:DateTime}})"
 # A run's live state the user's runs wrote, up to the second the erasure was recorded in,
 # as for `CODE_CALLER_UP_TO`: a person who keeps running agents writes more behind it.
 RUN_STATE_CALLER_UP_TO = f"({CODE_CALLER} AND updated_at <= {{recorded_at:DateTime}})"
@@ -509,6 +520,44 @@ def label_actors(spellings: Iterable[str]) -> list[str]:
     mutation."""
     kinds = (HUMAN_PREFIX, f"{HUMAN_PREFIX}{USER}", PROCESS_PREFIX)
     return sorted({fold_principal(f"{kind}{s}") for kind in kinds for s in spellings})
+
+
+def person_ends(org: str, spellings: Sequence[str]) -> dict[str, list[Any]]:
+    """The user's person entity under each spelling, as link ends name it: the address
+    (`person_addresses`) and its key (`person_keys`); and the person asserter each of the
+    user's principals stamps (`person_asserters`), as a confirmation does. Binds the user
+    predicates of the link, facet and audit tables (census, steps and held discovery
+    alike). A spelling the address or asserter rule refuses (a contact, a control
+    character, an over-long one, an asserter ending in `:`, `/` or `@`) binds nothing: no
+    row can hold what the rule refuses, so an odd spelling never fails an erasure; a
+    blank one binds nothing either."""
+    named = [s for s in spellings if s.strip()]
+    keyed = dict(end for s in named if (end := _person_end(org, s)))
+    asserters = {a for p in label_actors(named) if (a := _person_asserter(p))}
+    return {
+        "person_addresses": sorted(keyed),
+        "person_keys": sorted(set(keyed.values())),
+        "person_asserters": sorted(asserters),
+    }
+
+
+def _person_end(org: str, spelling: str) -> tuple[str, int] | None:
+    """The person address of `spelling` and its key, or None for a spelling the address
+    rule refuses."""
+    try:
+        address = person_address(spelling)
+        return address, key(org, address)
+    except ValueError:
+        return None
+
+
+def _person_asserter(principal: str) -> str | None:
+    """The person asserter `principal` stamps, or None for one the asserter rule
+    refuses."""
+    try:
+        return person_asserter(principal)
+    except ValueError:
+        return None
 
 
 # A projection failure's writer: its payload's identity (a bulk write's, a replay's), or

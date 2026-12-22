@@ -116,9 +116,15 @@ model had no price. An op that called no model reads under `''`.
 A row without `cost_by_model` (written by a build that does not fill it) books its whole
 spend, embedding included, under the row's `model`, the LLM model it spent most on.
 
-`traffic_class` is a token claim (`production`, `interactive`, `bench`); `instance_label`
-is the process that wrote the row. A bench run with a service-account token is
-`production` by class and a bench by label.
+`traffic_class` is the class the request ran under (`production`, `interactive`, `bench`
+or `background`): its token's claim, for a call with a token its namespace's registry
+row, or its own hint, else `interactive`
+([traffic classes](../../operations/monitoring.md#rate-limits-and-traffic-classes)). It
+reads `''` on a row with `kind = 'worker'`, which a worker pass or an operator command
+writes, and on a refusal recorded before the call was classified, unless the token
+carries a claim. `instance_label` is the process that wrote the row. A bench run with a
+service-account token on a namespace that is not a bench is `production` by class and a
+bench by label.
 
 ### By bot, by source and by identity-provider group
 
@@ -133,11 +139,12 @@ is the process that wrote the row. A bench run with a service-account token is
   the row's `error_code`; one that raised, with the exception's name. Mining books
   to the source too: one `worker.knowledge_source_sync` row for each document whose
   mining spent. A call by a source worker that proves a source's turn, and a push setup
-  call, book to that source. `source_name` is the registry's name for the source, a
-  removed source's included, or `''` when the registry no longer holds the id (its
-  namespace was erased, or a newer source took its name), never held it, or the source
-  lives in a namespace the summary does not read. A row of no source reads `source`
-  `''`. Rows written before a build that records the source read `''`.
+  call, book to that source, as does a `loom rechunk --source` run: one `cli.rechunk`
+  row for each document whose rewrite spent. `source_name` is the registry's name for
+  the source, a removed source's included, or `''` when the registry no longer holds the
+  id (its namespace was erased, or a newer source took its name), never held it, or the
+  source lives in a namespace the summary does not read. A row of no source reads
+  `source` `''`. Rows written before a build that records the source read `''`.
 - **`idp_group`** is each identity-provider group (`group:<id>`) the calling subject is a
   member of when the summary runs, as grants read them. Group history is not kept, so
   a member who left a group no longer counts in it, back to the start of the window.
@@ -153,6 +160,23 @@ is the process that wrote the row. A bench run with a service-account token is
   (`reason` `group_reads_org_busy`, `retry_after_s` 2); when every one is busy it waits
   while its op's budget lasts, then answers 503 `OVERLOADED` (`reason` `group_reads_busy`,
   `retry_after_s` 1).
+
+### Spend per source
+
+A namespace admin reads each source's spend over the last 30 days on its catalogue card
+(`knowledge.catalog`'s `cost_30d`, the dashboard's Catalogue tab and
+`loom sources catalog`): the sum of the ledger rows of the source's namespace that its
+turns and its own operations book to it (`args['source_id']`, as the
+[`source` dimension](#by-bot-by-source-and-by-identity-provider-group) reads it), that is
+its sync turns' and mining's worker rows, the rows of a `loom rechunk --source` run, and
+the calls of `knowledge.source.*` operations, such as a source worker's calls that prove
+its turns. A search or another call that only names the source is not its spend.
+`embedding_usd` is the rows' `embedding` entries of `cost_by_model` (a row with no
+breakdown counts whole when it made no model call), and `extraction_usd` the rest, the
+model calls'. A mirrored source's turns and a rechunk run of its copies write their spend
+to its mirror's private ledger (`loom.agent_events_private`), booked to the source as
+well; only a platform admin's card counts those rows (`includes_mirrors`), since they
+follow items a namespace admin may not be admitted to.
 
 ### Storage, index memory and compute
 
@@ -202,8 +226,9 @@ What the measures leave out:
   row. Storage apportions each part's own bytes by its rows over fewer tables, so the two
   differ for the same org.
 - **Compute** counts statements tagged `<op> <request id>`: requests, a registered
-  source's sync turn (`worker.<name>.turn st_<id>`) and its mining leg
-  (`worker.knowledge_source_sync st_<id>`) once a document of it spent. A mining leg that
+  source's sync turn (`worker.<name>.turn st_<id>`), and its mining leg
+  (`worker.knowledge_source_sync st_<id>`) and `loom rechunk --source` run
+  (`cli.rechunk st_<id>`) once a document of it spent. A mining leg or rechunk run that
   spent nothing, a removed source's retirement, other worker passes, private work (whose
   statements carry an empty `log_comment`) and statements already rotated out of
   `system.query_log` count nothing. A request id a caller chose (`X-Request-Id`) and

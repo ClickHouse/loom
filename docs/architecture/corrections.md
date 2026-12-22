@@ -810,9 +810,10 @@ next open of the same inputs is a new attempt.
 
 `decided_by` is the person behind the cancelling or rejecting token, folded onto one
 spelling, also when the opener cancels. A token no person stands behind (an agent's own
-account) stores its own subject. A call with no token stores `you` on a single-user server
-(the person's own call and its agent's alike) and `-` on any other. The answer is the
-correction as `knowledge.corrections.get` serves it to the caller. The call is audited.
+account) stores its own subject. A call with no token stores `you` on a single-user
+server only this machine reaches (the person's own call and its agent's alike) and `-` on
+any other. The answer is the correction as `knowledge.corrections.get` serves it to the
+caller. The call is audited.
 
 A cancelled correction is not resumed: the next open of the same inputs by the same
 opener creates the next attempt.
@@ -867,13 +868,13 @@ erasure steps still reach them.
 
 Each version carries the identity tuple, `opened_by`, and the `actor` and `source_class`
 the server stamped on the write; the version a redaction stores keeps those of the
-version before it. `people` holds the persons the row rests on: the person
-behind the opener's token, or `you` for a call without one on a single-user server, and
-the filer of each report among the inputs, each folded onto
-one spelling, and, as stored, the user of each memory row or reflection among the inputs
-that is stored for one user and the row's own `user_id`. The version that stores a
-stage adds the same persons for the records the stage read. A user erasure compares each
-of them in lower case with every spelling of the user.
+version before it. `people` holds the persons the row rests on: the person behind the
+opener's token, or `you` for a call without one on a single-user server only this machine
+reaches, and the filer of each report among the inputs, each folded onto one spelling,
+and, as stored, the user of each memory row or reflection among the inputs that is stored
+for one user and the row's own `user_id`. The version that stores a stage adds the same
+persons for the records the stage read. A user erasure compares each of them in lower
+case with every spelling of the user.
 
 `stages` is a JSON list. A stage holds references with their revisions and hashes, the
 external labels and addresses and the opener's reason: no document text and no memory

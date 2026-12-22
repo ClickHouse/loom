@@ -697,11 +697,12 @@ def test_roster_sizes_derive_from_the_registry():
 # the 118 of the sentence on unconfirmed meeting and chat decisions, the 44 of the
 # `proposed` and `namespace` field descriptions of memory.set, the 25 of `loom_search`'s
 # sentences on what its coverage says of an empty answer, the 9 of the clause that ends
-# its `contains` description, and the 28 of its sentence on reading a document hit without
-# `next` whole.
+# its `contains` description, the 28 of its sentence on reading a document hit without
+# `next` whole, the 6 of `knowledge.cut.next` in its paging rule, and the 4 of
+# `vocabulary` among `loom_context_pack`'s `only_sections`.
 CODING_CEILING_END = 10_504
 COMPACT_CEILING_END = 4_052
-CODING_CEILING = 10_490
+CODING_CEILING = 10_500
 COMPACT_CEILING = 4_034
 
 
@@ -769,13 +770,19 @@ def test_listing_budget_chars_over_four():
     # knowledge.get of its `source_uri` and `namespace` (28 tokens), on every listing here
     # and the coding and atomic ones: the default whole-document read is left out of
     # each hit.
-    assert _tok({"tools": _listing("core", True)}) <= 8_649
+    # `loom_context_pack`'s `only_sections` names `vocabulary` (3 tokens): an agent that
+    # asks for some sections can ask for the team vocabulary among them.
+    # `loom_search`'s paging rule names `knowledge.cut.next` (6 tokens): a search ordered
+    # by date names the page of its next documents there.
+    assert _tok({"tools": _listing("core", True)}) <= 8_658
     # The next two listings carry the `known_as_of` and `as_of` field descriptions of
     # memory.get (47 tokens).
     # The update tool's `entities` field (13 tokens) is on every listing that has the tool.
     # `loom_op` and `loom_code_read` carry `anthropic/maxResultSizeChars` (about 12
     # tokens each where listed): a capped reply with its note must reach the model inline.
-    assert _tok({"tools": _listing("core", False)}) <= 5_181
+    # `vocabulary` among `loom_context_pack`'s `only_sections` (4 tokens here).
+    # `knowledge.cut.next` in `loom_search`'s paging rule (6 tokens).
+    assert _tok({"tools": _listing("core", False)}) <= 5_191
     # `repo_group` on code.search, code.grep and code.symbol, with the clause in each
     # coding text that says which mode takes it and the op its names come from
     # (82 tokens).
@@ -797,7 +804,8 @@ def test_listing_budget_chars_over_four():
     # hidden.
     # memory.set's `pinned` field description (26 tokens): how a client keeps a standing
     # fact.
-    assert _tok({"tools": _listing("atomic", False)}) <= 5_578
+    # `knowledge.cut.next` in `loom_search`'s paging rule (6 tokens).
+    assert _tok({"tools": _listing("atomic", False)}) <= 5_584
     # every listed tool on every listing: a text's length depends on the listing,
     # since an unlisted op gains "(via loom_op)" where a listed one is renamed.
     # The longest is the core write tool's, with the review rule's sentence.
@@ -1158,7 +1166,9 @@ def test_tracker_toolset_lists_the_tracker_record_bisect_pr_check_and_impact_wit
     # `loom_search`'s sentences on what its coverage says of an empty answer (25 tokens)
     # and on reading a document hit without `next` whole (28 tokens). The clause that
     # ends `loom_search`'s `contains` description (9 tokens).
-    assert _tok({"tools": union}) <= 13_270
+    # `loom_context_pack`'s `only_sections` value `vocabulary` (3 tokens).
+    # `loom_search`'s paging rule names `knowledge.cut.next` (6 tokens).
+    assert _tok({"tools": union}) <= 13_279
     assert "tracker.answer" not in _MCP_CORE_OPS
     assert _tok({"tools": _listing("tracker", False)}) <= 9_000
 

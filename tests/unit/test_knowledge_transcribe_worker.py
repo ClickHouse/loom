@@ -1,11 +1,13 @@
 """The transcribe worker and what its runs book: a deployment that routes no audio or video
-reads nothing; a pass reads the gate before the queue and the queue before any slot, once
-at every fill, runs each due job on a slot of its own, never twice, and leaves the rest
-waiting; its deadline follows the live settings; a store that cannot answer mid-pass starts
-nothing and cuts no running call, and a cancelled pass cancels its runs; a mirror's job
-runs inside the private scope, books into the mirror's private events and charges no
-namespace's cap; a booking is an awaited insert, never the best-effort queue, which a retry
-names by its token."""
+starts nothing and reads only the queue's age; a pass reads the queue's age at most once a
+minute, behind the gate too, and the gate before the queue and the queue before any slot,
+once at every fill, runs each due job on a slot of its own, never twice, and leaves the rest
+waiting; a job of an org that takes no work gets no run and no slot, and while the orgs the
+pass refuses are unknown the queue is not read; the pass's deadline follows the live
+settings; a store that cannot answer mid-pass starts nothing and cuts no running call, and a
+cancelled pass cancels its runs; a mirror's job runs inside the private scope, books into
+the mirror's private events and charges no namespace's cap; a booking is an awaited insert,
+never the best-effort queue, which a retry names by its token."""
 
 from __future__ import annotations
 
@@ -27,7 +29,7 @@ from server.knowledge.domain.media import MediaCapabilities
 from server.knowledge.store import transcribed_audio
 from server.knowledge.store.ingestions import Lane
 from server.knowledge.workers import transcribe
-from server.observability import budget, events, metrics
+from server.observability import budget, events, metrics, metrics_gauges
 from server.observability.events import AgentEvent
 from server.workers import cost_event, pass_context
 
@@ -69,6 +71,8 @@ class Fleet:
         self.routed = True  # a route takes audio or video
         self.ready = True
         self.due: list[dict[str, Any]] = []
+        # The orgs the pass refuses, None while unknown; the due read here keeps their jobs.
+        self.refused: list[str] | None = []
         self.held: set[str] = set()
         self.reads: list[str] = []
         self.ran: list[tuple[str, Lane]] = []
@@ -78,6 +82,14 @@ class Fleet:
         self.due_fails = 0  # due reads that fail next
         self.take_fails: set[str] = set()  # slot names whose take fails
         self.read: dict[str, asyncio.Event] = {"gate": asyncio.Event(), "due": asyncio.Event()}
+        self.aged: list[tuple[str, float]] = []  # each format's reading, as the gauge was set
+
+        async def oldest_open(lane: Lane, **_: Any) -> Any:
+            assert lane is Lane.TRANSCRIBE
+            return {}
+
+        async def available_formats(formats: Any, **_: Any) -> dict[str, str]:
+            return {f: "http://stt" for f in formats}
 
         async def fleet_at(ch: Any, migration: int) -> bool:
             self.reads.append("gate")
@@ -113,8 +125,8 @@ class Fleet:
             self.due = [j for j in self.due if j["ingestion_id"] != job["ingestion_id"]]
             return "pending"
 
-        async def work_refused() -> list[str]:
-            return []
+        async def work_refused() -> list[str] | None:
+            return None if self.refused is None else list(self.refused)
 
         monkeypatch.setattr(extractors, "transcribes", lambda: self.routed)
         monkeypatch.setattr(machines, "fleet_at", fleet_at)
@@ -122,6 +134,14 @@ class Fleet:
         monkeypatch.setattr(leases, "take", take)
         monkeypatch.setattr(ingest_run, "take_and_run", take_and_run)
         monkeypatch.setattr(org_registry, "work_refused", work_refused)
+        monkeypatch.setattr(ingest_jobs, "oldest_open", oldest_open)
+        monkeypatch.setattr(extractors, "available_formats", available_formats)
+        monkeypatch.setattr(
+            metrics_gauges,
+            "set_stt_queue_age",
+            lambda fmt, age, *, route_up, fresh_s: self.aged.append((fmt, age)),
+        )
+        monkeypatch.setattr(transcribe, "_aged_at", None)
 
 
 @pytest.fixture
@@ -141,13 +161,28 @@ def test_a_pass_reads_the_gate_before_the_queue_and_runs_nothing_behind_it(fleet
     assert fleet.reads == ["gate"] and fleet.ran == []
 
 
+def test_a_pass_reads_the_queues_age_behind_the_gate_too_at_most_once_a_minute(
+    fleet: Fleet,
+) -> None:
+    """The alert on an old queue works while an upgrade holds the gate shut, and once the
+    routes are removed: the jobs queued before then wait."""
+    fleet.ready = False
+    asyncio.run(transcribe.run_pass())
+    asyncio.run(transcribe.run_pass())
+    assert fleet.aged == [("audio", 0.0), ("video", 0.0)]
+    transcribe._aged_at = None
+    fleet.routed = False
+    asyncio.run(transcribe.run_pass())
+    assert len(fleet.aged) == 4
+
+
 def test_an_idle_pass_takes_no_slot(fleet: Fleet) -> None:
     result = asyncio.run(transcribe.run_pass())
     assert result == transcribe.TranscribeResult(started=0, ended=0, gated=False)
     assert fleet.reads == ["gate", "due"]
 
 
-def test_a_deployment_that_routes_no_audio_or_video_reads_nothing(fleet: Fleet) -> None:
+def test_a_deployment_that_routes_no_audio_or_video_starts_nothing(fleet: Fleet) -> None:
     fleet.routed = False
     fleet.due = [_job(1)]
     result = asyncio.run(transcribe.run_pass())
@@ -206,6 +241,38 @@ def test_each_due_job_runs_on_a_slot_of_its_own_and_the_rest_wait(
     assert [r[0] for r in fleet.ran] == ["job-1", "job-2", "job-3"]
     assert result == transcribe.TranscribeResult(started=3, ended=3, gated=False)
     assert fleet.held == {app_media.SLOT.format(0)}  # each run gave its slot back
+
+
+def test_a_due_job_of_an_org_that_takes_no_work_gets_no_run_and_no_slot(
+    fleet: Fleet, monkeypatch: pytest.MonkeyPatch, settings_override: Any
+) -> None:
+    """The fill's own check, on jobs the queue read let through: a deleted org's, which no
+    refused list names, so the ClickHouse queue read offers it, and a suspended org's, as a
+    read that did not filter would offer."""
+    settings_override(knowledge_stt_jobs_in_flight=2)
+    fleet.refused = ["suspended"]
+    monkeypatch.setattr(org_registry, "retired", lambda org: org == "gone")
+    fleet.due = [{**_job(1), "org": "gone"}, {**_job(2), "org": "suspended"}, _job(3)]
+    fleet.release.set()  # a run ends as it starts
+    result = asyncio.run(transcribe.run_pass())
+    # Unchecked, the first two would fill both slots and the third would wait for one.
+    assert fleet.ran == [("job-3", Lane.TRANSCRIBE)]
+    # One slot, for the job kept; the fill after its run finds the other two still due.
+    assert fleet.reads == ["gate", "due", app_media.SLOT.format(0), "gate", "due"]
+    assert result == transcribe.TranscribeResult(started=1, ended=1, gated=False)
+
+
+def test_a_fill_while_the_refused_orgs_are_unknown_reads_no_queue_and_takes_no_slot(
+    fleet: Fleet,
+) -> None:
+    """`work_refused` answers None while the process may pick nothing (the cell gate is
+    shut): the fill stops there, before the queue read that takes the list."""
+    fleet.refused = None
+    fleet.due = [_job(1)]
+    result = asyncio.run(transcribe.run_pass())
+    assert result == transcribe.TranscribeResult(started=0, ended=0, gated=False)
+    assert fleet.reads == ["gate"]  # no queue read, so no slot asked for
+    assert fleet.ran == [] and fleet.held == set()
 
 
 def test_a_pass_starts_no_call_it_could_not_finish_before_its_deadline(

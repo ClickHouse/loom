@@ -99,24 +99,59 @@ async def admit(
 ) -> Wait | None:
     """Whether the job may call `route` now, in order: a remote route with no price fails
     `stt_unpriced` and a `size` (the media's bytes) past knowledge_stt_max_media_bytes
-    `too_large` with that bound (`JobFailed`); then the quota, then the cost share, each a Wait
-    when spent, and `quota_unread` when either cannot be read (fail closed). The job's own
-    length is unknown before the call, so every other transcription of the namespace a live
-    run holds is reserved at the effective bound: the bookings pass the quota by at most
-    the admitted job's own length across the deployment, since each run saves itself
-    processing before it admits, and of two concurrent admits one sees the other."""
+    `too_large` with that bound (`JobFailed`); then the namespace's quota and cost share
+    (`_held`), with every other transcription of the namespace a live run holds reserved,
+    and `quota_unread` when either cannot be read (fail closed)."""
     if route.backend == "openai_compatible" and settings.knowledge_stt_price_per_minute_usd is None:
         raise JobFailed("stt_unpriced", media.STT_UNPRICED_TEXT)
+    _bound_size(size)
+    try:
+        return await _held(job, route, lease_s=lease_s)
+    except STORE_ERRORS:
+        return Wait(Waits.QUOTA_UNREAD, naive_utc_now() + MIN_WAIT)  # fail closed
+
+
+async def held(job: Mapping[str, Any], *, size: int) -> Wait | None:
+    """What `admit` asks that needs no route, for a job whose route cannot be read: a `size`
+    past knowledge_stt_max_media_bytes fails `too_large` (`JobFailed`), as with the route
+    up; then the namespace's quota and cost share (`_held`), so a held job keeps its wait
+    through a route outage, and the queue's age, which leaves such a wait out, does not
+    count it. None when neither holds it or either cannot be read: the job then waits on
+    its route."""
+    _bound_size(size)
+    try:
+        return await _held(job, None)
+    except STORE_ERRORS:
+        return None
+
+
+def _bound_size(size: int) -> None:
+    """JobFailed `too_large`, with knowledge_stt_max_media_bytes as its bound, for media of
+    `size` bytes past it."""
     bound = settings.knowledge_stt_max_media_bytes
     if size > bound:
         raise JobFailed("too_large", media.too_large_text(size, bound), bound=bound)
+
+
+async def _held(
+    job: Mapping[str, Any], route: MediaCapabilities | None, *, lease_s: float = 0.0
+) -> Wait | None:
+    """The wait of a job its namespace's daily audio quota or cost share holds back, or None:
+    the quota, then the cost share, each a Wait when spent. The job's own length is unknown
+    before the call, so with a `route` every other transcription of the namespace a live run
+    holds (saved within `lease_s`) is reserved at the route's effective bound: the bookings
+    pass the quota by at most the admitted job's own length across the deployment, since
+    each run saves itself processing before it admits, and of two concurrent admits one sees
+    the other. Raises STORE_ERRORS when the quota or the spend total cannot be read."""
     at = naive_utc_now()
     quota = settings.knowledge_stt_daily_audio_seconds
     if quota == 0:
         return Wait(Waits.OVER_QUOTA, at + QUOTA_RECHECK)
     org, namespace = str(job["org"]), str(job["namespace"])
-    try:
-        used, oldest = await audio_seconds_today(org, namespace)
+    used, oldest = await audio_seconds_today(org, namespace)
+    if used >= quota:
+        return Wait(Waits.OVER_QUOTA, max(at + MIN_WAIT, (oldest or at) + timedelta(days=1)))
+    if route is not None:
         running = await ingest_jobs.running_in_lane(
             org,
             namespace,
@@ -124,28 +159,19 @@ async def admit(
             stale_after_s=lease_s,
             other_than=str(job["ingestion_id"]),
         )
-    except STORE_ERRORS:
-        return Wait(Waits.QUOTA_UNREAD, at + MIN_WAIT)  # fail closed
-    if used >= quota:
-        return Wait(Waits.OVER_QUOTA, max(at + MIN_WAIT, (oldest or at) + timedelta(days=1)))
-    reserved = running * media.effective_max_seconds(
-        settings.knowledge_stt_max_media_seconds, route
-    )
-    if used + reserved >= quota:
-        return Wait(Waits.OVER_QUOTA, at + MIN_WAIT)  # asked again once a running call ends
+        bound_s = media.effective_max_seconds(settings.knowledge_stt_max_media_seconds, route)
+        if used + running * bound_s >= quota:
+            return Wait(Waits.OVER_QUOTA, at + MIN_WAIT)  # asked again once a running call ends
     if is_mirror_name(namespace):
         return None  # a mirror's spend charges no namespace's cap
-    try:
-        # Read now, never from a cache: the bookings of the calls just ended count.
-        over = await budget.operation_over_share(
-            org,
-            namespace,
-            operation=OPERATION,
-            share=settings.knowledge_stt_cap_share,
-            serve="uncached",
-        )
-    except STORE_ERRORS:
-        return Wait(Waits.QUOTA_UNREAD, at + MIN_WAIT)  # fail closed
+    # Read now, never from a cache: the bookings of the calls just ended count.
+    over = await budget.operation_over_share(
+        org,
+        namespace,
+        operation=OPERATION,
+        share=settings.knowledge_stt_cap_share,
+        serve="uncached",
+    )
     return Wait(Waits.OVER_BUDGET, at + BUDGET_RECHECK) if over else None
 
 
@@ -156,8 +182,9 @@ class MediaStream:
 
 
 async def stored_upload(job: Mapping[str, Any]) -> blobs.Stored:
-    """Where an upload's media is stored, with its size, which `admit` bounds before the
-    quota is read; JobFailed `original_gone` when no row holds it."""
+    """Where an upload's media is stored, with its size, which `admit` (or `held`, while the
+    route cannot be read) bounds before the quota is read; JobFailed `original_gone` when no
+    row holds it."""
     # The upload's replica wrote the row, and a worker on any replica may take the job.
     with sequential_reads():
         stored = await blobs.locate(str(job["org"]), str(job["namespace"]), str(job["sha256"]))

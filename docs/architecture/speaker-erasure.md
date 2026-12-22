@@ -1,10 +1,14 @@
 # Speaker erasure
 
-A person's words in a meeting transcript or a Slack thread sit in documents other people
-also spoke in. A user or namespace erasure removes whole rows; it cannot remove one
-person's turns from a shared transcript. `erasure.speaker_preview` is the first step of
-that erasure: an admin names one person by email, Slack member id or the name
-transcripts show, and Loom answers where that person's turns are, what it could not
+A person's words in a meeting transcript, a Slack thread or an issue's comments sit in
+documents other people also wrote in. A user or namespace erasure removes whole rows; it
+cannot remove one person's turns from a shared transcript. `erasure.speaker_preview` is
+the first step of that erasure: an admin names one person by email, Slack member id,
+upstream account (`KIND:ID`) or the name transcripts show, and Loom answers where that
+person's turns are, each upstream id it matched and the step that found it
+([upstream ids and how they were found](#upstream-ids-and-how-they-were-found)), a
+repository's change-history rows by the person's login and the mirrors of per-item
+sources ([change history and mirrors](#change-history-and-mirrors)), what it could not
 check, the names the person may appear under, the titles that name them, the documents
 on legal hold, and the decisions that quote or name them. It changes nothing in the
 sources and writes its record, hashes only
@@ -12,7 +16,7 @@ sources and writes its record, hashes only
 `erasure.request` with `scope_type` `speaker` then erases what the preview answered
 ([the erasure](#the-erasure)), and keeps the person's turns out of every later write
 of those namespaces ([suppression](#suppression)). The caller's side is in
-[retention and erasure](../features/memory/retention-and-erasure.md#a-persons-words-in-meetings-and-chats).
+[retention and erasure](../features/memory/retention-and-erasure.md#a-persons-words-and-items-across-sources).
 
 ## Who may preview
 
@@ -60,6 +64,8 @@ and which participants are the person's:
 - A turn whose participant carries one of the person's emails matches by email.
 - In a chat, a turn whose participant carries one of the person's Slack member ids
   matches by Slack ID. A meeting store's user id is never compared.
+- A turn whose participant carries one of the person's upstream ids (`uid:<kind>:<id>`,
+  a kind of `discussion.UID_KINDS`) matches by account.
 - A turn whose label is one of the names given matches by name, unless its participant
   has an email, or a participant of that name has an email that is not the person's. Two
   people of one name are never merged by name.
@@ -67,9 +73,17 @@ and which participants are the person's:
   same rules and is listed as `participant_only`.
 
 A document's `match_basis` is `email` when anything in it matched by email, else `uid`
-(an upstream id, which only a keep-out entry's person carries), else `slack_id`, else
+(an upstream id the preview matched, or a keep-out entry's), else `slack_id`, else
 `name_only`. Name-only matches can be other people of the same name: every surface lists
-them first.
+them first. Each document's `role` says what the person is to it: `participant` when no
+turn of it is theirs (an attendee, a mail thread's recipient), else `spoke` in a meeting
+or a chat, and in a written thread `authored` when its first turn, the body, is theirs,
+else `commented`. An issue's map lists its author first and holds no body turn when the
+body is empty, so its first turn is taken as the body only when that author wrote it: a
+first comment by someone else never makes them the issue's author. A participant marked as
+the last editor of a passage another author created (`Participant.edits_unattributed`) has
+no unit of their own there: the source credits the edit to the passage's author, so the
+document is not listed for that edit and is counted under `edits_unattributed`.
 
 The Slack member ids of an email come from the workspaces the namespaces' Slack sources
 read: one `auth.test` a token and one `users.lookupByEmail` a workspace and email, with
@@ -80,47 +94,172 @@ A transcript stored with no turn map, or with a turnless `section` map, is read 
 from its `<label>: <text>` paragraphs (`speaker_text.paragraph_turn_map`) or a Meet
 export's markers. Such a map has no participants, so only a name finds the person in it.
 
+## Upstream ids and how they were found
+
+`identifiers.upstream_ids` takes `KIND:ID` values, the id as the source writes it, at most
+20: `KIND` is the code host's (`github`, `speaker_match.UPSTREAM_KINDS`); a chat member id
+goes in `slack_user_ids`. Any other kind is refused 422 with the kinds named.
+
+Before any block, the preview resolves the person's ids (`speaker_match.resolve`), each
+with its `step`:
+
+1. `email`: a chat member id a chat map stores beside one of the person's emails on one
+   participant (S8, over the namespaces searched).
+2. `slack_id`: every member id the chat workspaces' lookup by email found, in each
+   workspace; an id also stored keeps `email`. An email's stored id never hides another
+   the lookup found, such as an account made again or one of another workspace.
+3. `supplied`: each id given, which keeps `supplied` where an email also resolved it. A
+   code-host login is always given: no map stores one beside an email.
+
+`identifiers.left_out_slack_user_ids` names member ids the first two steps found that are
+not the person's, such as another member's account under a reused email: they are none
+of the person's ids, no `resolved` line lists them, and no names pass asks them. An id is
+given or left out, never both (422). A left-out id matches no document, but a document
+that stores the email beside it still matches by the email, and the erasure, keyed by the
+email, removes those turns too.
+
+S8 reads at most 100 rows a namespace, one past that bound (`LIMIT BY namespace`), so a
+namespace with many ids never takes another's share. A namespace holding the row past its
+bound was not read in full: none of its ids is answered, and it is left unsearched, in
+`unchecked_namespaces`, rather than searched for part of the person's ids.
+
+An erasure request takes at most 20 Slack member ids (`scopes.MAX_IDENTIFIERS`), and the
+request built from the answer carries every chat member id the answer matched. So the
+preview takes the namespaces in name order, each while the ids given, those its maps store
+beside an email and those its workspaces' lookups found, with the earlier namespaces' ids,
+number at most 20; a namespace that would take them past is left unsearched, in
+`unchecked_namespaces`, and none of its ids keys another. An id left out does not count.
+The answer names no id of a namespace it left unsearched, so leaving ids out helps only
+with ids it shows from the namespaces it searched; previewing the namespaces left
+unsearched again checks each one whose own ids fit. A namespace that stays unchecked on
+its own, such as one where an address several members share sits beside more than 20
+ids, is previewed with the person's member ids or names instead of the email, which
+leaves out the documents that match only by the email.
+
+The chat member ids key every block, wherever S8 or a lookup found them: an erasure built
+from the answer (`speaker_request_from_preview`, `speakerRequestFromPreview`) sends them
+as `slack_user_ids`, and the erasure keys every namespace it names by each one, so a block
+keyed by fewer would list less than the erasure removes. S1m, which picks the namespaces a
+block reads in full, takes them all too. A block answers them in `matched_ids` where its
+namespace holds a chat source or a chat document (S3m), or a map storing one beside an
+email: every block whose documents they may key. Each such block also lists every chat
+member id found from an email in `resolved`, by email: with the workspace whose lookup
+found it, or with no workspace for an id only S8 found. A request builder of an earlier
+release reads only `resolved`, so it still keys the request by every id a listed document
+was matched by. A code-host login given is the person's in every repository namespace
+searched, answered as the change histories searched write it: a login is compared
+case-insensitively, so `octo` given is answered as `Octo` where the rows write `Octo` (in
+each spelling they hold), and as given where none holds it, since a keep-out entry and a
+text name the login as stored. Each entry of `matched_ids` holds the id in clear beside
+`id_sha256` (`person_hash(org, 'uid', '<kind>:<id>')`), and for a chat member id its
+`display_names` (the labels of its turns this preview lists), its `current_name` and
+`no_display_name` when it has neither. The current names come from one names pass a chat
+workspace (`knowledge/app/person_directory.py`), on the workspaces the lookup by email
+already answered (no second `auth.test`), with the workspace's token on its drawer's
+budget (`users.info`): each workspace that a searched namespace reads is asked every chat
+member id, since every block may answer each one. A workspace read only by namespaces left
+unsearched is not asked, so it spends no budget and names no id. A pass that fails or runs
+out of time, or a chat source whose token opens no workspace that answered (`auth.test`
+failed, its budget refused the call, or its credential no longer opens), never reads as
+"no name" in that source's namespace: an id with no name carries no `no_display_name`
+there, and each such chat source answers `directory_unreadable` in a block that matched an
+id with no name. Another namespace, whose own chat sources answered, still says when an id
+has no name there. The ids find the documents their maps key: each block matches with the
+chat member ids and `uid:<kind>:<id>` keys added to the person's.
+
+`search_forms` holds every form a text may name the person by (`keep_out.forms_of`):
+the emails, the ids given and matched, each chat member id's `@` forms with its display
+names and current name, and the names given, each once. The ids and the forms are
+answered to the requester only, who may read every item the preview lists; the preview
+record, the audit row and every later record hold hashes alone.
+
 ## What could not be checked
 
 Each namespace's `unchecked` lines name a source and a count, per reason:
 
-| Reason                      | Means                                                                                                                                                                                                 |
-| --------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `no_participant_emails`     | Transcripts whose participant list holds no email: an email cannot find the person there. The hint says when the app lacks the participants scope.                                                    |
-| `no_participants_stored`    | Transcripts with no participant list at all: no map yet, none kept, or a Zoom app without the participants scope, which the hint names.                                                               |
-| `names_only`                | Meet exports, which carry names only.                                                                                                                                                                 |
-| `slack_email_scope_missing` | Slack documents of a workspace whose token may not read emails.                                                                                                                                       |
-| `slack_unreachable`         | Slack documents of a workspace that did not answer.                                                                                                                                                   |
-| `mirrored_source`           | A Google Drive source shared per file, or a source assigned to a worker with `access: mirrored`. Its documents live in the namespace's mirror, which no read of this op opens; the line has no count. |
+| Reason                      | Means                                                                                                                                                                                                       |
+| --------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `no_participant_emails`     | Transcripts whose participant list holds no email: an email cannot find the person there. The hint says when the app lacks the participants scope.                                                          |
+| `no_participants_stored`    | Transcripts with no participant list at all: no map yet, none kept, or a Zoom app without the participants scope, which the hint names.                                                                     |
+| `names_only`                | Meet exports, which carry names only.                                                                                                                                                                       |
+| `slack_email_scope_missing` | Slack documents of a workspace whose token may not read emails.                                                                                                                                             |
+| `slack_unreachable`         | Slack documents of a workspace that did not answer.                                                                                                                                                         |
+| `directory_unreadable`      | A chat source whose workspace's member names could not be read (a refused or failed call, the deadline, or no workspace answered for its token), where the block matched a member id it may hold; no count. |
+| `no_author_ids`             | A source whose items name their authors by an account its maps do not key (`KindSpec.authors_unkeyed`), or a repository whose change history is read from elsewhere: no email or id finds them; no count.   |
+| `edits_unattributed`        | Documents that hold only the person's edits of passages others created: the source credits each edit to the passage's author, so the erasure leaves them.                                                   |
 
-When nothing matched and something could not be checked, `leads_with_unchecked` is true
-and every surface shows the lines before the empty result. Name suggestions come from the
-same reads: labels of the person's email or Slack matches that the names given lack, and
+When nothing matched and something could not be checked (an unchecked line, a namespace
+left unsearched, or a mirror line whose count the caller may not see), `leads_with_unchecked`
+is true and every surface shows the lines before the empty result. Name suggestions come
+from the same reads: labels of the person's strong matches that the names given lack, and
 labels of the unchecked sources, the uploads among them (S4t reads an upload's missing
 `source:` tag as ''), that resemble a name given or an email's local part, each with its
-item count per source and a sample turn. A suggestion matches nothing until it is added
-as a name.
+item count per source and a sample turn. A label whose sampled participant its map marks
+as a bot or an app (`non_human`, which a chat sync sets from the workspace's member
+directory) is never suggested. A suggestion matches nothing until it is added as a name.
+
+## Change history and mirrors
+
+A repository namespace whose entry reads its change history from the code host
+(`person_rows.login_repositories`) lists the rows the person's code-host logins wrote
+(`pr_history.rows_by_author`, the whole ledger, a login compared case-insensitively):
+their merged changes, review comments, issues and unmerged changes by `author`, and the
+read-back rows of their merged changes by `pr_number`, since a read-back row holds no
+author. Each `code_rows` entry is `{repository, number, row_kind, time}`, newest first; a
+block lists 1,000 and counts the rest in `code_rows_more`. Under `["*"]` the repository
+namespaces in the caller's view that hold a row by the logins are searched too, counted
+under the same bound as S0's; the read binds those repository namespaces, so it stays in
+each table's (org, namespace) key range, and an org with none reads nothing. The same
+read (`authors_by_namespace`, over the named repository namespaces otherwise) answers how
+each searched namespace's rows spell the logins.
+
+An entry whose history is read from elsewhere (another forge's API, `forgejo`, or the
+mirror's git log, `git`; `person_rows.histories_elsewhere`) names its authors by that
+forge's accounts or by the commits' author names, which no code-host login is, so its rows
+are not searched by login. With logins given, its namespace's block answers an `unchecked`
+line `no_author_ids` named by the repository, with no count; under `["*"]` each such
+namespace in the caller's view is searched for that line, counted under the same bound.
+
+Each namespace with per-item sources answers one `mirrors` line for the namespace's live
+mirror, where their copies live (`mirrors.live_mirrors`, one read for every such
+namespace, the first live mirror by name as the sync reads it; a source's registry row
+names none): the mirror's name and the sources whose copies it holds, and the person's
+live documents there (S1c) for a platform admin only. A per-item source is a mirrored one,
+or one assigned to a worker and switched to `namespace` access while the copies the switch
+left in the mirror wait to be retired: such sources' copies there are counted as their
+retirement counts them (`source_retirements.holding_at`), one read of each mirror for all
+of its such sources, and one with none left there is on no line. A namespace with no live
+mirror yet holds no copy and answers no line. The line is the same whether the person has
+items there or not, so it tells nobody else anything. A person erasure changes neither the
+change-history rows nor a mirror's copies: removing the source or erasing the namespace
+removes the copies. The line names a switched source in `retiring`: the switch is retiring
+its copies, which need no action.
 
 ## Statements
 
 Every statement is in `server/knowledge/store/speaker_matches.py` and binds speaker keys,
-never text but S5's pattern. Three run once for all namespaces (S0 only for `["*"]`); the
-others run per namespace that may hold the person:
+never text but S5's pattern. Four run once for all namespaces (S0 only for `["*"]`, S8
+only with emails); the others run per namespace that may hold the person:
 
-| Statement | Reads                                                                                                                               |
-| --------- | ----------------------------------------------------------------------------------------------------------------------------------- |
-| S0        | The org's namespaces with a turn map or a discussion document, by name, never a reserved name (both legs carry `not_reserved_sql`). |
-| S6        | The saga's: the heads of a namespace whose map names the person by email, Slack id or a name alone, by address after a given one.   |
-| S1m       | Which of the namespaces have a map naming one of the person's keys.                                                                 |
-| S3m       | Per namespace and source, the documents that cannot be checked, by reason.                                                          |
-| S5m       | Per namespace, the live discussion titles and topics holding a token sequence of a name given or an email's local part.             |
-| S1, S1d   | The live and the deleted heads whose map at the head's revision names a key: a match at an older revision is not listed.            |
-| S1c, S1dc | How many heads S1 or S1d holds in all, read only when its list of 1,001 is full.                                                    |
-| S2        | With names given, the heads no map places, read back from their text.                                                               |
-| S4t       | With a source that cannot be checked, its 500 most common labels, from the turn maps' speaker keys alone.                           |
-| S4        | The item counts of the labels kept for the suggestions, each with a sample document where the label speaks, not only attends.       |
-| S5        | The titles naming a suggested label.                                                                                                |
-| S7        | Under the Postgres memory authority, the map keys of heads ClickHouse is still owed.                                                |
+| Statement | Reads                                                                                                                                                                   |
+| --------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| S0        | The org's namespaces with a turn map or a discussion document, by name, never a reserved name (both legs carry `not_reserved_sql`).                                     |
+| S6        | The saga's: the heads of a namespace whose map names the person by email, Slack id or a name alone, by address after a given one.                                       |
+| S1m       | Which of the namespaces have a map naming one of the person's keys.                                                                                                     |
+| S3m       | Per namespace and source, the documents that cannot be checked, by reason.                                                                                              |
+| S5m       | Per namespace, the live discussion titles and topics holding a token sequence of a name given or an email's local part.                                                 |
+| S1, S1d   | The live and the deleted heads whose map at the head's revision names a key: a match at an older revision is not listed.                                                |
+| S1c, S1dc | How many heads S1 or S1d holds in all, read only when its list of 1,001 is full.                                                                                        |
+| S2        | With names given, the heads no map places, read back from their text.                                                                                                   |
+| S4t       | With a source that cannot be checked, its 500 most common labels, from the turn maps' speaker keys alone.                                                               |
+| S4        | The item counts of the labels kept for the suggestions, each with a sample document where the label speaks, not only attends.                                           |
+| S5        | The titles naming a suggested label.                                                                                                                                    |
+| S7        | Under the Postgres memory authority, the map keys of heads ClickHouse is still owed.                                                                                    |
+| S8        | The member ids the chat maps store beside one of the person's emails on one participant, each map at its latest revision naming one, 100 rows a namespace and one more. |
+
+The change-history reads are in `server/code/store/index/pr_history.py`: `rows_by_author`
+and `authors_by_namespace` bind the logins and the namespaces and read each table's live
+rows with `FINAL`.
 
 S4t reads only the speaker keys and the heads' tags, since it runs over every map of a
 namespace. S4 reads the turn labels for its sample, but only of the maps that hold one of
@@ -146,22 +285,29 @@ more than 1,000 owed heads is not read in part: it is answered in
 ## Bounds
 
 One call holds at most 4 namespace blocks at once, each reading pages of 20 documents, so
-memory stays bounded whatever the namespaces hold. One 20-second deadline covers the
-blocks: none starts after it, and a namespace left is answered in
-`unchecked_namespaces`, never dropped. A namespace lists at most 1,000 live and 1,000
-deleted documents, and counts the rest in `documents_more`: every head past the list
-whose map names one of the person's keys (S1c), not only the one S1 read past it. At most
-200 titles and 500 decisions of each kind. `["*"]` runs S0 over the caller's org-wide view
+memory stays bounded whatever the namespaces hold. One 20-second deadline covers the call:
+the chat lookups by email and the names passes end within its first 10 seconds (each Slack
+call bounded by the time left), no block starts after it, and a namespace left is answered
+in `unchecked_namespaces`, never dropped. The mirror lines count the copies worker
+sources at namespace access left in at most 200 mirrors, in namespace order
+(`MAX_MIRRORS_COUNTED`), 4 at once, each in one ClickHouse statement for every 500 such
+sources it holds and, under the Postgres memory authority, one Postgres statement before
+them; a namespace whose mirror is past them is answered in `unchecked_namespaces`, and one
+previewed alone is always counted. A namespace lists at most 1,000 live and 1,000
+deleted documents, and counts the rest in `documents_more`: every head past the list whose
+map names one of the person's keys (S1c), not only the one S1 read past it. At most 200
+titles and 500 decisions of each kind, and 1,000 change-history rows (the rest counted in
+`code_rows_more`). `["*"]` runs S0 over the caller's org-wide view
 (`every_namespace_scope`: no restricted namespace it may not read, no collection it may
 not read, no mirror) with a limit one past `erasure_preview_org_max_namespaces` (100,000
 by default, 10,000 to 1,000,000), a live setting of the platform admin. More rows refuse
-the preview 422 `preview_org_too_large`, naming and counting none of them, since the
-count of a view's namespaces is itself something the caller may not be meant to learn;
-the message names the setting and `namespace.list`, and previews of named namespaces,
-500 a call, reach every one. The dashboard answers the refusal with its own line and
-opens the Chosen namespaces picker, and `loom erasure speaker preview --unchecked-from
-FILE` previews the next 500 namespaces a saved preview did not check, its saved file
-listing the rest.
+the preview 422 `preview_org_too_large`, naming and counting none of them, since the count
+of a view's namespaces is itself something the caller may not be meant to learn; the
+message names the setting and `namespace.list`, and previews of named namespaces, 500 a
+call, reach every one. The dashboard answers the refusal with its own line and opens the
+Chosen namespaces picker, and `loom erasure speaker preview --unchecked-from FILE`
+previews the next 500 namespaces a saved preview did not check, its saved file listing the
+rest.
 
 ## Legal holds
 
@@ -216,7 +362,8 @@ found holds its key, whether it `quotes` or only `names` the person, its state
 from.
 
 The op also writes its audit row. The row keeps the namespaces, the count of each identifier
-kind, the documents listed, the preview's hash and `person_sha256`: each identifier as
+kind (`upstream_ids` among them), the documents listed, the preview's hash and
+`person_sha256`: each identifier as
 `sha256("loom-person:v1:" + org + ":" + speaker key)`, salted by the org and a version
 string and never by a deployment secret, so rotating a secret cannot change what a later
 step compares. The default audit subject hashes inputs unsalted, so the op sets its own.
@@ -337,7 +484,7 @@ out:
 | `versions:<table>`                                 | Rows below a rewritten head, and rows of a removed deleted document.                                                                                                         | `speaker.purge_versions` |
 | `loom.decision_sources`                            | Decisions mined after the decisions step started (on the store's clock, which stamps each edge) from a recorded document at or below the revision the saga read.             | `speaker.decisions`      |
 | `decisions:<table>`                                | Rows the recorded decision keys still hold in `loom.memory`, `loom.memory_versions`, `loom.decision_reviews`, and their edges still served in `loom.decision_sources`.       | `speaker.decisions`      |
-| `decisions:pg:<table>`                             | Under the Postgres authority, their heads in `memory_current` and revisions in `memory_journal` and `memory_revisions`.                                                      | `speaker.decisions`      |
+| `decisions:pg:<table>`                             | Under the Postgres authority, their heads in `memory_current` and revisions in `memory_journal`.                                                                             | `speaker.decisions`      |
 | `notes:loom.knowledge_source_rules`                | `document` exclusion rule notes the retitle would still change.                                                                                                              | `speaker.rewrite`        |
 | `loom.read_receipts`, `loom.read_receipts_private` | Receipts that still name the person as the person read for or the audience by an identifier that is no Loom user id, in the scope's namespaces and their mirrors.            | `speaker.receipts`       |
 | `events:<table>`                                   | The same of the ledger rows (`loom.agent_events`, `loom.agent_events_private`) and the person's rows of `loom.agent_spend_hourly`, tables no census row of their own counts. | `speaker.receipts`       |
@@ -623,6 +770,20 @@ and `erasure.list` read the same key as an unreadable scope and show the erasure
 an org-wide admin, so a namespace admin sees an erasure N started only on N until the
 rollout ends: it fails closed and names nothing ([rolling upgrades](rolling-upgrades.md),
 rule 539).
+
+The upstream ids, change-history rows and mirror lines need no migration. A build N-1
+refuses `identifiers.upstream_ids` and `identifiers.left_out_slack_user_ids` with 422,
+since its identifiers take no unknown key; N's clients send them only when set. N-1
+answers no `matched_ids`, `code_rows`, `mirrors`, `search_forms` or `role`, and N's
+dashboard, CLI and SDK builder read their absence as nothing matched there. N-1's request
+builders read only `resolved`, which every block the chat member ids key lists in full,
+so a request they build from N's answer names every id a listed document was matched by;
+N-1's dashboard and CLI print those lines once per such block, an id only a stored map
+holds with an empty workspace ("in the Slack workspace ."). N-1 ignores a participant's
+`edits_unattributed` key, which no map builder sets yet. The Rust SDK's unchecked reasons
+are a closed enum: N's crate fails to parse N-1's `mirrored_source`, and N-1's crate the
+reasons N added, so Rust clients are upgraded with the server
+([rolling upgrades](rolling-upgrades.md), rule 581).
 
 `erasure.suppressions_list` and `erasure.suppressions_remove` need no migration. A build
 N-1 answers both as an unknown operation; it reads only `state = 'active'` entries, so a

@@ -82,7 +82,7 @@ import secrets
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from datetime import datetime
-from typing import Any, NamedTuple
+from typing import Any, Literal, NamedTuple
 
 from server.auth import agents, authz, machines
 from server.auth.context import current_auth, current_caller
@@ -166,7 +166,7 @@ from server.knowledge.domain.assigned_source import (
     copy_uri,
     decode_assigned_source,
 )
-from server.knowledge.domain.source_fields import DATE_KEY, stored_date, stored_link
+from server.knowledge.domain.source_fields import DATE_KEY, stamped, stored_date, stored_link
 from server.knowledge.domain.sources import (
     MIRRORED_ACCESS,
     NAMESPACE_ACCESS,
@@ -811,6 +811,9 @@ async def _commit(
             turn, input, full=full, absent_before=state.absent_seen if same_turn else 0
         )
         whole = _whole_listing(turn, input, full=full)
+        # Whether every copy the listing did not name was judged: a listing whose
+        # absence check did not run, as one resumed from a checkpoint, judged none.
+        checked = whole and input.absence_checked
         absent = await _absent_share(
             turn,
             input,
@@ -825,10 +828,10 @@ async def _commit(
         # What the source's readers are shown as removed: the turn's total so far.
         retired = (state.retired if same_turn else 0) + answer.retired
         held = await _queue_revoked(turn) if revoked else 0
-        after = dict(detail)
+        after = _profile_read(detail, input, full=full, claimed_at=turn.claimed_at)
         if input.done:
             after = schedule.ended(
-                detail,
+                after,
                 version=src.version,
                 listing=input.listing,
                 error=input.error,
@@ -837,6 +840,9 @@ async def _commit(
                 claimed_at=turn.claimed_at,
                 now=now,
                 absence_cut=input.absence_cut,
+                # A `selected` source's listing names each document it holds.
+                absence_checked=checked or turn.config.selection != "listed",
+                absent_held=absent.held > 0,
             )
         # A document reported gone, denied or absent is no longer one a suite holds.
         after = holds.observed(
@@ -850,18 +856,13 @@ async def _commit(
             counts=input.counts.model_dump(),
             # With revoked access every copy the source holds goes: the entry is queued.
             retired=retired + held,
-            # A listing whose absence check was cut is not whole: it clears no held count.
-            **_absent_state(absent, turn_id, listed_all=input.done and whole),
+            # A listing whose absence check did not run to its end clears no held count.
+            **_absent_state(absent, turn_id, listed_all=input.done and checked),
             **report,
         )
-        if input.qualification is not None:
-            after, answer.qualification = conformance.recorded(
-                after,
-                input.qualification,
-                profile_digest=turn.config.profile_digest,
-                done=input.done,
-                now=now,
-            )
+        after, answer.qualification = _conformance_recorded(
+            after, input, turn.config.profile_digest, now
+        )
         await store.write_state(
             src.org,
             src.namespace,
@@ -872,6 +873,7 @@ async def _commit(
         )
         if answer.qualification == "stored":
             _qualified(src, after[conformance.REPORT_KEY])
+        _count_field_profile(after["counts"], state.counts if same_turn else {})
         if input.done:
             _verified(src)
             answer.next_due_s = _next_due_s(after, src.version, interval, now)
@@ -879,6 +881,52 @@ async def _commit(
                 await _release(lease_name, turn.holder)
     answer.retired += await _past_lease(turn, input, held=held, revoked=revoked, whole=whole)
     return turn, answer
+
+
+def _conformance_recorded(
+    after: dict[str, Any], input: KnowledgeSourceWorkerCommitInput, digest: str, now: datetime
+) -> tuple[dict[str, Any], conformance.Status | Literal[""]]:
+    """`after` with the qualification report and the declared contract the commit carries
+    recorded for the assigned `digest`, and what became of the report ('' for none)."""
+    outcome: conformance.Status | Literal[""] = ""
+    if input.qualification is not None:
+        after, outcome = conformance.recorded(
+            after, input.qualification, profile_digest=digest, done=input.done, now=now
+        )
+    after = conformance.contract_recorded(
+        after, input.contract, profile_digest=digest, done=input.done
+    )
+    return after, outcome
+
+
+def _profile_read(
+    detail: dict[str, Any],
+    input: KnowledgeSourceWorkerCommitInput,
+    *,
+    full: bool,
+    claimed_at: datetime,
+) -> dict[str, Any]:
+    """The sync state `detail` once the commit `input`, of a turn claimed at
+    `claimed_at` and `full` when it lists everything, named its reader's field profile
+    (`schedule.fields_read`) and carried the turn's counts so far
+    (`schedule.profile_noted`)."""
+    after = schedule.fields_read(detail, input.fields_digest, claimed_at=claimed_at)
+    counts = input.counts.model_dump()
+    return schedule.profile_noted(after, counts, full=full, claimed_at=claimed_at)
+
+
+def _count_field_profile(counts: dict[str, int], before: dict[str, int]) -> None:
+    """Count what the turn's field profile did since its last commit that landed, from
+    the turn's totals so far `counts` and those it stored `before`."""
+
+    def since(name: str) -> int:
+        return max(0, counts[name] - before.get(name, 0))
+
+    metrics.record_source_fields(
+        dropped=since("fields_dropped"),
+        redactions={form: since(f"redactions_{form}") for form in ("domain", "mask", "drop")},
+        refused=since("profile_refused"),
+    )
 
 
 def _qualified(src: KnowledgeSource, stored: dict[str, Any]) -> None:
@@ -1024,8 +1072,9 @@ async def _absent_share(
 def _absent_state(absent: _Absent, turn_id: str, *, listed_all: bool) -> dict[str, Any]:
     """The state keys a commit of turn `turn_id` writes for the share guard.
     `listed_all` says the commit ends a turn whose listing is evidence about every copy
-    (`_whole_listing`): a listing that could not report a copy absent, an empty one
-    included, clears no held count."""
+    (`_whole_listing`) and whose absence check ran to its end (`absence_checked`): a
+    listing that could not report a copy absent, an empty one or one resumed from a
+    checkpoint included, clears no held count."""
     # The turn the count is of: a commit a build without the guard recorded leaves the
     # count of an earlier turn, which this turn does not read.
     keys: dict[str, Any] = {"absent_seen": absent.seen, "absent_turn": turn_id}
@@ -1233,9 +1282,20 @@ async def _kept_out(turn: Turn, address: str, uri: str, title: str, text: str) -
     return True
 
 
-def _checked_upload(input: KnowledgeSourceWorkerPutInput) -> tuple[str, str, str]:
-    """The stored link, the stored source date ('' for none) and the stored title of an
-    upload, or invalid input. No message echoes a field."""
+class _Upload(NamedTuple):
+    """An upload's checked fields: the link and source date as its copy stores them
+    ('' for none), its creation time and author as sent (`source_fields.stamped` keeps
+    what of them a copy may store) and its title as stored."""
+
+    link: str
+    date: str
+    created: str
+    author: str
+    title: str
+
+
+def _checked_upload(input: KnowledgeSourceWorkerPutInput) -> _Upload:
+    """The checked fields of an upload, or invalid input. No message echoes a field."""
     for field in ("document_id", "revision"):
         if len(getattr(input, field).encode("utf-8", "replace")) > MAX_ITEM_ID_BYTES:
             raise ValidationError(f"{field}: at most {MAX_ITEM_ID_BYTES} bytes")
@@ -1244,21 +1304,22 @@ def _checked_upload(input: KnowledgeSourceWorkerPutInput) -> tuple[str, str, str
         link = stored_link(input.source_link) or ""
         if not link:
             raise ValidationError("source_link: '' or an https link with a host and no user name")
-    date = ""
-    if input.modified_at:
+    for field in ("modified_at", "created_at"):
+        value = getattr(input, field)
         try:
-            aware = datetime.fromisoformat(input.modified_at).tzinfo is not None
+            aware = not value or datetime.fromisoformat(value).tzinfo is not None
         except ValueError:
             aware = False
         if not aware:
-            raise ValidationError("modified_at: '' or an ISO 8601 time with an offset")
-        # A time outside the range a document stores costs the copy its date, not the
-        # document: the worker counts a refused put as a failed document.
-        date = stored_date(input.modified_at) or ""
+            raise ValidationError(f"{field}: '' or an ISO 8601 time with an offset")
+    # A time outside the range a document stores costs the copy its date, not the
+    # document: the worker counts a refused put as a failed document.
+    date = stored_date(input.modified_at) or ""
     if any(map(observations.reserved_tag, input.tags)):
         # The three tags that mark a copy are the server's to set.
         raise ValidationError("tags: no tag starts with `source:`, `source-id:` or `source-kind:`")
-    return link, date, observations.clean_title(input.title)
+    title = observations.clean_title(input.title)
+    return _Upload(link, date, input.created_at, input.source_author, title)
 
 
 async def _keeps_chunks(
@@ -1424,7 +1485,9 @@ async def _mirror_scope(src: KnowledgeSource, home: str) -> AsyncIterator[None]:
         return
     request_work.mark_mirrored()
     with private_sync.scope():
-        async with private_sync.mirror_costs(src.org, home, "source_worker"):
+        async with private_sync.mirror_costs(
+            src.org, home, "source_worker", source_id=src.source_id
+        ):
             yield
 
 
@@ -1448,13 +1511,13 @@ async def _store_upload(
     past half the source's bound, so a list the worker reads again keeps the copy
     readable."""
     src = turn.src
-    link, modified_at, title = _checked_upload(input)
+    upload = _checked_upload(input)
     uri = copy_uri(src, input.document_id)
     # No status of its own for either: a worker that does not know one fails its turn on
     # it. The exclusion list and the keep-out entries name a document by its address in
     # the namespace.
     address = assigned_uri(src.source_id, input.document_id)
-    if await _excluded(turn, address) or await _kept_out(turn, address, uri, title, text):
+    if await _excluded(turn, address) or await _kept_out(turn, address, uri, upload.title, text):
         await _admitted(turn, uri)
         return KnowledgeSourceWorkerPutOutput(status="unchanged", source_uri=uri)
     tags = [
@@ -1469,12 +1532,14 @@ async def _store_upload(
         "source_name": src.name,
         "source_revision": input.revision,
         "source_document_id": input.document_id,
-        "source_link": link,
+        "source_link": upload.link,
         "ingested_from": input.document_id,
         "ingested_format": observations.MIME_TYPES[input.mime_type],
     }
-    if modified_at:
-        metadata[DATE_KEY] = modified_at
+    if upload.date:
+        metadata[DATE_KEY] = upload.date
+    # When the upstream created the document and who did, apart from the source date.
+    metadata.update(stamped(upload.created, upload.author))
     # The card's tags: the worker's own put tags stay, whatever the card holds.
     tags, metadata = card_tags.stamp(
         await catalog_tags.wanted_for(src), tags, uri=uri, metadata=metadata
@@ -1486,7 +1551,7 @@ async def _store_upload(
             namespace=src.namespace,
             source_uri=uri,
             content=text,
-            title=title,
+            title=upload.title,
             description="",
             policy=await _screen_policy(turn),
         )

@@ -31,6 +31,7 @@ from fastapi import APIRouter, FastAPI, HTTPException, Request, Response
 from pydantic import ValidationError
 from starlette.requests import ClientDisconnect
 
+from server.auth import bot_flags
 from server.auth.authz import ActedForRefused
 from server.auth.bearer import missing_bearer, refused_acting_for, verify_bearer_header
 from server.auth.fail_closed import answered_unverified
@@ -112,7 +113,7 @@ from server.transport.arg_check import ignored_block, named_argument_error, unse
 from server.transport.arg_check import response_body as arg_response_body
 from server.transport.mcp_op import UNKNOWN_OP
 from server.transport.post_rows import post_handler_rows
-from server.transport.reply_budget import HTTP_MEASURE, fit_answer, reply_budget
+from server.transport.reply_budget import HTTP_MEASURE, fit_answer, parked_refs, reply_budget
 
 SENTINEL = "-"
 
@@ -176,9 +177,10 @@ async def _extract_auth(request: Request) -> AuthInfo | None:
     (`server.auth.unmapped_person`) once the identity is known, a 422 for a value a
     trusted caller may send but malformed.
     """
-    # Counts its own refusals; an end-user token is served here.
+    # Counts its own refusals; an end-user token and a grants-only bot are served here,
+    # each judged per op by the gate.
     auth = await verify_bearer_header(
-        request.headers.get("Authorization"), acts_for_end_users=True, surface="op"
+        request.headers.get("Authorization"), acts_for_end_users=True, surface="op", op_gate=True
     )
     if auth is None and settings.auth_actually_required():
         raise missing_bearer(surface="op")
@@ -622,15 +624,16 @@ async def _authorize(
         raise _refuse(op, call, 400, error_code="IDENTITY_INCOMPLETE", e=e, detail=e.extra) from e
     except PermissionError as e:
         # A code/tracker index says why, as MCP's refusal does; a subject a trusted
-        # caller may not act for is not an index's refusal.
+        # caller may not act for, and a grants-only bot's op, are not an index's refusal.
         ns = target.namespace
-        indexed = ar.is_plane_op(op.name) and not isinstance(e, ActedForRefused)
+        said = e.reason if isinstance(e, ActedForRefused) else bot_flags.said_reason(e)
+        indexed = ar.is_plane_op(op.name) and said is None
         unverified = bool(getattr(e, "unverified", False))
         why: dict[str, object] = (
             ar.reason_fields(ns, unverified=unverified)
             if ns and indexed
-            else {"reason": e.reason}
-            if isinstance(e, ActedForRefused)
+            else {"reason": said}
+            if said
             else unverified_class(gates.ROLE_REFUSAL_CODE, unverified)
         )
         raise _refuse(op, call, 403, error_code=gates.ROLE_REFUSAL_CODE, e=e, detail=why) from e
@@ -687,8 +690,9 @@ async def _bind_context_and_policy(
     op: Operation, request: Request, call: _HttpCall, target: gates.Target, payload: Any
 ) -> Any:
     """The verified caller on `request.state` and the ambient run id,
-    then the read scope, then the history policy gate (a structured 403 when
-    it denies) on the scoped input. Returns the input the handler runs with."""
+    then the read scope and the per-item scope, then the history policy gate (a
+    structured 403 when it denies) on the scoped input. Returns the input the handler
+    runs with."""
     request_id, raw_body, auth = call.request_id, call.raw_body, call.auth
     # For handlers that take Request; the ContextVar is bound at verification.
     request.state.auth = auth
@@ -718,6 +722,15 @@ async def _bind_context_and_policy(
         raise _refuse(op, call, 400, error_code="IDENTITY_INCOMPLETE", e=e) from e
     except AuthInsufficientError as e:
         raise _refuse(op, call, 403, error_code=gates.ROLE_REFUSAL_CODE, e=e) from e
+    # The client names its build and marks a read it makes on its own.
+    gates.per_item(
+        op,
+        auth,
+        payload,
+        transport="http",
+        sdk=request.headers.get("X-Loom-SDK"),
+        read=request.headers.get("X-Loom-Read"),
+    )
     # History policy: after the role check, before the
     # handler. No-op when LOOM_POLICY_MODE=off or no rule applies; in
     # shadow it only records; in enforce a denial is a structured 403
@@ -922,7 +935,7 @@ async def _finish_success(
         detail = handler_failure_detail(refused.to_detail(), refused.status_code, op.idempotent)
         raise HTTPException(refused.status_code, detail=detail) from refused
     response_body = fitted.payload
-    await read_receipts.flush_deferred(response_body, dropped=fitted.dropped, kept=fitted.kept)
+    read_receipts.flush_deferred(response_body, dropped=fitted.dropped, kept=fitted.kept)
 
     _emit_event(
         op,
@@ -1009,7 +1022,7 @@ async def _handled_within_budget(
     """The handler and its answer under the call's reply budget, which binds the handler,
     the fit and the receipts, which wait for the fitted reply. Returns the response body."""
     budget = reply_budget(getattr(payload, "reply_chars", None), None, mcp=False)
-    with read_envelope.bind_budget(budget), read_receipts.deferring():
+    with read_envelope.bind_budget(budget), read_receipts.deferring(), parked_refs(op.name, budget):
         result, elapsed_ms, handler_ms = await _run_handler(op, payload, call)
         _success_headers(response, elapsed_ms, handler_ms, op, call.raw_body, result)
         return await _finish_success(

@@ -20,9 +20,10 @@ from server.auth.bearer import missing_bearer, verify_bearer_header
 from server.auth.context import set_current_auth
 from server.auth.gateway import effective_auth, personal_namespace
 from server.auth.single_user import bind_http_peer
-from server.core import ratelimit, tenant_slots
+from server.core import per_item_scope, ratelimit, tenant_slots
 from server.core.ch import sequential_reads
 from server.core.errors import AuthInsufficientError
+from server.identity.app.per_item_facts import request_facts
 from server.identity.app.restricted_access import note_restricted_access
 from server.knowledge.app import copy_freshness, document_rules, hidden_reads
 from server.knowledge.domain import hidden_text, mark_notes
@@ -107,7 +108,17 @@ async def knowledge_download(
 
     from server.knowledge.app import source_downloads
 
-    with source_downloads.download_request(org, namespace):
+    # The per-item scope of a read, from the facts the op endpoint resolves `knowledge.get`'s
+    # from: a mirrored copy is served under its own access list.
+    facts = request_facts(
+        "knowledge.download",
+        auth,
+        transport="http",
+        sdk=request.headers.get("X-Loom-SDK"),
+        read=request.headers.get("X-Loom-Read"),
+    )
+    scope = per_item_scope.resolve(per_item_scope.CensusClass.READ, None, facts)
+    with source_downloads.download_request(org, namespace), per_item_scope.bound(scope):
         return await _download(org, namespace, source_uri, inline=inline)
 
 

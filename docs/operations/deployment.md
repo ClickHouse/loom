@@ -1006,31 +1006,68 @@ conflicts and writes `memory.ask` answers. Both default to fakes that need no ne
   higher while it scored 30 candidates of 300 to 800 characters one at a time, as a
   process with up to six threads does; with more threads it scores them four at a time,
   which peaked about 155 MB higher on dense text. ONNX Runtime keeps that working
-  memory. Multiply by `LOOM_WEB_WORKERS` and the aliases in use. A process runs one
-  inference at a time over the first 30 candidates, on its share of the CPUs (the CPUs
-  divided by `LOOM_WEB_WORKERS`), and lets one more search wait for it; a search that
-  finds both taken, whose rerank timeout passes while it waits, or whose `search.query`
-  section deadline comes within 500 ms meanwhile, keeps its fused order and names `busy`
-  in `degraded`, which counts no provider failure. So does one that waited and has less
-  time left than the alias's last inference took for as much text: it starts none, which
-  would end past its deadline and hold the slot from the next search. The inference and
-  the one wait are shared by every org the process serves, with no share per org, so one
-  org's steady stream of reranked searches can leave another org's searches in that
-  process keeping their fused order as `busy`. A `code.search`
-  `deadline_ms` that ends first cuts the rerank as it cuts any stage, named in
-  `partial_reason`. Text dense in tokens costs more than prose: hashes and symbols run to
-  a token every character or two, and code is denser than prose too. The aliases share a
-  tokenizer that reads about seven dashes a token (27 for a table rule of 190), so docs
-  with tables cost less than prose. On one thread, as in a pod of two CPUs and two web
-  workers, `jina-v1-tiny` took 1.0 s for 30 excerpts of 300 characters of prose and 0.8 s
-  for docs with tables, 2.4 s and 1.8 s for knowledge.search's 30 of 800, and 6.3 s with
-  every excerpt at the 512-token limit its tokenizer files state; `jina-v1-turbo` takes
-  about one and a half times as long (9.4 s at that limit), and four threads under a
-  third of the time. So on one thread `jina-v1-turbo` can pass knowledge.search's 8 s
-  rerank timeout when most excerpts are dense, and the search then serves its fused order
-  with a partial note in `degraded`. To serve it, give each web process more threads
-  (fewer web workers per pod, or more CPUs) or raise
-  `LOOM_KNOWLEDGE_SEARCH_RERANK_TIMEOUT_S`.
+  memory. Multiply by `LOOM_WEB_WORKERS` and the aliases in use. Text dense in tokens
+  costs more than prose: hashes and symbols run to a token every character or two, and
+  code is denser than prose too. The aliases share a tokenizer that reads about seven
+  dashes a token (27 for a table rule of 190), so docs with tables cost less than prose.
+  On one thread, as in a pod of two CPUs and two web workers, `jina-v1-tiny` took 1.0 s
+  for 30 excerpts of 300 characters of prose and 0.8 s for docs with tables, 2.4 s and
+  1.8 s for knowledge.search's 30 of 800, and 6.3 s with every excerpt at the 512-token
+  limit its tokenizer files state; `jina-v1-turbo` takes about one and a half times as
+  long (9.4 s at that limit), and four threads under a third of the time. So on one
+  thread `jina-v1-turbo` cannot score 30 mostly dense excerpts within knowledge.search's
+  8 s rerank timeout. The first search after the alias loads stops before a candidate it
+  expects to end past it, with as few as about 25 scored, and later ones score the head
+  the last inference's rate fits. Either names `partly_reranked` in `degraded`. A
+  candidate slower than expected can still pass the timeout, and the search then serves
+  its fused order and names `rerank:local: input_order_kept (TimeoutError)` in
+  `degraded`. That timeout is knowledge.search's own deadline, so it counts no provider
+  failure there. Memory search counts one, as code.search does unless its `deadline_ms`
+  cuts the stage first, which names `rerank cut at the deadline` in `partial_reason`
+  instead. To score every candidate, give each web process more threads (fewer web
+  workers per pod, or more CPUs) or raise `LOOM_KNOWLEDGE_SEARCH_RERANK_TIMEOUT_S`.
+- **Local reranker turns.** A process runs one inference at a time over at most the
+  first 30 candidates, on its share of the CPUs (the CPUs divided by
+  `LOOM_WEB_WORKERS`), and lets one more search wait for it; a search from another org
+  than the running inference's takes the wait from a waiter of the running org. A
+  search's deadline is its rerank timeout counted from the rerank's call, or, in
+  `code.search`, what the request's `deadline_ms` (`LOOM_CODE_SEARCH_DEADLINE_MS` when
+  it sends none) leaves the rerank stage when that is sooner. Once the alias has run in
+  the process, a search scores only as many of its first candidates as the last
+  inference's speed says will finish in time, and an inference that runs slower stops
+  between batches with the scores it has. A search that finds the slot taken keeps its
+  fused order and names `busy` in `degraded` at once when another search holds the wait
+  and it may not take it, or when the last inference's rate says not even its first
+  candidate would finish, after the running one, before its deadline or a fixed cut of
+  its caller's less 500 ms, or, for a search of another org than the running
+  inference's, when its wait would end before the running inference should; a waiting
+  search does the same when its time runs out. A search that finds the slot free scores
+  at least its first candidate, unless the time spent before it, such as a store read,
+  left too little for even that, where the time from the rerank's call to its end would
+  have been enough; it then names
+  `rerank:local: input_order_kept (timeout spent before inference)` in `degraded`, or
+  `cut spent before inference` when its caller's cut set the end, or, when
+  `code.search`'s deadline set the end, only
+  `rerank scored no candidate in the time left` in `partial_reason`. None of these
+  counts a provider failure. To have searches score more of their candidates, give each
+  web process more CPUs (memory and CPU, above), or raise
+  `LOOM_MEMORY_SEARCH_RERANK_TIMEOUT_S` (`LOOM_KNOWLEDGE_SEARCH_RERANK_TIMEOUT_S` for
+  `knowledge.search`) or, for a `code.search` over several namespaces,
+  `LOOM_CODE_SEARCH_FANOUT_TIMEOUT_MS`. A `code.search` that names its rerank in
+  `partial_reason` needs a longer `deadline_ms`, or `LOOM_CODE_SEARCH_DEADLINE_MS`, and
+  not a longer rerank timeout. The rules for each check are in
+  [local reranker turns](../architecture/llm-architecture.md#local-reranker-turns).
+  - **A short head.** A search that scores fewer than the candidates it reads keeps the
+    rest in fused order and names `rerank:local: partly_reranked (first K of N scored)`
+    in `degraded`, whether its rerank timeout or a caller's fixed cut, such as a
+    fan-out's timeout, set its end. One exception is a `code.search` head that its
+    deadline shortened, the end it set coming before the rerank timeout and any fixed
+    cut, in one namespace or several. That head is the request's budget at work, named
+    in `partial_reason` (`rerank first 12 of 30 scored`) and not in `degraded`. A
+    `context.pack` section's share of the pack's `deadline_ms` is a request deadline
+    too, but a head it shortens is `partly_reranked`: memory search has no `partial` to
+    name it in, and the section finishes, so nothing else would say the head is short.
+    No answer with a short head is cached.
 - **Inference.** When `LOOM_LLM_PROVIDER` is empty it is inferred once at load: from the
   model name (`gpt*`, `o1*`, `o3*`, `o4*`, `chatgpt*` → openai, `claude*` → anthropic,
   `fake*` → fake), else from the key present (`OPENAI_API_KEY`, then
@@ -1268,9 +1305,10 @@ LOOM_DEFAULT_NAMESPACE=local   # optional
 ```
 
 A call that names none resolves to `LOOM_DEFAULT_NAMESPACE` in org `LOOM_SELF_SIGNUP_ORG`
-(default `dev`): on MCP for every op but `code.*`; over HTTP, for a call with no token,
-the org on every op but `code.*` and `tracker.*`, and the namespace on the everyday memory
-and search ops ([which ops](../reference/http-api.md#request)). The server provisions it
+(default `dev`): on MCP for every op but `code.*` and `tracker.*` (a tracker op takes
+the org, never the namespace); over HTTP, for a call with no token, the org on every op
+but `code.*`, and the namespace on the everyday memory and search ops
+([which ops](../reference/http-api.md#request)). The server provisions it
 at boot as a real namespace with an admin grant, so it stays administrable if auth is
 turned on later. Changing the setting leaves the previous namespace's memories in place
 but out of view (the boot log names them).
@@ -1428,15 +1466,16 @@ serve` refuses to start with the settings set.
 
 The repository [`Dockerfile`](../../Dockerfile) builds the server image every rung uses:
 
-| Stage              | Produces                                                                                                                                                                                     |
-| ------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `py-builder`       | the server with the `aws`, `code`, `lemma` and `local-embedder` extras                                                                                                                       |
-| `local-models`     | the pinned files of `bge-small` and of the `jina-v1-tiny` reranker, fetched and checked by sha256 (`python -m server.embedding.local_models fetch bge-small`, `fetch-reranker jina-v1-tiny`) |
-| `frontend-builder` | the dashboard bundle in `frontend/dist/` (without it its pages return 503; `/v1/admin/*` still answers)                                                                                      |
-| `go-builder`       | a pinned, checksum-verified Go toolchain and scip-go for the Go compiler tier                                                                                                                |
-| `node-builder`     | pinned Node and npm, scip-typescript and pnpm for the TypeScript compiler tier; scip-python for the Python tier                                                                              |
-| `jvm-builder`      | the pinned, checksum-verified JDK, Maven and scip-java in `/opt/loom-jvm` for the JVM harness (`scripts/install-jvm-toolchain.sh`)                                                           |
-| runtime            | Python 3.12, non-root user `loom` (uid/gid 999), `git`, the `dev/` operator tools, the migrations, `bench/fixtures` for `code.calibrate`, the `local-models` files in `/app/models`          |
+| Stage               | Produces                                                                                                                                                                                                   |
+| ------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `py-builder`        | the server with the `aws`, `code`, `lemma` and `local-embedder` extras                                                                                                                                     |
+| `local-models`      | the pinned files of `bge-small` and of the `jina-v1-tiny` reranker, fetched and checked by sha256 (`python -m server.embedding.local_models fetch bge-small`, `fetch-reranker jina-v1-tiny`)               |
+| `frontend-builder`  | the dashboard bundle in `frontend/dist/` (without it its pages return 503; `/v1/admin/*` still answers)                                                                                                    |
+| `go-builder`        | a pinned, checksum-verified Go toolchain and scip-go for the Go compiler tier                                                                                                                              |
+| `node-builder`      | pinned Node and npm, scip-typescript and pnpm for the TypeScript compiler tier; scip-python for the Python tier                                                                                            |
+| `jvm-builder`       | the pinned, checksum-verified JDK, Maven and scip-java in `/opt/loom-jvm` for the JVM harness (`scripts/install-jvm-toolchain.sh`)                                                                         |
+| `pg-repack-builder` | `pg_repack` 1.5.3's client, which erasures and purges under the Postgres authority run ([content keys](../architecture/storage-authority.md#content-keys))                                                 |
+| runtime             | Python 3.12, non-root user `loom` (uid/gid 999), `git`, `pg_repack` and libpq, the `dev/` operator tools, the migrations, `bench/fixtures` for `code.calibrate`, the `local-models` files in `/app/models` |
 
 The runtime exposes 7777, has a built-in `/v1/health/ready` healthcheck (10 s interval,
 over HTTPS when `LOOM_TLS_CERT_FILE` is in its environment), and
@@ -1465,9 +1504,9 @@ changed).
 
 Every release publishes a multi-arch image (linux/amd64 and linux/arm64) to
 `ghcr.io/clickhouse/loom`, tagged `X.Y.Z`, `X.Y` and, for a stable release, `latest`.
-Both images (`loom` and `loom-extractor`, below) include build provenance and an SBOM, and
-carry a keyless signature from the release workflow (a release published before the workflow
-signed carries none). Check one with cosign 3 or later:
+Every image (`loom`, `loom-extractor` and `loom-transcriber`, below) includes build
+provenance and an SBOM, and carries a keyless signature from the release workflow (a release
+published before the workflow signed carries none). Check one with cosign 3 or later:
 
 ```bash
 cosign verify ghcr.io/clickhouse/loom:X.Y.Z \
@@ -1504,6 +1543,14 @@ builds it from the checkout. The stacks that bring their own ClickHouse
 colours) run none: point `LOOM_DOCUMENT_EXTRACTOR_URL` and
 `LOOM_DOCUMENT_EXTRACTOR_TOKEN` at an extractor you run, or the server reports every
 format unavailable.
+
+The transcriber, the same Dockerfile's `stt` target, turns audio and video into timed
+transcripts with its bundled models, or sends the speech of each file to an
+OpenAI-compatible transcription endpoint you name. It is published as
+`ghcr.io/clickhouse/loom-transcriber` with the same tags, runs as uid 10001, listens on 8790
+and answers `/healthz` once its startup check has transcribed a bundled clip. The Helm chart
+runs it when `transcriber.enabled` is set ([Kubernetes](kubernetes.md#transcriber)); the
+compose stack does not.
 
 The matching GitHub Release carries `loom-stack.tar.gz`, its SHA-256 file, and
 `install.sh`. The bundle is the supported source-free laptop deployment: it contains

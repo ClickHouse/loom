@@ -472,6 +472,13 @@ body {
     border-color: transparent;
     color: var(--click-button-iconButton-color-disabled-text-default);
   }
+  /* A row's open button (.list-row-open) that is unavailable is still the row's name, which
+     the reader reads: it keeps its text look, and the reason is its tooltip. */
+  .list-row-open[data-unavailable]:not(:disabled) {
+    background: transparent;
+    border-color: transparent;
+    color: inherit;
+  }
   /* An unavailable ChoiceGroup option (components/ui/ChoiceGroup): Click UI's radio and
      label disabled look, which Click UI keys on Radix's `data-disabled`. */
   [role="radio"][aria-disabled="true"]:not([data-disabled]) {

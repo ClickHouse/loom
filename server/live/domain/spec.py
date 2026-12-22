@@ -9,8 +9,9 @@ and a fixed rule, never a value. `canonical` is the one form a digest, a stored 
 diff read, and `parse_spec(canonical(s)) == s`.
 
 `bind` turns a call's parameters into the values a statement binds: JSON types taken as
-they are (the string "5" is no int), relative times resolved against one `now`, and a
-datetime range within its widest span.
+they are (the string "5" is no int), relative times resolved against one `now`, and each
+datetime range given and within its widest span (`range_refusal`). `completeness` says
+whether an answered window ends inside the operation's ingestion lag.
 
 The statement checks are textual: the target's database user is the boundary of what a
 statement may do, and these checks only keep a spec to the form the engine runs.
@@ -23,16 +24,21 @@ import re
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
-from typing import Annotated, Any, Final, Literal
+from typing import Annotated, Any, ClassVar, Final, Literal
 
 from pydantic import Field, StrictBool, StrictFloat, StrictInt, StrictStr
 from pydantic import ValidationError as ShapeError
 
+from server.core.content_tag import CONTENT
 from server.core.input_bounds import ClosedModel
+from server.live.domain import sqltext
 from server.live.domain.digests import params_digest, spec_digest
+from server.live.domain.guard import GuardRefusal
 from server.live.domain.model import (
+    ADHOC_OPERATION,
     OBJECT_PATTERN,
     OBJECTS_MAX,
+    OPERATION_PATTERN,
     Limits,
     Operation,
     OpKind,
@@ -43,7 +49,7 @@ from server.live.domain.model import (
 
 # ---- the shape an admin sends
 
-_Ident = Annotated[str, Field(pattern=r"^[a-z][a-z0-9_]{1,63}$")]
+_Ident = Annotated[str, Field(pattern=OPERATION_PATTERN)]
 _ParamName = Annotated[str, Field(pattern=r"^[a-z][a-z0-9_]{0,63}$")]
 _Qualified = Annotated[str, Field(pattern=OBJECT_PATTERN)]
 _Audience = Annotated[str, Field(pattern=r"^(role:(writer|admin)|subject:\S{1,256})$")]
@@ -78,7 +84,7 @@ class LiveParamIn(ClosedModel):
     pair: _ParamName | None = None
     # Narrowing it shrinks what the operation reads.
     narrows: bool = False
-    description: str = Field(default="", max_length=300)
+    description: Annotated[str, CONTENT] = Field(default="", max_length=300)
 
 
 class LiveColumnIn(ClosedModel):
@@ -134,6 +140,7 @@ class LiveSpecIn(ClosedModel):
 SpecRule = Literal[
     "shape",
     "duplicate_id",
+    "reserved_id",
     "placeholder_undeclared",
     "param_unused",
     "optional_not_nullable",
@@ -167,6 +174,7 @@ class SpecRefusal:
 _SENTENCES: Final[Mapping[SpecRule, str]] = {
     "shape": "{field}: the spec's shape refuses this value ({detail}).",
     "duplicate_id": "{field}: {detail} is named twice.",
+    "reserved_id": "{field}: {detail} names ad hoc statements; give the operation another id.",
     "placeholder_undeclared": "{field}: the placeholder {detail} names no declared parameter.",
     "param_unused": "{field}: the parameter {detail} is in no placeholder of the statement.",
     "optional_not_nullable": (
@@ -208,10 +216,12 @@ def _path(loc: Sequence[int | str]) -> str:
 
 # ---- the statement and its placeholders
 
-_COMMENTS = re.compile(r"--[^\n]*|/\*.*?\*/", re.S)
-_LEADING = re.compile(r"(?i)(?:select|with)\b")
-_SETTINGS = re.compile(r"(?i)\bsettings\s+[a-z_][a-z0-9_]*\s*=")
-_FORMAT = re.compile(r"(?i)\bformat\s+[a-z][a-z0-9]*$")
+# What a statement fault says for each rule of the text check it shares with ad hoc SQL.
+_STATEMENT_FAULTS: Final[Mapping[str, str]] = {
+    "multiple_statements": "more than one statement",
+    "settings_clause": "a SETTINGS clause",
+    "format_clause": "a FORMAT clause",
+}
 _PLACEHOLDER = re.compile(r"\{([a-z][a-z0-9_]{0,63}):([A-Za-z][A-Za-z0-9]*(?:\([^{}]*\))?)\}")
 _NULLABLE = re.compile(r"Nullable\((.*)\)")
 _INT = r"U?Int(?:8|16|32|64)"
@@ -263,34 +273,40 @@ def statement_of(op: Operation) -> str:
 
 
 def _statement_fault(sql: str) -> str | None:
-    """Why `sql`, read without its comments, is not one SELECT or WITH statement the
-    engine runs as it is; None when it is."""
-    text = _COMMENTS.sub(" ", sql).strip()
-    closed = text.endswith(";")
-    body = text[:-1].rstrip() if closed else text
-    if ";" in body:
-        return "more than one statement"
+    """Why `sql` is not one SELECT or WITH statement the engine runs as it is, read as the
+    target reads it (`sqltext`, without the refusals only ad hoc SQL meets), so a `;` or
+    a keyword inside a string, quoted name or comment is not the statement's own; None
+    when it is."""
+    found = sqltext.one_statement(sql, sqltext.lex(sql, strict=False))
+    if isinstance(found, GuardRefusal):
+        return _STATEMENT_FAULTS.get(found.rule) or f"{found.subject} at character {found.pos}"
+    tokens, end = found
     # `statement_of` trims only a `;` that ends the text: one left before a comment
     # would end the statement a check wraps.
-    if closed and not sql.rstrip().endswith(";"):
+    if sql[end + 1 :].strip():
         return "a comment after the closing ;"
-    if not _LEADING.match(body):
+    if sqltext.query_form(tokens) is None:
         return "not SELECT or WITH"
-    if _SETTINGS.search(body):
-        return "a SETTINGS clause"
-    if _FORMAT.search(body):
-        return "a FORMAT clause"
-    return None
+    refusal = sqltext.clause_refusal(tokens)
+    return None if refusal is None else _STATEMENT_FAULTS[refusal.rule]
 
 
 def _placeholder_refusals(op: Operation, at: str) -> list[SpecRefusal]:
     """Each placeholder names a declared parameter of a type it binds, an optional one's
-    is Nullable(...), and each parameter is in one."""
+    is Nullable(...), and each parameter is in one. A placeholder is a query parameter
+    the target reads (`sqltext`), never text inside a string or comment; a statement it
+    cannot read has its statement fault alone."""
+    tokens = sqltext.lex(statement_of(op), strict=False)
+    if isinstance(tokens, GuardRefusal):
+        return []
     where = f"{at}.sql" if "sql" in op.body else f"{at}.view"
     declared = {p.name: p for p in op.params}
     found: list[SpecRefusal] = []
     used: set[str] = set()
-    for name, ptype in _PLACEHOLDER.findall(_COMMENTS.sub(" ", statement_of(op))):
+    for t in tokens:
+        if t.kind != "param" or (placeholder := _PLACEHOLDER.fullmatch(t.text)) is None:
+            continue
+        name, ptype = placeholder.groups()
         p = declared.get(name)
         if p is None:
             found.append(SpecRefusal(where, "placeholder_undeclared", name))
@@ -410,12 +426,26 @@ class Bound:
 
 @dataclass(frozen=True, slots=True)
 class ParamRefusal:
-    reason: Literal["param_invalid", "required_filter_missing"]
+    reason: ClassVar[Literal["param_invalid"]] = "param_invalid"
     param: str
     # The parameter's declaration; None for a name the operation does not declare.
     schema: dict[str, Any] | None
     # The caller's own value, a string cut to 200 characters.
     value: Any = field(repr=False)
+
+
+@dataclass(frozen=True, slots=True)
+class RangeRefusal:
+    """A datetime range a call may not read: its start left out, or a span wider than the
+    lower of its `max_range_s` and the live source's."""
+
+    reason: ClassVar[Literal["required_filter_missing"]] = "required_filter_missing"
+    # The range's start and end parameters.
+    param: str
+    pair: str
+    max_range_s: float
+    # The span asked, in seconds; None when the start was left out.
+    requested_s: float | None
 
 
 def resolve_time(value: str, now: datetime) -> datetime | None:
@@ -505,45 +535,73 @@ def _iso(at: datetime) -> str:
 
 def bind(
     op: Operation, params: Mapping[str, Any], now: datetime, *, limits: Limits
-) -> Bound | ParamRefusal:
+) -> Bound | ParamRefusal | RangeRefusal:
     """`params` bound to `op`'s declared parameters, or the first refusal: an unknown
     name, a missing required parameter or a value its type refuses is `param_invalid`,
-    as is a range whose end precedes its start; a range wider than the lower of its
-    `max_range_s` and the live source's is `required_filter_missing`, naming its start.
-    An optional parameter left out (or null) binds NULL, or [] for an array. A datetime
-    binds as an aware UTC time."""
+    as is a range whose end precedes its start; a range the call may not read is
+    `range_refusal`'s. An optional parameter left out (or null) binds NULL, or [] for an
+    array. A datetime binds as an aware UTC time."""
     declared = {p.name: p for p in op.params}
     if unknown := next((n for n in params if n not in declared), None):
-        return ParamRefusal("param_invalid", unknown, None, _shown(params[unknown]))
+        return ParamRefusal(unknown, None, _shown(params[unknown]))
     values: dict[str, Any] = {}
     resolved: dict[str, Any] = {}
     for p in op.params:
         raw = params.get(p.name)
         if raw is None:
             if p.required:
-                return ParamRefusal("param_invalid", p.name, schema_of(p), None)
+                return ParamRefusal(p.name, schema_of(p), None)
             values[p.name] = [] if p.type in _ARRAYS else None
             continue
         value = _value(p, raw, now)
         if value is _INVALID:
-            return ParamRefusal("param_invalid", p.name, schema_of(p), _shown(raw))
+            return ParamRefusal(p.name, schema_of(p), _shown(raw))
         values[p.name] = value
         resolved[p.name] = _iso(value) if p.type == "datetime" else raw
     for start, end in _pairs(op):
         begins, ends = values.get(start.name), values.get(end.name)
-        if begins is None or ends is None:
-            continue
-        if ends < begins:
-            return ParamRefusal("param_invalid", end.name, schema_of(end), _shown(params[end.name]))
-        widest = min(start.max_range_s or math.inf, limits.max_range_s)
-        if (ends - begins).total_seconds() > widest:
-            return ParamRefusal(
-                "required_filter_missing",
-                start.name,
-                schema_of(start),
-                _shown(params[start.name]),
-            )
+        if begins is not None and ends is not None and ends < begins:
+            return ParamRefusal(end.name, schema_of(end), _shown(params[end.name]))
+    if refused := range_refusal(op, values, limits, now):
+        return refused
     return Bound(values, resolved, params_digest(resolved))
+
+
+def range_refusal(
+    op: Operation, values: Mapping[str, Any], limits: Limits, now: datetime
+) -> RangeRefusal | None:
+    """The first datetime range of `op` that `values` may not read: one whose start is
+    left out, or whose span, to its end or to `now` when the end is left out, is wider
+    than the lower of the pair's `max_range_s` and the live source's `max_range_s`."""
+    for start, end in _pairs(op):
+        widest = min(start.max_range_s or math.inf, limits.max_range_s)
+        begins = values.get(start.name)
+        if begins is None:
+            return RangeRefusal(start.name, end.name, widest, None)
+        span = ((values.get(end.name) or now) - begins).total_seconds()
+        if span > widest:
+            return RangeRefusal(start.name, end.name, widest, span)
+    return None
+
+
+def window_of(op: Operation) -> tuple[Param, Param] | None:
+    """The (start, end) of the operation's first datetime range; None with none."""
+    return next(_pairs(op), None)
+
+
+def completeness(
+    op: Operation, values: Mapping[str, Any], as_of: datetime
+) -> tuple[datetime | None, bool]:
+    """(complete through, provisional) of an answer the upstream read at `as_of`: rows up
+    to `as_of` less the operation's ingestion lag have all arrived, and the answer is
+    provisional when its window ends after that, its end left out or with no window
+    reading up to `as_of`. (None, False) for an operation with no ingestion lag."""
+    if op.ingestion_lag_s <= 0:
+        return None, False
+    complete_through = as_of - timedelta(seconds=op.ingestion_lag_s)
+    window = window_of(op)
+    ends = (values.get(window[1].name) if window else None) or as_of
+    return complete_through, ends > complete_through
 
 
 # ---- parsing a spec
@@ -614,9 +672,7 @@ def _operation_refusals(
         found.append(SpecRefusal(f"{at}.cluster_reads", "limit", "cluster_reads"))
     if dup := next((a for i, a in enumerate(op.audience) if a in op.audience[:i]), None):
         found.append(SpecRefusal(f"{at}.audience", "audience", dup))
-    if not found and isinstance(
-        bound := bind(op, op.golden_params, now, limits=limits), ParamRefusal
-    ):
+    if not found and not isinstance(bound := bind(op, op.golden_params, now, limits=limits), Bound):
         found.append(SpecRefusal(f"{at}.golden_params.{bound.param}", "golden_params", bound.param))
     return found
 
@@ -649,6 +705,8 @@ def parse_spec(
     for i, op_in in enumerate(shaped.operations):
         at = f"operations[{i}]"
         mine = [SpecRefusal(f"{at}.id", "duplicate_id", op_in.id)] if op_in.id in seen else []
+        if op_in.id == ADHOC_OPERATION:
+            mine.append(SpecRefusal(f"{at}.id", "reserved_id", op_in.id))
         seen.add(op_in.id)
         mine += _operation_refusals(
             _operation_of(op_in), at, limits=limits, cluster_reads=cluster_reads, now=now

@@ -54,10 +54,11 @@ class AnswersMixin(CodeRepoBase):
     async def negative_answer(
         self, org: str, ns: str, model: str, question_id: str
     ) -> dict[str, Any] | None:
-        """The live cached abstain under `question_id` (question, reason, commit, age)."""
+        """The live cached abstain under `question_id` (question, reason, commit, key,
+        age)."""
         row: dict[str, Any] | None = await self._ch.query_one(
             """
-            SELECT question, abstain_reason, indexed_commit,
+            SELECT question, abstain_reason, indexed_commit, cache_key,
                    dateDiff('second', created_at, now()) AS age_s
             FROM loom.code_answers FINAL
             WHERE org = {org:String} AND namespace = {ns:String}

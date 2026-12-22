@@ -53,7 +53,7 @@ from server.core.naming import (
     reserved_for_sso,
 )
 from server.core.numbers import float32_shown
-from server.core.principals import COLLECTION_PREFIX
+from server.core.principals import COLLECTION_PREFIX, is_public
 from server.core.retention_stamps import EPOCH
 from server.identity.api.models import (
     NamespaceBrowseInput,
@@ -72,11 +72,13 @@ from server.identity.api.models import (
 from server.identity.app import (
     attribution_settings,
     capture_switches,
+    namespace_classification,
     namespace_kinds,
     namespace_lifecycle,
     registration,
     retention_stamp,
 )
+from server.identity.app.grants import public_reserved
 from server.identity.app.namespace_autoregister import refuse_new_name
 from server.identity.app.policy_gate import gate_row
 from server.identity.domain import join_policy as _jp
@@ -252,6 +254,8 @@ def registry_row(
         if input.conversation_logging_enabled is not None
         else (bool(existing["conversation_logging_enabled"]) if existing else False)
     )
+    stored_classification = str((existing or {}).get("classification") or "standard")
+    classification = input.classification or stored_classification
     return {
         "org": input.org,
         "namespace": input.namespace,
@@ -265,16 +269,15 @@ def registry_row(
         # to it second lands the same row as the bare write would.
         "kind": kind or (existing or {}).get("kind") or classify_kind(input.namespace),
         "tags": tags,
-        # The classification is carried forward, never set from the form. A restricted row
-        # stays restricted through every settings write; widening is a separate, audited
-        # operator step.
-        "classification": str((existing or {}).get("classification") or "standard"),
+        # The classification is carried forward, and set from the form only to restrict
+        # (`admit_restrict` judged it). A restricted row stays restricted through every
+        # settings write; widening is a separate, audited operator step.
+        "classification": classification,
         # The join policy is carried forward unless the form set it; a settings-only write
-        # never resets how a namespace is joined.
-        "join_policy": (
-            input.join_policy
-            if input.join_policy is not None
-            else str((existing or {}).get("join_policy") or "inherit")
+        # never resets how a namespace is joined. The write that restricts the row leaves
+        # it closed or approval.
+        "join_policy": _join_policy(
+            input, existing, restricts=classification != stored_classification
         ),
         # The retrieval defaults are carried forward unless the form set them; `{}` (all
         # knobs unset) stores '' and clears them.
@@ -286,7 +289,7 @@ def registry_row(
         # …and a restricted row is never public, whatever the form said.
         "visibility": (
             "private"
-            if str((existing or {}).get("classification") or "standard") == "restricted"
+            if classification == "restricted"
             else _set_or_stored(input.visibility, existing, "visibility", "private")
         ),
         "active": _set_or_stored(input.active, existing, "active", True),
@@ -523,6 +526,81 @@ def refuse_curator_mode(row: dict[str, Any]) -> None:
             "or set the mode on a shared namespace",
             code="PERSONAL_NAMESPACE",
         )
+
+
+def _join_policy(
+    input: NamespaceRegisterInput, existing: dict[str, Any] | None, *, restricts: bool
+) -> str:
+    """The join policy a write stores: the form's, else the stored one; the write that
+    restricts the row (`restricts`) stores `approval` unless that is `closed` or
+    `approval`."""
+    policy = (
+        input.join_policy
+        if input.join_policy is not None
+        else str((existing or {}).get("join_policy") or "inherit")
+    )
+    return policy if not restricts or policy in ("closed", "approval") else "approval"
+
+
+async def admit_restrict(input: NamespaceRegisterInput, existing: dict[str, Any] | None) -> str:
+    """Refuse turning `existing` restricted unless it is a registered namespace whose
+    classification this op writes (not a repository's or a tracker's), a person on a server that
+    requires sign-in sends it, and that person would pass the restricted gate at admin
+    once it is restricted: a token that names the namespace and a live direct admin grant
+    of their own. Answers the person's actor, which the change's audit row names. The
+    caller has passed `require_admin_of_existing`. Nothing is written on a refusal."""
+    from server.auth.authz import (
+        UnwieldedRefusal,
+        note_admitted,
+        restricted_refusal,
+        unwielded_note,
+    )
+    from server.auth.context import current_auth
+    from server.core.errors import AuthInsufficientError
+    from server.identity.app import reviewers
+    from server.memory.domain import trust
+    from server.settings import settings
+
+    if existing is None:
+        raise ValidationError(
+            "register the namespace first; classification restricts a registered namespace",
+            reason="restrict_unregistered",
+        )
+    kind = str(existing.get("kind") or "")
+    if kind == "code":
+        raise ValidationError(
+            "a repository's namespace is restricted with code.repo.set_access, the one writer "
+            "of its classification",
+            reason="restrict_repository",
+        )
+    if kind == "tracker":
+        raise ValidationError(
+            "a tracker namespace is restricted by its tracker source's namespace mapping "
+            "(tracker.source.set_mapping, restricted), the one writer of its classification",
+            reason="restrict_tracker",
+        )
+    person = reviewers.person()
+    if person is None or not settings.auth_actually_required():
+        auth = current_auth()
+        if settings.auth_actually_required() and auth is not None and auth.subject:
+            raise AuthInsufficientError("Only a person can restrict a namespace.")
+        raise ValidationError("Sign in to restrict a namespace.", reason="signed_out")
+    refused = await restricted_refusal(person, Role.ADMIN, input.org, input.namespace)
+    if refused is not None:
+        refusal = (
+            f"restricting {quoted_name(input.namespace)} needs a token that names it and a "
+            "direct admin grant of your own there; with this token you would lose access"
+        )
+        # Where wielding a held platform_admin would pass, the gate says so.
+        noted = isinstance(refused, UnwieldedRefusal)
+        raise AuthInsufficientError(
+            unwielded_note(refusal, noted, person), reason="restrict_would_lock_out"
+        ) from refused
+    # Decided here and not by the gate, which notes what it admits. An owner completing
+    # the registration passed no admin check in `require_admin_of_existing`, so without
+    # this note the call's stored answer would record none.
+    note_admitted(person, input.org, input.namespace, Role.ADMIN)
+    return trust.actor_for(person.subject, is_service_account=False)
 
 
 async def admit_review_policy_change(after: str, ch: CHClient) -> str:
@@ -871,6 +949,13 @@ async def _write_registered(
     )
 
 
+def _refuse_public_owner(owner: str, existing: dict[str, Any] | None) -> None:
+    """No account takes the reserved name `public` as its owner. One that holds it
+    already, from before it was reserved, keeps it while its stored owner is sent back."""
+    if is_public(owner) and owner != str((existing or {}).get("owner_email") or ""):
+        raise public_reserved("'public' is a reserved name: pick a different owner")
+
+
 @pg_registry.landing()
 async def handle_namespace_register(
     input: NamespaceRegisterInput,
@@ -914,6 +999,7 @@ async def handle_namespace_register(
                 )
         else:
             await refuse_taken_name(input.org, input.namespace, caller, ch)
+        _refuse_public_owner(input.owner_email, existing)
 
         # A previewed change (the attribution opt-out list) is planned before anything is
         # judged or written: its dry run, or a call sent without the dry run's value,
@@ -943,6 +1029,13 @@ async def handle_namespace_register(
             if row["review_policy"] != rule_was
             else ""
         )
+        # A row already restricted changes nothing and writes no audit row.
+        restricted_by = (
+            await admit_restrict(input, existing)
+            if input.classification == "restricted"
+            and str((existing or {}).get("classification") or "standard") != "restricted"
+            else ""
+        )
         # resolved and judged first: a repository the caller cannot read, or a change
         # the review refuses, refuses the whole call
         change = await document_rules.rules_change(
@@ -966,7 +1059,21 @@ async def handle_namespace_register(
                 await identity_index.account_reactivated(revived, input.org)
             # A changed rule or opt-out list is in the table before the call answers.
             await _write_registered(
-                ch, input.org, row, types, rule_changed=bool(rule_by) or opt_out is not None
+                ch,
+                input.org,
+                row,
+                types,
+                rule_changed=bool(rule_by or restricted_by) or opt_out is not None,
+            )
+        if restricted_by:
+            # This process enforces at once; every other within the classification's TTL.
+            namespace_classification.note_restricted(input.org, input.namespace)
+            await audit.emit(
+                "namespace.classification",
+                org=input.org,
+                namespace=input.namespace,
+                actor=restricted_by,
+                subject={"from": "standard", "to": "restricted", "join_policy": row["join_policy"]},
             )
         if rule_by:
             await audit.emit(
@@ -996,6 +1103,7 @@ async def handle_namespace_register(
         namespace=input.namespace,
         updated_at=now,
         visibility=row["visibility"],
+        classification=row["classification"],
         retention_applies_by=await _applies_by(ch, input.org, lowers, lengthens),
         review_policy=review_policy.served(row["review_policy"]),
         document_rules=await _document_rules_set(input, change, setter),
@@ -1019,8 +1127,7 @@ async def _after_registered(
         await grant_cache.changed(input.org)
     if existing is not None and existing.get("active") and not row["active"]:
         await identity_index.account_gone(str(existing.get("contact_email") or ""), input.org)
-    # The class this row implies is what the next request in this process runs as — no
-    # re-read.
+    # Drop this process's class for the name; `note_registered` says when it keeps the row's.
     from server.identity.app.traffic_class_registry import note_registered
 
     note_registered(input.org, input.namespace, row)
@@ -1054,6 +1161,9 @@ def _dry_run(
         namespace=input.namespace,
         updated_at=stored.get("updated_at") or naive_utc_now_seconds(),
         visibility="public" if str(stored.get("visibility") or "") == "public" else "private",
+        classification=(
+            "restricted" if str(stored.get("classification") or "") == "restricted" else "standard"
+        ),
         review_policy=review_policy.served(str(stored.get("review_policy") or "")),
         attribution_preview=opt_out.preview() if opt_out is not None else None,
     )

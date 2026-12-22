@@ -144,9 +144,12 @@ def test_census_covers_every_substrate_and_counts_every_row() -> None:
     # decisions, their review records and proposed versions, the turn maps of meeting and
     # chat documents, the close marks of workstream briefs, the suggestion jobs,
     # suggestions and rejections, the sources' exclusion rules, the speaker suppression
-    # entries, the live sources' approved operations, and the catalogue's counts and
-    # clocks of each source
-    assert len(out) == 153 and sum(out.values()) == 0
+    # entries, the live sources' approved operations, the pages of cut live results, the
+    # catalogue's counts and clocks of each source, the links, aliases, facet values,
+    # derivation records and audit samples derived from its items, the vocabulary refs
+    # anchored in a code namespace, the staged shipments of an index another Loom instance
+    # built, and the records of its entity kinds
+    assert len(out) == 166 and sum(out.values()) == 0
     # A tombstoned row is residue too: no count reads FINAL or a live predicate.
     for sql, _ in ch.query_one_calls:
         assert " FINAL" not in sql and "tombstoned_at" not in sql, sql
@@ -228,6 +231,8 @@ def test_census_user_scope_skips_namespace_only_tables() -> None:
         "loom.code_search_trace",
         "loom.code_search_outcome",
         "loom.code_hook_events",
+        # the pages of live results the user's token cut
+        "loom.live_handles",
         # the user's correction events and examined turns
         "loom.memory_user_corrections",
         # suggested links of a user's rows
@@ -268,12 +273,23 @@ def test_census_user_scope_skips_namespace_only_tables() -> None:
     assert "loom.decision_reviews" in out and "loom.decision_proposals" in out
     # the close and reopen marks on the user's workstream briefs
     assert "loom.session_brief_marks" in out
-    assert len(out) == 98
+    # the links, aliases, facet values, derivation records and audit samples the user
+    # wrote or that name the user's person entity
+    assert {"loom.item_links", "loom.document_facet_items", "loom.link_audit_labels"} <= set(out)
+    # the memories of any writer, and their history, that name the user as their verifier
+    assert set(erasure_census.VERIFIER_RESIDUE) <= set(out)
+    assert len(out) == 109
     assert "loom.shared" in out  # the copies promoted from the user or a summary of them
     assert "loom.blob_uploads" in out  # who uploaded what: the user's go
     # the user's supporter rows, and any bot-rule candidate left with no supporter
     assert {"loom.learnings_queue", "loom.learnings_supporters"} <= set(out)
-    assert all(params["uid"] == "alice" for _, params in ch.query_one_calls)
+    # Each count is the user's, but the verifier's, which finds any writer's memories by the
+    # user's spellings.
+    for sql, params in ch.query_one_calls:
+        if "verified_by" in sql:
+            assert params == {"org": "o", "spellings": ["alice"]}
+        else:
+            assert params["uid"] == "alice"
 
 
 def test_census_propagates_a_read_error() -> None:

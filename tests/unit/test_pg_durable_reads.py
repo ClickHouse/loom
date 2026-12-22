@@ -37,7 +37,7 @@ _NOT_READS = {
         "drop_outbox", "fail_outbox", "sweep_erasure_evidence", "record_failure", "redact",
         "fold_usage",
         "release_unanswered", "hold_back", "release_parked", "sweep_staged",
-        "bfloat16_floats", "point_old_deliveries", "delete_pg_memory_keys", "delete_markers",
+        "bfloat16_floats", "delete_pg_memory_keys", "delete_markers",
         "complete_in",
     },
     "pg_documents": {

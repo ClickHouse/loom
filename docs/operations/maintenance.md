@@ -247,6 +247,23 @@ user left to rewrite; the next pass copies them again. The step writes to the co
 Postgres, so such a run needs `LOOM_PG_DSN`, and without it ends with that error at the
 first completed user saga.
 
+For a completed user saga, `--completed-since` also counts the memories of any writer that
+name the user as their verifier in an attestation made before the census, which an erasure
+run by a build without `verified_by.scrub` left, and with `--resume` rewrites them to
+`<erased>` through the saga's `pg_verified_by.scrub` and `verified_by.scrub` steps, bounded
+to that time ([the saga](../features/memory/retention-and-erasure.md#the-saga)). Every user
+erasure such a build completed left them, so after upgrading run it from the oldest
+completed user saga the ledger holds, at most 90 days back. A user erasure older than that
+is reached only by issuing its `erasure.request` again, which starts a new saga: it erases
+everything the user holds then, what they wrote after the first erasure included.
+
+The repair reads the user's spellings from the directory when it runs, as the saga's
+census does, and once a user saga has run `personal.retire` the directory ties the user to
+their user id alone. An attestation, or a name in a document, made under another spelling
+the person used, such as the address they signed in with, is then neither counted nor
+rewritten by `--completed-since`. Issue an `erasure.request` with that spelling as its
+`user_id` to reach it: that saga also erases what is filed under the spelling.
+
 `--purge` takes the completed sagas an older build may have tombstoned rather than deleted:
 those whose ledger row says `purge` false, and a single namespace's that completed before
 the ledger kept a census, which recorded the `purge` asked for and tombstoned anyway. With
@@ -588,7 +605,8 @@ On the Loom host:
   in a [zero-downtime pair](./deployment.md#zero-downtime-pair) the stopped colour is
   your rollback ([backup and recovery](./backup-and-recovery.md#the-rollback-colour)).
 - **Watch the code mirrors.** `var/code_repos` holds one bare clone per indexed
-  repository; retiring a repository deletes its mirror when no other entry uses it
+  repository, and per org for a repository added with `code.repo.add`; retiring a
+  repository deletes its mirror when no other entry uses it
   and the mirror lives under `LOOM_CODE_REPOS_ROOT`; a mirror an operator placed
   elsewhere is left alone.
 - **Keep probe output small.** On a full disk, commands that write temporary files fail

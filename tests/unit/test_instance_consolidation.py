@@ -3976,3 +3976,56 @@ async def test_a_held_document_leaves_its_address_to_a_later_copy(
     await imp._documents(run)
     assert landed == ["scratch"]
     assert counted == ["documents_checks_required", "documents"]
+
+
+async def test_a_grant_the_target_would_store_under_public_is_left_out(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when an import writes a grant under the reserved subject `public`: a source
+    grant to an email the target ties to an older account whose handle is `public` is
+    counted and left out, and another person's grant in the same run lands."""
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+
+    from server.auth import aliases
+    from server.cli import instance_import as imp
+    from server.identity.store import grants as grants_repo
+
+    written: list[dict[str, Any]] = []
+
+    async def insert_rows(rows: list[dict[str, Any]], *, ch: Any) -> None:
+        written.extend(rows)
+
+    async def query_all(sql: str, params: Any) -> list[dict[str, Any]]:
+        return []
+
+    async def handle(org: str, subject: str) -> str:
+        return "public" if subject == "x@example.com" else subject
+
+    async def tied(org: str, subject: str) -> list[str]:
+        return [subject, "public"] if subject == "x@example.com" else [subject]
+
+    monkeypatch.setattr(aliases, "canonical_subject", handle)
+    monkeypatch.setattr(aliases, "verified_spellings", tied)
+    monkeypatch.setattr(aliases, "spellings", tied)
+    monkeypatch.setattr(grants_repo, "insert_rows", insert_rows)
+    monkeypatch.setattr(imp, "_identity", nullcontext)
+    grants = [
+        {"org": "s", "namespace": "n", "subject": s, "role": "writer"}
+        for s in ("x@example.com", "bob")
+    ]
+    counted: Counter[str] = Counter()
+    run: Any = SimpleNamespace(
+        ch=SimpleNamespace(query_all=query_all),
+        bundle=SimpleNamespace(arecords=lambda section: _aiter(grants)),
+        by_source={("s", "n"): NsDecision("s", "n", "t", "team", "create")},
+        subject=lambda org, s: s,
+        revoked=set(),
+        now=datetime(2026, 2, 1),
+        actor="process:cli:instance",
+        next_version=lambda: 7,
+        count=lambda _d, name, n=1: counted.update({name: n}),
+    )
+    await imp._grants(run)
+    assert counted == {"grants": 1, "grants_public_reserved": 1}
+    assert [(r["subject"], r["namespace"]) for r in written] == [("bob", "team")]

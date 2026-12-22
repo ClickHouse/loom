@@ -304,3 +304,79 @@ def test_a_copys_source_is_kept_only_for_a_reader_of_it_and_a_blank_lineage_rest
     )
     assert restored["cross_promoted_from_namespace"] == ""
     assert not restored["cross_promoted_from_memory_id"]
+
+
+def test_a_restore_leaves_out_a_grant_to_the_reserved_subject_public(monkeypatch) -> None:
+    """Fails when a snapshot an older build took restores a grant under `public`, a row a
+    later build would read as the public principal, or when the restore does not say it
+    left one out."""
+    import asyncio
+    from contextlib import asynccontextmanager
+    from datetime import datetime
+
+    import server.identity.app.namespace as registry
+    import server.identity.app.namespace_snapshot as ns_handlers
+    from server.identity.api.models import NamespaceRestoreInput, NamespaceSnapshotOutput
+    from server.observability import audit
+
+    inserted: list[dict] = []
+    recorded: list[dict] = []
+
+    class _CH:
+        async def query_one(self, sql, params=None):
+            return None  # no earlier restore of this snapshot
+
+    @asynccontextmanager
+    async def held(*_a):
+        yield
+
+    async def nothing(*_a, **_k):
+        return None
+
+    async def no_memories(*_a, **_k):
+        return [], 0
+
+    async def insert(rows, **_k):
+        inserted.extend(rows)
+
+    async def emit_strict(**kw):
+        recorded.append(kw["subject"]["counts"])
+
+    monkeypatch.setattr(ns_handlers, "get_client", lambda: _CH())
+    monkeypatch.setattr(ns_handlers, "account_change", held)
+    monkeypatch.setattr(ns_handlers.namespaces_repo, "fetch_row", nothing)
+    monkeypatch.setattr(ns_handlers, "_restore_payload", no_memories)
+    monkeypatch.setattr(ns_handlers, "_write_target_row", nothing)
+    monkeypatch.setattr(ns_handlers, "_restore_types", nothing)
+    monkeypatch.setattr(ns_handlers.grants_repo, "insert_rows", insert)
+    monkeypatch.setattr(registry, "resolve_subject", lambda *a: "alice")
+    monkeypatch.setattr(registry, "refuse_taken_name", nothing)
+    monkeypatch.setattr(registry, "insert_admin_grant", nothing)
+    monkeypatch.setattr(audit, "emit_strict", emit_strict)
+    grants = [
+        {"subject": "Public", "role": "writer", "granted_by": "op"},
+        {"subject": "x@example.com", "role": "viewer", "granted_by": "op"},
+    ]
+    payload = NamespaceSnapshotOutput(
+        snapshot_id=str(uuid.uuid4()),
+        org="o",
+        source_namespace="n",
+        created_at=datetime(2026, 1, 1),
+        memory_count=0,
+        type_count=0,
+        grant_count=2,
+        audit_tail_count=0,
+        include_embeddings=False,
+        memories=[],
+        types=[],
+        grants=grants,
+        audit_tail=[],
+    )
+    out = asyncio.run(
+        ns_handlers.handle_namespace_restore(
+            NamespaceRestoreInput(org="o", target_namespace="t", payload=payload)
+        )
+    )
+    assert [(r["subject"], r["role"]) for r in inserted] == [("x@example.com", "viewer")]
+    assert out.counts["grants_public_reserved"] == 1 and out.counts["grants"] == 2
+    assert recorded == [out.counts]

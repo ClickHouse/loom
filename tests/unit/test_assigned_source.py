@@ -373,6 +373,12 @@ _INPUT_FIELDS = (_CONFIG_FIELDS - {"version"}) | {
     "discover_org_wide",
     # At most 64 characters, compared with the hash the server computes and never stored.
     "preview_sha256",
+    # The contract an admin sets on the source's card, never in its config: a rung name and
+    # whole numbers by data set name, whole seconds by clock, and terms of a closed storage
+    # word, whole days and a note a reader is shown as the card's description is.
+    "modes",
+    "lag_bounds",
+    "terms",
 }
 # What an endpoint, a tool call and a credential look like.
 _CARRIED = ["https://tools.example/mcp", "host.example:8443", "Bearer abc.def-ghi", "a b"]
@@ -787,11 +793,16 @@ def test_every_source_op_but_list_inspect_remove_and_sync_now_refuses_an_assigne
 
 
 def test_assignment_waits_for_the_fleet(registry: _Registry) -> None:
+    """Fails when an assignment is written beside a process without the `worker_subject`
+    column, or when its refusal does not say the rollout holds it back: the reason is how
+    a client tells an upgrade from load."""
     registry.fleet_ready = False
     with pytest.raises(LoomServerError) as refused:
         _assign()
-    assert (refused.value.status_code, refused.value.to_detail()["code"]) == (503, "OVERLOADED")
-    assert refused.value.to_detail()["retry_after_s"] == 30
+    detail = refused.value.to_detail()
+    assert (refused.value.status_code, detail["code"]) == (503, "OVERLOADED")
+    assert (detail["reason"], detail["retry_after_s"]) == ("rollout_incomplete", 30)
+    assert detail["message"] == machines.ROLLOUT_INCOMPLETE
     assert registry.written == []
     assert registry.fleet_asked == [domain.ASSIGNED_SOURCE_MIGRATION]
     # A change waits too: a build without the column would drop the subject.
@@ -1275,6 +1286,66 @@ def test_a_mirrored_assignment_waits_for_every_process_to_store_lists(
         assert (refused.value.status_code, refused.value.to_detail()["code"]) == (503, "OVERLOADED")
     assert len(registry.written) == written
     assert registry.queue == {}
+
+
+def test_a_mirrored_assignment_names_the_rollout_beside_a_process_without_the_subject_column(
+    registry: _Registry,
+) -> None:
+    """Fails when a mirrored assignment, or its preview, held back by the gate that
+    answers first beside a process older than the `worker_subject` column does not name
+    `rollout_incomplete`, the reason a mirrored assignment gives until every process
+    stores access lists."""
+    registry.fleet_ready = False
+    for call in (_assign, _preview):
+        with pytest.raises(LoomServerError) as refused:
+            call(access="mirrored")
+        detail = refused.value.to_detail()
+        assert (refused.value.status_code, detail["code"]) == (503, "OVERLOADED")
+        assert (detail["reason"], detail["retry_after_s"]) == ("rollout_incomplete", 30)
+    assert registry.written == []
+    assert registry.fleet_asked == [domain.ASSIGNED_SOURCE_MIGRATION] * 2
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"paused": True},
+        {"paused": False},
+        {"discover_org_wide": True},
+        {"discover_org_wide": False},
+    ],
+    ids=["pause", "resume", "discovery-on", "discovery-off"],
+)
+def test_a_change_of_an_assigned_source_names_the_rollout_beside_a_process_without_the_column(
+    registry: _Registry, monkeypatch: pytest.MonkeyPatch, change: dict[str, bool]
+) -> None:
+    """Fails when `knowledge.source.update` pauses or resumes an assigned source, or sets
+    its `discover_org_wide`, beside a process without the `worker_subject` column, or
+    when its refusal does not name `rollout_incomplete`."""
+
+    async def held(org: str, namespace: str, role: Any = None, **_: Any) -> bool:
+        # The role the token carries: no grant store is read here.
+        auth = current_auth()
+        return auth is not None and role in auth.roles
+
+    async def update() -> Any:
+        with _as(HOST):
+            return await source_ops.handle_knowledge_source_update(
+                KnowledgeSourceUpdateInput(org=ORG, namespace=HOME, name="notes", **change)
+            )
+
+    monkeypatch.setattr(source_ops.authz, "row_in_scope", held)
+    _assign()
+    # Every other gate of the call passes, so the refusal is this gate's.
+    registry.fleet_behind = {domain.ASSIGNED_SOURCE_MIGRATION}
+    with pytest.raises(LoomServerError) as refused:
+        asyncio.run(update())
+    detail = refused.value.to_detail()
+    assert (refused.value.status_code, detail["code"]) == (503, "OVERLOADED")
+    assert (detail["reason"], detail["retry_after_s"]) == ("rollout_incomplete", 30)
+    assert detail["message"] == machines.ROLLOUT_INCOMPLETE
+    assert registry.fleet_asked[-1] == domain.ASSIGNED_SOURCE_MIGRATION
+    assert len(registry.written) == 1
 
 
 def test_a_mirrored_assignment_stores_its_access_and_bound(

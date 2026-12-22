@@ -251,7 +251,8 @@ def checkout_for(cfg: RepoConfig, producer: str) -> str:
     producer it names, a sibling `<checkout>.<producer>` for any other, so two tiers
     never move one tree. An entry that names none keeps its checkout for scip-clang,
     which needs it to be a configured build tree. The dot keeps a sibling from being
-    another entry's `checkout-<namespace>`: an entry's namespace has no dots."""
+    another entry's checkout: a checkout's name is `checkout-<namespace>`, with a digest
+    after it for a registry entry, and neither holds a dot."""
     base = cfg.scip_checkout_dir or settings.code_scip_checkout_dir
     if producer == (cfg.scip_producer or "clang"):
         return base

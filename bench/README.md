@@ -425,6 +425,16 @@ Access patterns where vector-only memory falls down.
   cited, over a private task set read from a directory
   (`python -m bench.design_rationale --help`; synthetic set in `example/`).
 
+## Team vocabulary
+
+- **`vocabulary_delivery/`** — whether a team's terms reach a coding agent when its prompt
+  or the file it opens names them, within their token budgets and at no cost where a
+  namespace has none: the plugin's hook functions replay a synthetic service's prompts and
+  file reads in four arms, gated on zero overhead, budgets and reached share, with an
+  opt-in ref drift lane and a paid answer arm
+  (`python -m bench.vocabulary_delivery --help`; `--dry` offline;
+  [running](../docs/benchmarks/running.md#vocabulary-delivery)).
+
 ## Document parsing
 
 - **`docparse/`** — how well the reference extractor reads the documents Loom ingests
@@ -529,14 +539,15 @@ Latency, throughput and storage at scale.
   ClickHouse holding memory of an org that does not start with `fa`.
 - **`scale_load.py`** — memory at scale: loads synthetic memories straight into
   ClickHouse (`loom.memory`, `loom.memory_versions`, `loom.memory_embeddings`) and
-  copies them into the Postgres authority's heads and revisions, in one namespace or
-  Zipf-sized over many orgs, then measures the memory ops through a server under either
-  authority, the parts and the vector leg's read, `OPTIMIZE`, erasure by user and by
-  org, Postgres sizes, vacuum and a one-org dump, `memory.set` at fixed rates over
-  several servers, flush-sized inserts into the memory tables from several loops, with no
-  server, and the publication lanes' drain rate over a staged backlog (`drain`, in its own
-  process; `scale_drain.py`). Free with the fake providers; point it only at a private
-  ClickHouse and Postgres ([results](../docs/benchmarks/results.md#memory-at-scale)).
+  copies each key's head into the Postgres authority (`loom.memory_current`), with each
+  namespace's journal floor and scope generation, in one namespace or Zipf-sized over
+  many orgs, then measures the memory ops through a server under either authority, the
+  parts and the vector leg's read, `OPTIMIZE`, erasure by user and by org, Postgres
+  sizes, vacuum and a one-org dump, `memory.set` at fixed rates over several servers,
+  flush-sized inserts into the memory tables from several loops, with no server, and the
+  publication lanes' drain rate over a staged backlog (`drain`, in its own process;
+  `scale_drain.py`). Free with the fake providers; point it only at a private ClickHouse
+  and Postgres ([results](../docs/benchmarks/results.md#memory-at-scale)).
 - **`cost_per_million.py`** — cost per million memories at list prices: each memory
   op's ClickHouse CPU a call from `results/scale_memory.json`'s cost runs, priced a
   million calls, and every line of a Postgres-mode cell's monthly bill a million
@@ -881,6 +892,7 @@ Langfuse's run-comparison view shows which queries moved. Details:
 | Did the extractor write what the turns say, and every gold turn?               | `memory_integrity.py` (MI + FMR via `memory.evidence`)                        |
 | Does a corrected fact stay current when the question needs a second fact?      | `make bench-revision` (`make bench-revision-dry` for the offline check)       |
 | Does an agent answer as well from raw sessions as from extracted memory?       | `make bench-raw-vs-extracted` (and its cost; `DRY=1` for the free plan)       |
+| Are team terms told within budget, and free without terms?                     | `python -m bench.vocabulary_delivery` (free; `--dry` offline)                 |
 | Does aggregation still work?                                                   | `aggregate.py`                                                                |
 | Does a coding agent get the right answer and reuse prior fixes?                | `coding_agent_qa.py` (`--dry` for the offline gate)                           |
 | Does write/search latency degrade at scale?                                    | `locomo.py`                                                                   |

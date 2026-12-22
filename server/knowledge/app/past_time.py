@@ -503,8 +503,9 @@ async def passages_as_served(
 
 def _check_search(input: KnowledgeSearchInput) -> None:
     """Refuse what a search at a past time cannot honour: more than one namespace, an
-    order by date (its page reads today's rows), live sources and the glossary (it reads
-    today's definitions)."""
+    order by date (its page reads today's rows), live sources, the glossary (it reads
+    today's definitions), and a filter by source or by creation date, which its legs do
+    not apply."""
     refused = ""
     if input.namespaces:
         refused = "namespaces"
@@ -516,6 +517,10 @@ def _check_search(input: KnowledgeSearchInput) -> None:
         refused = "live_sources"
     elif input.glossary:
         refused = "glossary"
+    elif input.sources or input.kinds:
+        refused = "sources or kinds"
+    elif input.date == "created":
+        refused = 'date "created"'
     if refused:
         raise PastTimeUnsupportedError(
             f"knowledge.search with known_as_of reads one namespace's stored passages in "
@@ -563,7 +568,7 @@ async def search_past(input: KnowledgeSearchInput) -> KnowledgeSearchOutput:
             results.sort(key=lambda hit: (hit.score, hit.similarity), reverse=True)
             reranked_by, ordered = "", 0
             if endpoint and len(results) > 1:
-                results, ordered = await live._rerank(endpoint, input.query, results, pool)
+                results, ordered = await live._rerank(endpoint, input.query, results, pool, org=org)
                 reranked_by = endpoint if ordered else ""
             hit_evidence.label_ranking(results, reranked_by, ordered)
             if input.collapse_sections:

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { COMMIT_CHARS, DOCS_TEXT, type DocsTextKey, docsText, linkedName, shortCommit } from "./docsText";
+import { COMMIT_CHARS, DOCS_TEXT, type DocsTextKey, docsCount, docsText, linkedName, shortCommit } from "./docsText";
 
 // The rows whose wording the living-documents views and Take it up in the namespace and
 // collection views must keep exactly, each with its template. A key a view needs beyond
@@ -358,6 +358,14 @@ describe("DOCS_TEXT", () => {
       expect(template.trim()).not.toBe("");
     }
   });
+
+  // The team vocabulary names what it lists a term, never by the storage word.
+  it("calls a vocabulary item a term in every Structure string", () => {
+    const words = Object.entries(DOCS_TEXT).filter(([k]) => k.startsWith("ui.structure."));
+    // Try a prompt's strings are among them: what a prompt delivers is told as terms too.
+    expect(words.some(([k]) => k.startsWith("ui.structure.try."))).toBe(true);
+    for (const [key, template] of words) expect(template, key).not.toMatch(/\bentr(y|ies)\b/i);
+  });
 });
 
 describe("docsText", () => {
@@ -367,6 +375,14 @@ describe("docsText", () => {
     );
     expect(docsText("ui.trust.possibly_stale")).toBe("Possibly stale ({n})");
     expect(docsText("ui.covering.title_symbol", { name: "Invoice.total" })).toBe("Docs covering Invoice.total");
+  });
+
+  it("counts with the one form at 1 and fills the other fields either way", () => {
+    const fields = { names: "customer, order", tokens: "61", budget: "250" };
+    expect(docsCount("ui.structure.try.matched", 2, fields)).toBe("2 terms match: customer, order (61 of 250 tokens)");
+    expect(docsCount("ui.structure.try.matched", 1, { ...fields, names: "customer" })).toBe(
+      "1 term matches: customer (61 of 250 tokens)",
+    );
   });
 
   it("prints a commit at the length every surface prints", () => {
