@@ -13844,17 +13844,28 @@ in ClickHouse as before.
      it as no candidate, from the plugin version that carries the rule. The user info
      of a URL under `http://` or `https://`, written in lower case, is cut before
      that test, so a bracket there changes no host, and a remote with a square
-     bracket and a character that renders as nothing is no candidate either. The
-     reduction that gives a capture its `repo:<id>` is unchanged, and reads such a
-     remote by the text after its last `@`. No fleet gate. After a rollback N-1 reads
+     bracket and a character that renders as nothing is no candidate either. A
+     checkout whose remote, a URL whose scheme is not `http` or `https` or a remote
+     with no scheme, holds a `/` or a square bracket, written or percent-encoded, in
+     the text before its host names no repository in the coding-agent plugins and in
+     the `loom` commands that read a checkout, each from the version that carries the
+     rule: its captures carry no `repo:<id>` and the lookup takes it as no candidate.
+     From that plugin version the lookup also takes no candidate from a remote whose
+     URL, as it reads it from the line `git remote -v` prints, holds a character that
+     renders as nothing or white space at an end, from one that starts with no scheme
+     and holds a `://`, and from one with no scheme and no brackets where a `:` stands
+     before the last `@` of the text before its first `/`. The reading and the
+     reduction of a reference an op takes are unchanged. No
+     fleet gate. After a rollback N-1 reads
      the rows N stored as above, registers no further repository it clones on such a
      host, and stores a further entry another Loom instance indexes without the
      brackets.
      `tests/unit/test_code_remote_spec.py`, `tests/unit/test_code_repo_self_service.py`,
      `tests/unit/test_code_repo_add_external.py`,
-     `tests/unit/test_code_repo_remote_branches.py` and
-     `tests/unit/test_code_path_snapshot.py` check N's side, and
-     `integrations/claude-code-plugin/tests/fork-upstream.test.mjs` the plugins; the
+     `tests/unit/test_code_repo_remote_branches.py`,
+     `tests/unit/test_code_path_snapshot.py` and `tests/unit/test_checkout.py` check
+     N's side, and `integrations/claude-code-plugin/tests/fork-upstream.test.mjs` and
+     `integrations/claude-code-plugin/tests/repo-identity.test.mjs` the plugins; the
      mixed-version gate does not check this rule.
 
 620. **A recording source read by scope** (`334_recording_scope_gate.sql`, no

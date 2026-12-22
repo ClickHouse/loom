@@ -50,7 +50,7 @@ import time
 from collections.abc import Awaitable, Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
-from typing import Any, Final, Literal, Protocol
+from typing import TYPE_CHECKING, Any, Final, Literal, Protocol
 
 from server.auth import context as auth_context
 from server.core import instances, request_work
@@ -87,6 +87,10 @@ from server.memory.domain.trust import row_content_sha256
 from server.memory.store import read_receipts as store
 from server.observability import degradations
 from server.settings import settings
+
+if TYPE_CHECKING:
+    from server.auth.jwt import AuthInfo
+    from server.auth.reach import Reach
 
 log = logging.getLogger(__name__)
 
@@ -653,7 +657,7 @@ def _rows(
     input: Any, out: Any, served: list[tuple[Item, Noted]], private: bool
 ) -> list[dict[str, Any]]:
     """The rows of `served`, filed under the request's reader at the answer's time."""
-    reader = dataclasses.replace(_request_reader(input), as_of_ns=as_of_ns(out))
+    reader = dataclasses.replace(receipt_reader(input), as_of_ns=as_of_ns(out))
     return store.build_rows(reader, served, private=private)
 
 
@@ -744,12 +748,23 @@ async def card_reads(
 ) -> dict[tuple[str, str], int]:
     """How often the caller read each of `cards`, `(namespace, receipt key)`, from its
     start in `org` in the last `days` days: its receipts of kind `catalog_card` under its
-    own token subject, filed for no end user, person, audience or bot. When
-    `card_reads_readable` is false nothing is read and every count is 0 ({}). A failed
-    read raises."""
+    own token subject, filed for no end user or audience and naming the person and the bot
+    its own receipt names (`receipt_reader`). When `card_reads_readable` is false nothing
+    is read and every count is 0 ({}). A failed read raises."""
+    from server.auth import agents, reach
+
     if not cards or not card_reads_readable():
         return {}
-    return await store.card_reads(org, cards, kind=CATALOG_CARD, actor=_caller_subject(), days=days)
+    auth = auth_context.current_auth()
+    return await store.card_reads(
+        org,
+        cards,
+        kind=CATALOG_CARD,
+        actor=_caller_subject(),
+        person=_person(auth, reach.current()),
+        bot=agents.bot_of(auth),
+        days=days,
+    )
 
 
 # ------------------------------------------------------------- catch-up positions
@@ -791,7 +806,7 @@ async def note_catch_up(
     try:
         if not past_kept and await catch_up_watermark(org, namespace, item_key) >= watermark:
             return False, "already_past"
-        reader = dataclasses.replace(_request_reader(input), org=org, run_id="", as_of_ns=0)
+        reader = dataclasses.replace(receipt_reader(input), org=org, run_id="", as_of_ns=0)
         item = Item(CODE_CATCH_UP, namespace, item_key)
         await store.insert_cursor(store.build_rows(reader, [(item, Noted(version=watermark))]))
     except Exception as e:  # noqa: BLE001 — the list was served; the position stays where it was
@@ -801,13 +816,14 @@ async def note_catch_up(
     return True, ""
 
 
-def _request_reader(input: Any) -> store.Reader:
-    """Who read, from the request: the token's subject and id, the agent the read counts
-    as, the user and session it read as (`_read_as`), the run, the op the caller invoked,
-    the consumer the request named, the unmapped person a trusted caller named, and from
-    the request's bound reach the bot that read as or for a person and the audience its
-    answer was served for (`Audience.wire`; none when the caller read for itself)."""
-    from server.auth import reach, unmapped_person
+def receipt_reader(input: Any) -> store.Reader:
+    """Who read and for whom, from the request: the token's subject and id, the agent the
+    read counts as, the user and session it read as (`_read_as`), the run, the op the
+    caller invoked, the consumer the request named, the bot behind the call
+    (`agents.bot_of`, the bot its ledger row and its quota name), the person it read for
+    (`_person`) and the audience its answer was served for (`_audience`). Called on the
+    request's own context, where its reach is bound."""
+    from server.auth import agents, reach
     from server.auth.context import current_auth
     from server.core.logging_config import request_id_var
     from server.observability.genai import admitted_identity, current_operation
@@ -820,10 +836,6 @@ def _request_reader(input: Any) -> store.Reader:
     subject = _caller_subject()
     user_id, session_id = _read_as(input, subject, named_to_transport)
     bound = reach.current()
-    # A bot reading for itself is the receipt's actor and names no bot, so its read
-    # counts as its own (`card_reads`).
-    bot = bound.bot if bound is not None and bound.mode != "own" else ""
-    audience = bound.audience.wire() if bound is not None else ""
     # A token's claim can hold a lone surrogate (a request that names its run, agent,
     # user or session with one is refused by the transports): an insert cannot encode
     # one, and fails with every row it carries.
@@ -842,10 +854,33 @@ def _request_reader(input: Any) -> store.Reader:
         # The client's name, never the subject-class fallback, so "named none" is one
         # value. A token's claim binds it; otherwise it is the request's own word.
         consumer=as_valid_unicode(recall_credit.current_named_consumer()),
-        person=unmapped_person.person(),
-        bot=as_valid_unicode(bot),
-        audience=(audience,) if audience else (),
+        bot=as_valid_unicode(agents.bot_of(auth)),
+        person=as_valid_unicode(_person(auth, bound)),
+        audience=_audience(bound),
     )
+
+
+def _person(auth: AuthInfo | None, bound: Reach | None) -> str:
+    """The person a read was made for: the unmapped person a trusted caller named; else
+    the bound reach's, which is the token's own person, a delegation's or the one a
+    trusted caller acts for, and '' for a service account reading as itself; else, where
+    no reach is bound, the same person read from the token (`reach.person_of`); '' with
+    no token."""
+    from server.auth import reach, unmapped_person
+
+    if unmapped := unmapped_person.person():
+        return unmapped
+    if bound is not None:
+        return bound.person
+    return reach.person_of(auth) if auth is not None else ""
+
+
+def _audience(bound: Reach | None) -> tuple[str, ...]:
+    """The audience the answer was addressed to, as the one principal the ledger records
+    (`Audience.wire`): a group or `everyone` as named, never its members; none for the
+    caller alone or where no reach is bound."""
+    wire = bound.audience.wire() if bound is not None else ""
+    return (wire,) if wire else ()
 
 
 def _read_as(input: Any, subject: str, named_to_transport: Mapping[str, Any]) -> tuple[str, str]:

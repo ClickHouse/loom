@@ -78,8 +78,9 @@ class TurnIdentity:
 
     prompt_id: str = ""
     tool_call_id: str = ""
-    # The bot the call ran as and the principal its answer reached; '' outside a bound
-    # request, and the audience '' until the reach records it (`Reach.recorded`).
+    # The bot behind the call, by its name, and the principal its answer reached; ''
+    # outside a bound request, and the audience '' until the reach records it
+    # (`Reach.recorded`).
     bot: str = ""
     audience: str = ""
 
@@ -87,9 +88,10 @@ class TurnIdentity:
 def turn_identity() -> TurnIdentity:
     """The turn the call in flight serves, as its caller declared it: the ids
     `invocation` kept after checking each against `naming.DECLARED_ID`, so a malformed
-    id reads '' and never fails the call; and, from the request's bound reach, the bot it
-    ran as and, once the reach records it, the audience its answer reached
-    (`Audience.wire`). '' outside a call."""
+    id reads '' and never fails the call; and, from the request's bound reach, the bot
+    behind the call (`agents.bot_of`, the one its read receipts and its quota name) and,
+    once the reach records it, the audience its answer reached (`Audience.wire`). ''
+    outside a call."""
     from server.auth import reach
     from server.observability import invocation
 

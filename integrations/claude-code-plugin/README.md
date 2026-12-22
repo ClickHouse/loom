@@ -713,7 +713,18 @@ by key, sends no prompt text and needs no code index: `prompt_pack` off and
   info of a URL under `http://` or `https://`, written in lower case, is cut
   first, so a bracket there changes nothing. A remote with a square bracket,
   in its user info too, and a character that renders as nothing is no
-  candidate either. An index Loom matches to the checkout any other way is
+  candidate either. Nor is a remote whose text before its host holds a `/` or
+  a square bracket, written or percent-encoded (in a URL whose scheme is not
+  `http` or `https`, its user info and any login the reduction drops after it;
+  in a remote with no scheme, the text up to the last `@` before its first
+  `/`), so a host with a login inside its
+  brackets (`[git@git.example]:acme/api.git`) is not read. git reads a remote
+  as written, so a remote is no candidate either when its URL, as the lookup
+  reads it from the line `git remote -v` prints, holds a character that
+  renders as nothing or white space at an end (a URL stored with U+FEFF or a
+  space at an end is read without it and stays a candidate), when it starts
+  with no scheme and holds a `://`, or when it has no scheme and no brackets
+  and a `:` stands before the last `@` of the text before its first `/`. An index Loom matches to the checkout any other way is
   another repository's, and under `auto` the prompt is not sent to it: the
   `upstream` remote's or another remote's, a fork's parent's, the one
   `code_repo` names, and one whose owner and name match on another host. So a
@@ -1233,8 +1244,8 @@ of different repositories both called `app` do not share memory, and a renamed
 clone keeps its history. `LOOM_REPO_REMOTE` overrides the URL the hooks read; a checkout with
 no remote carries the `project:` tag only. A remote's URL and that override are
 read by [the rule for a repository reference](../../docs/features/code-index/repositories.md#how-loom-reads-a-repository-reference),
-as the server reads one: the id is that of the address without its user info, and it is the
-id the server derives from the same address. One that is
+as the server reads one: the id is that of the address without its user info, and for a
+remote that names a repository it is the id the server derives from the same address. One that is
 longer than 1,024 characters once read by that rule (its user info is not counted) names no
 repository, and neither does one with no repository identity by that rule: a path on the
 machine, written with `/` or with `\` (`/srv/git/acme/api.git`, `file:///srv/git/acme/api.git`,
@@ -1242,7 +1253,12 @@ machine, written with `/` or with `\` (`/srv/git/acme/api.git`, `file:///srv/git
 (`%40`, `%3F`, `%23`, with hex digits in either case), or a `\`
 in a part of its reduction to host and path, the first three parts or one past them,
 once the host is read after its last `@` (`https://host/owner/name@v2`,
-`https://host/owner/name.git?ref=main`, `host/owner/name%40v2`). Such a checkout carries no `repo:` tag: it
+`https://host/owner/name.git?ref=main`, `host/owner/name%40v2`). Neither does a remote whose
+text before its host holds a `/`, a `[` or a `]`, written or percent-encoded (`%2F`, `%5B`,
+`%5D`): in a URL whose scheme is not `http` or `https`, its user info and any login the
+reduction drops after it; in a remote with no scheme, the text up to the last `@` before its
+first `/` (`ssh://ci%2Fteam@git.example/acme/api.git`, `[2001:db8::1]@git.example:acme/api.git`). No
+other remote is read in its place. Such a checkout carries no `repo:` tag: it
 sends no `X-Loom-Repo` header, an empty `repo` with `run.begin`, none with `run.intent` and
 no `repo_id` or `repo_slug` with its run or its observations, the
 session's first lines print no part of that remote, and the code index is asked about no
