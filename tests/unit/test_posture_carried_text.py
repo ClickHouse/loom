@@ -737,16 +737,10 @@ async def test_a_code_searchs_pick_and_cause_are_judged_by_the_namespace_searche
     assert len(sent) == 2
 
 
-async def test_a_code_search_whose_query_embedding_is_held_answers_from_its_lexical_leg(
-    sent, monkeypatch, caplog
-) -> None:
-    """code.search embeds its query under the namespace the request is for: a restricted
-    one holds the embedding with nothing sent, and the search answers from its lexical
-    leg, partial, `degraded` naming the vector leg left out, with no log line of the leg's
-    own. An ordinary namespace's query is embedded."""
-    from server.code.app import search as cs
-    from server.code.app.search import vector
-
+@pytest.fixture
+def bare_code_search(monkeypatch: pytest.MonkeyPatch) -> None:
+    """code.search with no fusion signals and no history, card or concept leg: its lexical
+    and vector legs alone rank."""
     for name, value in {
         "code_fusion_signals": False,
         "code_search_pr_leg": "off",
@@ -754,6 +748,18 @@ async def test_a_code_search_whose_query_embedding_is_held_answers_from_its_lexi
         "code_search_concept_expand_model": "",
     }.items():
         monkeypatch.setattr(settings, name, value)
+
+
+@pytest.mark.usefixtures("bare_code_search")
+async def test_a_code_search_whose_query_embedding_is_held_answers_from_its_lexical_leg(
+    sent, caplog
+) -> None:
+    """code.search embeds its query under the namespace the request is for: a restricted
+    one holds the embedding with nothing sent, and the search answers from its lexical
+    leg, partial, `degraded` naming the vector leg left out, with no log line of the leg's
+    own. An ordinary namespace's query is embedded."""
+    from server.code.app import search as cs
+    from server.code.app.search import vector
 
     async def search(ns: str) -> Any:
         with customer.for_org(ORG, namespace=ns):
@@ -772,22 +778,15 @@ async def test_a_code_search_whose_query_embedding_is_held_answers_from_its_lexi
     assert _texts(sent) == [ISSUE]
 
 
+@pytest.mark.usefixtures("bare_code_search")
 async def test_a_code_answer_whose_question_embedding_is_held_answers_from_lexical_evidence(
-    sent, monkeypatch, caplog
+    sent, caplog
 ) -> None:
     """code.ask embeds the question under the namespace the request is for: a restricted
     one holds the embedding with nothing sent, and the answer cites what the lexical leg
     found, partial and with no cache read, `degraded` naming the question's vector, with
     no log line of code.ask's own."""
     from server.code.app import answers
-
-    for name, value in {
-        "code_fusion_signals": False,
-        "code_search_pr_leg": "off",
-        "code_search_card_leg": False,
-        "code_search_concept_expand_model": "",
-    }.items():
-        monkeypatch.setattr(settings, name, value)
 
     with (
         customer.for_org(ORG, namespace="secret"),

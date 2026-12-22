@@ -309,28 +309,28 @@ async def test_a_code_answer_is_judged_by_its_units_and_its_memory_excerpts(
         excerpt = answers.MemoryExcerpt("why", "the reason", "why")
         return answers.MemoryContext(org=ORG, namespace="secret", items=(excerpt,))
 
-    async def held(units: list[object]) -> bool:
-        """Whether the synthesis was held for its endpoint: the answer is the cited
-        evidence's abstain, and its one note names the hold as the cause."""
+    async def answer(units: list[object]) -> tuple[str, list[str]]:
+        """The answer's abstain reason and the notes it took, each cut before a hold's
+        text: a note with another cause shows whole."""
         ctx = SimpleNamespace(repo=None, org="beta", ns="open", question="q", model="m")
         retrieval = SimpleNamespace(units=units, history={}, history_as_caller=False)
         with degradations.unit():
             answered = await answers._grounded_answer(ctx, WireLLM(sent), retrieval, [])
             notes = degradations.current()
-        cause = "llm: synthesis_skipped (MODEL_ENDPOINT_INSECURE: "
-        return answered.abstain_reason == "synthesis_unavailable" and [
-            note.startswith(cause) for note in notes
-        ] == [True]
+        return answered.abstain_reason, [n.split(" (MODEL_ENDPOINT_INSECURE: ")[0] for n in notes]
+
+    # the cited evidence's abstain, noted with the hold as its cause
+    held = ("synthesis_unavailable", ["llm: synthesis_skipped"])
 
     monkeypatch.setattr(answers, "_inject_memory_context", no_memory)
     # The code org is beta: `secret` is restricted only in acme, the bound memory's org.
     with customer.for_org("beta", namespace="open"):
-        assert await held([code_unit("a"), code_unit("b", MIRROR)])
+        assert await answer([code_unit("a"), code_unit("b", MIRROR)]) == held
         monkeypatch.setattr(answers, "_inject_memory_context", bound_memory)
-        assert await held([code_unit("a")])
+        assert await answer([code_unit("a")]) == held
         assert sent == []
         monkeypatch.setattr(answers, "_inject_memory_context", no_memory)
-        assert not await held([code_unit("a"), code_unit("b", "secret")])
+        assert await answer([code_unit("a"), code_unit("b", "secret")]) == ("", [])
     assert len(sent) == 1
 
 

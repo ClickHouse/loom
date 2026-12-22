@@ -384,60 +384,88 @@ async def test_policy_holds_never_become_provider_degradation(
     assert caught.value is error
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("stage", ["embedding", "synthesis"])
-@pytest.mark.parametrize("held", ["refused", "deferred", "endpoint"])
-async def test_only_a_call_held_for_its_endpoint_falls_back_as_a_failed_one(
-    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, stage: str, held: str
-) -> None:
-    """A question embedding or a synthesis the gateway refused (403) or deferred (503)
-    for its identity is the request's answer; one held for its endpoint sent nothing, and
-    the answer goes on as when that call fails: from lexical evidence, or as the cited
-    evidence's abstain. Either way it is partial, never stored, and logs no line of its
-    own."""
-    error = {
-        "refused": ModelCallRefused("the agent is over its budget"),
-        "deferred": ModelCallDeferred("too many of the agent's requests in progress"),
-        "endpoint": ModelEndpointInsecure("A model endpoint is plain HTTP", hold_s=300.0),
-    }[held]
+async def _held_question_embedding(
+    monkeypatch: pytest.MonkeyPatch, error: Exception
+) -> answers_entry.AskResult:
+    """code.ask whose question embedding raises `error`. The fresh answer it goes on to
+    is asked with no embedder and cites what the lexical leg found."""
+
+    async def raises(text: str) -> list[float]:
+        raise error
+
+    async def fresh(context: _AskCtx, **kwargs: Any) -> answers_entry.AskResult:
+        assert kwargs["embedder"] is None  # nothing embeds again
+        cited = [{"path": "src/lexical.py"}]
+        return answers_entry.AskResult(answer="Lexical.", coverage="full", citations=cited)
+
+    monkeypatch.setattr(answers, "_answer_fresh", fresh)
+    return await answers.ask(
+        SimpleNamespace(),
+        "test-org",
+        "test-code",
+        question="Where?",
+        embedder=SimpleNamespace(model_name="fake", embed=raises),
+        llm=None,
+        search_kwargs={},
+    )
+
+
+async def _held_synthesis(
+    monkeypatch: pytest.MonkeyPatch, error: Exception
+) -> answers_entry.AskResult:
+    """A grounded answer over `docs/configuration.md` whose synthesis raises `error`."""
 
     async def raises(*args: Any, **kwargs: Any) -> Any:
         raise error
 
-    async def fresh(context: _AskCtx, **kwargs: Any) -> answers_entry.AskResult:
-        assert kwargs["embedder"] is None  # lexical evidence: nothing embeds again
-        return answers_entry.AskResult(answer="Lexical evidence.", coverage="full", memoize=True)
+    monkeypatch.setattr(answers, "_synthesize", raises)
+    return await _grounded(monkeypatch, "Unused.")
 
-    async def ask() -> Any:
-        if stage == "synthesis":
-            monkeypatch.setattr(answers, "_synthesize", raises)
-            return await _grounded(monkeypatch, "Unused.")
-        monkeypatch.setattr(answers, "_answer_fresh", fresh)
-        return await answers.ask(
-            SimpleNamespace(),
-            "test-org",
-            "test-code",
-            question="Where?",
-            embedder=SimpleNamespace(model_name="fake", embed=raises),
-            llm=None,
-            search_kwargs={},
-        )
 
+# code.ask's calls a hold can stop, by stage.
+_HELD_AT = {"embedding": _held_question_embedding, "synthesis": _held_synthesis}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stage", list(_HELD_AT))
+@pytest.mark.parametrize("held", [ModelCallRefused, ModelCallDeferred], ids=lambda c: c.__name__)
+async def test_a_call_the_gateway_holds_is_the_answer(
+    monkeypatch: pytest.MonkeyPatch, stage: str, held: type[ModelCallRefused]
+) -> None:
+    """A question embedding or a synthesis the gateway refused (403) or deferred (503)
+    for its identity is the request's answer, with no fallback noted."""
+    error = held("the gateway held the agent's call")
     with degradations.unit():
-        if held != "endpoint":
-            with pytest.raises(type(error)):
-                await ask()
-            assert degradations.current() == []
-            return
-        with caplog.at_level(logging.DEBUG, logger=answers.logger.name):
-            result = await ask()
-        effect = {
-            "embedding": "embedder: question_vector_dropped",
-            "synthesis": "llm: synthesis_skipped",
-        }
-        assert degradations.current() == [f"{effect[stage]} (MODEL_ENDPOINT_INSECURE: {error})"]
+        with pytest.raises(held):
+            await _HELD_AT[stage](monkeypatch, error)
+        assert degradations.current() == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("stage", "effect", "abstain_reason", "cited"),
+    [
+        ("embedding", "embedder: question_vector_dropped", "", ["src/lexical.py"]),
+        ("synthesis", "llm: synthesis_skipped", "synthesis_unavailable", ["docs/configuration.md"]),
+    ],
+    ids=["embedding", "synthesis"],
+)
+async def test_a_call_held_for_its_endpoint_falls_back_as_a_failed_one(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    stage: str,
+    effect: str,
+    abstain_reason: str,
+    cited: list[str],
+) -> None:
+    """A question embedding or a synthesis held for its endpoint sent nothing, and the
+    answer goes on as when that call fails: from lexical evidence, or as the cited
+    evidence's abstain. It is partial, never stored, and logs no line of its own."""
+    error = ModelEndpointInsecure("A model endpoint is plain HTTP", hold_s=300.0)
+    with degradations.unit(), caplog.at_level(logging.DEBUG, logger=answers.logger.name):
+        result = await _HELD_AT[stage](monkeypatch, error)
+        assert degradations.current() == [f"{effect} (MODEL_ENDPOINT_INSECURE: {error})"]
     assert [r for r in caplog.records if r.name == answers.logger.name] == []
     assert result.partial and not result.memoize
-    if stage == "synthesis":
-        assert (result.abstain, result.abstain_reason) == (True, "synthesis_unavailable")
-        assert [c["path"] for c in result.citations] == ["docs/configuration.md"]
+    assert result.abstain_reason == abstain_reason
+    assert [c["path"] for c in result.citations] == cited
