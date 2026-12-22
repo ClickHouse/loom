@@ -21,7 +21,12 @@ from pydantic import ValidationError as InputValidationError
 
 from server.code.api.models_paths import CodePathsIngestInput, CodePathsStatusInput
 from server.code.app import paths_ingest as h
-from server.code.app.index import erasing
+from server.code.app.index import erasing, ingest_pass, paths_apply
+from server.code.domain.extract.extractor_stamp import (
+    extractor_stamp,
+    language_stamps,
+    stage_stamps,
+)
 from server.code.domain.index import path_snapshot as fmt
 from server.code.domain.index import repos, tier_health
 from server.core import rmt_carry
@@ -824,8 +829,8 @@ def test_status_with_no_batch_id_shows_the_entry_and_its_newest_batch(repo: _Rep
     out = _status(batch_id="")
     assert (out.batch_id, out.status, out.total_parts) == ("", "", 0)
     assert out.format_version == fmt.FORMAT_VERSION and out.shape == fmt.shape_of(_cfg())
-    assert out.extractor_stamp == "" and set(out.stage_stamps.values()) == {""}
-    assert out.settings == {}
+    assert out.extractor_stamp == "" and out.settings == {}
+    assert (out.stage_stamps, out.language_stamps) == ({}, {})
 
     repo.state[(ORG, NS, "extractor_stamp")] = ("e" * 16, "")
     shipped = {**fmt.row_settings(), "code_chunk_max_chars": "7"}
@@ -843,8 +848,9 @@ def test_status_with_no_batch_id_shows_the_entry_and_its_newest_batch(repo: _Rep
         1,
         2,
     )
-    assert out.extractor_stamp == "e" * 16 and out.stage_stamps["chunk"] == "c" * 16
-    assert out.language_stamps["python"] == "p" * 16 and out.settings == shipped
+    assert out.extractor_stamp == "e" * 16 and out.settings == shipped
+    # no complete snapshot recorded maps, so no delta applies and no stage row is listed
+    assert (out.stage_stamps, out.language_stamps) == ({}, {})
     assert _status(batch_id=first).batch_id == first
 
     with pytest.raises(NotFoundError, match="'acme/code-none' has no repository entry"):
@@ -864,6 +870,47 @@ def test_status_returns_the_stamp_maps_a_complete_snapshot_recorded(repo: _Repo)
     repo.state[(ORG, NS, "extractor_stamp")] = ("e" * 16, json.dumps({"shipment": True}))
     out = _status(batch_id="")
     assert (out.stage_stamps, out.language_stamps) == (maps["stages"], maps["languages"])
+
+
+def test_status_returns_stamp_maps_only_while_a_delta_at_them_applies(repo: _Repo) -> None:
+    """A delta at the stamps and settings the status returns applies. An entry whose
+    snapshot recorded other stamps turns local, its pass heals onto this build's, and it
+    turns external again: no delta applies until a complete snapshot, even one from an
+    indexer that moved to this build's stamps too, so the status returns no maps."""
+    cfg = _cfg()
+
+    def delta_at(out: Any) -> fmt.PathsHeader:
+        return kit.header(
+            cfg,
+            base_sha=kit.BASE,
+            extractor_stamp=out.extractor_stamp,
+            stage_stamps=out.stage_stamps,
+            language_stamps=out.language_stamps,
+            settings=out.settings,
+        )
+
+    def refusal(header: fmt.PathsHeader) -> str:
+        return paths_apply._off_stamps(header, asyncio.run(repo.all_state(ORG, NS)))
+
+    other = kit.header(
+        cfg, extractor_stamp="o" * 16, stage_stamps={"chunk": "o" * 16}, language_stamps={}
+    )
+    run = SimpleNamespace(repo=repo, cfg=cfg, org=ORG, ns=NS, header=other)
+    asyncio.run(paths_apply._record_stamps(run, {}))
+    out = _status(batch_id="")
+    assert (out.stage_stamps, out.language_stamps) == ({"chunk": "o" * 16}, {})
+    assert refusal(delta_at(out)) == ""
+
+    current, stages, families = extractor_stamp(), stage_stamps(), language_stamps()
+    walk = {"at": 1, "stages": ["chunk"], "languages": ["python"], "identical": 0}
+    healed = ingest_pass._end_walk(repo, cfg, "o" * 16, current, stages, {}, families, {}, walk, 1)
+    asyncio.run(healed)
+    out = _status(batch_id="")
+    assert out.extractor_stamp == current
+    assert (out.stage_stamps, out.language_stamps) == ({}, {})
+    assert refusal(delta_at(out))
+    # an indexer at this build's stamps, the rows' own, is refused too: the maps are not
+    assert refusal(kit.header(cfg, base_sha=kit.BASE, settings=out.settings))
 
 
 def test_the_stored_rows_carry_the_calls_org_and_namespace(repo: _Repo) -> None:

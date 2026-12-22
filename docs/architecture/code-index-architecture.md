@@ -962,12 +962,13 @@ knows and another does not is thus recorded and compared alike by both. The entr
 are therefore never of two extractors, and an external entry's stages count as converged
 on its recorded stamps whatever the running ones are. Stage convergence,
 `code.index_status` and `code.paths_status` take them from `index_shipment_stamps` while
-the combined stamp is the one the apply wrote (last, its detail marked `shipment`), and
-otherwise from the per-stage and per-family rows: before a complete snapshot has recorded
-that row, and after a pass of this deployment recorded its own stamps while the entry was
-local. Only constructor coverage, which needs the running parser's constructor edges,
-compares with the running stamps; `code.index_status` names the stages and families that
-differ.
+the combined stamp is the one the apply wrote (last, its detail marked `shipment`).
+Otherwise, before a complete snapshot has recorded that row and after a pass of this
+deployment recorded its own stamps while the entry was local, the first two take the
+per-stage and per-family rows, and `code.paths_status` returns no maps: no delta applies
+then, so a sender ships a complete snapshot. Only constructor coverage, which needs the
+running parser's constructor edges, compares with the running stamps; `code.index_status`
+names the stages and families that differ.
 
 An apply leaves two marks. Before it reads any part, the batch takes a cursor, after
 which it takes no part, so every pass reads the same bytes. Right before its first write

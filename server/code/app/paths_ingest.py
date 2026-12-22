@@ -56,7 +56,7 @@ from server.code.domain.index.blame_range import sha_text
 from server.code.domain.index.compiler_tiers import state_value
 from server.code.domain.index.path_snapshot import PathsHeader
 from server.code.domain.index.repos import RepoConfig, externally_indexed, repo_for_namespace
-from server.code.domain.index.state import recorded_settings, shipped_stamps
+from server.code.domain.index.state import recorded_settings, shipped_stamps, stamps_shipped
 from server.code.store.index import CodeRepo, pg_paths_jobs, scip_objects, upload_jobs
 from server.code.store.index.paths_staging import PathsBatch
 from server.core import errors, leases, pg, pg_lease, rmt_carry
@@ -727,8 +727,10 @@ async def handle_code_paths_status(input: CodePathsStatusInput) -> CodePathsStat
     if shown is None and input.batch_id:
         raise NotFoundError(f"paths batch not found: {input.batch_id}")
     state = await repo.all_state(org, ns)
-    # what a delta's header must carry: the maps the last complete snapshot recorded
-    stages, families = shipped_stamps(state)
+    # What a delta's header must carry: the maps the last complete snapshot recorded. A
+    # delta applies at no stamps before one, or once a pass here recorded its own after
+    # it, so the status then returns none and a sender ships a complete snapshot.
+    stages, families = shipped_stamps(state) if stamps_shipped(state) else ({}, {})
     out = CodePathsStatusOutput(
         format_version=path_snapshot.FORMAT_VERSION,
         shape=path_snapshot.shape_of(cfg) if cfg is not None and externally_indexed(cfg) else {},

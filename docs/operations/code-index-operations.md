@@ -412,8 +412,10 @@ one pass, such as a first index, continues at its cursor in the next pass;
   "ship a complete snapshot". A complete snapshot applies at any head and any stamps, and
   records its header's; this deployment's own build and extractor decide nothing, so a
   release that moves a stamp leaves an external entry taking deltas. `code.paths_status`
-  without a `batch_id` returns the recorded stamps and `settings`, so a sender picks a
-  complete snapshot before a delta would fail.
+  without a `batch_id` returns the recorded stamps and `settings`, and no stage or
+  language stamps while no delta applies (before a complete snapshot, or after a pass of
+  this deployment recorded its own stamps), so a sender picks a complete snapshot before a
+  delta would fail.
 - **When the extractors differ.** While the entry's recorded stamps are not this
   deployment's, `code.index_status` names the stages and language families that differ in
   `quality_warnings`. The index serves as the indexer built it; constructor coverage, which
