@@ -483,6 +483,13 @@ def test_a_live_query_row_keeps_its_call_count_and_the_formats_served(emitter: _
         "out_format": "csv,objects",
     }
     assert _private_row(emitter, "live.query", {"calls": [call([], 0)]})["out_format"] == ""
+    # A flag is no count: neither a `true` row count nor a `true` upstream count counts.
+    flagged = {**call([["Broken export"]], 1), "row_count": True, "stats": {"upstream_calls": True}}
+    assert _private_row(emitter, "live.query", {"calls": [flagged]}) == {
+        "out_calls": "1",
+        "out_upstream_calls": "0",
+        "out_format": "",
+    }
     # An answer without a list of calls measures nothing.
     assert _private_row(emitter, "live.query", {"status": "ok"}) == {"out_status": "ok"}
     assert _private_row(emitter, "live.query", {"calls": [call("a\n", 1)] * 257}) == {}

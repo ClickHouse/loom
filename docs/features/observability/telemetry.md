@@ -372,9 +372,9 @@ carries `out_deferred`, how many of them the reply budget deferred to the answer
 
 A read's answer fields (`fields`) are stored by name, joined by `,` and bounded as other
 identifiers are; a `fields` that is not a list, such as the record values a
-`memory.record.write` sends, is not stored. A row that no check placed in a namespace keeps the request's `format`,
-`search_mode` and `snippet_chars` and leaves out the field names. A successful
-`knowledge.get` of one document carries the span it served:
+`memory.record.write` sends, is not stored. A row that no check placed in a namespace
+keeps the request's `format`, `search_mode` and `snippet_chars` and leaves out the field
+names. A successful `knowledge.get` of one document carries the span it served:
 
 | Ledger key       | Meaning                                                                                                 |
 | ---------------- | ------------------------------------------------------------------------------------------------------- |

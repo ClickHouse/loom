@@ -247,7 +247,7 @@ def _live_query_measures(result: Any) -> dict[str, str]:
     formats = {
         fmt
         for call in calls
-        if isinstance(count := _read(call, "row_count"), int) and count > 0
+        if type(count := _read(call, "row_count")) is int and count > 0
         if (fmt := _rows_format(_read(call, "rows")))
     }
     upstream = sum(

@@ -16,6 +16,7 @@ from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any, cast
 
+import httpx
 import pytest
 
 from bench import read_surface as rs
@@ -28,7 +29,7 @@ from bench.agent_arms import (
     definition_sha256,
     fanout_off_listing,
 )
-from bench.agent_loop import LoopResult, ToolCall, ToolOutcome
+from bench.agent_loop import LoopLimits, LoopResult, ToolCall, ToolOutcome, run_loop
 from bench.goal_records import (
     RUN_FILES,
     A5Record,
@@ -37,6 +38,8 @@ from bench.goal_records import (
     LedgerRow,
     TrialRecord,
     load_plan,
+    load_proofs,
+    read_jsonl,
     write_jsonl,
 )
 from server.observability.event_args import project_args, project_result
@@ -46,6 +49,7 @@ from server.transport.mcp_op import op_of
 from server.transport.reply_shaping import tabulate_items
 from tests.unit.test_bench_read_surface_run import (
     LISTING,
+    MODEL,
     Ledger,
     World,
     _plan,
@@ -92,6 +96,21 @@ def _answer(tool: str, args: dict[str, Any]) -> dict[str, Any]:
     return {"knowledge": {"results": [hit]}, "coverage": {"complete": True, "legs": []}}
 
 
+def _row(params: dict[str, Any], answered: dict[str, Any]) -> tuple[str, dict[str, str]]:
+    """The op of one `tools/call` and the args the server's ledger row of it holds: a
+    payload-free op's measurements of its answer (`PRIVATE_MEASURES`; these answers carry
+    no closed status), any other op's arguments and answer as the server projects them."""
+    op, target = op_of({"params": params})
+    assert op is not None
+    if retains_no_payload(op.name):
+        measure = PRIVATE_MEASURES.get(op.name)
+        return op.name, measure(answered) if measure else {}
+    return op.name, {
+        **project_args(target, op.input_model),
+        **project_result(answered, op_name=op.name),
+    }
+
+
 class Server:
     """The bench server's `tools/call`: keeps each call's params and what it answered."""
 
@@ -114,23 +133,15 @@ class Server:
         """One row per call, by prompt id, as the server's ledger projects it."""
         rows: dict[str, list[LedgerRow]] = {}
         for n, (params, answered) in enumerate(self.calls):
-            op, target = op_of({"params": params})
-            assert op is not None
+            operation, args = _row(params, answered)
             meta = params["_meta"]["loom"]
-            if retains_no_payload(op.name):
-                args = {"out_status": "ok", **PRIVATE_MEASURES[op.name](answered)}
-            else:
-                args = {
-                    **project_args(target, op.input_model),
-                    **project_result(answered, op_name=op.name),
-                }
             rows.setdefault(meta["prompt_id"], []).append(
                 LedgerRow(
                     ts=f"2026-12-18T10:00:{n:02d}.000Z",
                     request_id=f"req-{n}",
                     prompt_id=meta["prompt_id"],
                     tool_call_id=meta["tool_call_id"],
-                    operation=op.name,
+                    operation=operation,
                     namespace=CORPUS,
                     success=True,
                     error_code="",
@@ -350,7 +361,15 @@ def test_a_hit_is_read_whole_page_by_page_under_the_calls_own_ids() -> None:
     assert [p["_meta"]["loom"]["tool_call_id"] for p, _ in server.calls[1:]] == ids
     assert [server.sent(n)["namespace"] for n in (1, 2, 3)] == [CORPUS] * 3
     assert call.trace["expanded"] == [
-        {"k": 1, "source_uri": DOC, "call_ids": ids, "chars": 2500, "body_total": 2500, "pages": 3}
+        {
+            "k": 1,
+            "source_uri": DOC,
+            "hits": [1],
+            "call_ids": ids,
+            "chars": 2500,
+            "body_total": 2500,
+            "pages": 3,
+        }
     ]
     traces = rs.call_traces(PROMPT, call, True)
     assert [(t.tool_call_id, t.caller, t.op) for t in traces] == [
@@ -436,6 +455,89 @@ def test_a_table_of_hits_is_read_whole_row_by_row() -> None:
     hits = [{**constants, **dict(zip(columns, row, strict=True))} for row in table["rows"]]
     assert "results" not in table and not any("snippet_truncated" in h for h in hits)
     assert [(h["source_uri"], h["content"]) for h in hits] == [(DOC, BODY), (DOC_2, BODY)]
+
+
+def _repeated(tool: str, args: dict[str, Any]) -> dict[str, Any]:
+    """The bench server's answers, with a search whose first and third hits are two
+    sections of one document."""
+    if tool != "loom_search":
+        return _answer(tool, args)
+    hits = [{"source_uri": uri, "content": BODY[:200]} for uri in (DOC, DOC_2, DOC)]
+    return {"knowledge": {"results": hits}, "coverage": {"complete": True, "legs": []}}
+
+
+def test_a_record_several_hits_name_is_read_once_for_all_of_them() -> None:
+    server = Server(_repeated)
+    call = _snippet_call(server, "toolu_1")
+    hits = json.loads(call.text)["knowledge"]["results"]
+    assert [(h["source_uri"], h["content"]) for h in hits] == [
+        (DOC, BODY),
+        (DOC_2, BODY),
+        (DOC, BODY),
+    ]
+    reads = [server.sent(n)["source_uri"] for n in range(1, len(server.calls))]
+    assert reads == [DOC, DOC, DOC, DOC_2, DOC_2, DOC_2]
+    assert [(e["k"], e["source_uri"], e["hits"]) for e in call.trace["expanded"]] == [
+        (1, DOC, [1, 3]),
+        (2, DOC_2, [2]),
+    ]
+    trial, ledger = _run_calls("b_snippet", [SEARCH], _repeated)
+    assert _prove("b_snippet", trial, ledger)[:2] == (True, [])
+
+
+class Yielding(Server):
+    """A bench server that lets other calls in before it answers each one."""
+
+    async def rpc(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
+        await asyncio.sleep(0)
+        return await super().rpc(method, params)
+
+
+def test_the_records_of_one_answer_are_read_together_and_traced_record_by_record() -> None:
+    server = Yielding(_tabled)
+    table_search = {"query": "export owner", "format": "table"}
+    outcome = _call(_dispatcher("b_snippet", server), "loom_search", table_search)
+    ids = [f"toolu_1.x{k}.p{n}" for k in (1, 2) for n in (1, 2, 3)]
+    sent = [p["_meta"]["loom"]["tool_call_id"] for p, _ in server.calls[1:]]
+    # Each record's next page waits on its own last one alone.
+    assert sent[:2] == ["toolu_1.x1.p1", "toolu_1.x2.p1"] and sorted(sent) == ids
+    assert [page["tool_call_id"] for page in outcome.trace["sub_calls"]] == ids
+
+
+@pytest.mark.parametrize(("result_chars", "broken"), [(2_000, rs.EXPANSION_CUT), (12_000, "")])
+def test_whole_records_the_loop_cuts_to_its_result_cap_break_the_trial(
+    result_chars: int, broken: str
+) -> None:
+    use = {"type": "tool_use", "id": "toolu_s", "name": "loom_search", "input": {"query": "q"}}
+    answer = {"type": "text", "text": "The data platform team."}
+    replies = [{"content": [use], "stop_reason": "tool_use"}, {"content": [answer]}]
+
+    def api(request: httpx.Request) -> httpx.Response:
+        usage = {"input_tokens": 100, "output_tokens": 10}
+        return httpx.Response(
+            200, json={"stop_reason": "end_turn", **replies.pop(0), "usage": usage}
+        )
+
+    async def go() -> LoopResult:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(api)) as client:
+            return await run_loop(
+                client,
+                model=MODEL,
+                system="Answer from Loom.",
+                tools=[],
+                first_user=[{"type": "text", "text": "Who owns the export job?"}],
+                dispatcher=_dispatcher("b_snippet", Server()),
+                limits=LoopLimits(result_chars=result_chars),
+                model_sem=asyncio.Semaphore(1),
+            )
+
+    result = asyncio.run(go())
+    (call,) = result.calls
+    assert call.trace["expanded"][0]["chars"] == len(BODY)
+    assert call.truncated is bool(broken)
+    assert rs.call_traces(PROMPT, call, True)[0].truncated is bool(broken)
+    # The model read the records cut short: the trial is a broken run, never scored.
+    assert rs.broken_reason(result) == broken
 
 
 # ---------------------------------------------------------------- the proofs
@@ -747,20 +849,22 @@ def test_a_rows_upstream_calls_count_what_each_live_query_sent_upstream() -> Non
 # ---------------------------------------------------------------- a paid run
 
 
+class Served(World):
+    """The fake world whose bench server answers as `_answer` does: a search with one
+    document hit, that document page by page, a live query with one table call."""
+
+    def served(self, params: dict[str, Any]) -> dict[str, Any]:
+        return _answer(str(params["name"]), op_of({"params": params})[1] or {})
+
+
 def _projected(world: World) -> Callable[[list[dict[str, Any]]], list[dict[str, Any]]]:
-    """The fake ledger's rows with the op and the args the server projects from the
-    call's arguments and the answer it served."""
+    """The fake ledger's rows with the op and the args the server's row of the call
+    holds (`_row`)."""
 
     def edit(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
         for row in rows:
             params = world.mcp_calls[int(row["request_id"].removeprefix("req-"))]
-            op, target = op_of({"params": params})
-            assert op is not None
-            row["operation"] = op.name
-            row["args"] = {
-                **project_args(target, op.input_model),
-                **project_result(world.loom_result, op_name=op.name),
-            }
+            row["operation"], row["args"] = _row(params, world.served(params))
         return rows
 
     return edit
@@ -776,7 +880,7 @@ def test_a_paid_run_proves_each_ablation_arm_and_prove_finds_the_same(
     inputs = _plan(tmp_path, "--arms", ARMS)
     plan = load_plan(inputs / "plan.json")
     assert all(c.fanout_listing_sha256 and c.fanout_tools_sha256 for c in plan.cohorts)
-    world = World()
+    world = Served()
     ledger = Ledger(world)
     ledger.edit = _projected(world)
     capsys.readouterr()
@@ -791,6 +895,14 @@ def test_a_paid_run_proves_each_ablation_arm_and_prove_finds_the_same(
     sent = [op_of({"params": p})[1] for p in world.mcp_calls]
     assert sum(a.get("search_mode") == "lexical" for a in sent) == sum(
         c.units for c in plan.cohorts
+    )
+    # The snippet arm read the search's document hit whole, as page reads of its own.
+    snippet = [
+        t for t in read_jsonl(out / RUN_FILES["trials"], TrialRecord) if t.arm == "b_snippet"
+    ]
+    assert snippet and all(
+        any(c.expanded for c in t.calls) and any(c.caller == "runner" for c in t.calls)
+        for t in snippet
     )
     proofs = (out / RUN_FILES["proofs"]).read_bytes()
     assert rs.main(["prove", "--run", str(out)]) == 0
@@ -816,3 +928,21 @@ def test_prove_refuses_a_folder_whose_trials_name_a_cohort_the_plan_lacks(
     capsys.readouterr()
     assert rs.main(["prove", "--run", str(out)]) == 2
     assert capsys.readouterr().err == f"prove: {out}: plan.json has no cohort elsewhere\n"
+
+
+@pytest.mark.parametrize(("tool_calls", "capped"), [(10, False), (0, True)])
+def test_prove_bounds_the_ledger_read_by_the_limits_its_plan_records(
+    tmp_path: Path, tool_calls: int, capped: bool
+) -> None:
+    inputs = _plan(tmp_path, "--arms", "b,b_rank")
+    plan = json.loads((inputs / "plan.json").read_text())
+    plan["limits"]["tool_calls"] = tool_calls
+    out = tmp_path / "run"
+    out.mkdir()
+    (out / RUN_FILES["plan"]).write_text(json.dumps(plan))
+    trial, ledger = _run_calls("b_rank", [SEARCH])
+    write_jsonl(out / RUN_FILES["trials"], [trial])
+    write_jsonl(out / RUN_FILES["ledger"], ledger[PROMPT])
+    rs.main(["prove", "--run", str(out)])
+    proof = load_proofs(out / RUN_FILES["proofs"])[COHORT.cohort, "b_rank"]
+    assert ("more ledger rows than calls" in proof.failures) is capped

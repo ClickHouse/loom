@@ -18,17 +18,22 @@ from collections.abc import Collection, Mapping, Sequence
 from typing import Final
 
 from bench.agent_arms import ABLATIONS, MINIMAL_FIELDS, Ablation, switch_value
-from bench.goal_records import JUDGE_FAILURE, CallTrace, CohortPlan, LedgerRow, TrialRecord
+from bench.goal_records import (
+    JUDGE_FAILURE,
+    CallTrace,
+    CohortPlan,
+    Failure,
+    LedgerRow,
+    TrialRecord,
+)
 from bench.goal_report import RULES
 
-SEARCH_OPS: Final = frozenset({"search.query", "knowledge.search"})
+# The searches a switch reaches: `search_mode`, `format` and live legs are theirs.
+SWITCHED_SEARCH_OPS: Final = frozenset({"search.query", "knowledge.search"})
 # Where a build records the vector legs a search ran: a JSON array of `|`-joined leg
 # notes, the fifth field the reason the leg was skipped, `-` for a leg that ran.
 VECTOR_LEGS: Final = "out_vector_legs"
 NO_VECTOR_LEGS: Final = "vector legs not recorded by this build"
-
-# A failure found in one trial: the call it names (None for the trial as a whole) and why.
-_Failure = tuple[str | None, str]
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
@@ -63,7 +68,7 @@ def prove_lever(
         for r in ledger.get(t.prompt_id, ()):
             by_call.setdefault(r.tool_call_id, []).append(r)
         runner = {c.tool_call_id for c in t.calls if c.caller == "runner"}
-        found: list[_Failure] = []
+        found: list[Failure] = []
         for c in t.calls:
             if c.forwarded:
                 found += [
@@ -126,11 +131,11 @@ def _call_failures(
 def _row_failures(arm: str, r: LedgerRow) -> list[str]:
     """The arm's predicate over one successful row of its call's op."""
     args, op = r.args, r.operation
-    if arm == "b_rank" and op in SEARCH_OPS:
+    if arm == "b_rank" and op in SWITCHED_SEARCH_OPS:
         return _expect(args, "search_mode", ("lexical",)) + [
             f"a vector leg not skipped: {entry}" for entry in _vector_legs_run(args)
         ]
-    if arm == "b_table" and op in SEARCH_OPS:
+    if arm == "b_table" and op in SWITCHED_SEARCH_OPS:
         return _expect(args, "format", ("table",))
     if arm == "b_table" and op == "live.query":
         # "" is a live query none of whose calls returned rows.
@@ -140,7 +145,7 @@ def _row_failures(arm: str, r: LedgerRow) -> list[str]:
             return [_lacks("fields")]
         kept = set(args["fields"].split(","))
         return [] if kept == set(sent) else [f"fields {args['fields']}, not {','.join(sent)}"]
-    if arm == "b_fanout" and op in SEARCH_OPS:
+    if arm == "b_fanout" and op in SWITCHED_SEARCH_OPS:
         found = [
             f"a live leg ran: {entry}"
             for entry in filter(None, args.get("out_coverage_legs", "").split(","))

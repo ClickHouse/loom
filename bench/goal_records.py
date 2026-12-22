@@ -109,6 +109,7 @@ class Plan:
     judge_fingerprint: str  # "" until the plan records one
     judge_youden_j: float | None
     time_sd_log_ratio: float | None
+    tool_calls: int  # the loop's bound on one trial's calls (the plan's `limits`)
 
     def cohort(self, name: str) -> CohortPlan:
         return next(c for c in self.cohorts if c.cohort == name)
@@ -136,9 +137,11 @@ class CallTrace:
     guard_refused: bool = False  # the fan-out arm's guard answered it unsent
     switch_overrode: tuple[str, ...] = ()  # the switched fields whose sent value it replaced
     forced_field_refused: bool = False  # the server refused a field the runner set
-    # The whole records the runner read for the call's document hits:
-    # {k, source_uri, call_ids, chars, body_total, pages} each.
+    # The whole records the runner read for the call's document hits, each once:
+    # {k, source_uri, hits (the positions of the hits it served), call_ids, chars,
+    # body_total, pages} each.
     expanded: tuple[Mapping[str, Any], ...] = ()
+    truncated: bool = False  # the loop cut the result the model read to its cap
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
@@ -173,6 +176,11 @@ class LedgerRow:
     error_code: str
     upstream_cost_usd: float
     args: Mapping[str, str]  # the row's args map
+
+
+# A failure a proof found in one trial: the call it names (None for the trial as a
+# whole) and why.
+Failure = tuple[str | None, str]
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
@@ -387,6 +395,7 @@ def load_plan(path: Path) -> Plan:
         judge_fingerprint=str(judge.get("fingerprint") or ""),
         judge_youden_j=gate.get("judge_j"),
         time_sd_log_ratio=gate.get("time_sd_log_ratio"),
+        tool_calls=at.count(at.obj(raw, "limits"), "tool_calls", "limits"),
     )
 
 
@@ -395,7 +404,7 @@ def _cohort_plan(name: str, entry: Mapping[str, Any], at: _Keys) -> CohortPlan:
     a5 = at.obj(entry, "a5", where)
     techniques = {key: a5.get(key) or {} for key in ("tool_search", "instruction", "reduce")}
     search = techniques["tool_search"]
-    fanout = at.maybe(entry, "fanout_off", where) or {}
+    fanout = at.obj(entry, "fanout_off", where)
     return CohortPlan(
         cohort=name,
         unit=at.get(entry, "unit", where),

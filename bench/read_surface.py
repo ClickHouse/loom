@@ -102,6 +102,7 @@ from bench.goal_records import (
     RUN_FILES,
     CallTrace,
     CohortPlan,
+    Failure,
     LedgerRow,
     Plan,
     Proof,
@@ -1424,6 +1425,7 @@ def call_traces(prompt_id: str, call: ToolCall, loom: bool) -> list[CallTrace]:
         switch_overrode=tuple(trace.get("switch_overrode") or ()),
         forced_field_refused=bool(trace.get("forced_field_refused")),
         expanded=tuple(trace.get("expanded") or ()),
+        truncated=call.truncated,
     )
     started = call.ended_ms - call.latency_ms
     return [first] + [
@@ -1445,10 +1447,15 @@ def call_traces(prompt_id: str, call: ToolCall, loom: bool) -> list[CallTrace]:
     ]
 
 
+# The broken-run reason of a call whose whole records the loop cut to the result cap.
+EXPANSION_CUT: Final = "expansion cut by the result cap"
+
+
 def broken_reason(result: LoopResult) -> str:
     """Why a trial is a broken run ("" for none): a request the recordings lack, a Loom
     call or page read that never reached the server, a whole record the runner could not
-    read, or a loop that ended without an answer."""
+    read, whole records the loop cut to its result cap before the model read them, or a
+    loop that ended without an answer."""
     miss = next((c.tool for c in result.calls if c.trace.get("recording_miss")), "")
     if miss:
         return f"recording_miss: {miss}"
@@ -1456,8 +1463,11 @@ def broken_reason(result: LoopResult) -> str:
     traces += [page for t in traces for page in t.get("sub_calls") or ()]
     if any(t.get("error_code") == "transport" for t in traces):
         return "loom_unreachable"
-    expansion = next((t["expansion_broken"] for t in traces if t.get("expansion_broken")), "")
-    return str(expansion) or result.error
+    if expansion := next((t["expansion_broken"] for t in traces if t.get("expansion_broken")), ""):
+        return str(expansion)
+    if any(c.truncated and c.trace.get("expanded") for c in result.calls):
+        return EXPANSION_CUT
+    return result.error
 
 
 async def run_trials(
@@ -1495,10 +1505,6 @@ async def run_trials(
 
 
 # ---------------------------------------------------------------- the proofs
-
-
-# A failure found in one trial: the call it names (None for the trial as a whole) and why.
-_Failure = tuple[str | None, str]
 
 
 def prove_arm(
@@ -1579,12 +1585,12 @@ def prove_arm(
     )
 
 
-def _treatment_failures(t: TrialRecord, cohort: CohortPlan, arm: str) -> list[_Failure]:
+def _treatment_failures(t: TrialRecord, cohort: CohortPlan, arm: str) -> list[Failure]:
     """Every arm: each request sends the arm's planned system prompt (the instruction
     included where the cohort records it) and every planned first tool, and a tool beyond
     those is offered or called only after a tool search loaded it."""
     first = planned_first(cohort, arm)
-    found: list[_Failure] = []
+    found: list[Failure] = []
     if any(h.system_sha256 != cohort.systems["b" if arm in LOOM_ARMS else arm] for h in t.heads):
         found.append((None, "a request's system prompt is not the arm's planned one"))
     if t.heads and set(t.heads[0].offered) != first:
@@ -1608,13 +1614,13 @@ def _treatment_failures(t: TrialRecord, cohort: CohortPlan, arm: str) -> list[_F
     return found
 
 
-def _b_failures(t: TrialRecord, cohort: CohortPlan, apart: dict[str, int]) -> list[_Failure]:
+def _b_failures(t: TrialRecord, cohort: CohortPlan, apart: dict[str, int]) -> list[Failure]:
     """Arm B calls no per-system read tool, and the tool definitions the runner built for
     it hash to the plan's: a check that the arm's setup and the plan agree, beside the
     request heads that show which of them each request offered. Its residual write and
     lookup calls, and the writes Loom's dispatcher refused, are counted apart in `apart`.
     The fan-out arm's tools are its own listing's (`CohortPlan.fanout_tools_sha256`)."""
-    found: list[_Failure] = []
+    found: list[Failure] = []
     planned = cohort.fanout_tools_sha256 if t.arm == FANOUT_ARM else cohort.b_tools_sha256
     if t.tools_sha256 != planned:
         built = t.tools_sha256[:12]
@@ -1634,13 +1640,13 @@ def _b_failures(t: TrialRecord, cohort: CohortPlan, apart: dict[str, int]) -> li
 
 def _ledger_failures(
     sent: Collection[str], rows: Sequence[LedgerRow], corpus_namespace: str
-) -> list[_Failure]:
+) -> list[Failure]:
     """Each Loom call that reached the server (`sent`, by tool-call id) owns exactly one
     ledger row, in the corpus namespace, and each row has its call."""
     by_call: dict[str, list[LedgerRow]] = {}
     for r in rows:
         by_call.setdefault(r.tool_call_id, []).append(r)
-    found: list[_Failure] = []
+    found: list[Failure] = []
     for call_id in sorted(sent):
         matched = by_call.get(call_id, [])
         if not matched:
@@ -2293,7 +2299,7 @@ async def _ledger(p: _Paid, trials: Sequence[Trial]) -> tuple[list[LedgerRow], b
     """The run's ledger rows once every forwarded call's row landed or the wait ended,
     written to the run folder, and whether the read hit its cap."""
     expected = sum(c.forwarded for t in trials for c in t.record.calls)
-    cap = ledger_cap([t.record for t in trials], p.limits)
+    cap = ledger_cap([t.record for t in trials], p.limits.tool_calls)
     since = p.started - timedelta(seconds=LEDGER_LOOKBACK_S)
     rows = await await_ledger(
         lambda: ledger_rows(p.ch, org=p.org, since=since, run_id=p.run_id, cap=cap),
@@ -2305,11 +2311,11 @@ async def _ledger(p: _Paid, trials: Sequence[Trial]) -> tuple[list[LedgerRow], b
     return rows, len(rows) >= cap
 
 
-def ledger_cap(trials: Sequence[TrialRecord], limits: LoopLimits) -> int:
+def ledger_cap(trials: Sequence[TrialRecord], tool_calls: int) -> int:
     """The most ledger rows the trials' calls can own, plus one: the model's calls
-    within the loop's bound and the runner's page reads."""
+    within the loop's bound on calls (`tool_calls`) and the runner's page reads."""
     pages = sum(c.caller == "runner" for t in trials for c in t.calls)
-    return len(trials) * limits.tool_calls + pages + 1
+    return len(trials) * tool_calls + pages + 1
 
 
 def _by_prompt(ledger: Sequence[LedgerRow]) -> dict[str, list[LedgerRow]]:
@@ -2412,7 +2418,8 @@ def run_run(args: argparse.Namespace) -> int:
 
 def run_prove(args: argparse.Namespace) -> int:
     """The proofs of a finished run again, from its folder alone: its plan, trials and
-    ledger rows, for each (cohort, arm) its proofs.json or its trials name. Writes
+    ledger rows, for each (cohort, arm) its proofs.json or its trials name, with the
+    ledger read's cap from the loop limits the plan records. Writes
     proofs.json and spends nothing; the labels and rows stay the run's. Exit codes: 0
     every proof passed, 1 one failed, 2 the folder cannot be read or names a cohort its
     plan lacks."""
@@ -2429,7 +2436,7 @@ def run_prove(args: argparse.Namespace) -> int:
     planned = {c.cohort for c in plan.cohorts}
     if unknown := sorted({name for name, _ in pairs} - planned):
         return _refused([f"prove: {folder}: plan.json has no cohort {name}" for name in unknown])
-    capped = len(ledger) >= ledger_cap(trials, LoopLimits())
+    capped = len(ledger) >= ledger_cap(trials, plan.tool_calls)
     proofs = prove_all(plan, pairs, trials, _by_prompt(ledger), capped)
     write_proofs(path, proofs.values())
     return 0 if all(proof.proved for proof in proofs.values()) else 1

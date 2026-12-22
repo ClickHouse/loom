@@ -765,10 +765,11 @@ kept calling tools, or the provider kept pausing its turn, past the turn cap. In
 `b_snippet`, so is a trial with an answer whose document hits could not all be read
 whole: more than 50 hits in one answer or more than 64 pages in one record
 (`expansion bound`), a page without `next` before the record is complete, or a page read
-that failed. The record is never cut short. A broken run stays out of its arm's checks
-and scores; its proof names it with the reason. A trial the label judge could not grade
-after its retries is a broken run too, and stays out of the scores, but it ran as
-planned, so its proof still checks it.
+that failed. So is a trial with an answer whose whole records crossed the cap on a tool
+result the model reads (`expansion cut by the result cap`). The record is never cut
+short. A broken run stays out of its arm's checks and scores; its proof names it with
+the reason. A trial the label judge could not grade after its retries is a broken run
+too, and stays out of the scores, but it ran as planned, so its proof still checks it.
 
 **Proofs.** Before any score prints, `run` proves each (cohort, arm) from its requests as
 sent, its calls and its ledger rows, never from a reply. A proof fails, and its arm prints
@@ -794,10 +795,12 @@ takes the field: `format` on each call of a `loom_query`, and at its top level o
 a `handle`; `fields` only with names the op serves, so a live query keeps its own.
 `b_snippet` replaces each document hit's snippet by the whole record, in a list of hits
 or a table's rows alike, which the runner reads page by page through `knowledge.get` and
-its `next`. Each page is a Loom call of its own, declared as `<tool_use id>.x<k>.p<n>`,
-with its own trace and ledger row; it counts in none of the model's calls, turns or
-critical-path time. Beside the checks of `b`, an ablation arm's proof reads each forwarded
-call's ledger row, and fails when:
+its `next`: once per record however many hits name it, the records of one answer
+together. Each page is a Loom call of its own, declared as `<tool_use id>.x<k>.p<n>`,
+with its own trace and ledger row. The pages are not counted as calls or turns of their
+own, and their time is part of the latency of the call whose hits they read. Beside the
+checks of `b`, an ablation arm's proof reads each forwarded call's ledger row, and fails
+when:
 
 - the row's operation differs from the call's;
 - the reply's `ignored_args` names the switched field: the server did not apply it;

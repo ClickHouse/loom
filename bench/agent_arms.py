@@ -819,6 +819,21 @@ def fanout_off_listing(descriptors: Sequence[Mapping[str, Any]]) -> list[dict[st
 SNIPPET_HITS_MAX: Final = 50  # the document hits one call's whole records are read for
 # not a setting: a bench guard
 SNIPPET_PAGES_MAX: Final = 64  # the pages one whole record is read in
+# What a page read's entry keeps of the page's own trace.
+PAGE_TRACE_KEYS: Final = ("ignored_args", "error_code", "forced_field_refused")
+
+
+@dataclass(slots=True)
+class WholeRecord:
+    """One document as the runner read it, page by page: each page's call id and trace,
+    its text and its length as the last page gave them, and why the read stopped short
+    ("" for a read that reached the end)."""
+
+    call_ids: list[str]
+    pages: list[dict[str, Any]]
+    text: str = ""
+    body_total: Any = None
+    broken: str = ""
 
 
 def document_section(op_name: str, structured: dict[str, Any]) -> dict[str, Any] | None:
@@ -884,10 +899,12 @@ class McpDispatcher:
     `ablation` sets its switch on every call over the forced fields, which the switched
     fields join, and its fan-out guard answers a call that would fan out without sending
     it (trace `guard_refused`). With `whole_records`, each document hit's content is the
-    whole record, in a list of hits or a table's rows alike, read page by page through
-    `knowledge.get` and its `next` under the ids `<tool_use id>.x<k>.p<n>`: the trace
-    lists each page (`sub_calls`) and each record (`expanded`), and a read that crosses
-    a bound or fails names why in `expansion_broken`, leaving the answer as served."""
+    whole record, in a list of hits or a table's rows alike, each record read once page
+    by page through `knowledge.get` and its `next` under the ids
+    `<tool_use id>.x<k>.p<n>`, `k` the record's number: the trace lists each page
+    (`sub_calls`) and each record with the hits it served (`expanded`), and a read that
+    crosses a bound or fails names why in `expansion_broken`, leaving the answer as
+    served."""
 
     def __init__(
         self,
@@ -915,8 +932,7 @@ class McpDispatcher:
         if section is None:
             return outcome
         hits = document_hits(section)
-        records = [h for h in hits if isinstance(h.get("source_uri"), str)]
-        if records and await self._whole_records(records, call_id, outcome.trace, started):
+        if await self._whole_records(hits, call_id, outcome.trace, started):
             if is_table(section):
                 # The whole records tabulated again, as the server tabulates a hit list.
                 section.update(tabulate_items({"results": hits}, ["results"]))
@@ -926,64 +942,87 @@ class McpDispatcher:
     async def _whole_records(
         self, hits: list[dict[str, Any]], call_id: str, trace: dict[str, Any], started: float
     ) -> bool:
-        """Replaces each hit's content by its whole record, and drops the `next` and
-        `snippet_truncated` that pointed at the rest; False, with the reason in
-        trace["expansion_broken"], when a bound or a page read stops it."""
-        if len(hits) > SNIPPET_HITS_MAX:
+        """Replaces the content of each hit that names a record by the whole record, and
+        drops the `next` and `snippet_truncated` that pointed at the rest. Each record is
+        read once, however many hits name it, and the records are read together, so the
+        call waits for the longest one. False when no hit names a record, or, with the
+        reason in trace["expansion_broken"], when a bound or a page read stops it."""
+        served: dict[str, list[int]] = {}
+        for k, hit in enumerate(hits, 1):
+            if isinstance(uri := hit.get("source_uri"), str):
+                served.setdefault(uri, []).append(k)
+        if not served:
+            return False
+        if sum(map(len, served.values())) > SNIPPET_HITS_MAX:
             trace["expansion_broken"] = "expansion bound"
             return False
-        pages: list[dict[str, Any]] = trace.setdefault("sub_calls", [])
-        records: list[dict[str, Any]] = []
-        fetch = OPERATIONS_BY_NAME["knowledge.get"].mcp_tool_name
-        for k, hit in enumerate(hits, 1):
-            tool, args = fetch, {"source_uri": hit["source_uri"]}
-            text, ids = "", []
-            while True:
-                ids.append(f"{call_id}.x{k}.p{len(ids) + 1}")
-                begun = time.perf_counter()
-                page, got = await self._send(tool, args, ids[-1])
-                ended = time.perf_counter()
-                kept = ("ignored_args", "error_code", "forced_field_refused")
-                pages.append(
-                    {
-                        "tool_call_id": ids[-1],
-                        "tool": tool,
-                        "op": page.op,
-                        "latency_ms": round((ended - begun) * 1000),
-                        "end_ms": round((ended - started) * 1000),
-                        "is_error": page.is_error,
-                        **{key: page.trace[key] for key in kept if key in page.trace},
-                    }
-                )
-                if page.is_error or not isinstance(got, dict):
-                    trace["expansion_broken"] = "a page read failed"
-                    return False
-                text += str(got.get("content") or "")
-                if got.get("complete") is True:
-                    break
-                after = (got.get("cut") or {}).get("next")
-                if not isinstance(after, dict) or not isinstance(after.get("arguments"), dict):
-                    trace["expansion_broken"] = "no next before complete"
-                    return False
-                if len(ids) == SNIPPET_PAGES_MAX:
-                    trace["expansion_broken"] = "expansion bound"
-                    return False
-                tool, args = str(after.get("tool") or ""), after["arguments"]
+        reads = await asyncio.gather(
+            *(self._read_whole(uri, f"{call_id}.x{n}", started) for n, uri in enumerate(served, 1))
+        )
+        trace.setdefault("sub_calls", []).extend(page for read in reads for page in read.pages)
+        if broken := next((read.broken for read in reads if read.broken), ""):
+            trace["expansion_broken"] = broken
+            return False
+        records = []
+        for n, ((uri, positions), read) in enumerate(zip(served.items(), reads, strict=True), 1):
+            for k in positions:
+                hit = hits[k - 1]
+                hit["content"] = read.text
+                hit.pop("next", None)
+                hit.pop("snippet_truncated", None)
             records.append(
                 {
-                    "k": k,
-                    "source_uri": hit["source_uri"],
-                    "call_ids": ids,
-                    "chars": len(text),
-                    "body_total": got.get("body_total"),
-                    "pages": len(ids),
+                    "k": n,
+                    "source_uri": uri,
+                    "hits": positions,
+                    "call_ids": read.call_ids,
+                    "chars": len(read.text),
+                    "body_total": read.body_total,
+                    "pages": len(read.call_ids),
                 }
             )
-            hit["content"] = text
-            for key in ("next", "snippet_truncated"):
-                hit.pop(key, None)
         trace["expanded"] = records
         return True
+
+    async def _read_whole(self, source_uri: str, prefix: str, started: float) -> WholeRecord:
+        """One document read page by page through `knowledge.get` and its `next`, each page
+        declared as `<prefix>.p<n>`."""
+        read = WholeRecord([], [])
+        parts: list[str] = []
+        tool = OPERATIONS_BY_NAME["knowledge.get"].mcp_tool_name
+        args: dict[str, Any] = {"source_uri": source_uri}
+        while True:
+            page_id = f"{prefix}.p{len(read.call_ids) + 1}"
+            read.call_ids.append(page_id)
+            begun = time.perf_counter()
+            page, got = await self._send(tool, args, page_id)
+            ended = time.perf_counter()
+            read.pages.append(
+                {
+                    "tool_call_id": page_id,
+                    "tool": tool,
+                    "op": page.op,
+                    "latency_ms": round((ended - begun) * 1000),
+                    "end_ms": round((ended - started) * 1000),
+                    "is_error": page.is_error,
+                    **{key: page.trace[key] for key in PAGE_TRACE_KEYS if key in page.trace},
+                }
+            )
+            if page.is_error or not isinstance(got, dict):
+                read.broken = "a page read failed"
+                return read
+            parts.append(str(got.get("content") or ""))
+            if got.get("complete") is True:
+                read.text, read.body_total = "".join(parts), got.get("body_total")
+                return read
+            after = (got.get("cut") or {}).get("next")
+            if not isinstance(after, dict) or not isinstance(after.get("arguments"), dict):
+                read.broken = "no next before complete"
+                return read
+            if len(read.call_ids) == SNIPPET_PAGES_MAX:
+                read.broken = "expansion bound"
+                return read
+            tool, args = str(after.get("tool") or ""), after["arguments"]
 
     async def _send(self, tool: str, args: dict[str, Any], call_id: str) -> tuple[ToolOutcome, Any]:
         """One `tools/call` of an unprefixed tool, and the reply's structured content
