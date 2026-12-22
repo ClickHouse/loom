@@ -195,8 +195,8 @@ The import skips edges that are
 already live, and counts and skips a self link (both ends one key), which `memory.link`
 refuses (422 `SELF_LINK`). Concepts that land on the same row (with `--agent`, one key
 exported for several writers) are written once: the most recently updated wins.
-Re-sending an identical row would count as a reinforcement, so importing the same bundle
-twice sends no concept or edge the second time, except:
+Re-sending an identical row would count as a reinforcement, so once a run has failed
+nothing, importing the same bundle again sends no concept or edge, except:
 
 - a concept with `sources:`, which is written on every run because the reads the import
   makes do not return its source;
@@ -266,8 +266,8 @@ A prune is such a deletion, so an import with `--prune` can meet the refusal whe
 deleted anything at the target:
 
 - A concept a prune removed returns to the bundle with the same text.
-- A key is renamed at the source and its text is not: the run prunes the copy under the
-  old key, and the write under the new key is refused.
+- A key is renamed at the source with its text unchanged: the run prunes the copy under
+  the old key, and the write under the new key is refused.
 
 `--dry-run` shows neither, because it sends no write: it lists the concept among the rows
 it would write, and the old copy of a renamed key among the rows it would delete.
