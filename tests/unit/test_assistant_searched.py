@@ -40,7 +40,7 @@ from server.llm import agent as model
 from server.observability.event_args import coverage_columns, request_work_columns
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.operations.toolsets import ASSISTANT_OP_INPUTS
-from tests.unit._assistant_script import ScriptedModel, Turn, run_answer, whole_response
+from tests.unit._assistant_script import ScriptedModel, Turn, run_answer, tool_call, whole_response
 from tests.unit.nesting_transports import wire
 from tests.unit.test_assistant_authorization import HEADERS, NS, ORG, ROUTE, _caller
 from tests.unit.test_assistant_authorization import client as client  # the fixture
@@ -683,7 +683,7 @@ def _calls(monkeypatch: pytest.MonkeyPatch) -> tuple[tools.Tools, list[dict[str,
 def test_a_search_input_outside_its_row_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
     tool, sent = _calls(monkeypatch)
     call = {"query": "freeze", "lexical_weight": 0.5}
-    refused = asyncio.run(tool.call(SEARCH, call, origin="model_tool"))
+    refused = asyncio.run(tool_call(tool, SEARCH, call, origin="model_tool"))
     assert (refused.outcome, refused.code) == ("recoverable", "VALIDATION_FAILED")
     assert sent == []
 
@@ -694,9 +694,11 @@ def test_a_search_repeats_another_only_with_the_same_query_and_filters(
     tool, sent = _calls(monkeypatch)
 
     async def scenario() -> None:
-        await tool.call(SEARCH, {"query": "Deploy  freeze"}, origin="host_context", call_id="c1")
+        await tool_call(
+            tool, SEARCH, {"query": "Deploy  freeze"}, origin="host_context", call_id="c1"
+        )
         one_source = {"query": "deploy freeze", "sources": ["team-wiki"]}
-        await tool.call(SEARCH, one_source, origin="model_tool", call_id="c2")
+        await tool_call(tool, SEARCH, one_source, origin="model_tool", call_id="c2")
         # A filter sent empty or a date without a window searches the same again: the
         # model is pointed at the call that ran, and nothing is sent or counted.
         for again, first in (
@@ -704,10 +706,10 @@ def test_a_search_repeats_another_only_with_the_same_query_and_filters(
             ({"query": "deploy freeze", "date": "modified"}, "c1"),
             ({**one_source, "date": "created"}, "c2"),
         ):
-            repeat = await tool.call(SEARCH, again, origin="model_tool", call_id="c3")
+            repeat = await tool_call(tool, SEARCH, again, origin="model_tool", call_id="c3")
             assert (repeat.outcome, repeat.result) == ("repeat", {"repeat_of": first})
         # Another top_k asks for more hits: it runs.
-        await tool.call(SEARCH, {**one_source, "top_k": 9}, origin="model_tool", call_id="c4")
+        await tool_call(tool, SEARCH, {**one_source, "top_k": 9}, origin="model_tool", call_id="c4")
 
     asyncio.run(scenario())
     assert [args.get("sources") for args in sent] == [None, ["team-wiki"], ["team-wiki"]]
@@ -720,10 +722,12 @@ def test_a_search_naming_the_same_sources_in_another_order_is_a_repeat(
     tool, sent = _calls(monkeypatch)
 
     async def scenario() -> None:
-        await tool.call(SEARCH, {"query": "freeze", "sources": ["a", "b"]}, origin="model_tool")
+        await tool_call(
+            tool, SEARCH, {"query": "freeze", "sources": ["a", "b"]}, origin="model_tool"
+        )
         for again in (["b", "a"], ["a", "b", "a"]):
-            repeat = await tool.call(
-                SEARCH, {"query": "freeze", "sources": again}, origin="model_tool"
+            repeat = await tool_call(
+                tool, SEARCH, {"query": "freeze", "sources": again}, origin="model_tool"
             )
             assert repeat.outcome == "repeat"
 
@@ -736,9 +740,9 @@ def test_a_window_bound_spelled_another_way_is_a_repeat(monkeypatch: pytest.Monk
 
     async def scenario() -> None:
         call = {"query": "freeze", "since": "2026-01-01T00:00:00Z"}
-        await tool.call(SEARCH, call, origin="model_tool")
+        await tool_call(tool, SEARCH, call, origin="model_tool")
         again = {**call, "since": "2026-01-01T05:00:00+05:00"}
-        assert (await tool.call(SEARCH, again, origin="model_tool")).outcome == "repeat"
+        assert (await tool_call(tool, SEARCH, again, origin="model_tool")).outcome == "repeat"
 
     asyncio.run(scenario())
     assert len(sent) == 1
@@ -764,14 +768,14 @@ def test_after_an_expired_page_its_filtered_search_runs_again(
     filtered = {"query": "freeze", "sources": ["team-wiki"], "kinds": ["wiki"]}
 
     async def scenario() -> None:
-        assert (await tool.call(SEARCH, filtered, origin="model_tool")).result == cut
-        await tool.call(SEARCH, {"query": "freeze"}, origin="model_tool")
-        page = await tool.call(SEARCH, follow, origin="model_tool")
+        assert (await tool_call(tool, SEARCH, filtered, origin="model_tool")).result == cut
+        await tool_call(tool, SEARCH, {"query": "freeze"}, origin="model_tool")
+        page = await tool_call(tool, SEARCH, follow, origin="model_tool")
         assert page.result == {"error": {"code": "PAGE_EXPIRED", "message": said}}
-        repeat = await tool.call(SEARCH, {"query": "freeze"}, origin="model_tool")
+        repeat = await tool_call(tool, SEARCH, {"query": "freeze"}, origin="model_tool")
         assert repeat.outcome == "repeat"
-        assert (await tool.call(SEARCH, filtered, origin="model_tool")).result == cut
-        await tool.call(SEARCH, follow, origin="model_tool")
+        assert (await tool_call(tool, SEARCH, filtered, origin="model_tool")).result == cut
+        await tool_call(tool, SEARCH, follow, origin="model_tool")
 
     asyncio.run(scenario())
 
@@ -794,12 +798,14 @@ def test_a_page_repeats_only_the_same_page(monkeypatch: pytest.MonkeyPatch) -> N
     handbook = {"query": "freeze", "sources": ["handbook"]}
 
     async def scenario() -> None:
-        await tool.call(SEARCH, {"query": "freeze", "sources": ["team-wiki"]}, origin="model_tool")
-        await tool.call(SEARCH, follow, origin="model_tool")
+        await tool_call(
+            tool, SEARCH, {"query": "freeze", "sources": ["team-wiki"]}, origin="model_tool"
+        )
+        await tool_call(tool, SEARCH, follow, origin="model_tool")
         again = {**follow, "sources": ["handbook"]}
-        assert (await tool.call(SEARCH, again, origin="model_tool")).outcome == "repeat"
-        await tool.call(SEARCH, {**handbook, "page": " "}, origin="model_tool")
-        assert (await tool.call(SEARCH, handbook, origin="model_tool")).outcome == "repeat"
+        assert (await tool_call(tool, SEARCH, again, origin="model_tool")).outcome == "repeat"
+        await tool_call(tool, SEARCH, {**handbook, "page": " "}, origin="model_tool")
+        assert (await tool_call(tool, SEARCH, handbook, origin="model_tool")).outcome == "repeat"
 
     asyncio.run(scenario())
     assert [args.get("page") for args in sent] == [None, PAGE, " "]

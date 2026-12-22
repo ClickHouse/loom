@@ -273,7 +273,14 @@ class AssistantCompletion(BaseModel):
     )
     usage: AssistantUsage
     steps: int = Field(ge=0, description="The answer's model turns.")
-    tool_calls: int = Field(ge=0, description="The tool calls it made, the host's and the model's.")
+    tool_calls: int = Field(
+        ge=0,
+        description=(
+            "The tool calls its tool budget counted, host context and calls refused as the "
+            "model can correct included; a repeat and a call refused after the wrap-up are "
+            "not counted."
+        ),
+    )
     run_id: str = Field(description="The answer's id: its tool calls' run_id on the ledger.")
     model: str = Field(description="The model that answered.")
     request_id: str = Field(description="The request's id, as its response header echoes it.")

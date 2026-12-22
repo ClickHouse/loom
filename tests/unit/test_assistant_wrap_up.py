@@ -4,6 +4,7 @@ an answer that does not fit (docs/architecture/assistant.md#wrap-up)."""
 
 from __future__ import annotations
 
+import asyncio
 import json
 from collections.abc import AsyncGenerator, Sequence
 from typing import Any
@@ -11,9 +12,11 @@ from typing import Any
 import pytest
 
 from server.assistant.api.models import AssistantNotChecked
-from server.assistant.app import ledger_facts
+from server.assistant.app import ledger_facts, runtime
 from server.assistant.domain.budgets import WRAP_UP_MESSAGE, WRAPPED_UP_CODE
 from server.llm import agent as model
+from server.llm import agent_http, agent_vertex
+from server.llm.customer import Customer
 from server.observability import cost_accumulator, metrics
 from tests.unit import _assistant_script
 from tests.unit._assistant_script import ScriptedModel, Turn, run_answer
@@ -161,6 +164,57 @@ def test_tools_switch_off_after_two_refused_turns_and_the_tool_list_stays(
     assert [n.label for n in answer.not_checked] == ["Searching documents"] * 3
 
 
+# A request's conversation and its one tool, as the providers' bodies are built from them.
+_MESSAGES = [{"role": "system", "content": "rules"}, {"role": "user", "content": "question"}]
+_TOOLS = [
+    {
+        "type": "function",
+        "function": {"name": SEARCH, "description": "search", "parameters": {"type": "object"}},
+    }
+]
+
+
+@pytest.mark.parametrize(
+    ("provider", "switch"),
+    [
+        ("anthropic", {"tool_choice": {"type": "none"}}),
+        ("openai", {"tool_choice": "none"}),
+        ("local", {}),
+    ],
+)
+def test_a_turn_with_its_tools_off_changes_only_the_tool_choice(
+    monkeypatch: pytest.MonkeyPatch, provider: str, switch: dict[str, Any]
+) -> None:
+    """The tool list is sent byte for byte as on every other turn, so the cached prefix
+    holds; a local server takes no tool choice, so its request does not change."""
+
+    async def customer() -> Customer:
+        return Customer()
+
+    async def bearer(_key: str, _url: str) -> str:
+        return "fixture-key"
+
+    monkeypatch.setattr(agent_http.customer, "require", customer)
+    monkeypatch.setattr(agent_http.gateway, "bearer", bearer)
+    monkeypatch.setattr(agent_http, "provider_key", lambda _: "fixture-key")
+    http = agent_http.HTTPAgentModel(provider, "explicit-model")
+
+    def body(tools_off: bool) -> dict[str, Any]:
+        turn = model.Turn(tools_off=tools_off)
+        return asyncio.run(http._request(_MESSAGES, _TOOLS, 100, turn))[2]
+
+    on, off = body(False), body(True)
+    assert json.dumps(off["tools"]) == json.dumps(on["tools"]) and on["tools"]
+    assert off == {**on, **switch}
+
+
+def test_a_vertex_turn_with_its_tools_off_asks_for_no_function_call() -> None:
+    on = agent_vertex._body(_MESSAGES, _TOOLS, 100)
+    off = agent_vertex._body(_MESSAGES, _TOOLS, 100, tools_off=True)
+    assert json.dumps(off["tools"]) == json.dumps(on["tools"])
+    assert off == {**on, "toolConfig": {"functionCallingConfig": {"mode": "NONE"}}}
+
+
 def test_a_turn_past_the_step_share_wraps_up_before_it_is_sent(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -222,6 +276,13 @@ def test_time_past_its_share_wraps_up(monkeypatch: pytest.MonkeyPatch) -> None:
     """A first turn of 50 seconds of a 100-second answer: the next, taken to last as long,
     would end past 80, so it is asked to finish."""
     ticks = _wrap_ups(monkeypatch)
+
+    async def no_unknown_names(_text: str) -> list[str]:
+        return []
+
+    # The name check builds the docs index in a thread on its first call in a process: a
+    # wait the idle clock would run to the answer's deadline.
+    monkeypatch.setattr(runtime.citations, "unknown_names", no_unknown_names)
     slow = Turn(calls=[(SEARCH, {"query": "a"})], stall=50)
     answer, events = run_answer(
         monkeypatch,

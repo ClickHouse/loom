@@ -418,7 +418,7 @@
               "type": "integer"
             },
             "tool_calls": {
-              "description": "The tool calls it made, the host's and the model's.",
+              "description": "The tool calls its tool budget counted, host context and calls refused as the model can correct included; a repeat and a call refused after the wrap-up are not counted.",
               "minimum": 0,
               "title": "Tool Calls",
               "type": "integer"

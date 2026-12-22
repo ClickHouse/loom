@@ -39,9 +39,8 @@ from server.core.read_envelope import (
 # What `searched` says for a search that names no source.
 ALL_SOURCES: Final = "all sources"
 # The search ops and the inputs of each that narrow what it reads: a search is named in
-# `searched` by them, and an answer's repeat of a plane search is one with the same query
-# and the same filters (`server.assistant.app.tools`). A `search.query` repeats only with
-# every argument the same: its other options choose its hits too.
+# `searched` by them, and a call's repeat key takes them as the search applies them
+# (`server.assistant.domain.repeat.repeat_key`).
 SEARCH_FILTERS: Final[Mapping[str, tuple[str, ...]]] = {
     "knowledge.search": ("sources", "kinds", "tags", "uri_prefix", "since", "until", "date"),
     "knowledge.grep": ("uri_prefix",),

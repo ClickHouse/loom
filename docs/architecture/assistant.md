@@ -306,7 +306,8 @@ server accepted, never from the answer's text:
   `date` without a window compares nothing and is not named. A list's values are named
   once each, in sorted order. An answer that searched source `a` and then every source
   reports `["a", "all sources"]`. A search's source filter matches the caller's readable
-  sources by name and refuses any other as `unknown_source`, which ends the answer, so a
+  sources by name and refuses any other as `unknown_source`, a refusal the model reads
+  with the readable sources nearest the name. A refused search leaves no receipt, so a
   source the caller cannot read is never named. A page of a search's hits (a `page` that
   is not blank) runs no search and resolves no source, so it adds no entry, whatever
   filters it carries.
@@ -425,15 +426,16 @@ step), `ok`, `origin` (`host_context` for a read the host planned, `model_tool` 
 the model chose, `host` for the host's own step), `duration_ms`, `phase` and `label`
 (`server/assistant/domain/steps.py`). `loom.step` sends every step so far just before the
 `loom.context` or `loom.tool` event of each call that was sent or refused as the model can
-correct, listing that call's step, and once more just before the first text chunk that is not blank, with the `answering`
-step ("Writing the answer") last: a model turn that goes on to call tools may stream blank
-text first. `loom.citations` carries the same list as the last `loom.step`. A whole answer
-carries no steps. An `insights.query` step also carries `statement`, the statement the
-call ran as its result returned it (the SQL itself for a call with no document set, and
-none for a failed call, such as one the tool refused), so a person can read what a count
-counted; it never carries the result's rows, and no other step carries the field. A
-statement is at most the SQL's 20,000 characters and one comment line per set, and like
-the rest of a step it is neither logged nor stored by the server.
+correct, listing that call's step, and once more just before the first text chunk that is
+not blank, with the `answering` step ("Writing the answer") last: a model turn that goes
+on to call tools may stream blank text first. `loom.citations` carries the same list as
+the last `loom.step`. A whole answer carries no steps. An `insights.query` step also
+carries `statement`, the statement the call ran as its result returned it (the SQL itself
+for a call with no document set, and none for a failed call, such as one the tool
+refused), so a person can read what a count counted; it never carries the result's rows,
+and no other step carries the field. A statement is at most the SQL's 20,000 characters
+and one comment line per set, and like the rest of a step it is neither logged nor stored
+by the server.
 
 The phase is `searching`, `reading`, `counting`, `querying`, `charting`, `answering` or
 `wrapping_up`, and each op of the assistant's toolset has one, with fixed words for its
@@ -1562,10 +1564,11 @@ marker is a row of the existing idempotency table, and the running answer's leas
 the existing lease store. During the roll a repeat that reaches that build runs.
 
 The wrap-up, recoverable results and repeats change no stored shape. A replica of the
-build before them ends an answer at its hard budgets and on any refused tool call,
-refuses a repeat as `model_failed`, sends no `loom.wrap_up`, `wrapped_up` or
-`not_checked`, which the SDKs and Ask AI read as false and empty, and ignores an override
-of `assistant_wrap_up_share`; its ledger rows carry none of the wrap-up facts.
+build before them ends an answer at its hard budgets and on any refused tool call other
+than a reply past its budget or an expired page, which its model reads, refuses a repeat
+as `model_failed`, sends no `loom.wrap_up`, `wrapped_up` or `not_checked`, which the SDKs
+and Ask AI read as false and empty, and ignores an override of `assistant_wrap_up_share`;
+its ledger rows carry none of the wrap-up facts.
 
 The analyst's main profile is at version 11, whose statements start with the operator's
 profile. A build at version 10 never writes over it, so during the roll the inherited

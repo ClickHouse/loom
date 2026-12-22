@@ -209,8 +209,7 @@ class Tools:
         self.handed: set[str] = set()
         # Each widenable search without its width, mapped to the widest call of it.
         self.widths: dict[str, Widest] = {}
-        # The ids of the answer's JSON-RPC requests, and of the calls the host makes without
-        # one of its own.
+        # The ids of the answer's JSON-RPC requests.
         self._ids = itertools.count(1)
 
     def name_of(self, op: str) -> str:
@@ -260,21 +259,15 @@ class Tools:
         raw: dict[str, Any],
         *,
         origin: str,
-        call_id: str = "",
+        call_id: str,
+        send: Callable[[Prepared], Awaitable[CallRecord]],
         wrapped: bool = False,
-        send: Callable[[Prepared], Awaitable[CallRecord]] | None = None,
     ) -> CallRecord:
-        """One call in turn: checked (`prepare`), sent through `send` when it passes
-        (`dispatch` by default; the answer's loop wraps it in its spend checks), then
-        committed, whether it was sent or not. A call without an id of its own takes one
-        from the request counter."""
-        prepared = self.prepare(
-            call_id or f"{origin}-{next(self._ids)}", name, raw, origin=origin, wrapped=wrapped
-        )
-        if isinstance(prepared, CallRecord):
-            record = prepared
-        else:
-            record = await (send or self.dispatch)(prepared)
+        """One call in turn: checked (`prepare`), sent through `send` when it passes (the
+        answer's loop wraps `dispatch` in its spend checks), then committed, whether it was
+        sent or not."""
+        prepared = self.prepare(call_id, name, raw, origin=origin, wrapped=wrapped)
+        record = prepared if isinstance(prepared, CallRecord) else await send(prepared)
         self.commit([record])
         return record
 

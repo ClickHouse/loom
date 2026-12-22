@@ -25,6 +25,7 @@ from server.settings import settings
 
 # the app, imported at collection: its wiring installs the directory `sent` replaces
 from tests.unit import mcp_probe as mcp_probe
+from tests.unit._assistant_script import tool_call
 from tests.unit.bisect_world import (
     SRC,
     STATS,
@@ -1289,7 +1290,7 @@ def code_search(sent, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     async def call(token: str, query: str = "Which code fixed issue 117585?") -> Any:
         native = tools.Tools(ORG, "n", token, f"answer-{token}")
         arguments = {"query": query, "top_k": 3}
-        record = await native.call("loom_code_search", arguments, origin="model_tool")
+        record = await tool_call(native, "loom_code_search", arguments, origin="model_tool")
         for _ in range(5):  # the memo's write runs after the answer
             await asyncio.sleep(0)
         return record.receipt
@@ -1530,8 +1531,8 @@ async def test_two_tool_calls_at_once_keep_their_notes_apart(monkeypatch) -> Non
     native = tools.Tools(ORG, "open", "t", "r")
     with customer.for_org(ORG, namespace="open"):
         one, two = await asyncio.gather(
-            native.call("loom_memory_get", {"memory_key": "qa-one"}, origin="model_tool"),
-            native.call("loom_memory_get", {"memory_key": "qa-two"}, origin="model_tool"),
+            tool_call(native, "loom_memory_get", {"memory_key": "qa-one"}, origin="model_tool"),
+            tool_call(native, "loom_memory_get", {"memory_key": "qa-two"}, origin="model_tool"),
         )
     assert one.receipt and one.receipt.quoted == {(ORG, "qa-one"), (ORG, "qa-one-carried")}
     assert two.receipt and two.receipt.quoted == {(ORG, "qa-two"), (ORG, "qa-two-carried")}
@@ -1589,13 +1590,13 @@ async def test_what_a_tool_request_notes_reaches_its_receipt_through_the_mcp_tra
     monkeypatch.setattr("server.transport.mcp_auth._may_read", readable)
     native = tools.Tools("acme", "n", "alice", "answer-notes")
     first = (
-        await native.call("loom_memory_get", {"memory_key": "one"}, origin="model_tool")
+        await tool_call(native, "loom_memory_get", {"memory_key": "one"}, origin="model_tool")
     ).receipt
     assert first and first.quoted == {("acme", "qa-x"), ("acme", "code-x")}
     assert first.quoted_records == {"tracker"}
     noting[0] = False
     second = (
-        await native.call("loom_memory_get", {"memory_key": "two"}, origin="model_tool")
+        await tool_call(native, "loom_memory_get", {"memory_key": "two"}, origin="model_tool")
     ).receipt
     assert second and (second.quoted, second.quoted_records) == (frozenset(), frozenset())
 

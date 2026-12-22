@@ -41,7 +41,7 @@ from server.operations.toolsets import (
 )
 from server.settings import settings
 from server.transport.mcp_context import CONTEXT_FIXED_SETS
-from tests.unit._assistant_script import Turn, run_answer
+from tests.unit._assistant_script import Turn, run_answer, tool_call
 from tests.unit.clock_fake import ManualClock
 
 SOURCE = {"type": "source", "namespace": "handbook", "name": "wiki", "kind": "web"}
@@ -463,7 +463,7 @@ def test_the_offered_search_names_the_identifier_filters_and_no_budget() -> None
 def test_a_withheld_argument_is_refused(offline: Seam, tool: str, args: dict[str, Any]) -> None:
     """The model reads which arguments the tool takes, and the call is never sent."""
     answer = tools.Tools("acme", "handbook", "answer-token", "run-1")
-    refused = asyncio.run(answer.call(tool, args, origin="model_tool"))
+    refused = asyncio.run(tool_call(answer, tool, args, origin="model_tool"))
     assert (refused.outcome, refused.code) == ("recoverable", "VALIDATION_FAILED")
     message = refused.result["error"]["message"]
     assert message.startswith("This tool takes only these arguments: ")
@@ -475,7 +475,7 @@ def test_a_withheld_argument_is_refused(offline: Seam, tool: str, args: dict[str
 def test_a_reply_budget_the_model_names_is_replaced_by_the_bound(offline: Seam) -> None:
     answer = tools.Tools("acme", "handbook", "answer-token", "run-1")
     asyncio.run(
-        answer.call("loom_search", {"query": "q", "reply_chars": 10**6}, origin="model_tool")
+        tool_call(answer, "loom_search", {"query": "q", "reply_chars": 10**6}, origin="model_tool")
     )
     assert offline.calls[0][1]["reply_chars"] == BUDGET
     # The search reads the answer's namespace: none is sent for the connection to drop.

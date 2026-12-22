@@ -17,6 +17,7 @@ from server.assistant.app import tools
 from server.core.errors import AssistantUpstreamError
 from server.settings import settings
 from server.transport.mcp_outcome import PAGE_EXPIRED_TEXT, page_expired_result
+from tests.unit._assistant_script import tool_call
 
 def _reply_chars() -> int:
     """The reply budget every read is sent: the result bound less the transport's headroom."""
@@ -39,8 +40,8 @@ def test_an_assistant_read_asks_for_a_reply_within_its_result_bound(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     sent = _sent(monkeypatch)
-    call = tools.Tools("acme", "team", "token", "run").call
-    asyncio.run(call("loom_memory_search", {"query": "policy"}, origin="model_tool"))
+    native = tools.Tools("acme", "team", "token", "run")
+    asyncio.run(tool_call(native, "loom_memory_search", {"query": "policy"}, origin="model_tool"))
     assert sent[0]["reply_chars"] == _reply_chars()
 
 
@@ -78,7 +79,9 @@ def test_a_long_document_comes_back_cut_within_the_result_bound(
 
     monkeypatch.setattr(tools, "new_client", client)
     tool = tools.Tools(ORG, "team", "token", "run")
-    receipt = asyncio.run(tool.call("loom_fetch", {"source_uri": "doc/handbook"}, origin="model"))
+    receipt = asyncio.run(
+        tool_call(tool, "loom_fetch", {"source_uri": "doc/handbook"}, origin="model")
+    )
     result = receipt.result
     assert receipt.arguments["reply_chars"] == _reply_chars()
     assert result["truncated"] is True and result["cut"]["reason"] == "reply_budget"
@@ -101,7 +104,7 @@ def _answering(monkeypatch: pytest.MonkeyPatch, *results: dict[str, Any]) -> Non
 
 def _called(arguments: dict[str, Any], name: str = "loom_fetch") -> tools.CallRecord:
     tool = tools.Tools("acme", "team", "token", "run")
-    return asyncio.run(tool.call(name, arguments, origin="model_tool"))
+    return asyncio.run(tool_call(tool, name, arguments, origin="model_tool"))
 
 
 def test_a_reply_past_its_budget_is_the_tools_answer(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -166,7 +169,7 @@ def test_after_an_expired_page_the_search_runs_again_and_its_page_is_read(
 
     def call(arguments: dict[str, Any], call_id: str) -> dict[str, Any]:
         record = asyncio.run(
-            tool.call("loom_knowledge_search", arguments, origin="model", call_id=call_id)
+            tool_call(tool, "loom_knowledge_search", arguments, origin="model", call_id=call_id)
         )
         return record.result
 
@@ -188,7 +191,7 @@ def test_each_cursor_of_a_search_is_another_request(monkeypatch: pytest.MonkeyPa
     tool = tools.Tools("acme", "team", "token", "run")
 
     def call(arguments: dict[str, Any]) -> tools.CallRecord:
-        return asyncio.run(tool.call("loom_code_search", arguments, origin="model"))
+        return asyncio.run(tool_call(tool, "loom_code_search", arguments, origin="model"))
 
     call({"query": "token refresh"})
     first = call({"query": "token refresh", "cursor": "c1"})
@@ -207,7 +210,7 @@ def test_a_page_is_refused_on_a_tool_that_takes_none(
     would also run the same search again under another repeat key."""
     sent = _sent(monkeypatch)
     tool = tools.Tools("acme", "team", "token", "run")
-    record = asyncio.run(tool.call(name, {"query": "x", "page": "page/x@0"}, origin="model"))
+    record = asyncio.run(tool_call(tool, name, {"query": "x", "page": "page/x@0"}, origin="model"))
     assert (record.outcome, record.code) == ("recoverable", "VALIDATION_FAILED")
     assert sent == []
 
@@ -220,9 +223,9 @@ def test_the_rows_after_a_cut_document_list_are_read_by_its_cut_next(
     refused as an input outside the tool's schema."""
     sent = _sent(monkeypatch)
     tool = tools.Tools("acme", "team", "token", "run")
-    first = asyncio.run(tool.call("loom_knowledge_list", {"limit": 50}, origin="model"))
+    first = asyncio.run(tool_call(tool, "loom_knowledge_list", {"limit": 50}, origin="model"))
     follow = {**first.arguments, "cursor": "c1"}
-    asyncio.run(tool.call("loom_knowledge_list", follow, origin="model"))
+    asyncio.run(tool_call(tool, "loom_knowledge_list", follow, origin="model"))
     assert sent[1] == follow
 
 

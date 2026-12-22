@@ -12,7 +12,7 @@ from starlette.responses import Response
 
 from server.assistant.app import ledger_facts, tools
 from server.assistant.domain.repeat import hit_ids, repeat_key, unseen, widen_key
-from tests.unit._assistant_script import Turn, run_answer
+from tests.unit._assistant_script import Turn, run_answer, tool_call
 
 SEARCH = "loom_knowledge_search"
 
@@ -91,15 +91,17 @@ def test_a_wider_search_returns_only_the_hits_not_returned(
     native = tools.Tools("acme", "acme-handbook", "t", "r")
 
     async def scenario() -> None:
-        await native.call(SEARCH, {"query": "q", "top_k": 5}, origin="model_tool", call_id="c1")
-        wider = await native.call(
-            SEARCH, {"query": "q", "top_k": 10}, origin="model_tool", call_id="c2"
+        await tool_call(
+            native, SEARCH, {"query": "q", "top_k": 5}, origin="model_tool", call_id="c1"
+        )
+        wider = await tool_call(
+            native, SEARCH, {"query": "q", "top_k": 10}, origin="model_tool", call_id="c2"
         )
         assert wider.result["results"] == _hits(10)[5:]
         assert (wider.result["widens"], wider.result["already_returned"]) == ("c1", 5)
         # A narrower search than one already run is no widening: it runs as asked.
-        narrower = await native.call(
-            SEARCH, {"query": "q", "top_k": 3}, origin="model_tool", call_id="c3"
+        narrower = await tool_call(
+            native, SEARCH, {"query": "q", "top_k": 3}, origin="model_tool", call_id="c3"
         )
         assert narrower.result == {"results": _hits(3)}
 
@@ -118,8 +120,10 @@ def test_a_repeat_is_neither_sent_nor_counted(monkeypatch: pytest.MonkeyPatch) -
     native = tools.Tools("acme", "acme-handbook", "t", "r")
 
     async def scenario() -> None:
-        await native.call(SEARCH, {"query": "freeze"}, origin="model_tool", call_id="c1")
-        repeat = await native.call(SEARCH, {"query": "Freeze"}, origin="model_tool", call_id="c2")
+        await tool_call(native, SEARCH, {"query": "freeze"}, origin="model_tool", call_id="c1")
+        repeat = await tool_call(
+            native, SEARCH, {"query": "Freeze"}, origin="model_tool", call_id="c2"
+        )
         assert (repeat.outcome, repeat.result, repeat.receipt) == (
             "repeat",
             {"repeat_of": "c1"},
@@ -143,9 +147,9 @@ def test_a_refused_call_sent_again_repeats_its_refusal(monkeypatch: pytest.Monke
     call = {"query": "q", "kinds": ["nope"]}
 
     async def scenario() -> None:
-        first = await native.call(SEARCH, call, origin="model_tool", call_id="c1")
+        first = await tool_call(native, SEARCH, call, origin="model_tool", call_id="c1")
         assert first.outcome == "recoverable"
-        repeat = await native.call(SEARCH, call, origin="model_tool", call_id="c2")
+        repeat = await tool_call(native, SEARCH, call, origin="model_tool", call_id="c2")
         assert (repeat.outcome, repeat.result) == ("repeat", {"repeat_of": "c1"})
 
     asyncio.run(scenario())

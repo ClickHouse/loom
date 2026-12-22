@@ -40,7 +40,7 @@ from server.settings import settings
 from server.transport._common import validation_errors
 from server.transport.arg_feedback import feedback, tool_error
 from server.transport.mcp_refusals import classify_tool_errors, refusal_body, refusal_text
-from tests.unit._assistant_script import Turn, run_answer
+from tests.unit._assistant_script import Turn, run_answer, tool_call
 
 SEARCH = "loom_knowledge_search"
 QUERY = "loom_insights_query"
@@ -156,7 +156,7 @@ def test_a_refusal_the_model_cannot_correct_ends_the_answer_under_fixed_text(
     _replying(monkeypatch, tools.Refusal(body, SECRET))
     native = tools.Tools("acme", "acme-handbook", "t", "r")
     with pytest.raises(error) as ended:
-        asyncio.run(native.call(SEARCH, {"query": "q"}, origin="model_tool"))
+        asyncio.run(tool_call(native, SEARCH, {"query": "q"}, origin="model_tool"))
     assert ended.value.extra.get("reason") == reason
     assert SECRET not in str(ended.value) and SECRET not in json.dumps(ended.value.extra)
 
@@ -165,7 +165,7 @@ def test_a_rate_limited_call_ends_the_answer_with_its_wait(monkeypatch: pytest.M
     _replying(monkeypatch, tools.Refusal({"code": "RATE_LIMITED", "retry_after_s": 7}, ""))
     native = tools.Tools("acme", "acme-handbook", "t", "r")
     with pytest.raises(RateLimitedError) as ended:
-        asyncio.run(native.call(SEARCH, {"query": "q"}, origin="model_tool"))
+        asyncio.run(tool_call(native, SEARCH, {"query": "q"}, origin="model_tool"))
     assert ended.value.extra["retry_after_s"] == 7
 
 
@@ -177,7 +177,7 @@ def test_a_recoverable_call_counts_against_the_tool_budget_and_leaves_no_receipt
     counted: list[str] = []
     monkeypatch.setattr(metrics, "record_assistant_recoverable", counted.append)
     native = tools.Tools("acme", "acme-handbook", "t", "r")
-    refused = asyncio.run(native.call(SEARCH, {"query": "q"}, origin="model_tool"))
+    refused = asyncio.run(tool_call(native, SEARCH, {"query": "q"}, origin="model_tool"))
     assert (refused.outcome, refused.receipt) == ("recoverable", None)
     assert refused.result == {"error": {"code": "VALIDATION_FAILED", "message": body["message"]}}
     assert (native.calls_used, native.receipts, counted) == (1, [], ["VALIDATION_FAILED"])
@@ -189,7 +189,7 @@ def test_an_argument_the_tool_does_not_offer_is_refused_unsent(
     sent = _replying(monkeypatch, {"results": []})
     native = tools.Tools("acme", "acme-handbook", "t", "r")
     refused = asyncio.run(
-        native.call(SEARCH, {"query": "q", "rerank_model": SECRET}, origin="model_tool")
+        tool_call(native, SEARCH, {"query": "q", "rerank_model": SECRET}, origin="model_tool")
     )
     assert (refused.outcome, refused.code, sent) == ("recoverable", "VALIDATION_FAILED", [])
     assert SECRET not in json.dumps(refused.result) and "rerank_model" not in json.dumps(
