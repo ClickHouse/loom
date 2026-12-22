@@ -104,23 +104,21 @@ _TEXT = {
     "alias_taken": "Not registered: alias {alias} is already {held} of {kind_word} {other}.",
     "alias_kept": (
         "Not registered: {name} would serve {source} alias {alias}, which is already {held} "
-        "of {kind_word} {other}; remove the alias from {name} in the same write: in "
-        "Structure, or by sending `aliases: {rest}`{by_set}; or {fix}: in Structure, or with "
-        "`{command}`."
+        "of {kind_word} {other}; remove {removed} from {name} in the same write: in "
+        "Structure, or by sending `aliases: {rest}`{by_set}{or_fix}."
     ),
     "alias_last_field": (
         "Not registered: {name} would serve {source} alias {alias}, which is already {held} "
         "of {kind_word} {other}; with no alias {name} would have no relation field set and "
         "would follow the seed relation, which serves {seed}; remove every alias of {name} "
         "and set another relation field or alias in the same write: in Structure, or by "
-        "sending `aliases: []` with another relation field, or another alias in `aliases`; "
-        "or {fix}: in Structure, or with `{command}`."
+        "sending `aliases: []` with another relation field, or another alias in "
+        "`aliases`{or_fix}."
     ),
     "alias_seed": (
         "Not registered: with no other relation field set, {name} follows the seed "
         "relation and serves its alias {alias}, which is already {held} of {kind_word} "
-        "{other}; keep another relation field or alias of {name} set, or {fix}: in "
-        "Structure, or with `{command}`."
+        "{other}; keep another relation field or alias of {name} set{or_fix}."
     ),
     "alias_taken_name": (
         "Not registered: {name} is already an alias of {kind_word} {other}; edit {other} "
@@ -494,21 +492,28 @@ def _unsent_alias(
     another relation field or alias set, and one that leaves it serving only aliases
     other terms hold removes them and sets another. The `loom ontology set` flags that
     send `rest` are named only for a write that command can make. Its second fix has
-    `other` give the word up."""
-    theirs, other = held[key_text(alias)]
-    commands = _commands(other, input.namespace)
-    if theirs is None:
-        fix, command = f"retire {other['name']}", commands["retire"]
-    else:
-        fix = f"remove the alias from {other['name']}"
-        command = f"{commands['set']} --remove-alias {shlex.quote(theirs)}"
-    words = {"name": input.name, "fix": fix, "command": command}
-    # The write keeps the stored aliases only when it sends none.
-    stored_alias = input.aliases is None and alias in ((stored or {}).get("aliases") or ())
-    source = "its stored" if stored_alias else "the seed relation's"
+    `other` give the word up, named only when no other alias of `own` is held."""
+    key = key_text(alias)
     # `rest` leaves out every alias another term holds, so the same write sending it is not
     # refused for the next one.
     rest = [a for a in own if key_text(a) not in held]
+    # With another alias of `own` held, the write as sent is still refused for it once
+    # `other` gives `alias` up, so that fix is named only without one.
+    others = [a for a in own if a not in rest and key_text(a) != key]
+    or_fix = ""
+    if not others:
+        theirs, other = held[key]
+        commands = _commands(other, input.namespace)
+        if theirs is None:
+            fix, command = f"retire {other['name']}", commands["retire"]
+        else:
+            fix = f"remove the alias from {other['name']}"
+            command = f"{commands['set']} --remove-alias {shlex.quote(theirs)}"
+        or_fix = f"; or {fix}: in Structure, or with `{command}`"
+    words = {"name": input.name, "or_fix": or_fix}
+    # The write keeps the stored aliases only when it sends none.
+    stored_alias = input.aliases is None and alias in ((stored or {}).get("aliases") or ())
+    source = "its stored" if stored_alias else "the seed relation's"
     seed_alias = None if relation is None else _still_held(input, stored, rest, held)
     if relation is not None and seed_alias is not None:
         if not relation.has_relation_fields():
@@ -532,9 +537,13 @@ def _unsent_alias(
         by_set = (
             f", or, if `loom ontology set` sent this write, by adding `{flags}` to that command"
         )
+    removed = "the alias"
+    if others:
+        removed = f"it and every other alias another term holds ({', '.join(others)})"
     return "alias_kept", {
         **words,
         "source": source,
+        "removed": removed,
         "rest": json.dumps(rest, ensure_ascii=False),
         "by_set": by_set,
     }
@@ -544,13 +553,13 @@ def _still_held(
     input: NamespaceRegisterOntologyInput,
     stored: Mapping[str, Any] | None,
     rest: list[str],
-    held: Mapping[str, Any],
+    held: Mapping[str, tuple[str | None, Mapping[str, Any]]],
 ) -> str | None:
-    """The first alias another term holds (a key of `held`) that the relation verb serves
-    when the same write sends `rest` as its aliases beside the relation fields it sends;
-    None for none. `rest` holds none, so only a relation that write stores (`_candidate`)
-    with no relation field set serves one: it follows the seed relation and serves the
-    seed's."""
+    """The first alias whose folded form another term holds (`held`) that the relation verb
+    serves when the same write sends `rest` as its aliases beside the relation fields it
+    sends; None for none. `rest` holds none, so only a relation that write stores
+    (`_candidate`) with no relation field set serves one: it follows the seed relation and
+    serves the seed's."""
     after = _candidate(input, stored, {**input.relation_fields(), "aliases": rest})
     return next((a for a in relations.inherited(after).aliases if key_text(a) in held), None)
 
