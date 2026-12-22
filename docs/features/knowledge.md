@@ -4446,7 +4446,8 @@ A source with member access (`members`) shows each channel this way; one whose c
 every reader of the namespace reads (`namespace`) shows each reader the channels it reads,
 with their counts, and a followed channel it does not read (waiting for its notice, past
 the follow limit before it was read, read by an older source, or stopped) only to an
-admin, by name.
+admin, by name. With sign-in off every caller is that admin, as for confirming a waiting
+channel.
 A channel with no copy yet admits no member. `listing_state` says whether a member-access
 source's access lists are current: `fresh`, `stale` (past
 `knowledge_source_acl_stale_seconds`, so the copies admit nobody until the next listing)

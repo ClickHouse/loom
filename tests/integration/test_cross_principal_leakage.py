@@ -12755,16 +12755,42 @@ def _card_of(t: _PrivateThread, who: str) -> dict[str, Any]:
     return dict(card)
 
 
+def _fetched_card(t: _PrivateThread, who: str) -> dict[str, Any]:
+    """The source's card as `loom_fetch` of its `catalog://` address serves `who`."""
+    answer = t.tool(who, "loom_fetch", {"source_uri": f"catalog://{t.ns}/{_THREAD_SOURCE}"})
+    assert answer.get("isError") is not True, (who, answer)
+    found = dict(answer["structuredContent"])
+    assert str(found.get("content") or "").startswith(f"# {_THREAD_SOURCE}\n"), (who, found)
+    return found
+
+
+def _searched(t: _PrivateThread, who: str, query: str) -> dict[str, Any]:
+    """`loom_search`'s structured answer to `who` for `query`."""
+    answer = t.tool(who, "loom_search", {"query": query})
+    assert answer.get("isError") is not True, (who, answer)
+    return dict(answer["structuredContent"])
+
+
+def _hits(answer: dict[str, Any], section: str | None = None) -> list[Any]:
+    """The hits of a search answer: of its `section`, or of every section."""
+    held = [answer.get(section)] if section else list(answer.values())
+    return [hit for found in held if isinstance(found, dict) for hit in found.get("results") or ()]
+
+
 async def test_private_channel_listing_and_catalogue_per_viewer(
-    control_plane_url, mint_test_token, ch_client
+    control_plane_url, mint_test_token, ch_client, monkeypatch
 ) -> None:
-    """Fails when a source's answer or its catalogue card shows a private channel, or a
-    count of its copies, beyond the per-viewer rule: the member sees the channel with the
-    copy its list admits, a platform admin with every copy, the namespace's admin its name
-    and state alone with no count, and a viewer neither the channel nor its id. A caller
-    of another namespace is answered list and inspect as for a namespace that does not
-    exist."""
+    """Fails when a source's answer, its catalogue card or the card `loom_fetch` reads at
+    its `catalog://` address shows a private channel, or a count of its copies, beyond the
+    per-viewer rule: the member sees the channel with the copy its list admits, a platform
+    admin with every copy, the namespace's admin its name and state alone with no count,
+    and a viewer neither the channel nor its id. No caller's `loom_search` for the
+    channel's name has a catalogue hit that names it. A caller of another namespace is
+    answered list and inspect as for a namespace that does not exist."""
+    from server.auth import machines
+    from server.knowledge.app import catalog_section
     from server.knowledge.domain.listing_visibility import NAME_ONLY_FIELDS
+    from tests.integration._consolidation import process_stores
 
     t = await _private_thread(control_plane_url, mint_test_token, ch_client)
     channel = f"channel:{_THREAD_CHANNEL}"
@@ -12796,6 +12822,32 @@ async def test_private_channel_listing_and_catalogue_per_viewer(
     card = _card_of(t, "n")
     assert card["items"] == [] and card["documents"] == 0
     assert not _names_the_channel(card), card
+
+    # The card a catalogue hit's address reads shows each viewer the channel as above.
+    line = f"- {_THREAD_CHANNEL_NAME} (`{channel}`)"
+    for who, counted in (("m", True), ("p", True), ("a", False)):
+        [shown] = [s for s in _fetched_card(t, who)["content"].splitlines() if f"`{channel}`" in s]
+        assert shown.startswith(line) and ("1 documents" in shown) is counted, (who, shown)
+    fetched = _fetched_card(t, "n")
+    assert not _names_the_channel(fetched), fetched
+
+    async def every_replica_current(ch: Any, migration: int) -> bool | None:
+        return True  # this process sends no heartbeat
+
+    monkeypatch.setattr(machines, "fleet_state", every_replica_current)
+    async with process_stores(t.base):
+        assert await catalog_section.refresh_index(t.org, t.ns)
+    # A private channel has no index line, so no viewer's search finds it by its name,
+    # while a search for the source's name finds the source's card.
+    named = _hits(_searched(t, "n", _THREAD_SOURCE), "catalog")
+    assert any(h["type"] == "source" and h["name"] == _THREAD_SOURCE for h in named), named
+    for who in ("m", "a", "p", "n"):
+        hits = _hits(_searched(t, who, _THREAD_CHANNEL_NAME), "catalog")
+        assert not any(h["type"] == "item" or _names_the_channel(h) for h in hits), (who, hits)
+    # The answer echoes the query, so the viewer's is read through its hits, and for the id.
+    viewer = _searched(t, "n", _THREAD_CHANNEL_NAME)
+    assert not _names_the_channel({"hits": _hits(viewer)}), viewer
+    assert _THREAD_CHANNEL not in json.dumps(viewer), viewer
 
     absent = f"absent-{uuid.uuid4().hex[:6]}"
     for op, body in (

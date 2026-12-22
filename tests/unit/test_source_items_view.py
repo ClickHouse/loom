@@ -263,6 +263,28 @@ async def test_an_attested_source_shows_every_reader_the_channels_it_reads_alone
     assert world["prepared"] == 0 and world["read"] == [NS, NS, NS]
 
 
+async def test_each_source_of_private_channels_is_asked_for_its_own_admin(world) -> None:
+    """Fails when one source's admin verdict stands for another's on the same page: with
+    sign-in off the caller reads a namespace-read source as its admin
+    (`sources._channel_admin`) and no mirrored one, so the first shows a channel it waits
+    to read by name and the second hides its channels."""
+    members = _source("members", name="chat-two", sid="33333333-3333-4333-8333-333333333333")
+    asked: list[str] = []
+
+    async def admin(s: KnowledgeSource) -> bool:
+        asked.append(s.name)
+        return s.access == "namespace"
+
+    waiting = KnowledgeSourceChannel(id=WAITING, name="seeded-waiting", follow="pending_notice")
+    seen = await source_items_view.read(ORG, NS, [ATTESTED, members], admin=admin, op="op")
+    assert asked == ["chat", "chat-two"]
+    attested = seen.view(ATTESTED, [*CHANNELS, waiting])
+    assert attested.visibility == {SECRET: "full", QUIET: "full", WAITING: "name_only"}
+    assert attested.names is True
+    mirrored = seen.view(members, CHANNELS)
+    assert set(mirrored.visibility.values()) == {"hidden"} and mirrored.names is False
+
+
 async def test_a_mirrored_count_read_keeps_the_answer_s_query_tag(world) -> None:
     """Fails when the statements an answer runs after judging a member's access lists
     are tagged as the mirror check's rather than the answer's own op."""

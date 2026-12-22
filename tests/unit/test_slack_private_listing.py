@@ -52,6 +52,8 @@ OLDEST_TS = "1765000000.000100"
 # Followed channels a source does not read: one an older source reads, one the follow
 # limit left out before it was read.
 OVERLAP, CAPPED = "G0123THRE", "G0123FOUR"
+# Who reads a source's channels as its namespace's admin, before `seen` stands in for it.
+_CHANNEL_ADMIN = app._channel_admin
 
 
 class _Plan:
@@ -100,7 +102,7 @@ def seen(world: _World, private: dict[str, Any], monkeypatch: pytest.MonkeyPatch
     async def prepare(org: str, namespaces: list[str]) -> _Plan:
         return _Plan(_stored(world).source_id, lists=state["lists"], stale=state["stale"])
 
-    async def admin_reads(src: Any, viewer: Any) -> bool:
+    async def admin(src: Any, viewer: Any) -> bool:
         return bool(state["admin"])
 
     async def no_titles(*args: Any, **kw: Any) -> list[Any]:
@@ -109,9 +111,25 @@ def seen(world: _World, private: dict[str, Any], monkeypatch: pytest.MonkeyPatch
     monkeypatch.setattr(catalog, "_read_stats", read_stats)
     monkeypatch.setattr(source_access, "prepare", prepare)
     monkeypatch.setattr(source_titles, "collect", no_titles)
-    monkeypatch.setattr(app, "_admin_reads", admin_reads)
+    # Who reads as the namespace's admin: of a source's channels, and of its listing state.
+    monkeypatch.setattr(app, "_channel_admin", admin)
+    monkeypatch.setattr(app, "_admin_reads", admin)
     monkeypatch.setattr(authz, "is_platform_admin", lambda auth: state["platform"])
     return state
+
+
+def _with_unread_followed(world: _World) -> None:
+    """The namespace-read source's state names two followed channels it does not read:
+    one an older source reads and one the follow limit left out before it was read."""
+    state = world.store.states["eng-slack"]
+    detail = json.loads(state["detail"])
+    detail.setdefault("slack_channels", {}).update(
+        {
+            OVERLAP: {"name": "secret-three", "follow": "overlap"},
+            CAPPED: {"name": "secret-four", "follow": "follow_capped"},
+        }
+    )
+    world.store.states["eng-slack"] = {**state, "detail": json.dumps(detail)}
 
 
 def _with_oldest_seen(world: _World) -> None:
@@ -220,15 +238,7 @@ def test_a_channel_an_attested_source_does_not_read_shows_to_admins_alone(
     admin sees each by name alone, and a platform admin in full."""
     follow = {"type": "follow", "include": ["secret-*"]}
     _added(world, NAMESPACE, items=[{"type": "channel", "id": SECRET}, follow])
-    state = world.store.states["eng-slack"]
-    detail = json.loads(state["detail"])
-    detail.setdefault("slack_channels", {}).update(
-        {
-            OVERLAP: {"name": "secret-three", "follow": "overlap"},
-            CAPPED: {"name": "secret-four", "follow": "follow_capped"},
-        }
-    )
-    world.store.states["eng-slack"] = {**state, "detail": json.dumps(detail)}
+    _with_unread_followed(world)
     for answer in _answers():
         assert [c.id for c in answer.channels] == [SECRET]
         text = answer.model_dump_json()
@@ -242,6 +252,27 @@ def test_a_channel_an_attested_source_does_not_read_shows_to_admins_alone(
     seen.update(admin=False, platform=True)
     _, inspected = _answers()
     assert {c.id for c in inspected.channels} == {SECRET, OVERLAP, CAPPED}
+
+
+def test_with_sign_in_off_the_caller_reads_a_namespace_read_source_as_its_admin(
+    world: _World, seen: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when, with sign-in off, the caller is not shown by name the followed channels
+    a namespace-read source does not read, or its follow item: the update that confirms
+    a waiting channel and the work list that names it take that caller as the
+    namespace's admin, and so do list, inspect and an update's answer."""
+    follow = {"type": "follow", "include": ["secret-*"], "exclude": []}
+    _added(world, NAMESPACE, items=[{"type": "channel", "id": SECRET}, follow])
+    _with_unread_followed(world)
+    monkeypatch.setattr(app, "_channel_admin", _CHANNEL_ADMIN)
+    monkeypatch.setattr(type(app.settings), "auth_actually_required", lambda self: False)
+    listed, inspected = _answers()
+    unread = {c.id: c.follow for c in inspected.channels if c.id != SECRET}
+    assert unread == {OVERLAP: "overlap", CAPPED: "follow_capped"}
+    for answer in (listed, inspected):
+        assert answer.items[-1] == follow and answer.follow.include == ["secret-*"]
+    rated = _update(rate_budget={"declared_rps": 0.5})
+    assert asyncio.run(app.handle_knowledge_source_update(rated)).items[-1] == follow
 
 
 def test_an_update_answers_the_admin_who_sent_it_as_list_shows_an_admin(

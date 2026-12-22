@@ -1171,8 +1171,9 @@ async def index_lines(org: str, namespace: str) -> list[IndexLine]:
     mirrored source's items get none: their names come from its mirror and stay there
     (docs/architecture/document-sources.md), and its card's line holds the configured
     name and description alone. Nor do the channels of a Slack source that reads private
-    channels, which list and inspect show to the namespace's admins alone. Each registered
-    provider adds its lines (`CardProvider.index_lines`). A read that fails raises, so the
+    channels, which list and inspect show only to the callers who may see each
+    (`source_items_view`). Each registered provider adds its lines
+    (`CardProvider.index_lines`). A read that fails raises, so the
     caller keeps the lines it has."""
     srcs = await source_store.list_sources(org, namespace)
     lines = await _source_lines(org, namespace, srcs) if srcs else []

@@ -2356,10 +2356,13 @@ binds no source, so its copies admit nobody and the channel's `listing_state` re
 `stale`. A count that cannot be read, or an access list the plan fails to judge, admits
 nobody and counts nothing (`container_counts_unread`). A mirrored source's state that
 cannot be read fails no answer: its channels show as its items name them, with no
-followed channel (`container_state_unread`). With sign-in off no caller is such an
-administrator and no list admits anyone, so every private channel is hidden. An agent
-that calls these ops through `loom_op` gets the answer the same caller gets over HTTP: the
-handlers apply the view, and the transport adds and removes nothing.
+followed channel (`container_state_unread`). With sign-in off no list admits anyone and
+the grant check passes any role: every caller reads a namespace-read source of private
+channels as its administrator, as the update that confirms a waiting channel and the work
+list that names it do, and no caller is an administrator of a mirrored source (exception
+3), whose private channels are hidden. An agent that calls these ops through `loom_op`
+gets the answer the same caller gets over HTTP: the handlers apply the view, and the
+transport adds and removes nothing.
 
 ### The mirror
 

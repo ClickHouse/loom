@@ -141,6 +141,7 @@ from server.knowledge.app import (
     source_access,
     source_draw,
     source_gates,
+    source_items_view,
     source_notices,
     source_probes,
     source_publication,
@@ -1479,6 +1480,18 @@ async def _reads_as_shown(
     return {label: list(named) for label, named in src.reads_as.items()}
 
 
+async def _channel_admin(src: KnowledgeSource, viewer: _WorkerViewer) -> bool:
+    """Whether the caller reads `src`'s channels as an administrator of its namespace, who
+    is shown a channel no copy admits it to by name and state (`source_items_view`): a
+    mirrored source's, whose state its mirror keeps, as the listing state is shown
+    (`_admin_reads`); one every reader of the namespace reads, whose state the namespace
+    keeps, on the admin grant alone, sign-in off included, as the update that confirms a
+    waiting channel and the work list that names it ask."""
+    if src.access == domain.NAMESPACE_ACCESS:
+        return await viewer.admin(src)
+    return await _admin_reads(src, viewer)
+
+
 async def _owner_shown(src: KnowledgeSource, details: bool, viewer: _WorkerViewer) -> str:
     """`owner_subject` as list and inspect answer it: to a caller shown the source's
     details, and a connected source's to an administrator of its namespace, who is shown
@@ -1530,11 +1543,7 @@ async def _require_rate_owner(src: KnowledgeSource) -> None:
 async def handle_knowledge_source_list(
     input: KnowledgeSourceListInput,
 ) -> KnowledgeSourceListOutput:
-    from server.knowledge.app import (  # they import this module
-        slack_sources,
-        source_items_view,
-        tracker_sources,
-    )
+    from server.knowledge.app import slack_sources, tracker_sources  # they import this module
 
     ch.set_query_tag("knowledge.source.list")
     found = await store.list_sources(input.org, input.namespace)
@@ -1567,7 +1576,7 @@ async def handle_knowledge_source_list(
         input.org,
         input.namespace,
         found,
-        admin=lambda s: _admin_reads(s, viewer),
+        admin=lambda s: _channel_admin(s, viewer),
         op="knowledge.source.list",
     )
     rated: list[KnowledgeSource] = []  # the sources whose budget the caller may be shown
@@ -1819,11 +1828,7 @@ async def document_addresses_in(
 async def handle_knowledge_source_inspect(
     input: KnowledgeSourceInspectInput,
 ) -> KnowledgeSourceInspectOutput:
-    from server.knowledge.app import (  # they import this module
-        slack_sources,
-        source_items_view,
-        tracker_sources,
-    )
+    from server.knowledge.app import slack_sources, tracker_sources  # they import this module
 
     plan = await source_access.prepare(input.org, [input.namespace])
     with private_work() if plan.marked else contextlib.nullcontext():
@@ -1849,7 +1854,7 @@ async def handle_knowledge_source_inspect(
             src.org,
             src.namespace,
             [src] if details else [],
-            admin=lambda s: _admin_reads(s, viewer),
+            admin=lambda s: _channel_admin(s, viewer),
             plan=plan,
             op="knowledge.source.inspect",
         )
@@ -3413,8 +3418,6 @@ async def card_update_registration(src: KnowledgeSource) -> dict[str, Any]:
         return {"repo": src.repo}
     answer = _registration_answer(src, await recording_links_in_force(src))
     if src.kind == domain.CHAT_KIND:
-        from server.knowledge.app import source_items_view  # it imports this module
-
         view = await source_items_view.update_view(src, source_items_view.item_channels(src.items))
         answer["items"] = source_items_view.apply_items(src.items, view)
     return answer

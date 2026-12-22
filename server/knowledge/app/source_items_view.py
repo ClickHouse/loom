@@ -80,12 +80,14 @@ class _Counts:
 
 @dataclass(frozen=True, slots=True)
 class Seen:
-    """What one caller may see of the channels of its namespace's chat sources: who it
-    reads as, the op whose answer it is (which names a degraded read), the mirror plan
-    that judged its counts, and each source's counts by source id, absent for one whose
-    copies were not counted or could not be read."""
+    """What one caller may see of the channels of its namespace's chat sources: whether it
+    reads as a platform admin, the sources whose channels it reads as an admin of the
+    namespace (`admin_of`, by source id), the op whose answer it is (which names a
+    degraded read), the mirror plan that judged its counts, and each source's counts by
+    source id, absent for one whose copies were not counted or could not be read."""
 
-    viewer: Viewer
+    platform_admin: bool
+    admin_of: frozenset[str]
     op: str
     plan: ReadPlan | None = None
     counts: Mapping[str, _Counts] = field(default_factory=dict)
@@ -95,21 +97,24 @@ class Seen:
         mirrored = src.access != NAMESPACE_ACCESS
         private_source = private_slack(src)
         counts = self.counts.get(src.source_id)
-        every_row = self.viewer.platform_admin or not mirrored
+        viewer = Viewer(
+            namespace_admin=src.source_id in self.admin_of, platform_admin=self.platform_admin
+        )
+        every_row = viewer.platform_admin or not mirrored
         visibility: dict[str, Visibility] = {}
         documents: dict[str, int] = {}
         for c in channels:
             key = CHANNEL_ITEM + c.id
             admitted = counts is not None and counts.admitted.get(key, 0) > 0
             private = private_item(mirrored=mirrored, private_source=private_source, held=_held(c))
-            shown = visibility[c.id] = visible_item(private, mirrored, admitted, self.viewer)
+            shown = visibility[c.id] = visible_item(private, mirrored, admitted, viewer)
             if shown == "full" and counts is not None:
                 documents[c.id] = (counts.every if every_row else counts.admitted).get(key, 0)
         return ItemsView(
             visibility,
             documents,
             source_access.listing_state(self.plan, src) if mirrored else "",
-            names=not private_source or self.viewer.namespace_admin or self.viewer.platform_admin,
+            names=not private_source or viewer.namespace_admin or viewer.platform_admin,
         )
 
 
@@ -123,33 +128,35 @@ async def read(
     op: str,
 ) -> Seen:
     """What the caller may see of the channels of the chat sources among `sources`, all of
-    `namespace`: whether it reads as an admin of the namespace (`admin`, asked only of a
-    source of private channels, the one kind it changes anything for) and as a platform
-    admin, and their copies counted per channel. A mirrored source's counts are judged by
-    `plan`, prepared here when the caller holds none. `op` names a degraded read."""
+    `namespace`: whether it reads as a platform admin, which of them it reads as an admin
+    of the namespace (`admin`, asked of each source of private channels, the one kind it
+    changes anything for), and their copies counted per channel. A mirrored source's
+    counts are judged by `plan`, prepared here when the caller holds none. `op` names a
+    degraded read."""
     chat = [s for s in sources if s.kind == CHAT_KIND]
-    private = next((s for s in chat if private_slack(s)), None)
-    viewer = Viewer(
-        namespace_admin=private is not None and await admin(private),
-        platform_admin=settings.auth_actually_required()
-        and authz.is_platform_admin(current_auth()),
-    )
+    platform_admin = settings.auth_actually_required() and authz.is_platform_admin(current_auth())
+    admin_of = frozenset([s.source_id for s in chat if private_slack(s) and await admin(s)])
     if not chat:
-        return Seen(viewer, op, plan)
+        return Seen(platform_admin, admin_of, op, plan)
     if plan is None and any(s.access != NAMESPACE_ACCESS for s in chat):
         plan = await source_access.prepare(org, [namespace])
-    return Seen(viewer, op, plan, await _counts(org, namespace, chat, viewer, plan, op=op))
+    counts = await _counts(org, namespace, chat, platform_admin, plan, op=op)
+    return Seen(platform_admin, admin_of, op, plan, counts)
 
 
 async def update_view(
     src: KnowledgeSource, channels: Sequence[KnowledgeSourceChannel]
 ) -> ItemsView:
     """What the admin who sent an update of `src` is shown of its `channels` and the items
-    that name them, as list and inspect show them to an admin: as one where an admin may
-    read a listing at all (`source_access.admin_reads_listing`), on a request that can be
-    marked."""
+    that name them, as list and inspect show them to an admin (`sources._channel_admin`):
+    the update asked for the admin grant, so a source every reader of the namespace reads
+    shows its channels to that admin, sign-in off included, and a mirrored one where an
+    admin may read a listing at all (`source_access.admin_reads_listing`), on a request
+    that can be marked."""
 
     async def admin(s: KnowledgeSource) -> bool:
+        if s.access == NAMESPACE_ACCESS:
+            return True
         return source_access.admin_reads_listing(current_auth(), s) and mark_mirrored()
 
     seen = await read(src.org, src.namespace, [src], admin=admin, op="knowledge.source.update")
@@ -216,7 +223,7 @@ async def _counts(
     org: str,
     namespace: str,
     sources: Sequence[KnowledgeSource],
-    viewer: Viewer,
+    platform_admin: bool,
     plan: ReadPlan | None,
     *,
     op: str,
@@ -244,10 +251,11 @@ async def _counts(
         org,
         namespace,
         mirrored,
-        viewer,
+        # The mirror read asks the platform role alone.
+        Viewer(namespace_admin=False, platform_admin=platform_admin),
         ("count",),
         plan=plan,
-        shows=lambda sid: viewer.platform_admin,
+        shows=lambda sid: platform_admin,
         op=op,
         code="container_counts_unread",
     )

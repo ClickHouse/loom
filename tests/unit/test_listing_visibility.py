@@ -58,7 +58,9 @@ def test_name_only_shows_an_item_by_type_and_id() -> None:
     ("mirrored", "private_source", "held", "private"),
     [
         (True, True, True, True),  # each copy admits its own list
+        (True, True, False, True),
         (True, False, True, True),
+        (True, False, False, True),
         # A followed channel a source of private channels does not read: waiting for its
         # notice, left out by the follow limit before it was read, an older source's, stopped.
         (False, True, False, True),

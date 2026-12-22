@@ -562,7 +562,8 @@ confirmed, as for a public channel.
   of the namespace sees the channels it reads, and only an admin sees a followed channel
   it does not read: one waiting for its notice, past the follow limit before it was read,
   read by an older source, or stopped
-  ([channels per viewer](../features/knowledge.md#channels-per-viewer)).
+  ([channels per viewer](../features/knowledge.md#channels-per-viewer)). With sign-in
+  off every caller is that admin, as for confirming a waiting channel.
 - The work list names a private source's waiting channels to the namespace's admins, as
   for a public source.
 - The incident for a private channel waiting for its notice names the source and how long
