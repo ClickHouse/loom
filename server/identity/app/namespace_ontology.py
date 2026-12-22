@@ -481,25 +481,22 @@ def _check_names(
     if hit is None:
         return
     theirs, other = hit
-    reason = "name_taken" if theirs is None else "alias_taken"
     if _unreadable(other):
         text = _TEXT["name_unreadable"].format(name=input.name, **_held_words(theirs, other))
-        raise ValidationError(text, reason=reason, field="name", **_who(other))
-    commands = _commands(other, input.namespace)
-    if theirs is None:
+    elif theirs is None:
+        commands = _commands(other, input.namespace)
         text = _TEXT["name_taken"].format(name=input.name, **commands, **_other(other))
-        raise ValidationError(text, reason=reason, field="name", **_who(other))
-    # Removing the alias frees the name only when no third term holds a word that folds as
-    # it and `_frees` finds the removal frees it; otherwise the message names the retire of
-    # this term, as `name_taken` does for a name two terms hold. That retire frees every word
-    # this term holds; a third term that holds one too is named by the next register's
-    # refusal.
-    template = "alias_taken_name"
-    if holders[key] > 1 or not _frees(theirs, other, input.name, own, rows):
-        template = "alias_taken_name_retire"
-    text = _TEXT[template].format(
-        name=input.name, alias=shlex.quote(theirs), **commands, **_other(other)
-    )
+    else:
+        # Name the removal only when `other` alone holds the word and `_frees` says it frees
+        # it; else `other`'s retire, which frees all its words. A third holder is named next.
+        template = "alias_taken_name"
+        if holders[key] > 1 or not _frees(theirs, other, input.name, own, rows):
+            template = "alias_taken_name_retire"
+        commands = _commands(other, input.namespace)
+        text = _TEXT[template].format(
+            name=input.name, alias=shlex.quote(theirs), **commands, **_other(other)
+        )
+    reason = "name_taken" if theirs is None else "alias_taken"
     raise ValidationError(text, reason=reason, field="name", **_who(other))
 
 
@@ -523,17 +520,17 @@ def _unsent_alias(
     set when that write would follow the seed and serve an alias another term holds
     (`_still_held`). The second has the holder give `alias` up: by removing it where that
     frees the term (`_frees`), by retiring otherwise. It is named only when no other alias
-    of `own` is held, `holders` counts one term for `alias` and that term is not a relation
-    this build cannot read (`_unreadable`), so that one command frees every alias of `own`
-    other terms hold."""
+    of `own` is held and `holders` counts one term for `alias`, so that one command frees
+    every alias of `own` other terms hold, and never for a relation this build cannot read
+    (`_unreadable`), whose `set` and `retire` this server refuses."""
     key = key_text(alias)
     # `rest` leaves out every alias another term holds, so the same write sending it is not
     # refused for the next one.
     rest = [a for a in own if key_text(a) not in held]
-    others = [a for a in own if a not in rest and key_text(a) != key]
+    also_held = [a for a in own if a not in rest and key_text(a) != key]
     or_fix = ""
     theirs, other = held[key]
-    if not others and holders[key] == 1 and not _unreadable(other):
+    if not also_held and holders[key] == 1 and not _unreadable(other):
         commands = _commands(other, input.namespace)
         if theirs is not None and _frees(theirs, other, input.name, own, rows):
             fix = f"remove the alias from {other['name']}"
@@ -569,8 +566,8 @@ def _unsent_alias(
             f", or, if `loom ontology set` sent this write, by adding `{flags}` to that command"
         )
     removed = "the alias"
-    if others:
-        removed = f"it and every other alias another term holds ({', '.join(others)})"
+    if also_held:
+        removed = f"it and every other alias another term holds ({', '.join(also_held)})"
     return "alias_kept", {
         **words,
         "source": source,
