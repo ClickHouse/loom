@@ -1937,10 +1937,16 @@ act for email subjects, which a sign-up name cannot spell, or grant each handle 
 `effective_subject` is the subject the call runs as and `impersonated_by` the trusted caller
 acting for it, `""` when the header is ignored, as it is from a bearer outside
 `LOOM_TRUSTED_CALLERS`. An end-user token reports the service that signed it as
-`impersonated_by`, with or without the header. Whoami answers for the bearer and its own
+`impersonated_by`, with or without the header. `act` and `acting_for_mode` say who acts and
+how, from the same resolution the op endpoint makes: `""` and `own` for a caller reading as
+itself, the bot and `delegated` for a delegation token, the trusted caller and `strict` or
+`attribution` for a call that acts for a subject. Whoami answers for the bearer and its own
 header only: it checks nothing of the subject the header names, so a revoked or unknown
 subject is reported as sent, and it lists none of that subject's roles, groups or grants. A
 header no trusted caller may send, such as a grant principal, is refused 403 as on a call.
+`loom whoami` sends `--on-behalf-of` and `--audience` as `X-Loom-On-Behalf-Of` and
+`X-Loom-Audience` and prints the endpoint's answer unchanged after the credential and server
+it asked, so the two always agree.
 
 **OIDC and OAuth.** OIDC login trusts only the configured issuer's discovery, verified
 emails, nonce-bound id_tokens (a refresh's ID token, from Loom's own token request, is

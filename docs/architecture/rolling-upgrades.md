@@ -9625,7 +9625,7 @@ in ClickHouse as before.
      lists it nowhere, so a client that N-1 listed keeps reading documents when N serves
      its call. N-1 answers a call to `loom_fetch` as any unknown tool, so a client listed
      by N gets that refusal from an N-1 replica until every replica runs N. A later
-     release removes the former name (rule 663). The SDK tool helpers' own parked-text
+     release removes the former name (rule 664). The SDK tool helpers' own parked-text
      tool, which reads `context.fetch`, is `loom_read_parked` in the Python, TypeScript
      and Rust SDKs; it has no server side. A rollback leaves nothing behind.
 
@@ -15073,7 +15073,25 @@ in ClickHouse as before.
      `tests/unit/test_ledger_credential_args.py` checks N's side; the mixed-version gate
      does not check this rule.
 
-663. **`context` lists `loom_query`, live hits a reply budget cut continue through a live
+663. **`/v1/whoami` answers `act` and `acting_for_mode` on every signed-in request** (no
+     migration, no stored form): N reads both from the reach the op endpoint resolves for
+     the token and `X-Loom-On-Behalf-Of`: `""` and `own` for a caller reading as itself,
+     the bot and `delegated` for a delegation token, and the trusted caller and `strict` or
+     `attribution` for a request that acts for a subject. N-1 answers neither field and
+     names a trusted caller that acts for a subject in `impersonated_by` alone (rule 474).
+     A build with bot flags (rule 600) also answers `acting_for_mode` for a request that
+     acts for a subject, and one with delegation tokens (rule 627) answers `act`, without
+     `acting_for_mode`, for a delegation token. While both builds serve, a client reads an
+     answer without `acting_for_mode` as `delegated` when it carries `act`, as
+     `attribution` when `impersonated_by` is not empty, and as `own` otherwise, since no
+     strict bot is registered while a build without bot flags serves (rule 600). It takes
+     the acting party of an answer without `act` from `impersonated_by`, and `""` when
+     that is missing too. `loom whoami` prints the answer of the replica it asked as it
+     came. A rollback leaves nothing behind.
+     `tests/unit/test_auth_routes.py` checks N's side; the mixed-version gate does not
+     check this rule.
+
+664. **`context` lists `loom_query`, live hits a reply budget cut continue through a live
      handle, and `loom_knowledge_get` is no tool name** (no migration; rows of
      `loom.live_handles`; wire change on `search.query` and `knowledge.search`). N lists
      `loom_query` third on `?toolset=context`, where N-1 lists the other three tools, and
@@ -15138,7 +15156,7 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   lists the same or the three without `loom_query`, in that order; it answers a call to
   the former fetch name `loom_knowledge_get` as an unknown tool, and a base build serves
   `loom_fetch`, or `loom_knowledge_get` where it does not list `loom_fetch`
-  (`context_listing_across`, rule 663);
+  (`context_listing_across`, rule 664);
 - this build answers `search.query` with a `catalog` section and a base build without
   the section answers it without one, and each answers the `catalog://` address of a
   card the namespace does not hold as `found: false` (`catalog_section_across`, rule 612);

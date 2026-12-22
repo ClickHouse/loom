@@ -1087,7 +1087,8 @@ namespace, so the bot reads only what that person may read, within its own roles
 revoked grant ends it at the next grant read. The one exception is a code repository open
 to the whole org: inside the bot's roles, its read needs no grant, as for anyone in the
 org. A namespace outside either answers as one that does not exist, with no hint about
-joining it, and mirrored sources read as for no one. `/v1/whoami` with the header reports
+joining it, and mirrored sources read as for no one. `/v1/whoami` with the header, or
+`loom whoami --on-behalf-of <subject>` with the bot's token, reports `act` (the bot),
 `acting_for_mode` (`attribution` or `strict`) and `ceiling`, the roles that bound every
 call. A strict bot must also be listed in `LOOM_TRUSTED_CALLERS` to act for anyone;
 `loom bot create` warns when it is not.

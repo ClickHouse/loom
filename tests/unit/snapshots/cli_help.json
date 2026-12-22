@@ -14,8 +14,8 @@
   "options: -h, --help show this help message and exit --profile PROFILE credentials profile (default: LOOM_PROFILE or 'default')"
  ],
  "loom whoami": [
-  "usage: loom whoami [-h] [--profile PROFILE]",
-  "options: -h, --help show this help message and exit --profile PROFILE credentials profile (default: LOOM_PROFILE or 'default')"
+  "usage: loom whoami [-h] [--profile PROFILE] [--server SERVER] [--on-behalf-of SUBJECT] [--audience PRINCIPAL]",
+  "options: -h, --help show this help message and exit --profile PROFILE credentials profile (default: the credential a call sends) --server SERVER server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json) --on-behalf-of SUBJECT ask as a trusted caller acting for SUBJECT (X-Loom-On-Behalf-Of) --audience PRINCIPAL ask for a content read answered for PRINCIPAL (X-Loom-Audience)"
  ],
  "loom call": [
   "usage: loom call [-h] [--profile PROFILE] [--server SERVER] [--data DATA] [--org ORG] [--namespace NAMESPACE] [--method {GET,POST}] [--run-id RUN_ID] [--show-request-id] [--list] [target] [fields ...]",
