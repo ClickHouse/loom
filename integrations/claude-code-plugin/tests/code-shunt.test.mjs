@@ -1430,8 +1430,7 @@ test("the tracker record's answer text and the gh-search denial", () => {
   // the follow-up is a call a plugin session can make: its listing carries `loom_op` and no tracker tool
   assert.ok(
     deny.includes(
-      "For the verdict on a draft report (its title, body and frames) call loom_op with " +
-        '{"op": "tracker.duplicate_check", "arguments": ' +
+      'For the verdict on a draft report call loom_op with {"op": "tracker.duplicate_check", "arguments": ' +
         '{"title": …, "body": …, "frames": […], "namespace": "code-example-private"}}; the op tracker.similar ranks',
     ),
   );
