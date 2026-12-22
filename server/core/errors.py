@@ -1694,7 +1694,8 @@ class ModelEndpointInsecure(ModelCallRefused):
     `model_endpoint_insecure_allowed`; nothing was sent. The message names the endpoint's
     setting, and its host only to a platform admin. A setting to fix: never retried. A
     background job leaves the scope's calls for `hold_s`, no attempt spent; a reranker or
-    a classifier keeps its input order or the caller's type."""
+    a classifier keeps its input order or the caller's type, and an optional leg is left
+    out and named in `degraded`."""
 
     code = "MODEL_ENDPOINT_INSECURE"
     status_code = 503

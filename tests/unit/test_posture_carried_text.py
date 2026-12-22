@@ -554,9 +554,9 @@ async def test_a_bisect_of_a_restricted_trackers_issue_with_no_text_ranks_withou
 ) -> None:
     """Through the handler: given an issue number and no text, the report the fusion embeds
     is the bound tracker's issue text. A restricted tracker holds the embedding with
-    nothing sent, and the request answers from the scan and the other signals, naming the
-    vector leg it left out; the caller's own text, or an ordinary tracker's issue, is
-    embedded."""
+    nothing sent, and the request answers from the scan (the window here is empty),
+    naming the vector leg it left out; the caller's own text, or an ordinary tracker's
+    issue, is embedded."""
     bisect_op.bound = "secret"
     degradations.begin()
     held = await bisect_op.run()
