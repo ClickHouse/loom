@@ -1,4 +1,4 @@
--- The Postgres half of schemas/migrations/348_label_state.sql under the Postgres memory
+-- The Postgres half of schemas/migrations/350_label_state.sql under the Postgres memory
 -- authority (docs/architecture/labels.md): a shadow's label sets and a target's removals,
 -- keyed as their ClickHouse twins. Text columns sort as ClickHouse compares bytes
 -- (COLLATE "C"). `label_set_id` holds the unsigned ClickHouse id as the bigint of the same

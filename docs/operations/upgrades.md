@@ -843,14 +843,14 @@ reserved for a namespace's derived rows ([labels](../architecture/labels.md)): t
 refuses it as it refuses a mirror's name, and org-wide reads and exports leave it out. A
 new namespace's name never holds `~`, but an older namespace may. Once this release serves,
 no request reaches such a namespace, and an erasure of the name before `~derived` erases it
-too. Migration 332 therefore refuses to run while a namespace of the form is registered or
+too. Migration 350 therefore refuses to run while a namespace of the form is registered or
 holds live rows in ClickHouse, and names up to ten of them with their tables. With the
 previous build, move what each holds to a namespace of another name, erase it
 (`erasure.request`), remove its code repository (`code.repo.remove`) and delete it
 (`namespace.delete`), then migrate again
-([rolling upgrades](../architecture/rolling-upgrades.md), rule 595).
+([rolling upgrades](../architecture/rolling-upgrades.md), rule 669).
 
-Migration 348 adds the label columns to the head and dependent tables and creates the
+Migration 350 adds the label columns to the head and dependent tables and creates the
 label state tables, and Postgres migration 151 adds their Postgres twins and the
 working-memory columns. While a replica of the previous build serves, it writes version
 rows without the columns; no build writes a label yet, so nothing is lost.
@@ -2307,7 +2307,7 @@ previous build completes meanwhile leaves its pages, upstream rows and the calls
 them, and reports no residue: that build's erasure has no step for the table. Request each
 such erasure again once the newer build serves alone
 ([live broker](../architecture/live-broker.md#rolling-upgrades), rule 591).
-Do not roll back past the build that adds the label columns (migration 348) while a row
+Do not roll back past the build that adds the label columns (migration 350) while a row
 carries a label or a `reach_removed` entry, or a namespace's label settings name a default
 label: an older build rewrites such rows without the columns and serves the namespace
 ([labels](../architecture/labels.md#rolling-upgrades)). This release writes neither;

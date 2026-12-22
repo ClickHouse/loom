@@ -19,9 +19,9 @@ from types import MappingProxyType
 from typing import Any, Final
 
 # The migration that adds the columns and the label state tables
-# (schemas/migrations/348_label_state.sql). A default label is written only once every live
+# (schemas/migrations/350_label_state.sql). A default label is written only once every live
 # build reads it: this build's gate refuses a namespace that has one to every caller.
-LABEL_READER_MIGRATION: Final = 348
+LABEL_READER_MIGRATION: Final = 350
 
 # The head tables: those a write that stores content writes.
 LABELLED_TABLES: Final = frozenset(
@@ -157,6 +157,10 @@ _TASKS = (
     "search or fetch serves them as content"
 )
 _IDENTITY = "who a person is and what they consented to: identifiers, no content"
+_ENTITY_RECORD = (
+    "the identity records of a namespace's entity kinds, written only by the source that "
+    "owns each key (a catalogue or an identity stream) from its upstream"
+)
 _LABEL_STATE = (
     "the label entries of the label sets and the removal records: namespace names, "
     "subjects and rules, read only to decide a label"
@@ -197,6 +201,8 @@ UNLABELLED_TABLES: Final[Mapping[str, str]] = MappingProxyType(
                 "loom.code_files",
                 "loom.code_gh_items",
                 "loom.code_index_state",
+                "loom.code_paths_batches",
+                "loom.code_paths_parts",
                 "loom.code_pr_decision_reads",
                 "loom.code_pr_history",
                 "loom.code_pr_reviews",
@@ -282,6 +288,7 @@ UNLABELLED_TABLES: Final[Mapping[str, str]] = MappingProxyType(
             _OPERATOR_COPY,
         ),
         "loom.idempotency": _REPLAY,
+        "loom.live_handles": _REPLAY,
         **dict.fromkeys(
             (
                 "loom.llm_response_cache",
@@ -363,6 +370,7 @@ UNLABELLED_TABLES: Final[Mapping[str, str]] = MappingProxyType(
                 "loom.knowledge_source_stats",
                 "loom.knowledge_uploads",
                 "loom.knowledge_source_archive_imports",
+                "loom.knowledge_catalog_index",
             ),
             _SOURCE_STATE,
         ),
@@ -412,6 +420,7 @@ UNLABELLED_TABLES: Final[Mapping[str, str]] = MappingProxyType(
             ),
             _IDENTITY,
         ),
+        "loom.entity_records": _ENTITY_RECORD,
         "loom.label_sets": _LABEL_STATE,
         "loom.label_removals": _LABEL_STATE,
     }

@@ -16,13 +16,13 @@
 -- Do NOT hand-edit. Edit schemas/migrations/*.sql and re-dump.
 -- CI verifies this file matches what migrations would produce.
 --
--- Counts: 300 tables + 8 views + 29 materialized views.
+-- Counts: 304 tables + 8 views + 29 materialized views.
 
 CREATE DATABASE IF NOT EXISTS `loom`;
 CREATE DATABASE IF NOT EXISTS `loom_telemetry`;
 
 -- ======================================================================
--- Tables (300)
+-- Tables (304)
 -- ======================================================================
 
 -- loom.acl_versions
@@ -694,6 +694,8 @@ CREATE TABLE IF NOT EXISTS loom.chunks
     `hidden_passage` String DEFAULT '',
     `hidden` UInt8 DEFAULT 0,
     `author_kind` LowCardinality(String) DEFAULT '',
+    `label_set_id` UInt64 DEFAULT 0,
+    `reach_removed` Array(String) DEFAULT [],
     INDEX tags_bloom tags TYPE bloom_filter() GRANULARITY 1,
     INDEX content_text content_lc TYPE text(tokenizer = 'splitByNonAlpha') GRANULARITY 100000000,
     INDEX context_text context_lc TYPE text(tokenizer = 'splitByNonAlpha') GRANULARITY 100000000,
@@ -2919,6 +2921,10 @@ CREATE TABLE IF NOT EXISTS loom.documents
     `published_by` String DEFAULT '',
     `author_kind` LowCardinality(String) DEFAULT '',
     `evidence_class` LowCardinality(String) DEFAULT '',
+    `input_namespaces` Array(String) DEFAULT [],
+    `label_set_id` UInt64 DEFAULT 0,
+    `reach_removed` Array(String) DEFAULT [],
+    `derived_from_run` String DEFAULT '',
     INDEX tags_bloom tags TYPE bloom_filter() GRANULARITY 1,
     INDEX access_keys_bloom access_keys TYPE bloom_filter(0.01) GRANULARITY 4,
     CONSTRAINT access_list_in_mirror_only CHECK (access_json = '') OR match(namespace, '^acl-[0-9a-f]{24}$')
@@ -4762,6 +4768,10 @@ CREATE TABLE IF NOT EXISTS loom.memory
     `capture_sha256` String DEFAULT '',
     `client_op_id` String DEFAULT '',
     `evidence_class` LowCardinality(String) DEFAULT '',
+    `input_namespaces` Array(String) DEFAULT [],
+    `label_set_id` UInt64 DEFAULT 0,
+    `reach_removed` Array(String) DEFAULT [],
+    `derived_from_run` String DEFAULT '',
     INDEX type_skip memory_type TYPE set(8) GRANULARITY 4,
     INDEX pinned_skip pinned TYPE set(2) GRANULARITY 4,
     INDEX entities_skip entities TYPE bloom_filter(0.01) GRANULARITY 4,
@@ -5846,6 +5856,10 @@ CREATE TABLE IF NOT EXISTS loom.memory_versions
     `capture_sha256` String DEFAULT '',
     `client_op_id` String DEFAULT '',
     `evidence_class` LowCardinality(String) DEFAULT '',
+    `input_namespaces` Array(String) DEFAULT [],
+    `label_set_id` UInt64 DEFAULT 0,
+    `reach_removed` Array(String) DEFAULT [],
+    `derived_from_run` String DEFAULT '',
     INDEX memory_id_skip memory_id TYPE bloom_filter(0.01) GRANULARITY 4,
     INDEX memory_key_bloom_idx memory_key TYPE bloom_filter(0.01) GRANULARITY 4,
     PROJECTION by_key
@@ -10121,7 +10135,11 @@ CREATE MATERIALIZED VIEW IF NOT EXISTS loom.memory_versions_mv TO loom.memory_ve
     `capture_origin` LowCardinality(String),
     `capture_sha256` String,
     `client_op_id` String,
-    `evidence_class` LowCardinality(String)
+    `evidence_class` LowCardinality(String),
+    `input_namespaces` Array(String),
+    `label_set_id` UInt64,
+    `reach_removed` Array(String),
+    `derived_from_run` String
 )
 AS SELECT
     org,
@@ -10192,7 +10210,11 @@ AS SELECT
     capture_origin,
     capture_sha256,
     client_op_id,
-    evidence_class
+    evidence_class,
+    input_namespaces,
+    label_set_id,
+    reach_removed,
+    derived_from_run
 FROM loom.memory;
 
 -- loom.session_brief_revisions_mv
