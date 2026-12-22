@@ -253,11 +253,9 @@ DEFAULT_ORG_LIMITS["source.worker.poll"] = Limit(capacity=200, rate=40)
 DEFAULT_ORG_LIMITS["source.worker.write"] = Limit(capacity=200, rate=20)
 
 # A `skill.delete` queues a rewrite of the one table that holds every org's skills and
-# answers before the rewrite runs, so no in-flight cap bounds a burst of them; a handler's
-# own limit (`Limiter.check_named`) makes probing cost something, so its burst is the
-# limit across the deployment. Each copy of these buckets divides the capacity as well
-# as the rate.
-_DIVIDED_CAPACITY = frozenset({"skill.delete", "named"})
+# answers before the rewrite runs, so no in-flight cap bounds a burst of them: each
+# replica's copy of its buckets divides the capacity as well as the rate.
+_DIVIDED_CAPACITY = frozenset({"skill.delete"})
 
 # Per-actor tier: one verified token subject cannot spend a
 # namespace's whole budget on its own. Keyed per (namespace, actor, op-class)
@@ -1303,13 +1301,15 @@ class Limiter:
         it is active, else one a process) holds its share of the capacity and the rate.
         Raises when the limiter cannot be read: a handler whose limit protects something
         refuses then, where `admit_route` admits."""
+        # Such a limit makes probing cost something, so its burst too is the limit across
+        # the deployment, never the whole limit at each copy.
         store = self._store()
         if store is not None:
-            share = _scale_for_replicas(limit, "named", shared=True)
+            share = _scale_for_replicas(limit, "default", shared=True, divide_capacity=True)
             return self._acquire_shared(store, [(_shared_key("named", org, key, cls=""), share)])
         # The limit is a live setting and the replica count moves: the bucket is sized to
         # both at every check.
-        share = _scale_for_replicas(limit, "named")
+        share = _scale_for_replicas(limit, "default", divide_capacity=True)
         bucket = self._sized_bucket(self._named_buckets, (org, key), share)
         return self._acquire([("subject", bucket)])
 

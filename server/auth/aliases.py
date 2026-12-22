@@ -406,18 +406,19 @@ def tie_key(subject: str) -> str:
 async def verified_ties(
     org: str, subjects: Collection[str], *, ch: object | None = None
 ) -> dict[str, list[str]]:
-    """Each of `subjects` that names a person, mapped to the person's spellings. An active
-    account by its handle or its verified email, as given, maps to what
-    `verified_tie(org, s, with_aliases=False)` reads (itself first) and what it reads for
-    each handle found, so one verified email names the account's other verified emails
-    too. Else a verified alias at its address that ties its person (`alias_rows.admitted`)
-    maps to what the person's handle maps to, never to the address itself: the grant map
-    reads no alias, so a grant or a membership stored under the address gives the person
-    nothing. One decision statement for the whole list's accounts and aliases, one more
-    only when it finds an alias, and one for the handles found that were not asked. A
-    subject that names nobody, one with no aliases and one no store holds are left out.
-    Read past a link or release another process just made; raises when the directory
-    cannot be read."""
+    """Each of `subjects` that names one person, mapped to the person's spellings. An
+    active account by its handle or its verified email, as given, maps to itself first,
+    then the account's handle and verified emails, so one verified email names the
+    account's other verified emails too. Else a verified alias at its address that ties
+    its person (`alias_rows.admitted`) maps to the person's handle and verified emails,
+    never to the address itself: the grant map reads no alias, so a grant or a membership
+    stored under the address gives the person nothing. One decision statement for the
+    whole list's accounts and aliases, one more only when it finds an alias, and one for
+    the handles found that were not asked. A subject that two accounts or two persons
+    hold is left out, as `login_handle` reads it: the person may be either, so neither
+    one's spellings answer for them. A subject that names nobody, one with no aliases and
+    one no store holds are left out too. Read past a link or release another process just
+    made; raises when the directory cannot be read."""
     from server.auth import alias_rows
     from server.core import pg
     from server.core.ch import decision_reads, get_client, own_write_reads
@@ -433,30 +434,46 @@ async def verified_ties(
     tied, found = await _tie_rows(org, list(asked), ch, addresses)
     with own_write_reads(), decision_reads():
         kept = await alias_rows.admitted(org, found, ch or get_client())
-    holders: dict[str, str] = {}  # an alias's address -> its person's handle
+    holders: dict[str, set[str]] = {}  # an alias's address -> its persons' handles
     for (_, address), handle in kept.items():
-        holders.setdefault(address, handle)
-    owners = {tie_key(str(r.get("owner_email") or "")) for rows in tied.values() for r in rows}
-    owners |= {tie_key(h) for h in holders.values()}
+        holders.setdefault(address, set()).add(handle)
+    owners = {_owner_key(r) for rows in tied.values() for r in rows}
+    owners |= {tie_key(h) for held in holders.values() for h in held}
     if unasked := sorted(o for o in owners - tied.keys() if has_aliases(o)):
         tied |= (await _tie_rows(org, unasked, ch))[0]
 
-    def rows_of(key: str) -> list[dict[str, Any]]:
-        """`key`'s accounts, then those of the other handles they name."""
+    def account(key: str) -> list[dict[str, Any]] | None:
+        """The rows of the one account `key` ties: those that tie it, then the account's
+        others; None when `key` ties two accounts or none."""
         own = tied.get(key, [])
-        handles = {tie_key(str(r.get("owner_email") or "")) for r in own}
-        return own + [r for h in sorted(handles - {key}) for r in tied.get(h, ())]
+        handles = {_owner_key(r) for r in own}
+        if len(handles) != 1:
+            return None
+        (handle,) = handles
+        if handle == key:
+            return own
+        # The handle's own rows alone: another account that verified it is not this one.
+        return own + [r for r in tied.get(handle, ()) if _owner_key(r) == handle]
 
     out: dict[str, list[str]] = {}
     for key, spelled in asked.items():
         if key in tied:
-            rows = rows_of(key)
-            out |= {s: _tied(s, rows) for s in spelled}
+            if (rows := account(key)) is not None:
+                out |= {s: _tied(s, rows) for s in spelled}
             continue
         for s in spelled:
-            if (holder := holders.get(s.lower())) is not None:
-                out[s] = _tied(holder, rows_of(tie_key(holder)))
+            held = holders.get(s.lower(), set())
+            if len(held) != 1:
+                continue
+            (holder,) = held
+            if (rows := account(tie_key(holder))) is not None:
+                out[s] = _tied(holder, rows)
     return out
+
+
+def _owner_key(row: dict[str, Any]) -> str:
+    """The `tie_key` of the account a directory row is."""
+    return tie_key(str(row.get("owner_email") or ""))
 
 
 async def _tie_rows(

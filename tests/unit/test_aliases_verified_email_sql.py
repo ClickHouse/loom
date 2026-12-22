@@ -218,14 +218,15 @@ async def test_an_address_many_accounts_share_leaves_the_others_their_ties(
 ) -> None:
     """Each subject of a list reads at most `TIE_ROWS` accounts of its own, as
     `verified_tie` reads one: an address shared by more accounts than the whole list may
-    read crowds out no other person's tie."""
+    read crowds out no other person's tie, and names none of its accounts."""
     ch = _CH(*SETUP, _SHARED)
     monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
     others = ["dave@corp.example", "carol@corp.example"]
     tied = await aliases.verified_ties(ORG, ["team@corp.example", *others])
-    for subject in others:
-        assert tied[subject] == (await aliases.verified_tie(ORG, subject, with_aliases=False))[0]
-    assert len(tied["team@corp.example"]) == 1 + aliases.TIE_ROWS
+    assert tied == {
+        subject: (await aliases.verified_tie(ORG, subject, with_aliases=False))[0]
+        for subject in others
+    }
 
 
 @pytest.mark.asyncio

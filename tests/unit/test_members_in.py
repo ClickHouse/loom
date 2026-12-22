@@ -33,8 +33,9 @@ from server.identity.store import namespaces
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
 
-# The bot row's reader, kept before a fixture replaces it.
+# The bot row's and the directory's readers, kept before a fixture replaces them.
 _FOR_SUBJECT = bot_flags.for_subject
+_VERIFIED_TIES = aliases.verified_ties
 
 ORG = "acme"
 BOT = "helper"
@@ -175,6 +176,31 @@ async def test_a_person_with_no_loom_identity_is_counted_and_makes_it_false(rows
     assert out == {"all_members": False, "unresolved": 1}
     # The answer is false already: no group is read.
     assert rows.listed == []
+
+
+async def test_an_address_two_accounts_verified_is_unresolved_while_one_is_listed(
+    rows: _Rows, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An address two accounts verified may be either person, so neither account's
+    membership answers for it (`aliases.verified_ties`): it counts as unresolved though
+    one of the two is in the group, while each account's own address matches under that
+    account's spellings alone."""
+    accounts = [
+        {"owner_email": "ada", "contact_email": "desk@example.com"},
+        {"owner_email": "ada", "contact_email": "ada@example.com"},
+        {"owner_email": "eve", "contact_email": "desk@example.com"},
+        {"owner_email": "eve", "contact_email": "eve@example.com"},
+    ]
+
+    async def tie_rows(org: str, keys: list[str], ch: Any, addresses: Any = None) -> Any:
+        tied = {k: [r for r in accounts if k in r.values()] for k in keys}
+        return {k: found for k, found in tied.items() if found}, []
+
+    monkeypatch.setattr(aliases, "verified_ties", _VERIFIED_TIES)
+    monkeypatch.setattr(aliases, "_tie_rows", tie_rows)
+    assert await _check(["desk@example.com"]) == {"all_members": False, "unresolved": 1}
+    assert await _check(["ada@example.com"]) == {"all_members": True, "unresolved": 0}
+    assert await _check(["eve@example.com"]) == {"all_members": False, "unresolved": 0}
 
 
 async def test_a_whole_list_costs_one_directory_lookup_and_one_group_read(

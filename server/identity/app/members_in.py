@@ -92,11 +92,12 @@ async def _registered(auth: AuthInfo | None, org: str) -> tuple[str, ...]:
 
 async def _spellings(org: str, persons: list[str]) -> list[list[str] | None]:
     """The spellings group membership may hold each of `persons` under; None for one that
-    names no Loom identity. A provisioned `user:<id>` is its own; the others are every
-    verified spelling of their accounts, a verified alias's person's included, read for
-    the whole list at once, past a link or release another process just made. An alias's
-    own address is none of them: a grant through a group that lists it gives the person
-    nothing."""
+    names no Loom identity, or two. A provisioned `user:<id>` is its own; the others are
+    every verified spelling of their account, a verified alias's person's included, read
+    for the whole list at once, past a link or release another process just made. An
+    address two accounts verified names neither: the person may be either, so neither's
+    membership answers for them. An alias's own address is none of them: a grant through
+    a group that lists it gives the person nothing."""
     users = {p for p in persons if principals.principal_id(p, principals.USER)}
     ties = await aliases.verified_ties(org, [p for p in persons if p not in users])
     return [[p] if p in users else ties.get(p) for p in persons]
@@ -125,7 +126,7 @@ async def handle_members_in(input: IdentityMembersInInput) -> IdentityMembersInO
     org = _own_org(auth)
     _draw(org, auth)
     try:
-        groups = await _registered(auth, org) if (input.org or org) == org else ()
+        groups = await _registered(auth, org) if input.org in ("", org) else ()
     except BACKEND_NOT_NOW:
         metrics.record_members_in("unavailable")
         raise

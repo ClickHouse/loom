@@ -218,7 +218,7 @@ conversation is answered for an open principal, such as `everyone` inside the or
 private one is answered under a group only when everyone in it is a member: the bot asks
 Loom with `identity.members_in`, which takes the group and the conversation's members and
 answers `all_members` (true only when every person is a Loom identity in the group) and
-`unresolved` (how many named no Loom identity). The answer names no person and no group.
+`unresolved` (how many named no single Loom identity). The answer names no person and no group.
 
 The bot is registered for the groups it may check, with
 `loom bot create ... --audience-groups group:support` (repeatable) or `audience_groups`
@@ -229,7 +229,8 @@ group exists. Each caller's checks across the deployment, refused ones included,
 burst of `LOOM_IDENTITY_MEMBERS_IN_PER_MINUTE` (default 60), then that many a minute; past
 it 429. A membership, the bot's row or the limiter that cannot be read answers 503, never
 an answer. A person matches under any verified spelling of their account: the handle, or
-any verified email of it. A person's
+any verified email of it. An address that two accounts verified may be either person, so
+it counts as unresolved, even when one of the accounts is in the group. A person's
 [verified alias](../features/knowledge.md#a-persons-email-aliases) names the person, who
 then matches under those same spellings: a group that lists only the alias's address does
 not hold the person, as the namespace grant check ties a person's accounts alone. A check

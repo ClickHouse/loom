@@ -439,6 +439,43 @@ async def test_under_postgres_a_verified_alias_names_its_persons_account_spellin
     pg_head.query_all.assert_not_awaited()
 
 
+@pytest.mark.asyncio
+async def test_under_postgres_a_subject_two_accounts_hold_names_neither(
+    monkeypatch: pytest.MonkeyPatch, pg_head: AsyncMock
+) -> None:
+    """An address two accounts verified, a login handle another account verified as its
+    email, and an address two persons hold as a verified alias may each be either person,
+    as `login_handle` reads them: each is left out. Another subject of either account
+    keeps that account's spellings alone, never the other's."""
+    from server.auth import alias_rows
+    from server.core import pg
+
+    rows = [
+        {"owner_email": "jdoe", "contact_email": "desk@example.com"},
+        {"owner_email": "jdoe", "contact_email": "avery@example.com"},
+        {"owner_email": "kim", "contact_email": "desk@example.com"},
+        {"owner_email": "lee@example.com", "contact_email": "lee.k@example.com"},
+        {"owner_email": "max", "contact_email": "lee@example.com"},
+    ]
+    held = (
+        {"person": "jdoe", "address": "help@chat.example"},
+        {"person": "kim", "address": "help@chat.example"},
+    )
+    monkeypatch.setattr(pg, "fetch", _head(rows, [], held))
+
+    async def admit(org: str, pairs: Any, ch: Any) -> dict[tuple[str, str], str]:
+        return {p: p[0] for p in pairs}
+
+    monkeypatch.setattr(alias_rows, "admitted", admit)
+    ambiguous = ["desk@example.com", "lee@example.com", "help@chat.example"]
+    subjects = [*ambiguous, "avery@example.com", "kim", "lee.k@example.com"]
+    assert await al.verified_ties("acme", subjects) == {
+        "avery@example.com": ["avery@example.com", "jdoe", "desk@example.com"],
+        "kim": ["kim", "desk@example.com"],
+        "lee.k@example.com": ["lee.k@example.com", "lee@example.com"],
+    }
+
+
 # ---- every grant read the dashboard and the MCP identity make ----------------
 
 
