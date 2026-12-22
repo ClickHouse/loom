@@ -335,7 +335,7 @@ async def _reseal_pg_table(
     row_filter: str,
     dry_run: bool,
 ) -> tuple[int, list[str]]:
-    from server.core import pg
+    from server.core import pg, pg_code_repos
 
     named = ", ".join(f"{k}::text AS {k}" for k in keys)
     # Each key as text, so '' is below every key (a uuid's text sorts as the uuid does).
@@ -366,6 +366,10 @@ async def _reseal_pg_table(
                     changes.append((*key, new, str(row[column])))
             if changes and not dry_run:
                 await conn.executemany(update, changes)
+                if table == pg_code_repos.TABLE:
+                    # A process reads a registry row again only once its org is marked:
+                    # until then one that could not open the old token fetches with none.
+                    await pg_code_repos.mark_orgs(conn, [org for org, *_ in changes])
         count += len(changes)
         if len(rows) < _PG_BATCH:
             return count, unopened

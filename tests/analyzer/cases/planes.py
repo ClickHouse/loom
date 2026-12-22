@@ -3022,17 +3022,20 @@ async def _store_check(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 
 async def _legal_holds(ch: RecordingCH, c: dict[str, Any]) -> None:
-    """Every statement of `server.knowledge.store.legal_holds`: a namespace's active holds
-    (and those of several namespaces), their count and the namespaces holding one, a page
-    of holds (named namespaces, then every namespace the org-wide view reads), one hold
-    and the highest number, the holds an erasure marks; the head reads coverage makes (in memory and for a stored page), the
-    let-go set of a release, a hold's documents (all, those waiting, those a removal lets
-    go), the held documents per source tag and the namespace's own retention; what a
-    release lets run (its groups, their addresses, those another hold keeps) and the
-    erasures it lets finish (per erasure, and the addresses another hold keeps), the
-    waiting deletions per hold and per document, the erasures waiting per hold and the one
-    each document waits on, a source's held documents, and the release leg's reads of
-    hold versions and its delete of a scrubbed hold's older versions."""
+    """The reads of `server.knowledge.store.legal_holds` and the release leg's delete: a
+    namespace's active holds (and those of several namespaces), their count and the
+    namespaces holding one, a page of holds (named namespaces, then every namespace the
+    org-wide view reads), one hold and the highest number, the holds an erasure marks; the
+    head reads coverage makes (in memory and for a stored page), the let-go set of a
+    release, a hold's documents (all, those waiting, those a removal lets go), the held
+    documents per source tag and the namespace's own retention; what a release lets run
+    (its groups, their addresses, those another hold keeps) and the erasures it lets
+    finish (per erasure, and the addresses another hold keeps), the waiting deletions per
+    hold and per document, the erasures waiting per hold and the one each document waits
+    on, a source's held documents, the release leg's reads of hold versions and its delete
+    of a scrubbed hold's older versions, and the two reads the record of the holds is kept
+    level by: the recorded holds ClickHouse lacks or holds at an older version, and a page
+    of the walk that records them."""
     from server.knowledge.store import legal_holds as store
 
     other = "n2"
@@ -3080,6 +3083,8 @@ async def _legal_holds(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.holds_versions([(ORG, NS), (ORG, other)], ch=ch)
     await store.scrubbed_with_older(100, ch=ch)
     await store.delete_older_versions(ORG, NS, {7: 1_900_000_000 * 10**9}, ch=ch)
+    await store.behind_record([(ORG, NS, 1, 1)], ch=ch)
+    await store.copy_page(None, ch=ch)
 
 
 async def _copy_rules(ch: RecordingCH, c: dict[str, Any]) -> None:

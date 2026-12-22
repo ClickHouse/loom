@@ -356,6 +356,31 @@ describe("Connected accounts", () => {
     expect(await screen.findByText("reader@example.com")).toBeInTheDocument();
   });
 
+  // Fails if a person signed in with a password reads the refusal as a role they lack.
+  it("tells a person signed in with a password to sign in with single sign-on, not that a role is missing", async () => {
+    vi.mocked(api.listConnections).mockRejectedValue(
+      new ApiError({
+        status: 403,
+        code: "AUTH_INSUFFICIENT",
+        message: "connected accounts need your own sign-in session",
+        detail: { reason: "sign_in_session_required", category: "auth", retryable: false },
+      }),
+    );
+    window.__LOOM_SSO = true;
+    try {
+      const { container } = render(<ConnectedAccounts />);
+      const alert = await screen.findByRole("alert");
+      expect(alert).toHaveTextContent("Couldn't load connected accounts");
+      expect(alert).toHaveTextContent(
+        "Connected accounts need a single sign-on sign-in. Sign out, then sign in with single sign-on.",
+      );
+      expect(alert).not.toHaveTextContent(/role/i);
+      expect(await axeViolations(container)).toEqual([]);
+    } finally {
+      delete window.__LOOM_SSO;
+    }
+  });
+
   it("keeps keyboard focus on Refresh and ignores another press while its read is pending", async () => {
     const user = userEvent.setup();
     render(<ConnectedAccounts />);
@@ -442,7 +467,7 @@ describe("Connected accounts", () => {
     expect(canCallOwnConnections(useStore.getState().whoami)).toBe(false);
     render(<ConnectedAccounts />);
     expect(screen.getByRole("status")).toHaveTextContent(
-      "Sign-in is off on this server. Connected accounts need it (LOOM_AUTH_REQUIRED=true).",
+      "Sign-in is off on this server. Connected accounts need it (LOOM_AUTH_REQUIRED=true and an identity provider other than single-user).",
     );
     expect(api.listConnections).not.toHaveBeenCalled();
     // Boot forgets a stored token with auth off, so none counts here either.

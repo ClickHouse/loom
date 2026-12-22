@@ -604,7 +604,7 @@ def test_a_receipt_made_under_private_work_names_the_reader_the_request_named(
                 await op(SimpleNamespace(org="o", namespace="n"))  # its input names no reader
             await after_write.drain()
             at_once = len(stored) - before
-            rr.flush_deferred({})
+            await rr.flush_deferred({})
         await after_write.drain()
         return at_once
 
@@ -746,7 +746,7 @@ def test_a_continued_call_with_no_budget_records_only_the_items_its_page_serves(
                 measure=HTTP_MEASURE,
                 resume_at=ResumeAt(4),
             )
-            rr.flush_deferred(page.payload, dropped=page.dropped, kept=page.kept)
+            await rr.flush_deferred(page.payload, dropped=page.dropped, kept=page.kept)
         await after_write.drain()
 
     asyncio.run(_go())
@@ -1445,7 +1445,7 @@ def _collect(batches: list[list[dict[str, Any]]]) -> Any:
 def test_past_the_queue_bound_an_answers_rows_are_dropped_and_counted(
     monkeypatch: pytest.MonkeyPatch, written: list[list[dict[str, Any]]]
 ) -> None:
-    monkeypatch.setattr(read_batch, "_MAX_QUEUED_ROWS", 1)
+    monkeypatch.setattr(read_batch, "MAX_QUEUED_ROWS", 1)
 
     def two() -> None:
         rr.note_memory("n", "a", version=1, sha256=SHA)
@@ -1607,7 +1607,7 @@ def test_each_kind_of_loss_is_logged_at_most_once_a_minute_with_its_total(
         rr.note_memory("n", "b", version=2, sha256=SHA)
 
     monkeypatch.setattr(rr.RECEIPTS, "insert", _down)
-    monkeypatch.setattr(read_batch, "_MAX_QUEUED_ROWS", 1)
+    monkeypatch.setattr(read_batch, "MAX_QUEUED_ROWS", 1)
     fits, too_many = _op(_note_k), _op(two)
 
     def lose() -> None:
@@ -3253,7 +3253,7 @@ def test_under_a_budget_an_item_the_cut_left_out_has_no_receipt(
         await op(_INPUT)
         await after_write.drain()
         assert written == [], "the receipts wait for the fitted reply"
-        rr.flush_deferred(
+        await rr.flush_deferred(
             {"results": [{"memory_key": "a"}], "truncated": True},
             dropped=[{"memory_key": "b"}, {"memory_key": "c"}],
         )
@@ -3269,7 +3269,7 @@ def test_a_reply_that_is_not_cut_keeps_every_receipt(
 
     async def go() -> None:
         await op(_INPUT)
-        rr.flush_deferred({"results": [{"memory_key": "a"}, {"memory_key": "b"}]})
+        await rr.flush_deferred({"results": [{"memory_key": "a"}, {"memory_key": "b"}]})
 
     _budgeted(go)
     assert sorted(_receipts(written)) == [
@@ -3324,7 +3324,7 @@ def test_a_passage_the_mcp_lean_shape_left_out_loses_its_receipt(
 
     async def go() -> None:
         await op(_INPUT)
-        rr.flush_deferred({"results": leaned[:1], "truncated": True}, dropped=leaned[1:])
+        await rr.flush_deferred({"results": leaned[:1], "truncated": True}, dropped=leaned[1:])
 
     _budgeted(go)
     assert _receipts(written) == [_receipt(DOCUMENT, "n", "doc://a", 2, "", 11, 3)]
@@ -3370,7 +3370,7 @@ def test_a_note_made_after_a_held_answer_is_not_the_answers(
     async def go() -> None:
         await op(_INPUT)
         await asyncio.gather(*late)
-        rr.flush_deferred({})
+        await rr.flush_deferred({})
 
     _budgeted(go)
     assert _receipts(written) == [_receipt(MEMORY, "n", "k", 3, SHA)]
@@ -3418,7 +3418,7 @@ def test_a_cut_list_page_receipts_the_rows_it_kept_by_position(
 
     async def go() -> None:
         await op(_INPUT)
-        rr.flush_deferred({"rows": wire[:1]}, dropped=wire[1:], kept={"rows": (0, 1, 3)})
+        await rr.flush_deferred({"rows": wire[:1]}, dropped=wire[1:], kept={"rows": (0, 1, 3)})
 
     _budgeted(go)
     assert _receipts(written) == [_receipt(LIST_ENTRY, "n", "doc://a", 3)]
@@ -3442,7 +3442,7 @@ def test_an_answer_that_cannot_be_cut_to_the_reply_records_nothing_and_does_not_
 
     async def go() -> None:
         await op(_INPUT)
-        rr.flush_deferred({"rows": [{"memory_key": "a"}]}, kept={"rows": (0, 1, 2)})
+        await rr.flush_deferred({"rows": [{"memory_key": "a"}]}, kept={"rows": (0, 1, 2)})
 
     _budgeted(go)
     assert written == []
@@ -3480,7 +3480,7 @@ def test_a_cut_search_receipts_the_memory_hits_its_reply_kept(
 
     async def go() -> None:
         await op(SearchInput(org="o", namespace="n", query="q"))
-        rr.flush_deferred(
+        await rr.flush_deferred(
             {"memory": {"results": [{"content_excerpt": "x"}]}},
             dropped=[{"content_excerpt": "x"}] * 2,
             kept={"memory.results": (0, 1, 3)},
