@@ -3675,6 +3675,11 @@ settings:
   # is refused with 422 `limit_exceeded`, which names this setting. [live]
   # knowledge_fetch_max_items: 20
 
+  # The most documents, 1 to 50, one knowledge.get with `fresh` reads from their
+  # sources; a call naming more is refused with 422 `limit_exceeded`, which names this
+  # setting. [live]
+  # knowledge_fetch_fresh_max_items: 10
+
   # The factor, 0 to 1, a search with `lifecycle: down_rank` multiplies an archived
   # source's or namespace's hit score by; a namespace's archived_down_rank_factor
   # overrides it for its hits. [live]

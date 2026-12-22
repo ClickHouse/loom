@@ -505,7 +505,12 @@ answers the item's current state (`server/live/app/fresh.py`). `fresh.item_of` n
 copy a document row is (`server.core.fresh.FreshItem`): the row must be one a source's
 sync wrote, under the source's tag, or for a mirrored copy under its registration's
 `source-id:` tag and address. `fresh.verify` reads it in one `verify` leg and answers
-`Fresh`, or `FreshUnavailable` with the reason none was read.
+`Fresh`, or `FreshUnavailable` with the reason none was read. `changed` compares the
+item's revision with the copy's; for a copy written without one, the text is asked for
+and its hash compared with the copy's, and no text is answered. `knowledge.get` with `fresh`
+runs one for each document it serves, once the copy is authorized
+(`server/knowledge/app/fresh_reads.py`,
+[reading a document from its source now](../features/knowledge.md#reading-a-document-from-its-source-now)).
 
 Each kind registers one reader (`server/knowledge/app/read_item.py`):
 

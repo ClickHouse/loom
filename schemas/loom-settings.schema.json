@@ -4177,6 +4177,13 @@
           "type": "integer",
           "description": "Days a retired entity record still resolves its address, 1 to 3,650; a record retired longer ago reads as absent."
         },
+        "knowledge_fetch_fresh_max_items": {
+          "default": 10,
+          "maximum": 50,
+          "minimum": 1,
+          "type": "integer",
+          "description": "The most documents, 1 to 50, one knowledge.get with `fresh` reads from their sources; a call naming more is refused with 422 `limit_exceeded`, which names this setting."
+        },
         "knowledge_fetch_max_items": {
           "default": 20,
           "maximum": 200,
