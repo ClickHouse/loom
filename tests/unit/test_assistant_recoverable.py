@@ -13,7 +13,7 @@ import pydantic
 import pytest
 from starlette.responses import JSONResponse, Response
 
-from server.assistant.app import ledger_facts, tools
+from server.assistant.app import ledger_facts, outcomes, tools
 from server.assistant.domain.recoverable import (
     MESSAGE_MAX,
     Recoverable,
@@ -162,11 +162,21 @@ def test_a_refusal_the_model_cannot_correct_ends_the_answer_under_fixed_text(
 
 
 def test_a_rate_limited_call_ends_the_answer_with_its_wait(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A Loom 429 ends the answer `RATE_LIMITED` with its wait and no reason: the client
+    reads it as `rate_limited`, and the refusal counter's label is `none`."""
     _replying(monkeypatch, tools.Refusal({"code": "RATE_LIMITED", "retry_after_s": 7}, ""))
+    refusals: list[str] = []
+    monkeypatch.setattr(metrics, "record_assistant_refusal", refusals.append)
     native = tools.Tools("acme", "acme-handbook", "t", "r")
     with pytest.raises(RateLimitedError) as ended:
         asyncio.run(tool_call(native, SEARCH, {"query": "q"}, origin="model_tool"))
-    assert ended.value.extra["retry_after_s"] == 7
+    assert ended.value.extra["retry_after_s"] == 7 and "reason" not in ended.value.extra
+    detail = outcomes.with_outcome(ended.value.to_detail(), ended.value.status_code)
+    assert (detail["code"], detail["outcome"], refusals) == (
+        "RATE_LIMITED",
+        "rate_limited",
+        ["none"],
+    )
 
 
 def test_a_recoverable_call_counts_against_the_tool_budget_and_leaves_no_receipt(

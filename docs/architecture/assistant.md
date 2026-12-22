@@ -703,15 +703,18 @@ compared as casefolded words, null values left out and a search's filters as the
 applies them; a page of a search's hits is keyed by its handle alone. A call whose key an
 earlier call of the answer holds, in an earlier turn or the same one, is not sent and not
 counted: the model reads `{"repeat_of": "<call id>"}`, naming the call that ran, whose
-result it holds. A call the op refused as the model can correct keeps its key, so sending
-it again repeats the refusal; one the host refused before sending holds no key, so it is
-refused and counted again.
+result it holds. A call the op refused as the model can correct holds instead the key of
+its arguments exactly as sent, nothing folded or left out: the key above leaves out values
+the search refuses, a blank `since` or a `date` it does not take, so sending the refused
+call again repeats the refusal, and its correction runs. One the host refused before
+sending holds no key, so it is refused and counted again.
 
 A `search.query`, `memory.search` or `knowledge.search` call that differs from earlier
-ones only by a larger `top_k` or `limit` runs, and its result holds only the hits no
-earlier one returned, with `widens`, the id of the widest earlier call, and
-`already_returned`, how many hits it left out. A hit is known by its `ref`, else its
-memory key and version, else its document address, section and chunk.
+ones only by a larger `top_k` or `limit` (a call that names neither searches at the op's
+default) runs, and its result holds only the hits no earlier one returned, with
+`widens`, the id of the widest earlier call, and `already_returned`, how many hits it
+left out. A hit is known by its `ref`, else its memory key and version, else its
+document address, section and chunk.
 
 ### Corpus mode
 

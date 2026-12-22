@@ -276,9 +276,8 @@ class AssistantCompletion(BaseModel):
     tool_calls: int = Field(
         ge=0,
         description=(
-            "The tool calls its tool budget counted, host context and calls refused as the "
-            "model can correct included; a repeat and a call refused after the wrap-up are "
-            "not counted."
+            "The tool calls its tool budget counted: host context and calls refused as the "
+            "model can correct; not repeats or calls refused after the wrap-up."
         ),
     )
     run_id: str = Field(description="The answer's id: its tool calls' run_id on the ledger.")

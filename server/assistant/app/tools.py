@@ -22,7 +22,14 @@ from server.assistant.domain.recoverable import (
     list_cap_refusal,
     schema_refusal,
 )
-from server.assistant.domain.repeat import hit_ids, repeat_key, unseen, widen_key
+from server.assistant.domain.repeat import (
+    WIDEN_FIELDS,
+    hit_ids,
+    repeat_key,
+    sent_key,
+    unseen,
+    widen_key,
+)
 from server.assistant.domain.searched import page_handle
 from server.clients._http import new_client
 from server.core import request_work, shielded
@@ -161,12 +168,13 @@ class Widest(NamedTuple):
 @dataclass
 class Prepared:
     """A call that passed every check and is ready to send: its record (outcome and
-    result filled when it ran), the tool name, the key of the search it runs or
-    continues, the search without its width and the width (`repeat.widen_key`), and,
-    for a search wider than every earlier one, the widest of those (`Tools.widths`)."""
+    result filled when it ran), the tool name, its repeat key, the key of the search it
+    runs or continues, the search without its width and the width (`repeat.widen_key`),
+    and, for a search wider than every earlier one, the widest of those (`Tools.widths`)."""
 
     record: CallRecord
     tool: str
+    key: str
     search: str
     width_key: tuple[str, int] | None
     narrower: Widest | None
@@ -200,7 +208,8 @@ class Tools:
         # The calls the tool budget counts: those sent, and those the host refused itself.
         self.calls_used = 0
         # Each request's repeat key, mapped to the call that sent it first. A key is held
-        # from the moment its call passes its checks.
+        # from the moment its call passes its checks; a call the op refused as the model
+        # can correct holds its `repeat.sent_key` instead.
         self.seen: dict[str, Sent] = {}
         # Each page handle a reply's `cut.next` named, mapped to the key of the search it
         # continues: a page call carries no filters to key that search by.
@@ -340,10 +349,10 @@ class Tools:
         )
         record.arguments = args
         key = repeat_key(op.name, args)
-        if (first := self.seen.get(key)) is not None:
+        if (first := self.seen.get(key) or self.seen.get(sent_key(op.name, args))) is not None:
             record.outcome, record.result = "repeat", {"repeat_of": first.call_id}
             return record
-        width_key = widen_key(op.name, args)
+        width_key = widen_key(op.name, args, _default_widths(op))
         widest = self.widths.get(width_key[0]) if width_key else None
         narrower = widest if width_key and widest and widest.width < width_key[1] else None
         # A repeat costs nothing, so the budget is checked only for a call that is sent.
@@ -355,7 +364,7 @@ class Tools:
         search = self.pages.get(handle, key) if handle else key
         self.seen[key] = Sent(call_id, search)
         self.calls_used += 1
-        return Prepared(record, name, search, width_key, narrower)
+        return Prepared(record, name, key, search, width_key, narrower)
 
     def _host_refused(self, record: CallRecord, refusal: Recoverable) -> CallRecord:
         """`record` refused by the host before any request, as the model can correct:
@@ -397,6 +406,12 @@ class Tools:
                 # same handles while its hits have not changed (`search_pages.store_page`):
                 # neither the search nor any of its pages is a completed request any more.
                 self.seen = {k: v for k, v in self.seen.items() if v.search != p.search}
+            else:
+                # The repeat key folds a value the op refuses, a blank `since` say, into
+                # the key of the call without it: held by what it sent, the refused call
+                # is repeated only by an identical resend, and its correction is sent.
+                self.seen.pop(p.key, None)
+                self.seen[sent_key(record.op, record.arguments)] = Sent(record.call_id, p.search)
             return _refused(record, "recoverable", refusal)
         result = reply
         if p.narrower is not None:
@@ -569,6 +584,12 @@ def _next_call(result: dict[str, Any]) -> str:
     if not isinstance(tool, str) or not isinstance(arguments, dict):
         return ""
     return _signature(tool, arguments)
+
+
+def _default_widths(op: Operation) -> dict[str, Any]:
+    """The width a call of `op` naming none searches at, by `repeat.WIDEN_FIELDS` name."""
+    fields = op.input_model.model_fields
+    return {f: fields[f].default for f in WIDEN_FIELDS if f in fields}
 
 
 def _next_page(result: dict[str, Any]) -> str:

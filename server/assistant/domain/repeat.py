@@ -40,16 +40,29 @@ def repeat_key(op: str, arguments: Mapping[str, Any]) -> str:
             if v is not None and k not in filters and k != "page"
         }
         sent |= search_filters(op, arguments)
-    canonical = json.dumps([op, sent], sort_keys=True, separators=(",", ":"), ensure_ascii=False)
-    return hashlib.sha256(canonical.encode()).hexdigest()
+    return _digest([op, sent])
 
 
-def widen_key(op: str, arguments: Mapping[str, Any]) -> tuple[str, int] | None:
-    """The key of the call without its width (`WIDEN_FIELDS`) and the width, for a call of
-    a widenable op that names one; None for any other call and for a page."""
+def sent_key(op: str, arguments: Mapping[str, Any]) -> str:
+    """The key of a call of `op` by its `arguments` exactly as sent, nothing folded or left
+    out, and never a `repeat_key`: the key a call the op refused holds, since `repeat_key`
+    folds values the op refuses (a blank `since`, a `date` it does not take) into the key
+    of the call without them. Only an identical resend repeats the refusal; its correction
+    is sent."""
+    return _digest(["sent", op, dict(arguments)])
+
+
+def widen_key(
+    op: str, arguments: Mapping[str, Any], defaults: Mapping[str, Any]
+) -> tuple[str, int] | None:
+    """The key of the call without its width (`WIDEN_FIELDS`) and the width: the one the
+    call names, else the one `op` runs a call naming none at (`defaults`, by field). None
+    for a call of any other op and for a page."""
     if op not in WIDENABLE_OPS or page_handle(arguments):
         return None
-    width = next((v for f in WIDEN_FIELDS if type(v := arguments.get(f)) is int), None)
+    width = next(
+        (v for f in WIDEN_FIELDS if type(v := arguments.get(f, defaults.get(f))) is int), None
+    )
     if width is None:
         return None
     rest = {k: v for k, v in arguments.items() if k not in WIDEN_FIELDS}
@@ -82,6 +95,11 @@ def unseen(result: Mapping[str, Any], seen: frozenset[str]) -> tuple[dict[str, A
     return out, removed
 
 
+def _digest(value: Any) -> str:
+    canonical = json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return hashlib.sha256(canonical.encode()).hexdigest()
+
+
 def _hits(result: Mapping[str, Any]) -> list[Mapping[str, Any]]:
     lists = [result.get(name) for name in _HIT_LISTS]
     lists += [s.get("results") for n in _SECTIONS if isinstance(s := result.get(n), Mapping)]
@@ -100,4 +118,12 @@ def _identity(hit: Mapping[str, Any]) -> str:
     return ""
 
 
-__all__ = ["WIDENABLE_OPS", "WIDEN_FIELDS", "hit_ids", "repeat_key", "unseen", "widen_key"]
+__all__ = [
+    "WIDENABLE_OPS",
+    "WIDEN_FIELDS",
+    "hit_ids",
+    "repeat_key",
+    "sent_key",
+    "unseen",
+    "widen_key",
+]

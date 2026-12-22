@@ -7,14 +7,17 @@ from __future__ import annotations
 import asyncio
 from typing import Any
 
+import pydantic
 import pytest
 from starlette.responses import Response
 
 from server.assistant.app import ledger_facts, tools
-from server.assistant.domain.repeat import hit_ids, repeat_key, unseen, widen_key
+from server.assistant.domain.repeat import hit_ids, repeat_key, sent_key, unseen, widen_key
+from server.operations.registry import OPERATIONS_BY_NAME
 from tests.unit._assistant_script import Turn, run_answer, tool_call
 
 SEARCH = "loom_knowledge_search"
+WIDTHS = {"top_k": 5}
 
 
 @pytest.mark.parametrize(
@@ -52,13 +55,15 @@ def test_calls_that_send_another_request_differ(
 
 
 def test_a_wider_search_shares_the_key_of_its_narrower_one() -> None:
-    five = widen_key("knowledge.search", {"query": "q", "top_k": 5})
-    ten = widen_key("knowledge.search", {"query": "q", "top_k": 10})
+    five = widen_key("knowledge.search", {"query": "q", "top_k": 5}, WIDTHS)
+    ten = widen_key("knowledge.search", {"query": "q", "top_k": 10}, WIDTHS)
     assert five is not None and ten is not None
     assert (five[0], five[1], ten[1]) == (ten[0], 5, 10)
-    assert widen_key("knowledge.search", {"query": "q"}) is None
-    assert widen_key("knowledge.search", {"page": "p-1", "top_k": 5}) is None
-    assert widen_key("knowledge.get", {"source_uri": "a", "limit": 5}) is None
+    # A call that names no width searches at its op's default.
+    assert widen_key("knowledge.search", {"query": "q"}, WIDTHS) == five
+    assert widen_key("knowledge.search", {"query": "q"}, {}) is None
+    assert widen_key("knowledge.search", {"page": "p-1", "top_k": 5}, WIDTHS) is None
+    assert widen_key("knowledge.get", {"source_uri": "a", "limit": 5}, {"limit": 5}) is None
 
 
 def test_a_hit_is_known_by_its_ref_key_or_address() -> None:
@@ -81,19 +86,19 @@ def _hits(count: int) -> list[dict[str, Any]]:
     return [{"source_uri": f"kb://acme/{i}.md", "chunk_idx": 0} for i in range(count)]
 
 
+# The first search names its width, or names none and searches at the op's default.
+@pytest.mark.parametrize("first", [{"query": "q", "top_k": 5}, {"query": "q"}])
 def test_a_wider_search_returns_only_the_hits_not_returned(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, first: dict[str, Any]
 ) -> None:
     async def request(self: tools.Tools, name: str, args: dict[str, Any]) -> dict[str, Any]:
-        return {"results": _hits(args["top_k"])}
+        return {"results": _hits(args.get("top_k", 5))}
 
     monkeypatch.setattr(tools.Tools, "_request", request)
     native = tools.Tools("acme", "acme-handbook", "t", "r")
 
     async def scenario() -> None:
-        await tool_call(
-            native, SEARCH, {"query": "q", "top_k": 5}, origin="model_tool", call_id="c1"
-        )
+        await tool_call(native, SEARCH, first, origin="model_tool", call_id="c1")
         wider = await tool_call(
             native, SEARCH, {"query": "q", "top_k": 10}, origin="model_tool", call_id="c2"
         )
@@ -154,6 +159,48 @@ def test_a_refused_call_sent_again_repeats_its_refusal(monkeypatch: pytest.Monke
 
     asyncio.run(scenario())
     assert (len(sent), native.calls_used) == (1, 1)
+
+
+@pytest.mark.parametrize(
+    "refused",
+    [{"since": ""}, {"date": ""}, {"date": "updated"}, {"tags": [1]}, {"sources": [""]}],
+)
+def test_the_correction_of_a_refused_call_is_sent(
+    monkeypatch: pytest.MonkeyPatch, refused: dict[str, Any]
+) -> None:
+    """The repeat key leaves out a value the search refuses, so the refused call holds
+    the key of what it sent: sent again it repeats its refusal, and the call without the
+    value runs."""
+    sent: list[dict[str, Any]] = []
+    body = {"code": "VALIDATION_FAILED", "category": "input", "message": "invalid input"}
+
+    async def request(self: tools.Tools, name: str, args: dict[str, Any]) -> tools.Reply:
+        sent.append(args)
+        try:
+            OPERATIONS_BY_NAME["knowledge.search"].input_model.model_validate(args)
+        except pydantic.ValidationError:
+            return tools.Refusal(body, "")
+        return {"results": []}
+
+    monkeypatch.setattr(tools.Tools, "_request", request)
+    native = tools.Tools("acme", "acme-handbook", "t", "r")
+    call, corrected = {"query": "deploy freeze", **refused}, {"query": "deploy freeze"}
+    assert repeat_key("knowledge.search", call) == repeat_key("knowledge.search", corrected)
+    assert sent_key("knowledge.search", call) != sent_key("knowledge.search", corrected)
+
+    async def scenario() -> None:
+        first = await tool_call(native, SEARCH, call, origin="model_tool", call_id="c1")
+        assert first.outcome == "recoverable"
+        again = await tool_call(native, SEARCH, call, origin="model_tool", call_id="c2")
+        assert (again.outcome, again.result) == ("repeat", {"repeat_of": "c1"})
+        fixed = await tool_call(native, SEARCH, corrected, origin="model_tool", call_id="c3")
+        assert (fixed.outcome, fixed.result) == ("ok", {"results": []})
+        # Once the correction ran, it is the call its key repeats.
+        rerun = await tool_call(native, SEARCH, corrected, origin="model_tool", call_id="c4")
+        assert (rerun.outcome, rerun.result) == ("repeat", {"repeat_of": "c3"})
+
+    asyncio.run(scenario())
+    assert (len(sent), native.calls_used) == (2, 2)
 
 
 def test_the_same_call_twice_in_one_turn_runs_once(monkeypatch: pytest.MonkeyPatch) -> None:
