@@ -564,6 +564,7 @@ class _Auth:
     org = ORG
     subject = "sa:agent-x"
     bot_flags = NO_FLAGS
+    impersonated_by = act = ""
     # What a refusal reads to say whether a role is held without being wielded: none is.
     roles = wielded_roles = ()
 
