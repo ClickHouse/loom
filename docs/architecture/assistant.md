@@ -663,8 +663,9 @@ returns `complete: false`, and to cite only the hits and reads of this answer.
 `source_uri`, `chars`, `lines` and `revision`, in both modes, so an answer outside
 corpus mode also reads a long document a page at a time and the revision a citation
 names. An option the read surface lists that the op does not take is not offered. The
-model is never offered a namespace, the reply budget, a live read, `fields` or `format`
-(the citation check reads results whole), or the link and facet options, and a call that
+model is never offered a namespace, the reply budget, a live read, `fields`, `format` or
+`snippet_chars` (the citation check reads results whole), `loom_fetch`'s `items` (it
+checks one document a reply), or the link and facet options, and a call that
 names one is refused as outside the tool's schema. `reply_chars` is the exception: a
 reply's `cut.next` names it, and the host replaces it. The host sends `loom_search` no
 namespace; the connection forces `namespace_scope: "this"` and `explain: false`, so the

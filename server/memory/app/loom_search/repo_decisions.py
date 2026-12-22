@@ -61,8 +61,9 @@ async def search_repo_decisions(
         since=mem_input.since,
         until=mem_input.until,
         exclude_keys=list(mem_input.exclude_keys),
-        # Credited only where the base search records usage (`credit_merged_hits`).
-        auto_touch=mem_input.auto_touch,
+        # Credited only where the base search records usage (`credit_merged_hits`), and
+        # there as the repository namespace's own retrieval defaults say.
+        **({} if mem_input.auto_touch else {"auto_touch": False}),
         # Pinned to the stored clip, so a `unit` request spends no body budget on this
         # leg; an excerpt would serve a decision as stored too. bodies="none" still serves
         # keys only.

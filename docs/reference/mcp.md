@@ -923,7 +923,7 @@ when it is `private`. A `coding` URL with `schema_profile=compact`, and any `plu
 | `tasks`, `standard`                            |    16 |  19,431 |  19.4 |  4,857 |
 | `tracker`, `standard`                          |    16 |  23,695 |  23.7 |  5,923 |
 | `readonly`, `standard`                         |    47 |  53,172 |  53.2 | 13,293 |
-| `assistant`, `standard`                        |    35 |  53,385 |  53.4 | 13,346 |
+| `assistant`, `standard`                        |    36 |  57,103 |  57.1 | 14,275 |
 | `all`, `standard`                              |    80 | 113,757 | 113.8 | 28,439 |
 | `context`, `standard`                          |     3 |   8,380 |   8.4 |  2,095 |
 | `core+context`, `standard`                     |    10 |  24,735 |  24.7 |  6,183 |
@@ -931,7 +931,7 @@ when it is `private`. A `coding` URL with `schema_profile=compact`, and any `plu
 
 `compact` and `full` keep a roster's tools and change the schemas. On the toolsets
 without a `compact` row, `compact` is `atomic` 17,423 bytes, `tasks` 14,165,
-`tracker` 13,866, `readonly` 40,736, `assistant` 42,306, `all` 83,746, `context` 7,091,
+`tracker` 13,866, `readonly` 40,736, `assistant` 45,501, `all` 83,746, `context` 7,091,
 `core+context` 16,933 and `coding+context` 35,350. `full` on `all` is 483,630 bytes
 (120,907 tokens).
 

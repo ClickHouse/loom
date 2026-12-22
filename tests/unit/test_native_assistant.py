@@ -838,7 +838,7 @@ def test_the_model_reads_the_rest_of_any_cut_reply_by_its_position(
     bound = settings.assistant_max_tool_result_chars
     follow = {
         "query": "rotate a token",
-        "reply_chars": bound,
+        "reply_chars": bound - tools.RESULT_HEADROOM_CHARS,
         "reply_offset": 1,
         "reply_item_offset": 4000,
         "reply_set": "a" * 32,
@@ -898,7 +898,7 @@ def _cut_code_read() -> tuple[dict[str, Any], dict[str, Any]]:
             "lesson_namespaces": ["ns"],
             "token_budget": bound // 8,
             "consumer": "loom-assistant",
-            "reply_chars": bound,
+            "reply_chars": bound - tools.RESULT_HEADROOM_CHARS,
         }
     )
     op = OPERATIONS_BY_NAME["code.symbol"]
@@ -960,7 +960,7 @@ def test_the_model_reads_the_rest_of_a_cut_code_read_by_its_position(
     assert {k: continued[k] for k in position} == position
     assert continued["namespaces"] == follow["namespaces"]
     assert continued["token_budget"] == first_call["token_budget"] == bound // 8
-    assert continued["reply_chars"] == bound
+    assert continued["reply_chars"] == bound - tools.RESULT_HEADROOM_CHARS
     assert not {"namespace", "lesson_namespaces"} & continued.keys()
 
 

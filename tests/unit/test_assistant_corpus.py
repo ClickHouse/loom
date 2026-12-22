@@ -42,6 +42,7 @@ _WITHHELD: dict[str, dict[str, str]] = {
         "reply_chars": "every call is sent the tool result bound as its reply budget",
         "fields": "the citation check reads each hit whole",
         "format": "the citation check reads each hit whole",
+        "snippet_chars": "the citation check reads each hit whole",
         "live": "a live read is the request's option, not the model's",
         "namespaces": "the answer reads its own namespace alone",
         "linked_to": "an answer cites a document or a memory, never a link between them",
@@ -52,6 +53,7 @@ _WITHHELD: dict[str, dict[str, str]] = {
     "knowledge.get": {
         "namespace": "the answer reads its own namespace alone",
         "fields": "the citation check reads the document whole",
+        "items": "the citation check reads one document a reply",
         "links": "an answer cites a document or a memory, never a link between them",
     },
 }

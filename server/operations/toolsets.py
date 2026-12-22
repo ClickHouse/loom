@@ -626,8 +626,9 @@ ASSISTANT_LIST_CAPS: dict[str, dict[str, int]] = {"namespace.worklist": {"kinds"
 # `loom_fetch` that their input takes and an answer may choose, plus the literal and
 # prefix filters an identifier or a repository needs: not the ones the connection forces
 # or the answer sets (the namespaces, the reply budget, a live read), the shapes the
-# citation check reads whole (`fields`, `format`), or the link and facet reads
-# (`tests/unit/test_assistant_corpus.py` holds each name left out, with its reason).
+# citation check reads whole (`fields`, `format`, `snippet_chars`), several documents in
+# one read (`items`), or the link and facet reads (`tests/unit/test_assistant_corpus.py`
+# holds each name left out, with its reason).
 ASSISTANT_OP_INPUTS: dict[str, frozenset[str]] = {
     "knowledge.search": frozenset(
         {"query", "top_k", "kinds", "sources", "tags", "uri_prefix", "since", "until", "date"}
