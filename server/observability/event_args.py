@@ -576,7 +576,7 @@ TEXT_KEYS: frozenset[str] = frozenset(
 # the refs it excludes name memory keys, and the namespaces a search names may be ones the
 # caller cannot read, which no row names. `fields`, the output fields a read keeps, is a
 # list whose length says how narrow the reply was asked to be, and `items`, the documents
-# one `knowledge.get` names, how many it read.
+# one `knowledge.get` names, how many it names.
 COUNTED_KEYS: frozenset[str] = frozenset(
     {"sources", "kinds", "exclude", "namespaces", "fields", "items"}
 )

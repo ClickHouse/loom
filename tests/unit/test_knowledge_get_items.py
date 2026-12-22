@@ -46,6 +46,7 @@ from server.knowledge.app import (
     source_publication,
 )
 from server.knowledge.app.read_receipts import receipted_knowledge_get
+from server.knowledge.domain import fetch_page
 from server.knowledge.store import documents
 from server.memory.app import read_receipts as rr
 from server.memory.domain.read_receipts import (
@@ -469,6 +470,41 @@ async def test_a_budget_that_serves_no_page_names_the_least_with_the_items(
     assert (out.items or [])[0].content and units.reply_chars(out.model_dump(mode="json")) <= least
 
 
+@pytest.mark.parametrize("first", ["docs/absent.md", "docs/1.md"])
+async def test_a_first_item_with_no_page_to_cut_is_refused_when_it_does_not_fit(
+    world: dict[str, Any], first: str
+) -> None:
+    """A missing first item, and one whose `fields` leave `content` out, has no text a
+    page could cut: under a budget that leaves it no room beside the rest held as deferred
+    the call is refused, naming the least budget that serves it, never answered over the
+    budget."""
+    fields = {} if first == "docs/absent.md" else {"fields": ["title"]}
+    asked = _items(first, "docs/2.md", "docs/3.md", reply_chars=1_000, **fields)
+    with pytest.raises(ReplyBudgetTooSmallError) as raised:
+        await _get(asked, 1_000)
+    detail = raised.value.extra
+    assert detail["narrow"] == ["items", "fields"] and detail["bound_by"] == "call"
+    least = detail["min_reply_chars"]
+    out = await _get(asked.model_copy(update={"reply_chars": least}), least)
+    assert units.reply_chars(out.model_dump(mode="json")) <= least
+    assert [item.deferred for item in out.items or []] == [False, True, True]
+    assert out.cut is not None and out.cut.next is not None
+    with pytest.raises(ReplyBudgetTooSmallError):
+        await _get(asked.model_copy(update={"reply_chars": least - 1}), least - 1)
+
+
+async def test_a_paged_first_item_fills_the_budget_beside_the_rest(
+    world: dict[str, Any],
+) -> None:
+    """The margin for what the sent reply adds is held once, for the whole answer: the
+    page of a long first item takes the budget but that margin and the rest held as
+    deferred."""
+    out = await _get(_items(LONG, "docs/1.md", reply_chars=BUDGET), BUDGET)
+    size = units.reply_chars(out.model_dump(mode="json"))
+    margin = fetch_page.PAGE_MARGIN_CHARS
+    assert BUDGET - 2 * margin < size <= BUDGET - margin
+
+
 @dataclasses.dataclass(eq=False)
 class _Proof:
     """The publication proof of a mirrored copy's read, as the read retains it."""
@@ -517,6 +553,8 @@ async def test_a_deferred_item_keeps_no_publication_proof_of_its_read() -> None:
         {"turns_cursor": "c"},
         {"draft": "mine"},
         {"draft_id": "11111111-1111-4111-8111-111111111111"},
+        {"reply_offset": 0},
+        {"reply_set": "0" * 32},
     ],
 )
 async def test_items_with_single_document_options_are_refused(

@@ -757,11 +757,13 @@ class KnowledgeClient:
         item served a page at a time is read on by its own `cut.next` and returned as one
         answer, its pages' `content` joined and its `range` spanning them; one whose last
         page is not `complete` says so, and one whose pages read two versions of the text
-        says `set_changed`. The answer's `degraded` and `ignored_args` gather those of
-        every answer the server sent. `reply_chars` bounds each answer the server
-        sends; without it an answer over HTTP holds every item whole. `fields` keeps only
-        those fields of each item, as `get` does, and `include_hidden` and
-        `include_superseded` apply to every item.
+        says `set_changed`. An item the server deferred with no `cut.next` that reads it
+        stays `deferred: True`, after every item read, and the answer says
+        `truncated: True` with that answer's `cut`. The answer's `degraded` and
+        `ignored_args` gather those of every answer the server sent. `reply_chars` bounds
+        each answer the server sends; without it an answer over HTTP holds every item
+        whole. `fields` keeps only those fields of each item, as `get` does, and
+        `include_hidden` and `include_superseded` apply to every item.
 
         The server bounds how many documents one call names (`knowledge_fetch_max_items`,
         20 unless an admin changed it): more is refused (`ValidationError`, reason
@@ -788,13 +790,16 @@ class KnowledgeClient:
                     pages = [page async for page in self._follow(item)]
                     posted += pages
                     whole.append(_join_pages([item, *pages]))
+        # The last answer names no `cut.next`: the items it deferred stay unread.
+        last = answers[-1]
+        left = [item for item in last.get("items") or [] if item.get("deferred")]
         return {
             **first,
             **_notes_of(posted),
             "found": any(item.get("found") for item in whole),
-            "items": whole,
-            "truncated": False,
-            "cut": None,
+            "items": [*whole, *left],
+            "truncated": bool(left),
+            "cut": last.get("cut") if left else None,
         }
 
     async def _follow(self, answer: dict[str, Any]) -> AsyncGenerator[dict[str, Any], None]:

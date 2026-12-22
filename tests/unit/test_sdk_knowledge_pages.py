@@ -2,7 +2,8 @@
 reply_chars=)` sends each field only when given and returns one page; `get_pages` yields
 every page, posting each `cut.next` as given, and stops with `NotAppliedError` on a server
 that does not apply a continuation, as a server a release behind answers one; `get_many`
-reads several documents to their ends, deferred items and pages alike, into one answer."""
+reads several documents to their ends, deferred items and pages alike, into one answer,
+and keeps deferred an item no `cut.next` reads."""
 
 from __future__ import annotations
 
@@ -193,6 +194,24 @@ def test_get_many_follows_cut_next_until_no_item_is_deferred() -> None:
     assert (first["reply_chars"], first["fields"]) == (900, ["content"])
     assert "source_uri" not in first and "include_superseded" not in first
     assert sent[1] == ("/v1/knowledge.get", {"org": "o", **answers[0]["cut"]["next"]["arguments"]})
+
+
+def test_get_many_keeps_an_item_deferred_with_no_cut_next() -> None:
+    """An answer that defers an item and names no `cut.next` that reads it: the item is
+    returned deferred after those read, and the answer says it is truncated, so a caller
+    that pairs items with the addresses it named sees every one."""
+    deferred = _item("b.md", None, deferred=True)
+    cut = {"reason": "reply_budget", "remaining": 1}
+    stopped = {**_items_answer([_item("a.md", "A"), deferred]), "truncated": True, "cut": cut}
+    out, sent = _run(
+        [stopped], lambda a: a.knowledge.get_many([{"source_uri": "a.md"}, {"source_uri": "b.md"}])
+    )
+    assert [(i["source_uri"], i["deferred"]) for i in out["items"]] == [
+        ("a.md", False),
+        ("b.md", True),
+    ]
+    assert (out["found"], out["truncated"], out["cut"]) == (True, True, cut)
+    assert len(sent) == 1
 
 
 def test_get_many_reads_a_paged_item_to_its_end() -> None:

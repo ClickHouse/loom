@@ -440,8 +440,10 @@ async def _cat_items(args: argparse.Namespace, agent: Agent, targets: list[str])
     """Several documents in one answer (`knowledge.get_many`), each read to its end: each
     found one's text under its `==> address <==` line, each other one named on standard
     error, in the order named, then what the answers say they are missing. --json prints
-    the array of the documents' answers. A read that stopped short (as `_cat_pages` says)
-    is named with where it stopped. Exits 2 when a document was not found, a read stopped
+    the array of the documents' answers in place of the text, and names the others on
+    standard error all the same. A read that stopped short (as `_cat_pages` says) is
+    named with where it stopped, and a document the server left unread (`deferred`) as
+    stopped at the start of its span. Exits 2 when a document was not found, a read stopped
     short or the addresses resolve to more than one org, as `cat` of one address does,
     else 1 when no document holds text in the range."""
     if args.turns:
@@ -475,11 +477,15 @@ async def _cat_items(args: argparse.Namespace, agent: Agent, targets: list[str])
     start = args.chars[0] if args.chars else 0  # where the text each read asks for starts
     printed = failed = False
     for target, item in zip(targets, items, strict=True):
-        if not item.get("found"):
+        if item.get("deferred"):  # unread: the server named no call that reads it
+            sys.stdout.flush()
+            _stopped(target, start, None, CLI_TEXT["cli.files.cut_short"])
             failed = True
-            if not args.json:
-                sys.stdout.flush()
-                _missing(target, item, namespace=str(item.get("namespace") or agent.namespace))
+            continue
+        if not item.get("found"):
+            sys.stdout.flush()
+            _missing(target, item, namespace=str(item.get("namespace") or agent.namespace))
+            failed = True
             continue
         content = str(item.get("content") or "")
         if not args.json:

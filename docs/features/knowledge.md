@@ -6121,11 +6121,11 @@ loom docs cat docs/runbook.md knowledge:support/faq.md
 - **Past the reply budget.** Under a reply budget the documents are served in order while
   they fit; the rest answer `deferred: true` with their address alone (`found: null`),
   and the answer's `cut.next` is the call that reads them, with `cut.remaining` counting
-  them. The first document is always served: when it is longer than the budget, a page of
-  it, whose own `cut.next` reads on as for a read of one document. A budget too small for
-  a page of the first document beside the rest is refused with
-  `reason: "reply_budget_too_small"`, offering to narrow by `items` (fewer, or each with
-  its own range) or `fields`.
+  them. The first document is served whole or, when its text is longer than the budget,
+  a page of it, whose own `cut.next` reads on as for a read of one document. A budget too
+  small for the first document, or a page of it, beside the rest is refused with
+  `reason: "reply_budget_too_small"`, naming the least budget that serves it and offering
+  to narrow by `items` (fewer, or each with its own range) or `fields`.
 - **Refused together.** `items` with `source_uri`, `lines`, `chars`, `known_as_of`,
   `revision`, `include_turns`, `turns_cursor`, `draft`, `draft_id`, `reply_offset`,
   `reply_set` or `reply_unit` answers 422 `reason: "items_with_source_uri"`, its
@@ -6137,15 +6137,18 @@ loom docs cat docs/runbook.md knowledge:support/faq.md
 `loom docs cat` with several addresses reads them in one call and prints each document
 under a `==> <address> <==` line; `--json` prints one array of the documents' answers.
 It reads every document to its end, following `cut.next` while documents are deferred,
-then each page of a document served a page at a time. A document that was not found,
-and one whose pages read two versions of its text or whose text was cut with no
-`cut.next`, which is printed as read and named with where it stopped, makes `cat` exit
-2, as with one address; it exits 1 when no document holds a line in the range. The
+then each page of a document served a page at a time. A document that was not found is
+named on standard error, with `--json` too. One whose pages read two versions of its
+text or whose text was cut with no `cut.next` is printed as read and named with where it
+stopped, and one left deferred with no `cut.next` is named as stopped where its range
+starts. Any of them makes `cat` exit 2, as with one address; it exits 1 when no document
+holds a line in the range. The
 addresses are read in one org, so a file of a checkout whose repository is in another
 org than the other addresses is refused. The Python client's `knowledge.get_many(items)`
 reads the same way and returns one answer whose items each hold a whole document, or
 the whole range asked, with the notes (`degraded`, `ignored_args`) of every answer it
-read; `get` keeps reading one. A server a release behind refuses `items` with a 422, as
+read; an item left deferred with no `cut.next` stays `deferred: true`, and the answer
+then says `truncated: true`. `get` keeps reading one. A server a release behind refuses `items` with a 422, as
 it needs `source_uri` ([rolling upgrades](../architecture/rolling-upgrades.md)).
 
 ### Grepping lines

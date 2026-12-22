@@ -1033,11 +1033,33 @@ def test_cat_of_several_with_one_missing_names_it_and_exits_2(
     wired: Wire, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """As `cat` of the missing address alone exits."""
-    wired(ScriptedServer(knowledge_get=[_several(_item("a.md", "one"), _item("gone.md", None))]))
+    replies = [_several(_item("a.md", "one"), _item("gone.md", None))]
+    wired(ScriptedServer(knowledge_get=list(replies)))
     assert _docs(capsys, "cat", "a.md", "gone.md") == (
         2,
         "==> a.md <==\none\n",
         "loom docs cat: gone.md: no such document\n",
+    )
+    # --json prints every answer and names the missing one on standard error all the same.
+    wired(ScriptedServer(knowledge_get=list(replies)))
+    code, out, err = _docs(capsys, "cat", "a.md", "gone.md", "--json")
+    assert (code, err) == (2, "loom docs cat: gone.md: no such document\n")
+    assert json.loads(out) == [_item("a.md", "one"), _item("gone.md", None)]
+
+
+def test_cat_of_several_names_an_item_left_unread_and_exits_2(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """An answer that defers an item and names no `cut.next` that reads it: the item is
+    named as stopped at the start of its span, never as missing."""
+    deferred = {"found": None, "source_uri": "b.md", "namespace": "team", "deferred": True}
+    stopped = {**_several(_item("a.md", "one"), deferred), "truncated": True}
+    wired(ScriptedServer(knowledge_get=[stopped]))
+    assert _docs(capsys, "cat", "a.md", "b.md", "--chars", "5:") == (
+        2,
+        "==> a.md <==\none\n",
+        "loom docs cat: b.md: stopped at character 5: the server cut its answer and names no "
+        "call that reads on\n",
     )
 
 

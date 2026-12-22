@@ -8,9 +8,10 @@ replaces it is looked up. Each other namespace the caller reads leaves what a ca
 names it leaves, before any item is read: the audit row of a restricted one, and the
 judgement of its history rules, whose denial refuses the call. Under a reply budget the
 items are served in order while they fit beside what the rest take as deferred items;
-the first is always served, a page of it when it is long (its own `cut.next` reads on),
-and the rest answer `deferred: true`, read by the answer's `cut.next`. A deferred item
-read in a batch keeps nothing of its read: its publication proofs are dropped with it.
+the first is served, a page of it when it is long (its own `cut.next` reads on), or the
+call is refused, and the rest answer `deferred: true`, read by the answer's `cut.next`. A
+deferred item read in a batch keeps nothing of its read: its publication proofs are
+dropped with it.
 The handler of one read is passed in (`read_one`), so this module imports nothing of
 it."""
 
@@ -47,6 +48,14 @@ ITEMS_SHAPE: Final = "items"
 # level's `chars` and `lines` are refused beside `items`, so the text names each item's.
 _ITEMS_NARROW: Final = ("items", "fields")
 _ITEMS_HINTS: Final = {"items": "items (fewer, or each with its own chars or lines)"}
+# What an item's read gets back of the room the budget leaves beside the rest: the margin
+# its page keeps for what the sent reply adds, which `_held` holds once for the answer,
+# less what a served item adds to the answer its page was fitted in (`"deferred": false`).
+_SHARE_GIVEN_BACK: Final = (
+    PAGE_MARGIN_CHARS
+    - units.reply_chars({"found": True, "deferred": False})
+    + units.reply_chars({"found": True})
+)
 
 ReadOne = Callable[[KnowledgeGetInput], Awaitable[KnowledgeGetOutput]]
 
@@ -88,7 +97,8 @@ async def handle_items(
     """The answer of a call that names `items` (checked and counted by the caller): each
     item served, read by `read_one` and projected to `keep`, then each deferred, with the
     `cut.next` that reads the deferred ones. Raises `ReplyBudgetTooSmallError` when the
-    budget serves no page of the first item beside the rest held as deferred."""
+    budget serves neither the first item nor a page of it beside the rest held as
+    deferred."""
     # In the request's own context: a shape an item's read notes in its gathered task is
     # lost to the transport.
     note_budget_shape(ITEMS_SHAPE)
@@ -114,9 +124,9 @@ async def handle_items(
         room = budget.chars - held
     served: list[FetchItemOut] = []
     used = 0
-    # Each item is read under what the budget leaves beside the rest held as deferred, so
-    # a page of a long first item fits.
-    with budget_share(room):
+    # Each item is read under what the budget leaves beside the rest held as deferred, with
+    # its page's margin given back, so a page of a long first item fits.
+    with budget_share(None if room is None else room + _SHARE_GIVEN_BACK):
         for start in range(0, len(items), _ITEM_READS_AT_ONCE):
             chunk = items[start : start + _ITEM_READS_AT_ONCE]
             for read in await asyncio.gather(*map(one, chunk), return_exceptions=True):
@@ -127,8 +137,12 @@ async def handle_items(
                 answer, keep_proofs = read
                 if room is not None:  # measured under a budget alone
                     size = units.reply_chars(answer.model_dump(mode="json"))
-                    if served and used + size > room:
-                        break
+                    if used + size > room:
+                        if served:
+                            break
+                        # A first item with no text to page (a missing one, `fields`
+                        # without `content`) is served whole or not at all.
+                        raise _too_small(held + size, budget)
                     used += size
                 keep_proofs()
                 served.append(answer)
@@ -199,7 +213,7 @@ def _next_call(input: KnowledgeGetInput, rest: Sequence[FetchItem]) -> NextCall:
         arguments["reply_chars"] = input.reply_chars
     if input.fields:
         arguments["fields"] = list(input.fields)
-    return NextCall(op="knowledge.get", arguments=arguments)
+    return NextCall(op=OP, arguments=arguments)
 
 
 def _held(input: KnowledgeGetInput, items: Sequence[FetchItem], budget: ReplyBudget) -> int:
@@ -211,13 +225,20 @@ def _held(input: KnowledgeGetInput, items: Sequence[FetchItem], budget: ReplyBud
 
 
 def _widened(error: BaseException, held: int, budget: ReplyBudget) -> BaseException:
-    """`error`, raised reading the first item; a budget refusal names the least budget that
-    serves a page of it beside the rest (`held`) and offers to send fewer items."""
+    """`error`, raised reading the first item; a budget refusal, which names the least
+    share the item's read pages it under, names the least budget that leaves that share
+    beside the rest (`held`)."""
     if not isinstance(error, ReplyBudgetTooSmallError):
         return error
+    return _too_small(int(error.extra["min_reply_chars"]) - _SHARE_GIVEN_BACK + held, budget)
+
+
+def _too_small(min_reply_chars: int, budget: ReplyBudget) -> ReplyBudgetTooSmallError:
+    """The refusal of a budget that serves no page of the first item beside the rest:
+    it names the least that does and offers to send fewer items."""
     assert budget.chars is not None and budget.bound_by is not None  # a refusal had a budget
     return ReplyBudgetTooSmallError(
-        min_reply_chars=int(error.extra["min_reply_chars"]) + held,
+        min_reply_chars=min_reply_chars,
         bound_by=budget.bound_by,
         chars=budget.chars,
         narrow=_ITEMS_NARROW,
