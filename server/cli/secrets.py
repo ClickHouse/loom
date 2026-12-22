@@ -568,17 +568,27 @@ def _sealed_under_previous(value: str) -> bool:
     return isinstance(sealed, str) and resealed(UPSTREAM_PURPOSE, sealed) is not None
 
 
-def _sealing_refusal() -> str:
-    """Why this run's seal target, as the connected command's refresh took it
-    (`model_command`), is not the sealing root: the key manager has not unwrapped it, or a
-    replica cannot open it yet; '' when it is."""
+def _root_refusal() -> str:
+    """Why this run may not use its sealing configuration: one readiness refuses as a
+    startup gate (a root set twice, shorter than 32 bytes, or equal to a signing root, which
+    would seal every value under a root that also signs), or a root the key manager has not
+    unwrapped, as the connected command's refresh took it (`model_command`); '' otherwise."""
     from server.auth import sealing
     from server.core import secrets_at_rest
 
-    state, sealing_now = secrets_at_rest.sealing_state()
-    if state != "ready":
-        return sealing.configuration_refusal() or NOT_UNWRAPPED
-    return "" if sealing_now else FLEET_NOT_READY
+    if refusal := sealing.configuration_refusal():
+        return refusal
+    return NOT_UNWRAPPED if secrets_at_rest.sealing_state()[0] == "unavailable" else ""
+
+
+def _sealing_refusal() -> str:
+    """Why this run's seal target is not a sealing root it may use: `_root_refusal`, or a
+    replica that cannot open it yet; '' when it is."""
+    from server.core import secrets_at_rest
+
+    if refusal := _root_refusal():
+        return refusal
+    return "" if secrets_at_rest.sealing_state()[1] else FLEET_NOT_READY
 
 
 def _cmd_reseal(args: argparse.Namespace) -> int:
@@ -607,13 +617,12 @@ def _run_reseal(go: Callable[[Any], Awaitable[int]], args: argparse.Namespace) -
     model configuration before `go` runs, and one sealed under the root the key manager has
     not unwrapped refuses there, with the text and exit 2 `go` refuses with in that state.
     A checking mode prints the feed line whatever the outcome."""
-    from server.auth import sealing
     from server.core.secrets_at_rest import SealingUnavailable
 
     try:
         return run_connected(go, org_free=_reseal_org_free(args))
     except SealingUnavailable:
-        print(f"✗ {sealing.configuration_refusal() or NOT_UNWRAPPED}", file=sys.stderr)
+        print(f"✗ {_root_refusal() or NOT_UNWRAPPED}", file=sys.stderr)
         return 2
     finally:
         if args.dry_run or args.check or args.check_open:
@@ -660,31 +669,41 @@ async def _copies_pending(advice: Callable[[str], str] = publish_later) -> bool:
     return False
 
 
-def _settle_s(*, sealing: bool) -> float:
+async def _settle_s(ch: Any, *, sealing: bool) -> float:
     """How long a reseal waits before it scans, so that no process still seals under a root
-    it moves values off. A process on the old root seals under it until its next heartbeat
-    finds it drifted (then it refuses every write); once the target is the sealing root, one
-    that has not read the fleet gate since it opened seals under the signing root until its
-    next sealing refresh."""
+    it moves values off; 0 when none can, so a reseal on every upgrade waits only when its
+    target just changed. A process on the replaced signing root seals under it until its
+    next heartbeat finds it drifted (then it refuses every write). Once the target is the
+    sealing root, one that read the fleet gate before it opened seals under the signing
+    root until its next sealing refresh: the gate opened at most a live window after the
+    last beat of a build below SEALING_MIGRATION (`instances.read_below`)."""
+    from server.core import instances
+    from server.core.secrets_at_rest import SEALING_MIGRATION
     from server.settings import settings
 
-    late = float(settings.instance_heartbeat_seconds)
-    if sealing:
-        late = max(late, float(settings.jwt_keyring_refresh_seconds))
-    return 2 * late
+    late = 2 * float(settings.instance_heartbeat_seconds) if settings.jwt_secret_previous else 0.0
+    if not sealing:
+        return late
+    gate = 2 * float(settings.jwt_keyring_refresh_seconds)
+    try:
+        age_ms, _live = await instances.read_below(ch, SEALING_MIGRATION)
+    except Exception:  # noqa: BLE001 — a fleet whose history cannot be read waits the whole window
+        return max(late, gate)
+    opened_s = max(0.0, age_ms / 1000 - instances.live_window_s())
+    return max(late, gate - opened_s)
 
 
 async def _reseal(ch: Any, args: argparse.Namespace, *, sealing: bool) -> int:
     from server.core import secrets_at_rest
 
-    if sealing and (refusal := _sealing_refusal()):
+    if refusal := (_sealing_refusal() if sealing else _root_refusal()):
         print(f"✗ {refusal}", file=sys.stderr)
         return 2
     if await _copies_pending():
         return 1
     dry = args.dry_run or args.check
     if not dry:
-        await asyncio.sleep(_settle_s(sealing=sealing))
+        await asyncio.sleep(await _settle_s(ch, sealing=sealing))
     try:
         counts, cleared, lost, checked = await reseal_all(ch, dry_run=dry)
         pg_counts, pg_lost = await reseal_postgres(dry_run=dry)
@@ -871,11 +890,8 @@ def _cmd_check_open(args: argparse.Namespace) -> int:
         return 2
 
     async def _go(ch: Any) -> int:
-        from server.auth import sealing
-
-        # The connected command's refresh tried the key manager (`model_command`).
-        if secrets_at_rest.sealing_state()[0] != "ready":
-            print(f"✗ {sealing.configuration_refusal() or NOT_UNWRAPPED}", file=sys.stderr)
+        if refusal := _root_refusal():
+            print(f"✗ {refusal}", file=sys.stderr)
             return 2
         if await _copies_pending(_not_checked):
             return 1

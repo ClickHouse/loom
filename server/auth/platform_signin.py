@@ -31,7 +31,13 @@ from server.auth.attempts import address_key, client_address
 from server.auth.oauth_store import PENDING_TTL, UPSTREAM_PURPOSE, token_id
 from server.core import cell
 from server.core.errors import LoomServerError
-from server.core.secrets_at_rest import open_sealed, seal, seal_handle, unseal_or_lost
+from server.core.secrets_at_rest import (
+    SealingUnavailable,
+    open_sealed,
+    seal,
+    seal_handle,
+    unseal_or_lost,
+)
 from server.observability import metrics
 from server.settings import settings
 
@@ -151,7 +157,7 @@ async def hand_to_org_host(
                 "upstream_refresh": seal(UPSTREAM_PURPOSE, upstream),
             },
         )
-    except claims.Busy:
+    except (claims.Busy, SealingUnavailable):
         await oidc.revoke(upstream)
         return oauth.sign_in_unavailable(oauth.restart_url(pending))
     query = urlencode({"ticket": ticket})
@@ -402,7 +408,7 @@ async def _offer_choice(
                 "upstream_refresh": seal(UPSTREAM_PURPOSE, upstream),
             },
         )
-    except claims.Busy:
+    except (claims.Busy, SealingUnavailable):
         await oidc.revoke(upstream)
         return oauth.sign_in_unavailable(oauth.restart_url(pending))
     response = _choice_page(ticket, choices, elsewhere, new=new)

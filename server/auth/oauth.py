@@ -70,6 +70,7 @@ from server.core.errors import (
 from server.core.hashing import sha256_b64url
 from server.core.listed_names import quoted_name
 from server.core.secrets_at_rest import (
+    SealingUnavailable,
     open_sealed,
     require_sealable,
     seal,
@@ -1048,6 +1049,12 @@ async def _finish_oidc_login(request: Request) -> Response:
         if connection is None:
             return expired_sign_in()
     provider = connection.provider() if connection else oidc.env()
+    if refreshes(kind, pending):
+        try:
+            # The IdP's refresh token would have nowhere to be kept: its code stays unspent.
+            require_sealable()
+        except SealingUnavailable:
+            return sign_in_unavailable(restart_url(pending))
     _exchanging.add(state)
     try:
         tokens, id_claims = await _exchange_at_idp(request, code, pending, address, provider)
@@ -1386,7 +1393,7 @@ async def _offer_link(
                 "upstream_refresh": seal(UPSTREAM_PURPOSE, upstream),
             },
         )
-    except claims.Busy:
+    except (claims.Busy, SealingUnavailable):
         await revoke_at(pending, upstream)
         return sign_in_unavailable(restart_url(pending))
     response = _link_page(ticket, email, orgs)
@@ -1622,7 +1629,7 @@ async def _connect_consent(
                 "sign_in": org_connections.Via.from_pending(pending).pending_fields(),
             },
         )
-    except claims.Busy:
+    except (claims.Busy, SealingUnavailable):
         await revoke_at(pending, upstream_refresh)
         return sign_in_unavailable(restart_url(pending))
     subject, org = identity[0], identity[1]

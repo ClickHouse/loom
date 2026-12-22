@@ -310,17 +310,75 @@ def test_the_dry_run_counts_and_says_the_feed_is_not_checked(
     assert store.inserted == [] and store.executed == []
 
 
-def test_a_reseal_to_the_sealing_root_waits_out_the_slower_of_heartbeat_and_gate_read(
+def test_a_reseal_waits_only_while_a_process_may_still_seal_under_a_root_it_moves_values_off(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails when a reseal to the sealing root scans before a process that has not read the
-    fleet gate since it opened stops sealing under the signing root."""
+    """Fails when a reseal to the sealing root scans before a process that read the fleet
+    gate before it opened stops sealing under the signing root, or before a process on the
+    replaced signing root finds it drifted; or when a reseal whose target has long been in
+    force waits at all, as the installer's and the chart's would on every upgrade."""
+    from server.core import instances
+
     monkeypatch.setattr(settings, "instance_heartbeat_seconds", 10)
     monkeypatch.setattr(settings, "jwt_keyring_refresh_seconds", 30)
-    assert cli._settle_s(sealing=True) == 60
-    assert cli._settle_s(sealing=False) == 20
-    monkeypatch.setattr(settings, "jwt_keyring_refresh_seconds", 5)
-    assert cli._settle_s(sealing=True) == 20
+    live_s = instances.live_window_s()
+
+    def settle(last_below_beat_s: float | None, *, sealing: bool) -> float:
+        async def read_below(ch: Any, migration: int) -> tuple[int, bool]:
+            assert migration == SEALING_MIGRATION
+            if last_below_beat_s is None:
+                raise ConnectionError("store down")
+            return int(last_below_beat_s * 1000), False
+
+        monkeypatch.setattr(instances, "read_below", read_below)
+        return asyncio.run(cli._settle_s(Store(), sealing=sealing))
+
+    long_ago = 86_400.0
+    assert settle(long_ago, sealing=True) == settle(long_ago, sealing=False) == 0
+    # The gate just opened: two sealing refreshes; opened 25 s ago at the latest: the rest.
+    assert settle(0, sealing=True) == 60
+    assert settle(live_s + 25, sealing=True) == 35
+    assert settle(None, sealing=True) == 60  # a fleet whose history cannot be read
+    # A replaced signing root: two heartbeats, or the gate's wait when that is longer.
+    monkeypatch.setattr(settings, "jwt_secret_previous", SIGNING_NEXT)
+    assert settle(long_ago, sealing=True) == settle(long_ago, sealing=False) == 20
+    assert settle(0, sealing=True) == 60
+
+
+@pytest.mark.parametrize(
+    ("roots", "refusal"),
+    [
+        (
+            {"sealing_secret": SIGNING},
+            "LOOM_SEALING_SECRET equals LOOM_JWT_SECRET: the sealing root must differ from "
+            "the signing root",
+        ),
+        ({"sealing_secret": "s" * 31}, "LOOM_SEALING_SECRET is shorter than 32 bytes"),
+        (
+            {"sealing_secret": SEALING, "sealing_kms_key": "wrapped-root"},
+            "set LOOM_SEALING_SECRET or LOOM_SEALING_KMS_KEY, not both",
+        ),
+    ],
+)
+@pytest.mark.parametrize("mode", [{}, {"check": True}, {"check_open": True}])
+def test_a_sealing_configuration_readiness_refuses_refuses_the_reseal_and_its_checks(
+    monkeypatch: pytest.MonkeyPatch,
+    patched_fleet_at: Any,
+    capsys: pytest.CaptureFixture[str],
+    roots: dict[str, str],
+    refusal: str,
+    mode: dict[str, bool],
+) -> None:
+    """Fails when a reseal or `--check-open` runs under a sealing configuration readiness
+    refuses as a startup gate. A sealing root equal to the signing root is tried first, so
+    every value under the signing root would be told as sealed under the sealing root."""
+    store = _seeded()
+    for name, value in roots.items():
+        monkeypatch.setattr(settings, name, value)
+    patched_fleet_at({SEALING_MIGRATION: True})
+    assert _run(store, monkeypatch, **mode) == 2
+    assert f"✗ {refusal}\n" in capsys.readouterr().err
+    assert store.inserted == [] and store.executed == []
 
 
 @pytest.mark.parametrize("to_sealing_root", [False, True])

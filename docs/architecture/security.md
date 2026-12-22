@@ -4467,7 +4467,11 @@ and opens on every replica while they roll a sealing root.
   command that would clone, fetch or read its forge exits 2. An RS256 signing
   key whose private half waits for the root verifies from its public half; a token of an
   HS256 key answers 503 `AUTH_UNAVAILABLE` with `Retry-After: 30`. Each is read again
-  once the key manager answers. A value is never sealed under the signing root instead.
+  once the key manager answers. An SSO sign-in that keeps the identity provider's refresh
+  token answers 503 before it exchanges the provider's code, and so do a session's and a
+  connected account's refresh before the provider rotates theirs; a sign-in that meets
+  the outage after the exchange revokes the token at the provider. A value is never
+  sealed under the signing root instead.
 - **Readiness.** The `sealing_root` check is a startup gate. It refuses both
   `LOOM_SEALING_SECRET` and `LOOM_SEALING_KMS_KEY` set, a key without its command, a
   `LOOM_SEALING_SECRET` shorter than 32 bytes, and a sealing root, current or previous,
@@ -4480,15 +4484,19 @@ and opens on every replica while they roll a sealing root.
   again under it every stored value another root opens, keeping each value's creation
   time. A row its scan reads under the target takes no lease and is not read again, so a
   reseal with nothing to move, such as the chart's hook on an upgrade that changes no
-  root, reads each registry once. `--to-sealing-root` asserts that the target is the
-  sealing root. `--check` exits 1
+  root, reads each registry once. Before its scan it waits only while a process may still
+  seal under a root it moves values off: two heartbeats while `LOOM_JWT_SECRET_PREVIOUS`
+  is set, and, for the sealing root, two keyring refresh intervals from when the fleet
+  gate opened, at most a live window after the last beat of a build that cannot open it.
+  `--to-sealing-root` asserts that the target is the sealing root. `--check` exits 1
   while a value, or a sign-in in flight, opens only under another root: whether a previous
   root may be removed. `--check-open` exits 1 while a stored value opens under neither
   sealing root, writing nothing, and under the Postgres authority while the upgrade's copy
   of a table it reads there has not passed. Under the Postgres authority the sessions'
   refresh grants are not resealed and lapse 30 days after their token was issued; both
-  checks read them and count those under another root. Exit 2 is a refusal to start (the key manager, the fleet
-  gate, a missing root), also when the saved model configuration the command opens first
+  checks read them and count those under another root. Exit 2 is a refusal to start (a
+  sealing configuration readiness refuses, the key manager, the fleet gate, a missing
+  root), also when the saved model configuration the command opens first
   waits for the key manager, and exit 3 a pending model change; nothing was written in either.
   A tracker feed's token is in its team's record database, which neither the reseal nor
   `loom doctor` reads: each of these says so in one line, and a `loom tracker-feed sync`

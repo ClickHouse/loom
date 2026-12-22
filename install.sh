@@ -667,7 +667,7 @@ main() {
     fi
     if [ "$reseal_status" != 0 ]; then
       cat "$resealed" >&2
-      printf 'Stored credentials are not yet sealed under LOOM_SEALING_SECRET: run `docker compose --project-directory %s exec loom loom secrets reseal`, then `... reseal --check-open`; the next Loom release does not install until --check-open passes\n' "$INSTALL_DIR" >&2
+      printf 'Stored credentials are not yet sealed under the sealing root: run `docker compose --project-directory %s exec loom loom secrets reseal`, then `... reseal --check-open`; the next Loom release does not install until --check-open passes\n' "$INSTALL_DIR" >&2
     fi
   fi
 

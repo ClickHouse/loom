@@ -1057,7 +1057,7 @@ def test_a_failed_reseal_names_the_commands_and_the_install_still_succeeds(
     assert result.returncode == 0, result.stderr
     assert "refused here" in result.stderr
     assert (
-        "Stored credentials are not yet sealed under LOOM_SEALING_SECRET: run `docker compose "
+        "Stored credentials are not yet sealed under the sealing root: run `docker compose "
         f"--project-directory {target} exec loom loom secrets reseal`, then `... reseal "
         "--check-open`; the next Loom release does not install until --check-open passes"
     ) in result.stderr

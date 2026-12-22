@@ -501,26 +501,34 @@ async def rotate() -> str:
 
 async def reseal(*, dry_run: bool, ch: Any) -> tuple[int, list[str]]:
     """`loom secrets reseal` under ClickHouse-only: each key whose private part opens under
-    a root other than the current seal root, sealed again (unless `dry_run`) under the
-    audit key's lease, then its earlier versions deleted, so no copy stays under the earlier
-    root. How many, and the kids no root opens."""
-    async with _held(ch, wait_s=120):
-        view = await _read(ch)
-        out: list[dict[str, Any]] = []
-        unopened: list[str] = []
-        for r in view.rows:
-            if not r.sealed_private:
-                continue
-            if not unseal(_PURPOSE, r.sealed_private, warn=False):
-                unopened.append(r.key.kid)
-            new = resealed(_PURPOSE, r.sealed_private)
-            if new is not None:
-                out.append(_changed(r, sealed_private=new))
-        if out and not dry_run:
-            await ch.insert(TABLE, out, settings=_WAITED)
-            await _drop_older(ch, out)
-    _forget()
+    a root other than the current seal root, sealed again (unless `dry_run`), then its
+    earlier versions deleted, so no copy stays under the earlier root. Only a run that
+    writes takes the audit key's lease, and it reads the keys again under it; a dry run, or
+    one with no key to move, is one read. How many, and the kids no root opens."""
+    out, unopened = _resealed(await _read(ch))
+    if out and not dry_run:
+        async with _held(ch, wait_s=120):
+            out, unopened = _resealed(await _read(ch))
+            if out:
+                await ch.insert(TABLE, out, settings=_WAITED)
+                await _drop_older(ch, out)
+        _forget()
     return len(out), unopened
+
+
+def _resealed(view: _View) -> tuple[list[dict[str, Any]], list[str]]:
+    """The next version of each key whose private part another root opens, sealed under the
+    current seal root, and the kids no root opens."""
+    out: list[dict[str, Any]] = []
+    unopened: list[str] = []
+    for r in view.rows:
+        if not r.sealed_private:
+            continue
+        if not unseal(_PURPOSE, r.sealed_private, warn=False):
+            unopened.append(r.key.kid)
+        if (new := resealed(_PURPOSE, r.sealed_private)) is not None:
+            out.append(_changed(r, sealed_private=new))
+    return out, unopened
 
 
 # -- the one-time step of the upgrade's boot (`boot.MODE_STEPS`) ---------------------------

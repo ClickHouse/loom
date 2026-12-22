@@ -291,6 +291,34 @@ def test_a_reseal_moves_a_retired_key_still_in_its_grace(
     assert roots == {"sealing"}
 
 
+def test_only_a_reseal_that_writes_takes_the_lease_and_it_reads_the_keys_again_under_it(
+    table: Table, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a dry run, or a reseal with no key to move, waits for the audit key's lease
+    behind a rotation or the upkeep, or when a reseal writes what it read before it held the
+    lease: here another reseal moved the key while this one waited for it."""
+    _run(audit_keys.ensure())
+    taken: list[float] = []
+
+    @contextlib.asynccontextmanager
+    async def after_another_reseal(ch: Any, wait_s: float) -> AsyncIterator[None]:
+        taken.append(wait_s)
+        row = table.newest()[0]
+        moved = secrets_at_rest.resealed("audit_key", row["sealed_private"])
+        table.versions.append(row | {"version": time.time_ns(), "sealed_private": moved})
+        yield
+
+    monkeypatch.setattr(audit_keys, "_held", after_another_reseal)
+    monkeypatch.setattr(settings, "sealing_secret", SEALING)
+    secrets_at_rest.set_seal_target(True)
+    assert _run(audit_keys.reseal(dry_run=True, ch=table)) == (1, [])
+    assert taken == []
+    assert _run(audit_keys.reseal(dry_run=False, ch=table)) == (0, [])
+    assert taken == [120] and table.executed == []
+    assert _run(audit_keys.reseal(dry_run=False, ch=table)) == (0, [])
+    assert taken == [120]
+
+
 def test_two_processes_ensuring_at_once_make_one_key(table: Table) -> None:
     async def both() -> list[str | None]:
         return list(await asyncio.gather(audit_keys.ensure(), audit_keys.ensure()))
