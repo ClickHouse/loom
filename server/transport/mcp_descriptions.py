@@ -277,8 +277,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "WHICH REMOVAL: one key is this tool; many saved memories by filter or "
         "search is memory.apply with action=delete; refusing later writes on a "
         "topic is blacklist.add; every memory of an agent or user is "
-        "memory.clear, for an admin; a user's request to erase all their data is "
-        "erasure.request.\n"
+        "memory.clear, for an admin; one session's raw turns is erasure.request; "
+        "an admin erases a user's data.\n"
         "ARGS: memory_key. Server fills identity."
     ),
     "memory.promote": (
@@ -413,15 +413,14 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "returning it immediately; the row is preserved for audit.\n"
         "WHEN: Explicit, unambiguous user request — 'delete the X "
         "doc', 'remove the lease from my library'.\n"
-        "WHEN NOT: Never as cleanup, never on inferred intent. For "
-        "erasing a user's data, use erasure.request — that cascades "
-        "across external systems too.\n"
+        "WHEN NOT: Never as cleanup, never on inferred intent. Erasing a "
+        "user's data is an admin's request, outside the chat.\n"
         "ARGS: `source_uri`; `expected_revision` deletes only that live revision."
     ),
     "erasure.request": (
         "Erase one session's raw turns and queued extraction in one namespace (the audit "
         "trail is kept; the memories extracted from it stay). DESTRUCTIVE — only call on an "
-        "explicit, unambiguous request to erase that session, with scope_type 'session' and "
+        "explicit, unambiguous request to erase that session. Pass scope_type 'session' and "
         'scope_value \'{"namespace": "<ns>", "session_id": "<id>"}\'. Any other scope_type (a '
         "user, a namespace, a namespace list, a speaker) is refused here: an admin asks for "
         "it outside the chat."

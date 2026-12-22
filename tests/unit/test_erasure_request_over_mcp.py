@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import json
+import re
 from typing import Any
 
 import pytest
@@ -21,7 +22,8 @@ from server.erasure.app import handlers
 from server.operations.base import Role
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.transport import http as http_mod
-from server.transport import mcp_op
+from server.transport import mcp_descriptions, mcp_op
+from server.transport.mcp_schemas import compact_description
 from tests.unit import speaker_world
 from tests.unit.mcp_probe import serve_probe
 
@@ -200,3 +202,33 @@ def test_the_refusal_says_who_asks_for_each_wide_scope_and_where(scope_type: str
     assert instead.endswith(mcp_op._NO_WORKAROUND)
     session = ErasureRequestInput.model_validate(_body("session"))
     assert mcp_call._person_field_refusal(1, OP, session, {}, "req-1") is None
+
+
+def test_the_compact_description_keeps_the_guard_on_an_explicit_request() -> None:
+    """Fails when the compact profile cuts the description before the sentence that says
+    when to call it, so a compact listing shows the erasure without its guard."""
+    shown = compact_description(mcp_descriptions.TOOL_DESCRIPTIONS[OP.name])
+
+    assert "only call on an explicit, unambiguous request" in shown, shown
+
+
+def test_a_description_that_names_erasure_request_names_the_session_it_serves() -> None:
+    """Fails when another tool's description sends a model to `erasure.request` for more
+    than one session, a call MCP refuses."""
+    rosters = {
+        "core": mcp_descriptions.TOOL_DESCRIPTIONS,
+        "atomic": mcp_descriptions.ATOMIC_TOOL_DESCRIPTIONS,
+        "coding": mcp_descriptions.CODING_TOOL_DESCRIPTIONS,
+        "assistant": mcp_descriptions.ASSISTANT_TOOL_DESCRIPTIONS,
+    }
+    clauses = {
+        (roster, name): clause.strip()
+        for roster, texts in rosters.items()
+        for name, text in texts.items()
+        if name != OP.name
+        for clause in re.split(r"[;\n]|\. ", text)
+        if OP.name in clause
+    }
+
+    assert ("core", "memory.delete") in clauses
+    assert {said: clause for said, clause in clauses.items() if "session" not in clause} == {}
