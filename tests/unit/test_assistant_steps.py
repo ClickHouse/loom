@@ -8,6 +8,7 @@ import json
 from typing import Any
 
 import pytest
+from starlette.responses import JSONResponse, Response
 
 from server.assistant.domain.steps import (
     FAILED_LABEL,
@@ -94,19 +95,13 @@ def test_a_first_name_too_long_to_fit_alone_is_cut() -> None:
     assert spaced == "Searching " + "ab " * 22 + "ab…"
 
 
-def test_a_read_names_the_titles_it_returned() -> None:
+def test_a_read_names_the_title_it_returned() -> None:
     read = {"found": True, "title": "Release checklist", "content": "body"}
     assert _label("knowledge.get", {"source_uri": "doc://1"}, read) == "Reading Release checklist"
-    items = {"items": [{"title": "Runbook"}, {"title": ""}, {"title": "Freeze policy"}, "x"]}
-    assert _label("knowledge.get", {}, items) == "Reading Runbook, Freeze policy"
-    titles = {"items": [{"title": f"Quarterly planning notes {i}"} for i in range(4)]}
-    assert _label("knowledge.get", {}, titles) == (
-        "Reading Quarterly planning notes 0, Quarterly planning notes 1 and 2 more"
-    )
-    assert _label("knowledge.get", {"source_uri": "doc://1"}, {"found": False}) == (
-        "Reading a document"
-    )
-    assert _label("knowledge.get", {"source_uri": "doc://1"}, None) == "Reading a document"
+    long = _label("knowledge.get", {}, {"title": "T" * 200})
+    assert long == "Reading " + "T" * (LABEL_MAX - 9) + "…"
+    for unnamed in ({"found": False}, {"title": " \n"}, {"title": 7}, None):
+        assert _label("knowledge.get", {"source_uri": "doc://1"}, unnamed) == "Reading a document"
 
 
 def test_a_title_is_cleaned_to_one_line_of_printable_text() -> None:
@@ -150,6 +145,19 @@ def test_an_op_outside_the_toolset_has_no_step() -> None:
 SENTINEL = "SENTINEL-7f3a"
 
 
+def test_no_label_names_what_a_call_asked_for() -> None:
+    # The model's own words, including `contains` and `pattern`, which no op of the
+    # assistant's roster takes yet: no op's label reads any of them.
+    asked = {
+        "query": SENTINEL,
+        "contains": SENTINEL,
+        "pattern": SENTINEL,
+        "tags": [SENTINEL],
+        "uri_prefix": [SENTINEL],
+    }
+    assert not [op for op in PHASE_BY_OP if SENTINEL in _label(op, asked)]
+
+
 def _sentinel_reads(name: str, _arguments: dict[str, Any]) -> dict[str, Any]:
     """Results whose every body field holds the sentinel, beside a title."""
     if name == "loom_fetch":
@@ -178,7 +186,7 @@ def test_no_step_holds_model_or_result_text(monkeypatch: pytest.MonkeyPatch) -> 
         "query": SENTINEL,
         "sources": ["Issues", "Wiki"],
         "tags": [SENTINEL],
-        "uri_prefix": f"{SENTINEL}/",
+        "uri_prefix": [f"{SENTINEL}/"],
     }
     turns = [
         Turn(
@@ -204,6 +212,52 @@ def test_no_step_holds_model_or_result_text(monkeypatch: pytest.MonkeyPatch) -> 
     labels = [s["label"] for s in sent[-1]]
     assert "Searching Issues, Wiki" in labels
     assert "Reading Release checklist" in labels
+
+
+def _refused_read(name: str, _arguments: dict[str, Any]) -> dict[str, Any] | Response:
+    """A read refused as past its reply budget, which the model acts on as the tool's
+    answer; any other call finds nothing."""
+    if name != "loom_fetch":
+        return {"results": []}
+    result = {
+        "content": [{"type": "text", "text": "Retry with a larger reply_chars."}],
+        "isError": True,
+        "structuredContent": {"code": "VALIDATION_FAILED", "reason": "reply_budget_too_small"},
+    }
+    return JSONResponse({"jsonrpc": "2.0", "id": 1, "result": result})
+
+
+def test_a_refusal_the_model_acts_on_is_a_failed_step(monkeypatch: pytest.MonkeyPatch) -> None:
+    turns = [Turn(calls=[("loom_fetch", {"source_uri": "doc://checklist"})]), "It was too long."]
+    answer, _ = run_answer(
+        monkeypatch, "What does the checklist say?", turns=turns, tools_answer=_refused_read
+    )
+    assert answer.state is not None
+    [read] = [s for s in answer.state.steps if s.op == "knowledge.get"]
+    assert (read.ok, read.phase, read.label) == (False, "reading", "A read failed")
+    assert all(s.ok for s in answer.state.steps if s.op != "knowledge.get")
+
+
+def _text_of(event: Any) -> str:
+    if not isinstance(event, dict):
+        return ""
+    return "".join((c.get("delta") or {}).get("content") or "" for c in event.get("choices", []))
+
+
+def test_blank_text_before_tool_calls_leaves_the_answering_step_last(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A turn that goes on to call tools may stream blank text first: the answering step
+    waits for the first text that is not blank, after every call's step."""
+    calls = [("loom_knowledge_search", {"query": "freeze", "sources": ["Wiki"]})]
+    turns = [Turn(text="\n", calls=calls), "On Fridays."]
+    answer, events = run_answer(monkeypatch, "When do deploys freeze?", turns=turns, live=True)
+    assert "".join(answer.text) == "\nOn Fridays."
+    first = next(i for i, e in enumerate(events) if _text_of(e).strip())
+    assert events[first - 1]["object"] == "loom.step"
+    labels = [s["label"] for s in events[first - 1]["steps"]]
+    assert labels[-2:] == ["Searching Wiki", "Writing the answer"]
+    assert labels.count("Writing the answer") == 1
 
 
 class _Recorder:

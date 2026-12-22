@@ -142,9 +142,11 @@ class AssistantAnswer:
     or none from an older server, reads as `unchecked`; and the op and LOOM_* names it
     wrote that the server neither serves nor documents (`unknown_names`).
 
-    `steps`: what it did, oldest first, each with its label (`AssistantStep`); empty when
-    the run made no call, and from an older server, whose steps carry no label.
-    `steps_cut`: the run held more than 200 ledger rows, so `steps` lists its first ones.
+    `steps`: what it did, oldest first, each with its label (`AssistantStep`): every
+    step, the server's own (`origin` `host`) included, so a streamed answer that made no
+    call still has its answering step. Empty only from an older server, whose steps carry
+    no label. Keep those with `origin != "host"` for the calls alone. `steps_cut`: `steps`
+    lists only the run's first steps.
 
     `searched`: what its searches covered, one entry per distinct set of filters, such as
     "all sources" or "team-wiki (kind wiki; created since 2026-01-01)". `coverage`: the

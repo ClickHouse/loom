@@ -1,7 +1,7 @@
 """What an assistant answer is doing, as steps a person follows: one per tool call, plus
 the host's own steps, each with a phase and a one-line label. A label is built only from
-catalogue source names a search resolved, titles of documents a read returned and fixed
-words per op, never from the model's text or a result's body. Pure: authenticated calls
+catalogue source names a search resolved, the title of the document a read returned and
+fixed words per op, never from the model's text or a result's body. Pure: authenticated calls
 and receipts belong to the app layer (docs/architecture/assistant.md#steps)."""
 
 from __future__ import annotations
@@ -33,8 +33,8 @@ class Step:
     label: str
 
 
-# Every assistant op's phase: a toolset op without a row fails its answer's step, and
-# `tests/unit/test_assistant_steps.py` fails first.
+# Every assistant op's phase: a toolset op without a row fails its answers (reported as
+# `model_failed`), and `tests/unit/test_assistant_steps.py` fails first.
 PHASE_BY_OP: Final[Mapping[str, Phase]] = {
     "memory.search": "searching",
     "memory.ask": "searching",
@@ -165,8 +165,8 @@ def declaration_step(op: str, *, ok: bool, duration_ms: int) -> Step:
 def _label(op: str, arguments: Mapping[str, Any], result: Mapping[str, Any]) -> str:
     if op in _SOURCE_NAMED_OPS and (names := _source_names(arguments)):
         return _fit("Searching ", names)
-    if op == "knowledge.get" and (titles := _titles(result)):
-        return _fit("Reading ", titles)
+    if op == "knowledge.get" and (title := _clean(result.get("title"))):
+        return _fit("Reading ", [title])
     return LABEL_BY_OP[op]
 
 
@@ -177,13 +177,6 @@ def _source_names(arguments: Mapping[str, Any]) -> list[str]:
     if not isinstance(raw, list) or page_handle(arguments):
         return []
     return list(dict.fromkeys(name for s in raw if (name := _clean(s))))
-
-
-def _titles(result: Mapping[str, Any]) -> list[str]:
-    """The `title` of a read's document, or of each document it read (`items`)."""
-    items = result.get("items")
-    read = items if isinstance(items, list) else [result]
-    return [title for i in read if isinstance(i, Mapping) and (title := _clean(i.get("title")))]
 
 
 def _clean(value: object) -> str:

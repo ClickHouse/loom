@@ -137,10 +137,12 @@ export interface AssistantAnswer {
   completionTokens: number;
   /** Op and LOOM_* names the answer wrote that the server neither serves nor documents. */
   unknownNames: string[];
-  /** What it did, oldest first, each with its label; [] when the run made no call, and from
-   *  an older server, whose steps carry no label. */
+  /** What it did, oldest first, each with its label: every step, the server's own (`origin`
+   *  `host`) included, so a streamed answer that made no call still has its answering step.
+   *  [] only from an older server, whose steps carry no label. Keep those with
+   *  `origin !== "host"` for the calls alone. */
   steps: AssistantStep[];
-  /** The run held more ledger rows than one read takes (200), so `steps` is a part of it. */
+  /** `steps` lists only the run's first steps. */
   stepsCut: boolean;
   /** What its searches covered, one entry per distinct set of filters, such as "all sources"
    *  or "team-wiki (kind wiki; created since 2026-01-01)"; [] from an older server. */

@@ -306,7 +306,8 @@ async def _call(
             receipt.op,
             receipt.arguments,
             receipt.result,
-            ok=True,
+            # A refusal the model acts on (`tools._answered_refusal`) read nothing.
+            ok="tool_error" not in receipt.result,
             origin=receipt.origin,
             duration_ms=receipt.duration_ms,
         )

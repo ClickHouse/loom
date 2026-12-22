@@ -99,6 +99,7 @@ export interface Step {
   label: string;
 }
 
+/** A string field as it is, "" for any other value. */
 const textOf = (v: unknown) => (typeof v === "string" ? v : "");
 
 /** The steps of an event, whether the run held more than it lists, and whether the event
@@ -186,19 +187,18 @@ export interface ChatHandlers {
 
 function citationOf(raw: unknown): Citation | null {
   if (!isRecord(raw) || typeof raw.text !== "string") return null;
-  const str = (v: unknown) => (typeof v === "string" ? v : "");
   return {
-    kind: str(raw.kind),
+    kind: textOf(raw.kind),
     text: raw.text,
     verified: raw.verified === true,
-    reason: str(raw.reason),
-    ref: str(raw.ref),
-    anchor: str(raw.anchor),
-    title: str(raw.title),
-    link: str(raw.link),
-    date: str(raw.date),
+    reason: textOf(raw.reason),
+    ref: textOf(raw.ref),
+    anchor: textOf(raw.anchor),
+    title: textOf(raw.title),
+    link: textOf(raw.link),
+    date: textOf(raw.date),
     dateKind: raw.date_kind === "created" || raw.date_kind === "modified" ? raw.date_kind : "",
-    namespace: str(raw.namespace),
+    namespace: textOf(raw.namespace),
   };
 }
 

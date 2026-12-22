@@ -522,11 +522,13 @@ def _steps(answer: Answer) -> list[dict[str, Any]]:
 @dataclass
 class _Progress:
     """A live answer's `loom.step` events, each holding every step so far. The first is
-    timed from the answer's opening (`loom.assistant.first_step_ms`)."""
+    timed from the answer's opening (`loom.assistant.first_step_ms`); `writing` is set once
+    the host's answering step is out."""
 
     ticket: Ticket
     answer: Answer
     sent: bool = False
+    writing: bool = False
 
     def event(self) -> bytes:
         if not self.sent:
@@ -610,8 +612,11 @@ async def _stream(
                         for choice in frame.get("choices", []):
                             text = (choice.get("delta") or {}).get("content")
                             if isinstance(text, str):
-                                # The host's own step, sent just before the first text.
-                                if live and text and not any(answer.text):
+                                # The host's own step, sent just before the first text that
+                                # is not blank: a turn that goes on to call tools may stream
+                                # blank text first, and any other text of it fails the answer.
+                                if live and not progress.writing and text.strip():
+                                    progress.writing = True
                                     state.steps.append(host_step("answering"))
                                     yield progress.event()
                                 answer.text.append(text)
