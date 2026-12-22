@@ -3,14 +3,16 @@ one authority rule, with per-node cuts and cursors that serve every link once.""
 
 from __future__ import annotations
 
+import json
 from datetime import timedelta
 from types import SimpleNamespace
 from typing import Any
 
+import pydantic
 import pytest
 
 from server.code.domain import units
-from server.core import ch_params, cursor_envelope, cursors
+from server.core import ch_params, cursor_envelope, cursors, request_tail
 from server.core.ch import current_query_tag, query_tag
 from server.core.errors import CursorFiltersChangedError, CursorInvalidError, ValidationError
 from server.core.label_scope import LabelScope
@@ -35,7 +37,9 @@ from server.knowledge.domain.item_links import (
     walk_digest,
 )
 from server.knowledge.store import item_links as store
+from server.observability.budget_shape import current_budget_shape, note_budget_shape
 from server.settings import settings
+from server.settings.catalog import OP_SHAPE_BUDGETS_P99_MS
 from tests.fixtures.links.link_world import AT, ORG, LinkWorld, next_call
 from tests.unit.ch_fake import RecordingCH
 
@@ -115,6 +119,27 @@ async def test_strong_both_directions_each_once_with_fields(world: LinkWorld) ->
     assert graph["truncated"] is False and "cut" not in graph
 
 
+async def test_each_node_names_its_kind_read_once_for_the_answer(world: LinkWorld) -> None:
+    """Fails when the kinds are read apart: the seed's and each page's own, a read for
+    each, the seed's before the read knows its address can be linked at all."""
+    world.heads[("pub", SEED)].tags = ("source:notes",)
+    world.doc("docs/call.md", tags=("source:calls",))
+    world.doc("docs/plain.md")
+    world.kinds += [("pub", "notes", "", "web"), ("pub", "calls", "", "recording")]
+    for target in ("docs/call.md", "docs/plain.md", "entity:error_code/62"):
+        world.link(SEED, SEED, target)
+
+    graph = await world.get(SEED)
+
+    assert {n["address"]: n["kind"] for n in graph["nodes"]} == {
+        SEED: "web",
+        "docs/call.md": "recording",
+        "docs/plain.md": "document",
+        "entity:error_code/62": "error_code",
+    }
+    assert world.kind_reads == [([("pub", "calls"), ("pub", "notes")], [])]
+
+
 async def test_direction_and_relations_select_the_stored_pairs(world: LinkWorld) -> None:
     for t in ("docs/a.md", "docs/b.md", "docs/c.md"):
         world.doc(t)
@@ -135,6 +160,20 @@ async def test_unknown_relation_is_refused_before_any_read(world: LinkWorld) -> 
     assert refused.value.extra == {"reason": "relation_unknown", "field": "links.relations"}
     assert "relation shuts is not registered here. Registered: " in str(refused.value)
     assert world.pages == []
+
+
+async def test_an_empty_relations_list_is_refused_and_unset_follows_every_relation(
+    world: LinkWorld,
+) -> None:
+    with pytest.raises(pydantic.ValidationError, match="links.relations"):
+        KnowledgeGetInput.model_validate(
+            {"org": ORG, "namespace": "pub", "source_uri": SEED, "links": {"relations": []}}
+        )
+    for target, relation in (("docs/a.md", "fixes"), ("docs/b.md", "mentions")):
+        world.doc(target)
+        world.link(SEED, SEED, target, relation=relation)
+
+    assert sorted(targets(await world.get(SEED))) == ["docs/a.md", "docs/b.md"]
 
 
 async def test_all_adds_marked_leads_and_strong_lists_strong_asserters(world: LinkWorld) -> None:
@@ -311,6 +350,36 @@ async def test_an_unreadable_asserter_never_decides_where_an_end_is_found(
     assert without["edges"] == [] and await world.get(SEED) == without
 
 
+async def test_an_end_is_looked_for_by_the_asserters_of_its_own_link(
+    world: LinkWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an end is looked for by every row naming it on the page: T, stored in
+    `team` alone, would be found for the link `zeta` asserts when the link `team`
+    asserts shares its page and dropped when it does not, so the page size would decide
+    which links a read serves."""
+    world.reach |= {"team", "zeta"}
+    world.doc("docs/t.md", ns="team")
+    world.doc("docs/a.md", ns="team")
+    world.doc("docs/z.md", ns="zeta")
+    world.link("docs/z.md", SEED, "docs/t.md", ns="zeta", relation="mentions")
+    world.link("docs/a.md", SEED, "docs/t.md", ns="team")
+    for i in range(11):  # between the two in key order, toward items the reader cannot read
+        world.doc(f"docs/n{i:02d}.md", ns="restricted")
+        world.link(SEED, SEED, f"docs/n{i:02d}.md", relation="notes")
+    scope = await item_links_read.scope_for(ORG, "pub")
+
+    async def read() -> list[tuple[str, str]]:
+        got = await node_links(scope, seed_ref(), [], authority_terms(scope, "strong"), 5)
+        return [(link.relation, link.other_address) for link in got.links]
+
+    wide = await read()
+    monkeypatch.setattr(settings, "knowledge_links_hub_degree", 10)
+    world.pages.clear()
+
+    assert await read() == wide == [("references", "docs/t.md")]
+    assert len(world.pages) == 2  # the narrow read holds the two links on two pages
+
+
 async def test_a_link_across_pages_is_checked_with_every_row(
     world: LinkWorld, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -436,7 +505,8 @@ async def test_resolve_binds_keys_and_addresses_a_form_field_at_a_time(
     addresses = [f"https://example.com/{'p' * 60}/{i}" for i in range(6_000)]
 
     owners = (("pub", "docs/o.md"),)
-    await item_links_read.resolve(scope, {key(ORG, a): EndRef(a, owners, "pub") for a in addresses})
+    ends = {key(ORG, a): EndRef(key(ORG, a), a, owners, "pub") for a in addresses}
+    await item_links_read.resolve(scope, ends)
 
     aliases = [c for c in ch.calls if "loom.address_aliases" in c.sql]
     heads = [c for c in ch.calls if "loom.documents" in c.sql]
@@ -480,6 +550,18 @@ async def test_two_address_forms_of_the_seed_read_as_one_link(world: LinkWorld) 
     ]
 
 
+async def test_an_alias_the_seed_asserts_for_another_item_adds_no_key(world: LinkWorld) -> None:
+    """Fails when the seed is linked by every alias it asserts: a link to the item its
+    alias names would be served as a link to the seed."""
+    world.doc("docs/other.md")
+    world.doc("docs/x.md")
+    world.alias("kb/other", "docs/other.md", reason="lookup_form", owner=SEED)
+    world.link("docs/x.md", "docs/x.md", "kb/other")
+
+    assert (await world.get(SEED))["edges"] == []
+    assert targets(await world.get("docs/x.md")) == ["docs/other.md"]
+
+
 async def test_a_mirrored_node_shows_its_registration_and_bare_address(world: LinkWorld) -> None:
     sid = "5f0c1d2e-3a4b-4c5d-8e9f-0a1b2c3d4e5f"
     copy = f"drive/notes#{sid}"
@@ -496,6 +578,49 @@ async def test_a_mirrored_node_shows_its_registration_and_bare_address(world: Li
     assert "acl-1" not in str(graph) and sid not in str(graph)
     world.admitted.clear()  # the copy's access list no longer admits the reader
     assert (await world.get(SEED))["edges"] == []
+
+
+@pytest.mark.parametrize("ended", ["", "node", "asserter"])
+async def test_a_served_copy_is_proved_again_before_the_answer_is_sent(
+    world: LinkWorld, ended: str
+) -> None:
+    """Fails when a mirrored copy the graph serves keeps no proof: access to the copy a
+    node shows, or to the copy asserting a served link, that ends between the read's
+    check and the answer would still send its address and title, or its link."""
+    copies: dict[str, str] = {}
+    for name, sid in (
+        ("node", "5f0c1d2e-3a4b-4c5d-8e9f-0a1b2c3d4e5f"),
+        ("asserter", "6a1d2e3f-4b5c-4d6e-9f0a-1b2c3d4e5f60"),
+    ):
+        copies[name] = f"drive/{name}#{sid}"
+        world.mirror_sources[("acl-1", sid)] = "team"
+        world.doc(copies[name], ns="acl-1", tags=(f"source-id:{sid}",), title=name)
+        world.admitted.add(("acl-1", copies[name]))
+    world.alias("drive/node", copies["node"], ns="acl-1", reason="lookup_form")
+    world.doc("docs/x.md")
+    world.link(SEED, SEED, "drive/node")
+    world.link(copies["asserter"], SEED, "docs/x.md", ns="acl-1", relation="mentions")
+    sent: list[dict[str, Any]] = []
+
+    async def app(scope: Any, receive: Any, send: Any) -> None:
+        graph = await world.get(SEED)
+        assert sorted(targets(graph)) == ["docs/x.md", "drive/node"]
+        if ended:  # the copy's access list no longer admits the reader
+            world.admitted.discard(("acl-1", copies[ended]))
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        await send({"type": "http.response.body", "body": json.dumps(graph).encode()})
+
+    async def deliver(message: dict[str, Any]) -> None:
+        sent.append(message)
+
+    answer = request_tail.RequestTailMiddleware(app)({"type": "http"}, None, deliver)
+    if not ended:
+        await answer
+        assert b"drive/node" in sent[-1]["body"]
+        return
+    with pytest.raises(request_tail.RequiredTailError):
+        await answer
+    assert sent == []
 
 
 async def test_namespaces_past_the_fan_out_cap_are_counted(world: LinkWorld) -> None:
@@ -537,6 +662,22 @@ async def test_limit_unset_past_the_node_cap_cuts_nodes(
 
     assert len(pages[0]["nodes"]) == 100 and pages[0]["cut"]["reason"] == "nodes"
     assert pages[0]["truncated"] is True
+    assert [len(p["edges"]) for p in pages] == [99, 51]
+    assert served(pages) == hub[::-1]
+
+
+async def test_a_page_the_node_cap_stops_is_cut_for_nodes_whatever_its_limit(
+    world: LinkWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a page the node cap stops under a larger `limit` is cut as past its
+    `limit`."""
+    monkeypatch.setattr(settings, "knowledge_links_traverse_max_nodes", 100)
+    hub = world.hub(SEED, 150)
+
+    pages = await world.follow(SEED, limit=120)
+
+    first = pages[0]
+    assert first["cut"]["reason"] == "nodes" and "cut" not in first["nodes"][0]
     assert [len(p["edges"]) for p in pages] == [99, 51]
     assert served(pages) == hub[::-1]
 
@@ -742,7 +883,36 @@ async def test_before_every_replica_reads_the_tables_nothing_is_read(
     assert world.pages == []
 
 
+async def test_a_read_of_an_address_no_link_can_name_is_timed(
+    world: LinkWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    timed: list[int] = []
+
+    def record(seconds: float, *, depth: int) -> None:
+        timed.append(depth)
+
+    monkeypatch.setattr(item_links_read.metrics, "record_link_read", record)
+    long = "docs/" + "a" * 2_100 + ".md"  # past what an address a link names holds
+    world.doc(long)
+
+    graph = await world.get(long)
+
+    assert [n["address"] for n in graph["nodes"]] == [long] and graph["edges"] == []
+    assert timed == [1]
+
+
 # --- the knowledge.get answer -----------------------------------------------------------
+
+
+async def test_a_links_read_is_priced_as_its_own_shape(fetched: LinkWorld) -> None:
+    """Fails when a read with `links` keeps the op's base budget, which every read of a
+    document with more than a few links passes."""
+    assert item_links_read.LINKS_SHAPE in OP_SHAPE_BUDGETS_P99_MS["knowledge.get"]
+    note_budget_shape("")
+    await handled()
+    assert current_budget_shape() == ""
+    await handled(links={})
+    assert current_budget_shape() == item_links_read.LINKS_SHAPE
 
 
 async def test_get_names_the_link_options_it_does_not_serve(

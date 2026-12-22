@@ -823,14 +823,28 @@ async def alias_rows(
 
 
 async def owned_alias_addresses(
-    org: str, namespace: str, owner_uri: str, *, ch: _CHClient | None = None
+    org: str,
+    namespace: str,
+    owner_uri: str,
+    names: Sequence[str],
+    *,
+    ch: _CHClient | None = None,
 ) -> list[str]:
-    """The addresses an item's live aliases name it by, the first ALIASES_READ_MAX in key
-    order, so every read takes the same ones: a key-prefix read of the owner-keyed copy."""
+    """The addresses an item's live aliases name it by: the aliases it asserts whose
+    canonical address is one of `names`, its own addresses (one it asserts for another
+    item names that item), the first ALIASES_READ_MAX in key order, so every read takes
+    the same ones: a key-prefix read of the owner-keyed copy."""
     rows = await (ch or _default_client()).query_all(
         f"SELECT alias_address FROM {ALIAS_OWNERS_TABLE} FINAL "
         "WHERE org = {org:String} AND namespace = {ns:String} AND owner_uri = {uri:String} "
+        "AND canonical_address IN {names:Array(String)} "
         "AND removed = 0 ORDER BY alias_key, canonical_address LIMIT {n:UInt32}",
-        params={"org": org, "ns": namespace, "uri": owner_uri, "n": ALIASES_READ_MAX},
+        params={
+            "org": org,
+            "ns": namespace,
+            "uri": owner_uri,
+            "names": list(names),
+            "n": ALIASES_READ_MAX,
+        },
     )
     return [str(r["alias_address"]) for r in rows]

@@ -245,7 +245,7 @@ def test_each_read_prunes_by_its_primary_key(
         assert_key_read(analysed(ends(after)), "loom.item_link_ends", ("org", "end_key"))
     aliases = analysed(lambda rec: store.alias_rows(w.org, [k], [w.pub], ch=rec))
     assert_key_read(aliases, "loom.address_aliases", ("org", "alias_key"))
-    owned = analysed(lambda rec: store.owned_alias_addresses(w.org, w.pub, seed, ch=rec))
+    owned = analysed(lambda rec: store.owned_alias_addresses(w.org, w.pub, seed, [seed], ch=rec))
     assert_key_read(owned, "loom.address_alias_owners", ("org", "namespace", "owner_uri"))
 
 

@@ -164,6 +164,25 @@ async def test_a_downgraded_extractor_is_served_as_a_lead(tmp_path: Path) -> Non
     }  # fmt: skip
 
 
+async def test_an_item_is_linked_by_the_aliases_it_asserts_for_itself(tmp_path: Path) -> None:
+    """Fails when an item takes every alias it asserts: one it asserts for another item
+    would link it by that item's address."""
+    ch = item_link_rows.kept(tmp_path)
+    await insert(
+        ch,
+        "loom.address_aliases",
+        [
+            item_link_rows.alias(SEED, "kb://old/seed.md", SEED),
+            item_link_rows.alias(SEED, "kb://old/other.md", "kb://docs/other.md"),
+            item_link_rows.alias(SEED, "kb://gone/seed.md", SEED, removed=True),
+        ],
+    )
+
+    got = await store.owned_alias_addresses(ORG, "pub", SEED, [SEED], ch=ch)
+
+    assert got == ["kb://old/seed.md"]
+
+
 async def test_source_kinds_reads_by_name_and_by_id(tmp_path: Path) -> None:
     ch = clickhouse_local.KeptCH(tmp_path, clickhouse_local.ddl("knowledge_sources"))
     drive, crawl = "5f0c1d2e-3a4b-4c5d-8e9f-0a1b2c3d4e5f", "6a1b2c3d-4e5f-4a6b-9c7d-8e9f0a1b2c3d"
@@ -232,7 +251,7 @@ async def test_each_read_prunes_by_its_key_and_a_page_starts_at_its_position(
 
     for statement in (
         lambda c: store.alias_rows(ORG, [key(ORG, "kb://old/seed.md")], ["pub"], ch=c),
-        lambda c: store.owned_alias_addresses(ORG, "pub", SEED, ch=c),
+        lambda c: store.owned_alias_addresses(ORG, "pub", SEED, [SEED], ch=c),
     ):
         rec = RecordingCH(strict=False)
         await statement(rec)

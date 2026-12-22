@@ -5,7 +5,9 @@
 alone, as FINAL reads), the aliases, the document heads, the reader's reach, the
 mirrored sources it is admitted to and the source kinds. `install` patches them in.
 `end_rows` keeps each key's order and its position as the statement does, and records
-every page it answers; `head_columns` records the addresses of each read.
+every page it answers; `head_columns` records the addresses of each read, and
+`source_kinds` the names and ids of each. The plan admits a copy for as long as it is
+in `admitted`, so a proof checked after it leaves fails.
 """
 
 from __future__ import annotations
@@ -23,6 +25,7 @@ from server.core.label_scope import LabelScope
 from server.identity.domain import relations
 from server.knowledge.api.models_knowledge import KnowledgeGetInput
 from server.knowledge.app import item_links_read
+from server.knowledge.app.source_access import Admitted
 from server.knowledge.domain.addresses import canonical, key
 from server.knowledge.domain.item_links import (
     DIRECTION_CODE,
@@ -57,6 +60,7 @@ class Head:
             "source_uri": self.source_uri,
             "version": 1,
             "superseded_at": AT if self.deleted else None,
+            "ingested_at": AT,
             "title": self.title,
             "tags": list(self.tags),
             "revision": self.revision,
@@ -94,6 +98,7 @@ class LinkWorld:
     kinds: list[tuple[str, str, str, str]] = field(default_factory=list)
     pages: list[Page] = field(default_factory=list)
     head_reads: list[tuple[str, list[str]]] = field(default_factory=list)
+    kind_reads: list[tuple[list[tuple[str, str]], list[str]]] = field(default_factory=list)
 
     # --- what the world holds ---------------------------------------------------------
 
@@ -219,12 +224,14 @@ class LinkWorld:
         return [a for a in self.aliases if a["alias_key"] in set(keys) and a["namespace"] in owners]
 
     async def owned_alias_addresses(
-        self, org: str, namespace: str, owner_uri: str, **_: Any
+        self, org: str, namespace: str, owner_uri: str, names: Sequence[str], **_: Any
     ) -> list[str]:
         return [
             a["alias_address"]
             for a in self.aliases
-            if a["namespace"] == namespace and a["owner_uri"] == owner_uri
+            if a["namespace"] == namespace
+            and a["owner_uri"] == owner_uri
+            and a["canonical_address"] in names
         ]
 
     async def head_columns(
@@ -240,17 +247,26 @@ class LinkWorld:
     async def source_kinds(
         self, org: str, names: Sequence[tuple[str, str]], ids: Sequence[str], **_: Any
     ) -> list[tuple[str, str, str, str]]:
+        self.kind_reads.append((list(names), list(ids)))
         return [k for k in self.kinds if (k[0], k[1]) in set(names) or k[2] in set(ids)]
 
     async def prepare(self, org: str, namespaces: list[str], **_: Any) -> Any:
-        async def check(candidates: list[dict[str, Any]]) -> list[Any]:
+        async def check(candidates: list[dict[str, Any]]) -> list[Admitted]:
             return [
-                SimpleNamespace(candidate=c)
+                Admitted(c["namespace"], c, self.heads[(c["namespace"], c["source_uri"])].row())
                 for c in candidates
                 if (c["namespace"], c["source_uri"]) in self.admitted
             ]
 
-        return SimpleNamespace(sources=dict(self.mirror_sources), check=check, marked=self.marked)
+        return SimpleNamespace(
+            sources=dict(self.mirror_sources),
+            check=check,
+            marked=self.marked,
+            failed=False,
+            unread=False,
+            current=lambda _item: True,
+            current_evidence=lambda _evidence: True,
+        )
 
     async def namespaces_to_search(self, org: str, namespace: str, scope: str, **_: Any) -> Split:
         return Split(sorted(self.reach), list(self.skipped))

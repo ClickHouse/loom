@@ -90,10 +90,12 @@ def test_the_inverse_name_reads_from_the_other_side() -> None:
 def test_two_address_forms_of_one_target_merge() -> None:
     links = collapse([row(ISSUE, asserter="field:refs"), row(EDIT, asserter="stated:text")])
     assert len(links) == 2
-    (merged,) = merge_forms(links, {SEED: "seed", ISSUE: "docs/d", EDIT: "docs/d"})
+    nodes = {SEED: "seed", ISSUE: "docs/d", EDIT: "docs/d"}
+    (merged,) = merge_forms(links, lambda link: (nodes[link.end_key], nodes[link.other_key]))
     assert merged.asserters == ("field:refs", "stated:text")
+    assert merged.owners == (("pub", "docs/owner.md"),)
     assert merged.other_key == min(ISSUE, EDIT)  # the smaller position
-    assert len(merge_forms(links, {SEED: "seed"})) == 2  # unresolved ends stay apart
+    assert len(merge_forms(links, lambda link: None)) == 2  # unresolved ends stay apart
 
 
 def test_hub_order_sorts_strong_then_newest_then_key() -> None:

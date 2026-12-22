@@ -154,7 +154,7 @@ class GraphNode(_Sparse):
     # Whether the node has more links than a walk expands.
     hub: bool | None = None
     # The node's links counted, every one the reader may read; left out of a page that
-    # continues past the node's first 20,000 links, which counts from its position.
+    # continues past the node's first 20,001 links, which counts from its position.
     degree: int | None = Field(default=None, ge=0)
     # True: the count stopped before the node's links ended.
     degree_bounded: bool | None = None

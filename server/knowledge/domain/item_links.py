@@ -890,9 +890,9 @@ class RowPosition(NamedTuple):
 
 @dataclass(frozen=True, slots=True)
 class LogicalLink:
-    """One link however many rows assert it, seen from `end_key`: its rows' asserters,
-    the strongest authority, that authority's basis and attributes, the union of their
-    validity (None: open) and the newest assertion."""
+    """One link however many rows assert it, seen from `end_key`: its rows' asserters
+    and the items that own them, the strongest authority, that authority's basis and
+    attributes, the union of their validity (None: open) and the newest assertion."""
 
     end_key: int
     direction: Direction
@@ -900,6 +900,8 @@ class LogicalLink:
     other_address: str
     relation: str
     asserters: tuple[str, ...]
+    # `(namespace, owner_uri)` of each item whose row asserts it
+    owners: tuple[tuple[str, str], ...]
     authority: str
     basis: str
     attributes: Mapping[str, str] = field(hash=False)
@@ -934,6 +936,7 @@ def _part(r: EndRow) -> LogicalLink:
         r.other_address,
         r.relation,
         (r.asserter,),
+        ((r.namespace, r.owner_uri),),
         r.authority,
         r.basis,
         r.attributes,
@@ -952,8 +955,8 @@ def _union(starts: list[datetime | None], *, latest: bool) -> datetime | None:
 
 
 def _join(parts: Sequence[LogicalLink]) -> LogicalLink:
-    """One link of `parts`: the position of the first in key order, every asserter once,
-    the strongest authority with the best basis among its parts (declared, decided,
+    """One link of `parts`: the position of the first in key order, every asserter and
+    owner once, the strongest authority with the best basis among its parts (declared, decided,
     stated, inferred) and the attributes of its part first in asserter order, validity
     unioned, the newest assertion."""
     if len(parts) == 1:
@@ -968,6 +971,7 @@ def _join(parts: Sequence[LogicalLink]) -> LogicalLink:
         first.other_address,
         first.relation,
         tuple(sorted({a for p in parts for a in p.asserters})),
+        tuple(sorted({o for p in parts for o in p.owners})),
         strongest[0].authority,
         min((p.basis for p in strongest), key=lambda b: _BASIS_RANK.get(b, 4)),
         min(strongest, key=lambda p: p.asserters).attributes,
@@ -987,15 +991,17 @@ def collapse(rows: Iterable[EndRow]) -> list[LogicalLink]:
     return [_join(parts) for parts in groups.values()]
 
 
-def merge_forms(links: Sequence[LogicalLink], nodes: Mapping[int, str]) -> list[LogicalLink]:
-    """`links` with those whose two ends resolve to the same nodes (`nodes`: address key
-    -> node address) under one relation and direction joined into one: two address forms
-    of one item name one link. The joined link keeps its first member's position in key
-    order. A link whose end is not in `nodes` stays as it is."""
+def merge_forms(
+    links: Sequence[LogicalLink], nodes: Callable[[LogicalLink], tuple[str, str] | None]
+) -> list[LogicalLink]:
+    """`links` with those whose two ends resolve to the same nodes (`nodes`: the addresses
+    of the nodes a link's end and other end name, None while not known) under one
+    relation and direction joined into one: two address forms of one item name one link.
+    The joined link keeps its first member's position in key order. A link whose nodes
+    are not known stays as it is."""
     groups: dict[tuple[Any, ...], list[LogicalLink]] = {}
     for link in links:
-        ends = (nodes.get(link.end_key), nodes.get(link.other_key))
-        name = ends if None not in ends else (link.end_key, link.other_key)
+        name = nodes(link) or (link.end_key, link.other_key)
         groups.setdefault((*name, link.relation, link.direction), []).append(link)
     return [_join(parts) for parts in groups.values()]
 

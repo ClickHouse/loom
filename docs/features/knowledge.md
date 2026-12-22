@@ -6130,25 +6130,27 @@ the link holds in `moved_from`.
 
 A link is served only when you read the item that asserts it and the item at its other
 end. A link you cannot read is left out before anything is counted: the document's
-`degree`, a cut's `remaining` and every cursor count only the links you read. The links
-come strong first, then newest first, over the document's first 20,000 links you read;
-any later ones follow in a fixed key order (relation, direction, then the address key
-of the other end, a hash rather than the address text), and a page past the first
-20,000 names no `degree`, since it counts from where it starts. The links are read in
+`degree`, a cut's `remaining` and every cursor count only the links you read. A source's
+copy the graph shows, or whose link it serves, is checked again before the answer is
+sent, and the answer is refused if your access to it has ended. The links come strong
+first, then newest first, over the document's first 20,001 links you read; any later
+ones follow in a fixed key order (relation, direction, then the address key of the
+other end, a hash rather than the address text), and a page past the first 20,001
+names no `degree`, since it counts from where it starts. The links are read in
 the namespaces a [knowledge search](#searching) reads for you;
 `namespaces_unread_count` counts those past its namespace cap, whose links were not
 read.
 
 When `limit` leaves links over, the document's node carries `truncated` and a `cut` with
 reason `limit`, the links not yet served in `remaining` and the `next` call that serves
-the rest. With `limit` unset and more nodes than the cap, the graph carries `cut` with
-reason `nodes` and its `next`. A node marked `degree_bounded` stopped counting before
-its links ended, and its cut has no `remaining`. A graph past the reply budget is cut at
-the last link that fits, leaving the text at least its smallest page: the graph's `cut`
-names the budget's reason, `reply_budget` or `transport_ceiling` as a cut text does,
-and its `next` serves the links past it. Every `next` repeats the call's own
-`reply_chars`, `chars` and `lines`, so the links that follow are read under the same
-budget beside the same span of the text.
+the rest. With more nodes than the cap, whatever the `limit`, the graph carries `cut`
+with reason `nodes` and its `next`. A node marked `degree_bounded` stopped counting
+before its links ended, and its cut has no `remaining`. A graph past the reply budget is
+cut at the last link that fits, leaving the text at least its smallest page: the graph's
+`cut` names the budget's reason, `reply_budget` or `transport_ceiling` as a cut text
+does, and its `next` serves the links past it. Every `next` repeats the call's own
+`reply_chars`, `chars`, `lines`, `include_superseded` and `include_hidden`, so the links
+that follow are read under the same budget beside the same span of the text.
 
 A read with `known_as_of` or `revision` reads no links and names `links` in
 `ignored_args`; `links.as_of` and `links.derived` are named there too. A server a

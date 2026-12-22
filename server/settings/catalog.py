@@ -9632,7 +9632,7 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # The row read, with the document's open marks and parse record read beside it; a
     # document with an open code mark then reads its repositories' code reads and check
     # states, never its tracking sections. A meeting or chat document's read is the
-    # `discussion` or `turns` shape.
+    # `discussion` or `turns` shape, and a read with `links` the `links` shape.
     "knowledge.get": 30,
     # One read of the anchors on a path's point ranges, then four keyed reads of the page.
     "knowledge.covering": 150,
@@ -10506,7 +10506,13 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # document it served from its source: the reads, then one upstream read of each
     # document served, side by side, each stopped at the default
     # `knowledge_live_search_timeout_s` (5 s). Not measured.
-    "knowledge.get": {"discussion": 50, "turns": 60, "items": 1600, "fresh": 5100},
+    # "links": a read with `links`, of any document: the reader's scope (its fan-out, its
+    # mirror plan and its label scope), the relation index and the item's own aliases,
+    # then for each page of its links one end read per 128 address keys, one alias read,
+    # the head reads of their ends and asserters and the access checks of mirrored
+    # copies, and one read of the served nodes' source kinds. Priced at the bound the
+    # slow-tier test holds a 120-link read to at p95; not measured at p99.
+    "knowledge.get": {"discussion": 50, "turns": 60, "items": 1600, "fresh": 5100, "links": 300},
     # "directory": a folder (`delimiter`): one aggregation over the keys under the prefix,
     # then up to 500 keyed rows and their chunk counts. Not measured.
     # "deleted": a page of deleted documents (`deleted_only`): the page, its removal

@@ -703,7 +703,8 @@ retraction failed or was cut (`source_governance._retired_links`).
 `server/knowledge/domain/item_links.py` and the statements in
 `server/knowledge/store/item_links.py`. A read runs only once every live replica runs
 the tables' migration (`LINK_STORE_MIGRATION`); before, it answers an empty graph and
-reads nothing.
+reads nothing. A `knowledge.get` with `links` is priced as the `links` budget shape
+(`OP_SHAPE_BUDGETS_P99_MS`), not by the op's 30 ms budget.
 
 ### The reader's scope
 
@@ -729,13 +730,16 @@ before the rows are joined, so a strong link read with `strong` lists no lead as
 
 An item is linked by the keys of its address (a mirrored copy's without its suffix), of
 the stored forms of that address (`source_links.document_addresses`) and of the
-addresses its aliases name it by (`address_alias_owners`, the first 64 in key order, so
-every read takes the same ones). `end_rows` reads `item_link_ends` with one `UNION ALL`
-arm per key, 128 arms to a statement and four statements at once, each arm in the key's
-order `(relation, direction, other_key, namespace, owner_uri, asserter)` with its own
-`LIMIT`. A position is spelled out a column at a time, which the primary index prunes
-by, and `direction` is read as the column itself, so it compares by its enum value.
-FINAL keeps the newest version of each assertion, and a removed row is left out.
+addresses its aliases name it by: the aliases it asserts whose canonical address is its
+own stored address, or a mirrored copy's without its suffix (`address_alias_owners`, the
+first 64 in key order, so every read takes the same ones); an alias it asserts for
+another item names that item, not it. `end_rows` reads `item_link_ends` with one
+`UNION ALL` arm per key, 128 arms to a statement and four statements at once, each arm
+in the key's order `(relation, direction, other_key, namespace, owner_uri, asserter)`
+with its own `LIMIT`. A position is spelled out a column at a time, which the primary
+index prunes by, and `direction` is read as the column itself, so it compares by its
+enum value. FINAL keeps the newest version of each assertion, and a removed row is left
+out.
 
 A page is `max(want, knowledge_links_hub_degree) + 1` rows per key, `want` being the
 links the caller needs. Inside one read, a key's next page starts past the last row of
@@ -744,7 +748,9 @@ owners than a page holds still advances. A link is whole once every key that has
 ended has read past its `(relation, direction, other_key)`; a page carries a link that
 is not whole into the next, and a link's rows are checked only once it is whole, every
 row of it at hand. A read stops when it holds more than `want` whole links, and keeps
-the first `want + 1` of them in key order, or when its keys end.
+the first `want + 1` of them in key order, or when its keys end. Since each link is
+checked with all its rows and its other end is resolved from them alone, which links a
+read serves does not move with the size of its pages.
 
 ### Resolution and visibility
 
@@ -758,9 +764,10 @@ it resolves on the next read, with no job:
   asserts it, as a link's owner; in a mirror, whose source mappings name no item whose
   access list could be checked, only a copy's own alias counts;
 - the candidates are where the alias names the item, then each stored form of the
-  address in the namespace of each item asserting a link to it that the reader may
-  read, in row order, then in the seed's; in a mirror each form is read as the copy of
-  each admitted source. An item the reader cannot read never decides where an end is
+  address in the namespace of each item asserting that link that the reader may read,
+  in row order, then in the seed's; in a mirror each form is read as the copy of each
+  admitted source. Two links to one address asserted in different namespaces may so
+  find different items. An item the reader cannot read never decides where an end is
   found, so it never makes a readable link appear;
 - one head read per namespace answers the candidates, the aliases' owners and the new
   link owners together; the first live head the reader may read wins, else a deleted one
@@ -780,7 +787,14 @@ copy is never read. A row is kept only when its owner is live and readable and i
 end resolved, and only then is it joined into a link and counted: `degree`, a cut's
 `remaining` and every cursor count readable links alone. A node shows the namespace a
 reader reads an item in, a mirrored copy's registration rather than its mirror, and
-never a copy's suffix.
+never a copy's suffix, and the kind of source that wrote it, read once for the seed and
+the nodes an answer serves.
+
+A mirrored copy an answer serves, as a node, as the copy whose alias named a node, or
+as the item asserting a served link, keeps the admission its check returned. The answer
+retains their proof (`source_publication`), which checks each copy again before the
+answer is sent, so access that ends between the read and the answer refuses it, as for
+every other read that serves a copy.
 
 ### Joining, order and cursors
 
@@ -793,16 +807,17 @@ direction, so two address forms of one item name one link. An edge is rendered f
 seed's side: its relation's inverse name for a link to the seed (`render`).
 
 A seed's links are served strong before lead, newest first, then in key order
-(`hub_order`), over the first 20,000 links it holds (`SEED_ORDER_MAX`); a seed with more
-serves the rest past that block in key order, and a page never crosses from the block
-into that tail. A tail page names no `degree`: it counts from its position. A node is an
-item, keyed by its resolved address, so two address forms of one item are one node
-however many relations name them. A page stops at `limit`, or at the link that would add
-a node past `knowledge_links_traverse_max_nodes`. Past the reply budget the graph is cut
-at the last link that fits beside the rest of the answer and the text's smallest page
-(`Room`), at least one link so a continuation moves on, with a graph `cut` that names
-the budget's reason and a `reply` cursor, which continues as a `nodes` one. The cursor
-of its `next` names the seed's node by its address key, the last link served
+(`hub_order`), over the first 20,001 links it holds (`SEED_ORDER_MAX + 1`); a seed with
+more serves the rest past that block in key order, and a page never crosses from the
+block into that tail. A tail page names no `degree`: it counts from its position. A node
+is an item, keyed by its resolved address, so two address forms of one item are one node
+however many relations name them. A page stops at `limit`, with a node `cut` of reason
+`limit`, or at the link that would add a node past `knowledge_links_traverse_max_nodes`,
+with a graph `cut` of reason `nodes` whatever the `limit`. Past the reply budget the
+graph is cut at the last link that fits beside the rest of the answer and the text's
+smallest page (`Room`), at least one link so a continuation moves on, with a graph `cut`
+that names the budget's reason and a `reply` cursor, which continues as a `nodes` one.
+The cursor of its `next` names the seed's node by its address key, the last link served
 (`LinkPosition`: rank 0 or 1 in the block with its recency, rank 2 in the tail), the hop
 and the first page's time, bound to the caller and to a digest of the seed and every
 field that selects links. A rank 0 or 1 position re-reads the block, sorts it and serves

@@ -1235,9 +1235,11 @@ async def _links(input: KnowledgeGetInput, row: DocumentRow, output: KnowledgeGe
     reply budget leaves (`_graph_room`). The fields the request alone decides are set
     first, so the graph is measured beside them: a depth served otherwise in `applied`,
     the options this build does not serve in `ignored_args`. The namespaces the read
-    leaves unread are counted in `namespaces_unread_count`."""
+    leaves unread are counted in `namespaces_unread_count`. The request is priced as the
+    `links` budget shape."""
     links = input.links
     assert links is not None
+    note_budget_shape(item_links_read.LINKS_SHAPE)
     output.applied.extend(item_links_read.applied(links))
     ignored = [
         name
