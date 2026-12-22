@@ -696,8 +696,10 @@ def test_the_remote_of_a_checkout_names_one_host_owner_name_on_the_server_and_in
     """Fails when the server package or the SDK names a checkout by another
     host/owner/name than its remote's row: none for a remote whose text before its host
     holds a `/` or a square bracket, written or percent-encoded, in the user info of a
-    URL whose scheme is not `http` or `https` or before the last `@` of a value with no
-    scheme, and the one its reduction names for every other. The predicate holds
+    URL whose scheme is not `http` or `https`, in the login the reduction drops after
+    that user info, or before the last `@` of a value with no scheme, and the one its
+    reduction names for every other: a URL under `http` or `https` in any letter case
+    and behind a remote-helper prefix, and a login that holds a `?`. The predicate holds
     exactly for the rows that name none, and the reduction of a reference still names a
     host, an owner and a name for every remote of the section."""
     assert _server_reduction(server_remote.checkout_reference(remote)) == named

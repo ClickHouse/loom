@@ -112,16 +112,20 @@ const SCHEME = new RegExp(`${HELPER_PREFIX}[${LETTER}][${LETTER}0-9+.-]*://`, "i
 // The user info of the authority that follows: all of it up to its last `@`.
 const USER = /[^/?#]*@/y;
 // A host and a `:` followed by anything but a port (a run of digits, an empty
-// one too, after a `+` or a `-` or after none, that ends the authority): the
-// `:` stands inside a user info that holds a raw `/`, `?` or `#`, which ends
-// at the next `@`. git takes a sign before the digits of a port. A `[` that
-// opens the authority starts a host in brackets, read whole with the `:` it
-// holds; anywhere else it is a character of the run.
-const NO_PORT = /(?:\[[^\]/?#@]*\]|(?!\[)[^/?#@:]*):(?![+-]?[0-9]*(?:[/?#]|$))[^@]*@/y;
+// one too, that ends the authority): the `:` stands inside a user info that
+// holds a raw `/`, `?` or `#`, which ends at the next `@`. A `[` that opens
+// the authority starts a host in brackets, read whole with the `:` it holds;
+// anywhere else it is a character of the run.
+const NO_PORT = /(?:\[[^\]/?#@]*\]|(?!\[)[^/?#@:]*):(?![0-9]*(?:[/?#]|$))[^@]*@/y;
 // What git reads the host of a remote by: a `/` ends it and square brackets
 // hold it. git percent-decodes a URL once first, so each is matched written
 // or percent-encoded.
 const HOST_MARK = /[/[\]]|%(?:2[fF]|5[bBdD])/;
+// The login the reduction drops from a URL after the user info the reader
+// cuts (`identityParts`), in two groups, each the empty text where the URL
+// holds none: a run with no `/` up to an `@`, then, after the slashes that
+// follow, the text up to the last `@` before the next `/`.
+const DROPPED_LOGIN = /((?:[^@/]+@)?)\/*((?:[^/]*@)?)/y;
 // The server's reduction of a reference to its parts (`remote_parts` in that
 // module), pattern for pattern, so one reference names one `host/owner/name`,
 // and one id, here and on the server.
@@ -230,21 +234,20 @@ function userInfoEnd(value, scheme) {
 
 /** Whether the text before the host of a git remote holds a `/` or a square
  *  bracket, written or percent-encoded (`HOST_MARK`), by the server's rule
- *  (`host_in_login` in server/code/domain/index/remote.py). That text is the
- *  user info `withoutUserInfo` cuts from a URL whose scheme, after its
- *  remote-helper prefixes, is not `http` or `https` in any letter case; and,
- *  in a value with no scheme, the text up to the last `@` that stands before
- *  its first `/`, after its remote-helper prefixes. Such a remote names no
- *  repository where it is read as the remote of a checkout.
- *  tests/fixtures/repo_reference_rows.json holds this rule, the server's and
- *  the Python SDK's to one section of remotes. */
+ *  (`host_in_login` in server/code/domain/index/remote.py). In a URL whose
+ *  scheme, after its remote-helper prefixes, is not `http` or `https` in any
+ *  letter case, that text is the user info `withoutUserInfo` cuts and the
+ *  login the reduction drops after it (`DROPPED_LOGIN`); in a value with no
+ *  scheme, the text up to the last `@` that stands before its first `/`.
+ *  Such a remote names no repository where it is read as the remote of a
+ *  checkout. tests/fixtures/repo_reference_rows.json holds this rule, the
+ *  server's and the Python SDK's to one section of remotes. */
 export function hostInLogin(remoteUrl) {
   const value = stripped(remoteUrl);
   const scheme = endAt(SCHEME, value, 0);
   if (scheme < 0) {
-    const address = value.replace(REDUCED_HELPERS, "");
-    const slash = address.indexOf("/");
-    const head = slash < 0 ? address : address.slice(0, slash);
+    const slash = value.indexOf("/");
+    const head = slash < 0 ? value : value.slice(0, slash);
     return HOST_MARK.test(head.slice(0, Math.max(0, head.lastIndexOf("@"))));
   }
   const name = value
@@ -253,7 +256,13 @@ export function hostInLogin(remoteUrl) {
     .pop()
     .toLowerCase();
   if (name === "http" || name === "https") return false;
-  return HOST_MARK.test(value.slice(scheme, userInfoEnd(value, scheme)));
+  const end = userInfoEnd(value, scheme);
+  DROPPED_LOGIN.lastIndex = end;
+  // Every part of the pattern may be empty, so it matches at any position.
+  const [, run, last] = DROPPED_LOGIN.exec(value);
+  // Each text ends with its `@`, so joined they hold no mark that none of
+  // them holds.
+  return HOST_MARK.test(value.slice(scheme, end) + run + last);
 }
 
 // The most characters of a repository reference the server takes

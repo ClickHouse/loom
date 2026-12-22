@@ -131,20 +131,18 @@ function bracketOutsideHost(remoteUrl) {
   return BRACKET.test(host[1].slice(1, -1)) || BRACKET.test(written.replace(host[1], ""));
 }
 
-// A value that starts with a scheme, after any remote-helper prefixes
-// (`<helper>::`), as git reads one: letters, digits, `+`, `.` and `-`.
+// A value that starts with a scheme as the lookup takes one, after any
+// remote-helper prefixes (`<helper>::`): a letter of `a` to `z` in either
+// case, then any of those letters, digits, `+`, `.` and `-`.
 const SCHEMED = /^(?:[a-z0-9+.-]+::)*[a-z][a-z0-9+.-]*:\/\//i;
 
-/** Whether git reads the host of a remote otherwise than the lookup would, in
- *  one of three ways. git reads a remote as written, so one the reader
- *  (`readReference`) removes a character from, or strips an end of, is not the
- *  value git reads: a character that renders as nothing inside `://` leaves
- *  git a value with no scheme. A value that starts with no scheme and holds a
- *  `://` later git refuses as an unknown protocol. And in a value with no
- *  scheme and no square bracket git ends the host at the first `:`, so where
- *  a `:` stands before the last `@` of the text before the first `/`, the
- *  text after that `@` is no host. A value with a bracket is
- *  `bracketOutsideHost`'s. Each test reads the value once. */
+/** Whether a git remote has one of three forms the lookup reads no host from
+ *  and takes no candidate from: a value the reader (`readReference`) removes a
+ *  character from, or strips an end of; a value that starts with no scheme
+ *  (`SCHEMED`) and holds a `://`; and a value with no scheme and no square
+ *  bracket where a `:` stands before the last `@` of the text before its
+ *  first `/`. A value with a bracket is `bracketOutsideHost`'s. Each test
+ *  reads the value once. */
 function readOtherwise(remoteUrl) {
   const remote = String(remoteUrl || "");
   if (stripped(remote) !== remote) return true;

@@ -13825,21 +13825,17 @@ in ClickHouse as before.
      of a URL under `http://` or `https://`, written in lower case, is cut before
      that test, so a bracket there changes no host, and a remote with a square
      bracket and a character that renders as nothing is no candidate either. A
-     checkout whose remote holds a `/` or a square bracket, written or
-     percent-encoded, in the text before its host names no repository in the
-     coding-agent plugins and in the `loom` commands that read a checkout, each from
-     the version that carries the rule: its captures carry no `repo:<id>` and the
-     lookup takes it as no candidate. From that plugin version the lookup also takes
-     no candidate from a remote that holds a character that renders as nothing or
-     white space at an end, from one that starts with no scheme and holds a `://`,
-     and from one with no scheme and no brackets where a `:` stands before the last
-     `@` of the text before its first `/`. The reduction of a reference an op takes
-     is unchanged. The reading before it differs in one form: N reads a `+` or a `-`
-     before the digits of a port as a part of the port, so it cuts no user info that
-     would end after such a port, and a URL with an `@` after it names no repository;
-     a replica of N-1 reads such a reference otherwise, so while both builds serve it
-     is named by its `repo:<id>`, its `owner/name` or its code namespace. No fleet
-     gate. After a rollback N-1 reads
+     checkout whose remote, a URL whose scheme is not `http` or `https` or a remote
+     with no scheme, holds a `/` or a square bracket, written or percent-encoded, in
+     the text before its host names no repository in the coding-agent plugins and in
+     the `loom` commands that read a checkout, each from the version that carries the
+     rule: its captures carry no `repo:<id>` and the lookup takes it as no candidate.
+     From that plugin version the lookup also takes no candidate from a remote that
+     holds a character that renders as nothing or white space at an end, from one
+     that starts with no scheme and holds a `://`, and from one with no scheme and no
+     brackets where a `:` stands before the last `@` of the text before its first
+     `/`. The reading and the reduction of a reference an op takes are unchanged. No
+     fleet gate. After a rollback N-1 reads
      the rows N stored as above, registers no further repository it clones on such a
      host, and stores a further entry another Loom instance indexes without the
      brackets.

@@ -714,9 +714,10 @@ by key, sends no prompt text and needs no code index: `prompt_pack` off and
   first, so a bracket there changes nothing. A remote with a square bracket,
   in its user info too, and a character that renders as nothing is no
   candidate either. Nor is a remote whose text before its host holds a `/` or
-  a square bracket, written or percent-encoded (the user info of a URL whose
-  scheme is not `http` or `https`, or the text up to the last `@` before the
-  first `/` of a remote with no scheme), so a host with a login inside its
+  a square bracket, written or percent-encoded (in a URL whose scheme is not
+  `http` or `https`, its user info and any login the reduction drops after it;
+  in a remote with no scheme, the text up to the last `@` before its first
+  `/`), so a host with a login inside its
   brackets (`[git@git.example]:acme/api.git`) is not read. git reads a remote
   as written, so a remote is no candidate either when it holds a character
   that renders as nothing or white space at an end, when it starts with no
@@ -1252,9 +1253,9 @@ in a part of its reduction to host and path, the first three parts or one past t
 once the host is read after its last `@` (`https://host/owner/name@v2`,
 `https://host/owner/name.git?ref=main`, `host/owner/name%40v2`). Neither does a remote whose
 text before its host holds a `/`, a `[` or a `]`, written or percent-encoded (`%2F`, `%5B`,
-`%5D`): the user info of a URL whose scheme is not `http` or `https`, or the text up to the
-last `@` before the first `/` of a remote with no scheme
-(`ssh://ci%2Fteam@git.example/acme/api.git`, `[2001:db8::1]@git.example:acme/api.git`). No
+`%5D`): in a URL whose scheme is not `http` or `https`, its user info and any login the
+reduction drops after it; in a remote with no scheme, the text up to the last `@` before its
+first `/` (`ssh://ci%2Fteam@git.example/acme/api.git`, `[2001:db8::1]@git.example:acme/api.git`). No
 other remote is read in its place. Such a checkout carries no `repo:` tag: it
 sends no `X-Loom-Repo` header, an empty `repo` with `run.begin`, none with `run.intent` and
 no `repo_id` or `repo_slug` with its run or its observations, the

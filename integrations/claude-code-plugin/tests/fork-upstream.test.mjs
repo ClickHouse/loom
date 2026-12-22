@@ -566,7 +566,7 @@ test("a remote's host and path are one string for every form of its URL", () => 
   }
   // The login of `user@host:path` is no part of it.
   assert.equal(remoteAt("ci.bot@git.example:acme/api.git"), "git.example/acme/api");
-  // A `:` before the `@` ends the host git reads: the text after the `@` is none.
+  // With no scheme and no square bracket, a `:` before the last `@`: no host is read.
   assert.equal(remoteAt("ci:made-up@git.example:acme/api.git"), "");
   // The path is the one the server keys an index entry by: its dot segments
   // folded, and the digits after the `:` of `user@host:path` kept.
@@ -908,9 +908,14 @@ test("a remote whose text before its host holds a `/` or a square bracket names 
     assert.deepEqual(checkoutRemotes(checkout([["origin", `'${url}'`]]), NO_OVERRIDE), [], url);
     assert.deepEqual(await lookup(url), [[], 0, false], url);
   }
-  // Every other row is read, and finds the entry of the host it names.
-  for (const [url, named] of REMOTES.filter(([, named]) => named && !named.includes("[team]"))) {
-    assert.equal(remoteAt(url), named, url);
+  // Every other row finds the entry of the host it names. `remoteAt` reads that
+  // host but behind a remote-helper prefix and after a login that holds a `?`,
+  // where the candidate takes it from the reduction.
+  const reduced = /^helper::|\?/;
+  const read = REMOTES.filter(([, named]) => named && !named.includes("[team]"));
+  assert.equal(read.filter(([url]) => reduced.test(url)).length, 2);
+  for (const [url, named] of read) {
+    assert.equal(remoteAt(url), reduced.test(url) ? "" : named, url);
     assert.deepEqual(await lookup(url), [[named], 1, true], url);
   }
 });
@@ -930,20 +935,20 @@ test("a remote git reads otherwise than the lookup would names no host and is no
   };
   for (const url of [
     // A character the reader removes, in the scheme separator, before the scheme
-    // and in the path: git reads the value as written.
+    // and in the path.
     "ssh:\u200b//git.example/acme/api.git",
     "\u200bssh://git.example/acme/api.git",
     "\u001fssh://git.example/acme/api.git",
     "ssh://git.example/acme/\u200bapi.git",
-    // No scheme at the start and a `://` later: git refuses the protocol.
+    // No scheme at the start and a `://` later.
     "git@git.example://acme/api.git",
     "x-proto::git@git.example://acme/api.git",
-    // A port with a sign: git reads the host before it, and the reader cuts no
-    // user info that ends after it.
+    // A port with a sign and an `@` after it: the lookup reads no host from the
+    // text after that `@`.
     "ssh://git.example:+2222/acme@v1.made-up/acme/api.git",
     "ssh://git.example:-0/acme@v1.made-up/acme/api.git",
     // With no scheme and no brackets, a `:` before the last `@` of the text
-    // before the first `/`: git ends the host at that `:`.
+    // before the first `/`.
     "git.example:acme@team/api.git",
     "ci:made-up@git.example:acme/api.git",
     "ci:made-up@git.example/acme/api",

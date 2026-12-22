@@ -591,9 +591,8 @@ test("no field of a candidate holds a login or a part of a secret, for an origin
   // name is no candidate: the key of `code.repos` reads its owner with the `@`, so the
   // two parts after it are the key of another repository.
   const atOwner = ["made-up@git.example/api", "acme@corp/api"];
-  // An origin git reads otherwise than the lookup would: a `:` before the `@` of a
-  // value with no scheme, which ends the host git reads, and a `://` after a start
-  // git takes as no scheme, which it refuses.
+  // An origin the lookup takes no candidate from: a `:` before the `@` of a value
+  // with no scheme, and a `://` after a start the lookup takes as no scheme.
   const otherwise = [...named, ...short].filter((reference) =>
     /^(?:ci:made-up@|\+|1x-|\u017f|.*\u017f.*:\/\/)/.test(reference),
   );
@@ -622,8 +621,8 @@ test("no field of a candidate holds a login or a part of a secret, for an origin
   }
   // Each named and short one is a candidate as a configured repository, and all but a
   // bare host, a host in brackets that no `:` follows (`[2001:db8::1]/acme/api`,
-  // the name of an entry and no remote git reads) and the ones git reads `otherwise`
-  // as an origin; an `atOwner` one as an origin alone; a path on the machine is neither.
+  // the name of an entry and no remote git reads) and the `otherwise` ones as an
+  // origin; an `atOwner` one as an origin alone; a path on the machine is neither.
   assert.equal(candidates, 2 * (named.length + short.length) - 2 - otherwise.length + atOwner.length);
   // A login before a host and a name: the candidate is named by the host and the name,
   // and is at that host, which its reduction names.
@@ -665,8 +664,8 @@ test("no reduction of a remote holds a part of the user info the rule cuts", () 
     assert.doesNotMatch(reduced, /made|ci[:@[%]/, shown);
   }
   // git prints most of the rows as one word, which is what a candidate is read from;
-  // a row the reader removes a character from, or whose scheme git takes as none, is
-  // no candidate as an origin.
+  // a row the reader removes a character from, or whose start the lookup takes as no
+  // scheme, is no candidate as an origin.
   assert.ok(candidates >= 18, String(candidates));
 });
 

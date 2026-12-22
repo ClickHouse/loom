@@ -989,8 +989,8 @@ scheme is cut, after any remote-helper prefix: the authority up to its last `@` 
 where a `:` in the authority is followed by anything but a port, the text through the
 next `@`, so `https://user:pass/word@host/owner/name` is read as
 `https://host/owner/name`. A user info that holds a `/`, `?` or `#` with no `:` before
-it, or with digits alone, after a `+` or a `-` too, or nothing between the `:` and it,
-reads as a host and a path and is kept as written, and so is one that opens with a `[` that does not close right
+it, or with digits alone or nothing between the `:` and it, reads as a host and a path
+and is kept as written, and so is one that opens with a `[` that does not close right
 before its `:`. A value is read as a URL only when it starts with its scheme (after any
 remote-helper prefix), and a user info is cut only right after that scheme. Any other
 text is read as written. A value is refused when, after its leading scheme with any
@@ -1066,11 +1066,12 @@ remote of a checkout is read by one rule more, in the coding-agent plugins and i
 `loom` commands that read a checkout. A remote whose text before its host holds a `/`,
 a `[` or a `]`, written or percent-encoded (`%2F`, `%5B`, `%5D`, with hex digits in
 either case), names no repository: git reads the host of a remote by those characters.
-That text is the user info cut from a URL whose scheme is not `http` or `https`, and
-in a remote with no scheme the text up to the last `@` that stands before its first
-`/` (`ssh://ci%2Fteam@git.example/acme/api.git`,
-`[2001:db8::1]@git.example:acme/api.git`). In such a checkout, pass `--repo`, or write
-the remote without that text. A
+That text is, in a URL whose scheme is not `http` or `https`, the user info cut from it
+and the login the reduction drops after it: a run with no `/` up to an `@`, then, after
+any `/` that follows, the text up to the last `@` before the next `/`. In a remote with
+no scheme it is the text up to the last `@` that stands before its first `/`
+(`ssh://ci%2Fteam@git.example/acme/api.git`, `[2001:db8::1]@git.example:acme/api.git`).
+In such a checkout, pass `--repo`, or write the remote without that text. A
 remote-helper prefix (`<helper>::`) is no part of the reduction, so
 `helper::https://host/owner/name.git` names `host/owner/name`. A host written in
 brackets is one part with the `:` it holds, so
