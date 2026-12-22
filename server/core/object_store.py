@@ -473,6 +473,15 @@ def require_client() -> None:
         raise RuntimeError("LOOM_DOCUMENT_S3_BUCKET needs boto3 1.36 or later") from e
 
 
+def client_missing(e: BaseException) -> bool:
+    """Whether `e` is a bucket call failing on the import of its client: boto3, or
+    botocore, which comes with it, is not installed. A process that is no server may
+    run without them (`require_client`)."""
+    if not isinstance(e, ModuleNotFoundError):
+        return False
+    return (e.name or "").partition(".")[0] in ("boto3", "botocore")
+
+
 @asynccontextmanager
 async def transfer() -> AsyncIterator[Lease]:
     """One of the loop's transfer slots, held for the block and for the bucket
@@ -640,10 +649,9 @@ def _store_time(response: dict[str, Any]) -> datetime:
         return datetime.now(UTC) - timedelta(seconds=_SIGNATURE_SKEW_S)
 
 
-async def _pages(bucket: str, prefix: str) -> AsyncGenerator[list[str], None]:
-    """The keys under `prefix`, a listing page at a time. A page's keys may be
-    deleted before the next is read: the listing resumes after the last key."""
-    after = ""
+async def _pages(bucket: str, prefix: str, after: str = "") -> AsyncGenerator[list[str], None]:
+    """The keys under `prefix` past the key `after`, a listing page at a time. A page's
+    keys may be deleted before the next is read: the listing resumes after the last key."""
     while True:
         listing = await list_page(bucket, prefix, start_after=after)
         if listing.objects:
@@ -676,6 +684,22 @@ async def sub_prefixes(bucket: str, prefix: str) -> AsyncGenerator[list[str], No
 async def keys_under(bucket: str, prefix: str) -> list[str]:
     """Every key under `prefix`: for a prefix known to hold few."""
     return [k async for keys in _pages(bucket, prefix) for k in keys]
+
+
+async def keys_between(bucket: str, prefix: str, first: str, last: str) -> list[str]:
+    """The keys under `prefix` from those that start with `first` to those that start
+    with `last`, two key prefixes below `prefix` with `first` no later than `last`. It
+    relies on the order of a listing, the keys by their UTF-8 bytes, which is the order
+    of their text: the listing starts past `first` itself, which names no object, and
+    ends at the first key past those that start with `last`. So a range costs one
+    listing for each 1,000 keys it holds, however many keys `prefix` holds outside it."""
+    found: list[str] = []
+    async for keys in _pages(bucket, prefix, first):
+        for key in keys:
+            if key > last and not key.startswith(last):
+                return found
+            found.append(key)
+    return found
 
 
 # The permission each read of `bucket_rules` needs, named when the store refuses it.

@@ -1,7 +1,8 @@
-"""The reads of a model's chunk rows that `code.branch.diff`'s fence makes take their table
-from `LOOM_CODE_VECTOR_TABLES`: the capture, the fingerprints, the count of rows after the head
-and the retirement check all name the table the model is mapped to, and `loom.code_chunks`
-for a model that is not."""
+"""The reads of a model's chunk rows that `code.branch.diff`'s fence and `loom code ship` make
+take their table from `LOOM_CODE_VECTOR_TABLES`: the capture, the fingerprints, the count of
+rows after the head, the retirement check, a shipment's chunk rows and the paths written
+since its last batch all name the table the model is mapped to, and `loom.code_chunks` for a
+model that is not."""
 
 from __future__ import annotations
 
@@ -48,13 +49,15 @@ async def _reads(model: str) -> list[str]:
     await repo.definition_fingerprints("o", "n", ["a.py"], model)
     await repo.rows_after_head("o", "n", "h" * 40, "", model)
     await repo.has_retired_file_chunks("o", "n", ("a.py",), model)
+    await repo.live_chunks_for_paths("o", "n", ["a.py"], model)
+    await repo.paths_written_since("o", "n", 1, model, "treesitter")
     return [q for q in ch.sql if "code_chunks" in q]
 
 
 @pytest.mark.asyncio
 async def test_every_read_of_a_mapped_models_chunks_names_its_table(mapped) -> None:
     reads = await _reads(MAPPED)
-    assert len(reads) == 4
+    assert len(reads) == 6
     assert all(f"FROM {TABLE}" in q for q in reads)
     assert not any("FROM loom.code_chunks " in q for q in reads)
 
@@ -62,7 +65,7 @@ async def test_every_read_of_a_mapped_models_chunks_names_its_table(mapped) -> N
 @pytest.mark.asyncio
 async def test_every_read_of_an_unmapped_models_chunks_names_the_default_table(mapped) -> None:
     reads = await _reads(PLAIN)
-    assert len(reads) == 4
+    assert len(reads) == 6
     assert all("FROM loom.code_chunks" in q and TABLE not in q for q in reads)
 
 

@@ -16,7 +16,7 @@ from server.cli import code_backfill
 from server.cli.code_backfill import edge_pass_owed
 from server.code.store.index.repair_evidence import RetiredRow, capture_written_rows
 from tests.unit.claims_fake import memory_claims
-from tests.unit.code_fixtures import repo_config
+from tests.unit.code_fixtures import free_leases, repo_config
 
 
 def _owed(**kw: Any) -> str:
@@ -185,6 +185,7 @@ def _harness(
     monkeypatch.setattr(denylist, "load_denylist", _noop)
     monkeypatch.setattr(bootstrap, "record_backfill_stamps", _noop)
     monkeypatch.setattr("sys.argv", ["loom", "code", "backfill", "--namespace", "code-x"])
+    free_leases(monkeypatch)
     return store, plan
 
 

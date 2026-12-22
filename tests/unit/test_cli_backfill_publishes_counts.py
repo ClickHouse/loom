@@ -17,6 +17,7 @@ from server.cli import code_backfill
 from server.code.store.index import CodeRepo
 from server.code.store.index.status import counts_fingerprint, parse_shared_coverage
 from server.core.ch import sequential_reads, sequential_reads_active
+from tests.unit.code_fixtures import free_leases
 from tests.unit.test_code_history_head_bound import chain as chain
 
 
@@ -358,6 +359,7 @@ def _index(
     monkeypatch.setattr(code_backfill, "_backfill_paths", paths)
     monkeypatch.setattr(code_backfill, "_held_batch", batch)
     monkeypatch.setattr("server.code.app.index.denylist.load_denylist", no_denylist)
+    free_leases(monkeypatch)
     args = argparse.Namespace(
         org="acme",
         namespace="code-a",

@@ -386,6 +386,31 @@ await session.note(blob.pointer);
 await session.close();
 ```
 
+## Reading as a person
+
+A bot registered to read as people (`delegation` on, a key in `LOOM_CLIENT_KEY_*`, so its
+client sends a `MachineLogin`) gets a token that reads as one person from a `Delegation`:
+`agent.delegation`, or `new Delegation(agentOrClient, { store, returnUrl })`.
+
+- `tokenFor({ person, clientState, refused })` resolves a `DelegatedToken` (`accessToken`,
+  `expiresAt` in epoch milliseconds, `consentExpiresAt`, and `renewalLink` within the
+  renewal notice). It hands out the cached token while it has 30 s left, and exchanges the
+  person's refresh grant with a fresh proof of the bot's key (`MachineLogin.clientAssertion()`)
+  otherwise, or when `refused` is the token a call just answered 401 for. With no grant, or
+  one whose consent was revoked or ended, it rejects with `DelegationRequired` (an
+  `AuthError`) whose `consentLink` the bot shows that person alone. One call per person
+  runs at a time, so concurrent turns share one exchange.
+- `redeem({ code, person })` turns the `code` the approval sent the return URL into the
+  person's grant.
+
+`returnUrl` defaults to `LOOM_DELEGATION_RETURN_URL`, one of the bot's registered redirect
+URIs. Grants and PKCE verifiers live in a `GrantStore` (`get`, `put` and `drop` by key, each
+sync or async), by default a `MemoryGrantStore` in the process, which logs a warning on its
+first link: a bot on several replicas, or one that restarts, passes a shared one.
+`JSON.stringify` of a `DelegatedToken` shows neither the token nor the link. The
+[headless bots guide](../guides/headless-bots.md#reading-as-the-person-who-asks) shows the
+loop a bot runs each turn.
+
 ## Publications
 
 `bot.publication(publicationId, { namespace, markerUri, retry })` writes a set of

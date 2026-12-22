@@ -35,6 +35,7 @@ _OBJECTS = [
     "process_cache_entries",
     "router_identity_lookup_keys",
     "code_shard_group_namespaces",
+    "search_fusion_weights",
 ]
 # An object whose entries the field also checks needs a sample with real entries.
 _OBJECT_SAMPLES = {
@@ -52,6 +53,7 @@ _OBJECT_SAMPLES = {
     "inference_identity_refusals_json": ' {"wait": [{"status": 503, "type": "api_error"}]} ',
     "process_cache_entries": ' {"auth.grants": 50000} ',
     "router_identity_lookup_keys": ' {"1": "' + "k" * 32 + '"} ',
+    "search_fusion_weights": ' {"lexical": 1.2} ',
 }
 # What a sample needs beside it to load.
 _COMPANIONS = {

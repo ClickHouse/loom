@@ -29,32 +29,52 @@ and the authorization code an approval answers.
    revocation list, the bot's row and the person's account (`verify`), never the consent
    row.
 
+6. Within `auth_delegation_renew_notice_days` of the consent's expiry, the exchange and
+   `/v1/whoami` answer a renewal link (`link(..., renew_of=)`): the person approves it on
+   the same page, which extends the same consent (`approve_renewal`) and sends no code, and
+   the next exchange re-signs the refresh grant for the later expiry. A consent that is no
+   longer live, or a refresh grant past its own expiry, answers the exchange
+   `delegation_required`, with a fresh consent link when the bot sent what one needs
+   (`link_params`).
+
 The link, the code and the refresh grant are artifacts signed by the keyring for audiences
 of their own (`jwt.sign_artifact`), which `verify_token` refuses as bearers. A consent is rows of
 `loom.delegation_consents`, one per version, written through `governed_write`: a new
 consent, or a renewal of a live one under the same `consent_id`, widens; a revoke writes the
 revocation of every token whose parents name the consent first, then a tombstone version,
-which restricts. A grant and a revoke hold the claim of the bot and the person
-(`grant_claims.consent_change`) from their read to their write, and a disable of the bot
-revokes every consent people gave it in its org (`revoke_bot`), whether or not its row
-delegates then. A save that turns delegation on is refused while a consent to the bot is
-not ended in that org, and an approval holds the bot's claim, so no consent applies to a
-delegation turned on after it was given. Whatever reads a consent to act on it reads the
-bot first (`consented_bot`): a consent left in force while the bot's row delegates no
-more answers nothing. Every read is a decision statement with sequential consistency.
+which restricts. A grant, a renewal and a revoke hold the claim of the bot and the person
+(`grant_claims.consent_change`) from their read to their write, so no renewal writes a
+live version over a tombstone, and a disable of the bot revokes every consent people
+gave it in its org (`revoke_bot`), whether or not its row delegates then. A save that
+turns delegation on is refused while a consent to the bot is not ended in that org, and an
+approval holds the bot's claim, so no consent applies to a delegation turned on after it
+was given. Whatever reads a consent to act on it reads the bot first (`consented_bot`): a
+consent left in force while the bot's row delegates no more answers nothing. Every read
+is a decision statement with sequential consistency.
 """
 
 from __future__ import annotations
 
 import logging
+import re
 import secrets
 import time
-from collections.abc import Awaitable, Callable, Iterable, Iterator, Mapping
-from contextlib import contextmanager
-from dataclasses import dataclass
+from collections.abc import (
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Iterable,
+    Iterator,
+    Mapping,
+    Sequence,
+)
+from contextlib import asynccontextmanager, contextmanager, suppress
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from typing import Any, Final, NamedTuple
 from urllib.parse import urlencode
+
+import jwt as pyjwt
 
 from server.auth import (
     aliases,
@@ -64,6 +84,7 @@ from server.auth import (
     keyring,
     machines,
     org_host,
+    org_view,
     reader_identity,
     revocation,
 )
@@ -83,6 +104,7 @@ from server.core import ch, governance_journal
 from server.core.background import bounded_gather
 from server.core.datetimes import as_aware_utc, iso_utc_ms, naive_utc_now_ms, to_naive_utc
 from server.core.errors import BackendUnavailableError, LoomServerError
+from server.core.principals import COLLECTION_PREFIX
 from server.core.shielded import to_its_end
 from server.core.versions import next_version
 from server.observability import audit, metrics
@@ -126,6 +148,18 @@ STATE_MAX: Final = 2048  # not a setting: the sealed cookie's size bounds it
 # hundred characters, and one of 4096 bits with long org and bot names for a short hint,
 # so every registered URI fits a link.
 RETURN_URL_MAX: Final = STATE_MAX // 4
+# The longest state of its own a bot sends with a consent link.
+CLIENT_STATE_MAX: Final = 512
+# A PKCE S256 challenge (RFC 7636 §4.2).
+_CHALLENGE: Final = re.compile(r"[A-Za-z0-9._~-]{43,128}")
+# How far back the last token issued under a consent is looked for: a listing's last use.
+LAST_USE_DAYS: Final = 30  # not a setting: the listing says "not in 30 days" past it
+# How long that read may run. It parses every token row of the org in LAST_USE_DAYS, so its
+# cost grows with the org's exchanges, about a second of one core for three million rows;
+# past this bound a listing answers `last_use_unread` and keeps the op's latency budget.
+LAST_USE_READ_S: Final = 0.15  # not a setting: delegation.list's budget bounds it
+# The refusal of an exchange whose consent is not live: the person must approve again.
+DELEGATION_REQUIRED: Final = "delegation_required"
 _COLUMNS: Final = "bot_id, person_id, consent_id, ns_roles, granted_at, expires_at, revoked"
 
 
@@ -135,7 +169,12 @@ class ConsentUnavailable(BackendUnavailableError):
 
 
 class LinkExpired(ValueError):
-    """The consent link is past its expiry: it records nothing."""
+    """The consent link is past its expiry: it records nothing. `renewal`: it was a
+    renewal link, which the bot replaces with its next answer."""
+
+    def __init__(self, message: str = "", *, renewal: bool = False) -> None:
+        super().__init__(message)
+        self.renewal = renewal
 
 
 class LinkInvalid(ValueError):
@@ -155,6 +194,11 @@ class LinkTooLong(ValueError):
 
 class WrongAccount(ValueError):
     """The signed-in person is not the one the link was made for, or is of another org."""
+
+
+class ConsentEnded(ValueError):
+    """The consent a renewal link names is revoked or expired, or not the link's bot's
+    and person's: there is nothing left to renew."""
 
 
 class DelegationDisabled(ValueError):
@@ -218,13 +262,23 @@ class Seen:
     """How far a consent write got, which its caller reads even when a claim's bound or a
     cancellation cuts the change off: `sent` once its insert was sent, `landed` once
     `governed_write` returned, the row written (a widening record that fails is logged and
-    counted, not raised). `record` names the `consent` it writes, and whether it `renewed`
-    one."""
+    counted, not raised). `record` and `extend` name the `consent` they write, and whether
+    it `renewed` one; an approval marks `spent` once its link's nonce is spent."""
 
+    spent: bool = False
     sent: bool = False
     landed: bool = False
     consent: Consent | None = None
     renewed: bool = False
+
+
+class RefreshGrant(NamedTuple):
+    """What a refresh grant signs for its bot (`_read_grant`): the consent of `person`, and
+    when the grant itself expires (unix seconds)."""
+
+    person: str
+    consent_id: str
+    expires_at: int
 
 
 @dataclass(frozen=True)
@@ -237,6 +291,19 @@ class LinkState:
     code_challenge: str
     nonce: str
     expires_at: datetime
+    # The consent a renewal link extends; '' for a consent link.
+    renew_of: str = ""
+
+
+@dataclass(frozen=True)
+class LinkParams:
+    """What a consent link the token exchange signs needs from the bot, which the server
+    can make up none of: the PKCE challenge of a verifier the bot keeps for the person,
+    one of its registered return URLs, and its own state."""
+
+    code_challenge: str
+    return_url: str
+    client_state: str = ""
 
 
 @contextmanager
@@ -306,6 +373,120 @@ async def _by_key(org: str, key: ConsentKey) -> Consent | None:
         "delegation.consent_by_key",
     )
     return None if row is None else _consent(org, row)
+
+
+async def by_id(org: str, consent_id: str) -> Consent | None:
+    """A person's consent of `org` by its id alone, revoked and expired ones too: what
+    `delegation.revoke` names. None for none."""
+    row = await _one(
+        f"""
+        SELECT {_COLUMNS}
+        FROM {TABLE} FINAL
+        WHERE org = {{org:String}} AND consent_id = {{cid:String}}
+        LIMIT 1
+        """,
+        {"org": org, "cid": consent_id},
+        "delegation.consent_by_id",
+    )
+    return None if row is None else _consent(org, row)
+
+
+async def listing(
+    org: str,
+    *,
+    persons: Sequence[str] | None,
+    bot: str = "",
+    view: org_view.OrgWideView | None,
+    after: tuple[str, str, str] = ("", "", ""),
+    limit: int,
+) -> tuple[list[Consent], bool]:
+    """The live consents of `org` in key order past `after` (bot, person, consent id), at
+    most `limit`, and whether more follow: of one of `persons` when given, of `bot` when
+    given, and with a namespace `view` reaches (`org_view.admits_org_wide`, stated in the
+    statement), so a consent the view reaches none of is never read. `view` None cuts
+    nothing (auth off). ConsentUnavailable when they cannot be read."""
+    hidden = sorted(view.hidden) if view else []
+    readable = None if view is None else view.readable
+    params = {
+        "org": org,
+        "by_person": int(persons is not None),
+        "persons": list(persons or ()),
+        "bot": bot,
+        "v_all": int(view is None),
+        "v_hidden": hidden,
+        "v_all_col": int(readable is None),
+        "v_col_prefix": COLLECTION_PREFIX,
+        "v_col_readable": sorted(readable or ()),
+        "c_bot": after[0],
+        "c_person": after[1],
+        "c_id": after[2],
+        "limit": limit + 1,
+    }
+    # FINAL moves no filter but the key's to PREWHERE: `revoked` and `expires_at` are read
+    # off the merged version.
+    with _unavailable("read the consents"), ch.query_tag("delegation.consent_listing"):
+        with ch.sequential_reads():
+            rows = await ch.get_client().query_all(
+                f"""
+                SELECT {_COLUMNS}
+                FROM {TABLE} FINAL
+                WHERE org = {{org:String}} AND revoked = 0 AND expires_at > now64(3)
+                  AND ({{by_person:UInt8}} = 0 OR person_id IN {{persons:Array(String)}})
+                  AND ({{bot:String}} = '' OR bot_id = {{bot:String}})
+                  AND ({{v_all:UInt8}} = 1 OR arrayExists(
+                        ns -> NOT has({{v_hidden:Array(String)}}, ns)
+                          AND ({{v_all_col:UInt8}} = 1
+                               OR NOT startsWith(ns, {{v_col_prefix:String}})
+                               OR has({{v_col_readable:Array(String)}}, ns)),
+                        arrayMap(pair -> pair.1, ns_roles)))
+                  AND (bot_id, person_id, consent_id)
+                      > ({{c_bot:String}}, {{c_person:String}}, {{c_id:String}})
+                ORDER BY bot_id, person_id, consent_id
+                LIMIT {{limit:UInt32}}
+                """,
+                params,
+                settings=ch.decision_settings(),
+            )
+    consents = [_consent(org, row) for row in rows]
+    return consents[:limit], len(consents) > limit
+
+
+async def last_used(org: str, consent_ids: Sequence[str]) -> dict[str, datetime] | None:
+    """When a token was last issued under each consent of `consent_ids`, within
+    `LAST_USE_DAYS`, from the audit rows of the exchange; a consent with none is left out.
+    None when they cannot be read within `LAST_USE_READ_S`: a listing then answers no last
+    use, never a refusal."""
+    if not consent_ids:
+        return {}
+    try:
+        with ch.query_tag("delegation.consent_last_used"):
+            rows = await ch.get_client().query_all(
+                f"""
+                SELECT JSONExtractString(subject, 'consent_id') AS consent_id, max(ts) AS last
+                FROM loom.audit_log
+                WHERE org = {{org:String}} AND namespace = '-'
+                  AND event_type = 'auth.delegation_token'
+                  AND ts >= now64(3) - INTERVAL {LAST_USE_DAYS} DAY
+                  AND JSONExtractString(subject, 'consent_id') IN {{ids:Array(String)}}
+                GROUP BY consent_id
+                LIMIT {{n:UInt32}}
+                """,
+                {"org": org, "ids": list(consent_ids), "n": len(consent_ids)},
+                settings={"max_execution_time": LAST_USE_READ_S},
+            )
+    except Exception as e:  # noqa: BLE001 — a listing answers without the last use
+        log.warning("delegation consent: the last use could not be read: %s", type(e).__name__)
+        return None
+    return {str(r["consent_id"]): as_aware_utc(r["last"]) for r in rows}
+
+
+def renewal_due(expires_at: datetime, now: datetime) -> bool:
+    """Whether a consent ending at `expires_at` is within the renewal notice at `now`:
+    `auth_delegation_renew_notice_days` (0 gives none), at most half of
+    `auth_delegation_max_days`, so a consent just approved or renewed is never due."""
+    days = settings.auth_delegation_renew_notice_days
+    notice = min(timedelta(days=days), timedelta(days=settings.auth_delegation_max_days) / 2)
+    return days > 0 and expires_at - now <= notice
 
 
 async def _write(row: dict[str, Any], stored: Consent | None, *, seen: Seen) -> None:
@@ -406,14 +587,31 @@ async def announce(consent: Consent, *, renewed: bool) -> None:
     )
 
 
-async def revoke(org: str, key: ConsentKey, *, by: str, reason: str) -> None:
+async def extend(org: str, key: ConsentKey, *, days: int, seen: Seen) -> None:
+    """Renew the consent `key` of `org` while it is live: a version with the same id and
+    namespace roles ending `days` from now, then its widening record; `announce` writes the
+    audit row. The read and the write hold the pair's claim, as a revoke's do, so a revoke
+    lands before the read, which then finds the consent ended (ConsentEnded), or after
+    the write. `seen` hears the renewed consent and how far its write got (`_write`)."""
+    async with consent_change(org, key.bot, key.person):
+        current = await _by_key(org, key)
+        now = as_aware_utc(naive_utc_now_ms())  # what the DateTime64(3) column keeps
+        if current is None or current.revoked or current.expires_at <= now:
+            raise ConsentEnded("this consent has ended")
+        renewed = replace(current, expires_at=now + timedelta(days=days))
+        seen.consent, seen.renewed = renewed, True
+        await _write(_row(renewed), current, seen=seen)
+
+
+async def revoke(org: str, key: ConsentKey, *, by: str, reason: str) -> bool:
     """End the consent `key` of `org`, as a sequential read under the pair's claim finds it
     (a renewal holds that claim too, so none writes a live version over the tombstone):
     every token whose parents name it is revoked first, until `TOKEN_TTL_MAX_S` past the
     consent's expiry, then the tombstone version (with its restrictive record before it),
-    then the audit row. A consent revoked already, or none, writes nothing. A
-    tombstone that landed is the revoke done, and audited, even when the claim's bound or
-    a cancellation cut the change off after it: a rerun finds the consent revoked."""
+    then the audit row. True once the tombstone landed; False, writing nothing, for a
+    consent revoked already, or none. A tombstone that landed is the revoke done, and
+    audited, even when the claim's bound or a cancellation cut the change off after it: a
+    rerun finds the consent revoked."""
     seen = Seen()
     current: Consent | None = None
     try:
@@ -421,7 +619,7 @@ async def revoke(org: str, key: ConsentKey, *, by: str, reason: str) -> None:
             async with consent_change(org, key.bot, key.person):
                 current = await _by_key(org, key)
                 if current is None or current.revoked:
-                    return
+                    return False
                 expires_at = current.expires_at + timedelta(seconds=TOKEN_TTL_MAX_S)
                 with _unavailable("revoke the consent's tokens"):
                     await revocation.revoke(
@@ -448,6 +646,7 @@ async def revoke(org: str, key: ConsentKey, *, by: str, reason: str) -> None:
                 subject=_audited(current, renewed=False),
             )
             await to_its_end(revoked, name=f"consent-revoke-audit {current.consent_id}")
+    return seen.landed
 
 
 async def revoke_each(org: str, keys: Iterable[ConsentKey], *, by: str, reason: str) -> None:
@@ -529,9 +728,15 @@ def link(
     client_state: str,
     code_challenge: str,
     now: datetime,
+    renew_of: str = "",
 ) -> tuple[str, datetime]:
     """The signed state of a consent link and when it expires; LinkTooLong past
-    `STATE_MAX`. Never logged: it names the person's address."""
+    `STATE_MAX`. A consent link needs the bot's PKCE challenge and return URL. A renewal
+    link (`renew_of`, the consent's id) needs neither, since its Approve extends that
+    consent and sends no code; it is signed for an audience of its own, which a build
+    without renewals refuses as no link. Never logged: it names the person's address."""
+    if not renew_of and not (code_challenge and return_url):
+        raise ValueError("a consent link needs the bot's code challenge and return URL")
     issued = int(now.timestamp())
     ttl = settings.auth_delegation_link_ttl_s
     claims = {
@@ -542,8 +747,10 @@ def link(
         "cst": client_state,
         "cc": code_challenge,
         "jti": secrets.token_hex(16),
+        **({"rid": renew_of} if renew_of else {}),
     }
-    state = sign_artifact(claims, audience=_audience("link"), ttl_s=ttl, issued_at=issued)
+    kind = "renew" if renew_of else "link"
+    state = sign_artifact(claims, audience=_audience(kind), ttl_s=ttl, issued_at=issued)
     if len(state) > STATE_MAX:
         raise LinkTooLong(f"the link would be {len(state)} characters, past {STATE_MAX}")
     return state, datetime.fromtimestamp(issued + ttl, UTC)
@@ -564,24 +771,41 @@ def page_url(origin: str, state: str) -> str:
     return f"{origin}{PAGE_PATH}?{urlencode({'state': state})}"
 
 
-def read_link(state: str, *, now: datetime) -> LinkState:
-    """The link `state` signs. LinkExpired past its expiry, LinkInvalid for a state this
-    deployment did not sign as a link (a code included), ConsentUnavailable while the
-    keyring cannot be read."""
+def _link_kind(state: str) -> str:
+    """`link` or `renew` by the audience `state` names, read unverified to pick the one it
+    is then verified for; '' for any other."""
     try:
-        claims = open_artifact(state, audience=_audience("link"))
+        audience = pyjwt.decode(state, options={"verify_signature": False}).get("aud")
+    except pyjwt.PyJWTError:
+        return ""
+    return next((k for k in ("link", "renew") if audience == _audience(k)), "")
+
+
+def read_link(state: str, *, now: datetime) -> LinkState:
+    """The consent or renewal link `state` signs. LinkExpired past its expiry,
+    LinkInvalid for a state this deployment did not sign as one (a code included, and a
+    consent link without the bot's challenge or return URL), ConsentUnavailable while the
+    keyring cannot be read."""
+    kind = _link_kind(state)
+    if not kind:
+        raise LinkInvalid("not a consent link")
+    try:
+        claims = open_artifact(state, audience=_audience(kind), allow_expired=True)
     except AuthUnavailable as e:
         raise ConsentUnavailable("the signing keyring is not read; retry", retryable=True) from e
     except TokenError as e:
-        raise (LinkExpired if e.reason == "expired" else LinkInvalid)(str(e)) from e
+        raise LinkInvalid(str(e)) from e
+    renew_of = claims.get("rid", "") if kind == "renew" else ""
     if not (
         all(isinstance(claims.get(k), str) for k in _LINK_CLAIMS)
+        and isinstance(renew_of, str)
         and claims["sub"].startswith("sa:")
+        and (renew_of or (claims["ret"] and claims["cc"]))
     ):
         raise LinkInvalid("not a consent link")
     expires_at = datetime.fromtimestamp(claims["exp"], UTC)
     if expires_at <= now:
-        raise LinkExpired("the consent link has expired")
+        raise LinkExpired("the consent link has expired", renewal=kind == "renew")
     return LinkState(
         org=claims["org"],
         bot=claims["sub"].removeprefix("sa:"),
@@ -591,7 +815,37 @@ def read_link(state: str, *, now: datetime) -> LinkState:
         code_challenge=claims["cc"],
         nonce=claims["jti"],
         expires_at=expires_at,
+        renew_of=renew_of,
     )
+
+
+def renewal_link(
+    org: str,
+    bot: str,
+    person: str,
+    consent_id: str,
+    *,
+    now: datetime,
+    return_url: str = "",
+    client_state: str = "",
+) -> str:
+    """The page a renewal link of the consent `consent_id` of `person` for `bot` opens,
+    signed from what the server holds; LinkTooLong past `STATE_MAX`, and '' where the
+    server names no address of its own for it to open (`page_origin`)."""
+    origin = page_origin(org)
+    if not origin:
+        return ""
+    state, _ = link(
+        org,
+        bot,
+        hint=person,
+        return_url=return_url,
+        client_state=client_state,
+        code_challenge="",
+        now=now,
+        renew_of=consent_id,
+    )
+    return page_url(origin, state)
 
 
 def _code(consent: Consent, state: LinkState, now: datetime) -> str:
@@ -650,10 +904,11 @@ async def consented_bot(org: str, bot: str) -> machines.Machine:
 
 async def returning_bot(state: LinkState) -> machines.Machine:
     """The link's bot, as `consented_bot` reads it, while it still registers the link's
-    return URL: a replace may drop a URI while links naming it are out, and nothing an
-    answer carries goes there. BotNotConsented otherwise."""
+    return URL (a renewal link may carry none): a replace may drop a URI while links
+    naming it are out, and nothing an answer carries goes there. BotNotConsented
+    otherwise."""
     m = await consented_bot(state.org, state.bot)
-    if state.return_url not in m["redirect_uris"]:
+    if state.return_url and state.return_url not in m["redirect_uris"]:
         raise BotNotConsented(
             f"bot {state.bot!r} no longer sends people back to this link's return URL"
         )
@@ -750,6 +1005,50 @@ async def _spend_once(key: str, expires_at: int, what: str) -> bool:
         raise ConsentUnavailable(f"Loom could not spend the {what} now", retryable=True) from e
 
 
+@asynccontextmanager
+async def _approval(seen: Seen) -> AsyncIterator[None]:
+    """Around an approval's spend of its link and its consent's write, which `seen` follows.
+    A coded error once the consent landed, a claim's time bound (`grant_claims.CHANGE_S`)
+    cutting the change off, changes nothing the bot gets and is logged. One before the
+    nonce was spent, or a refusal, is raised. A store failure after it, before the consent
+    lands, or a write still running at the claims' end, is LinkSpentUnrecorded, not
+    retryable: a resend only finds the link spent. A consent that landed is audited, past
+    a cancellation too."""
+    try:
+        try:
+            yield
+        # The claim's bound raises at its block's end, past any handler inside it.
+        except LoomServerError as e:
+            if seen.landed:  # a cut-off after it landed changes nothing the bot gets
+                log.warning(
+                    "delegation consent: the approval was cut off once it landed: %s", e.code
+                )
+            elif not seen.spent or e.status_code < 500:
+                raise
+            else:  # a resend only finds the link spent
+                log.warning("delegation consent: not recorded after the link was spent: %s", e.code)
+                raise LinkSpentUnrecorded(
+                    "Loom may not have recorded your approval, and this link is used up; ask "
+                    "the bot for a new link",
+                    outcome_unknown=seen.sent,  # a write sent and cut off may still land
+                    reason="not_recorded",
+                    retryable=False,
+                    retry_after_s=None,
+                ) from e
+    finally:  # a consent that landed is audited, past a cancellation too
+        if seen.landed and seen.consent is not None:
+            granted = announce(seen.consent, renewed=seen.renewed)
+            await to_its_end(granted, name=f"consent-grant-audit {seen.consent.consent_id}")
+
+
+async def _spend_link(state: LinkState) -> None:
+    """Spend the link's nonce once; LinkSpent when it was spent already."""
+    if not await _spend_once(
+        f"delegation-link:{state.nonce}", int(state.expires_at.timestamp()), "link"
+    ):
+        raise LinkSpent("this approval link was used already")
+
+
 async def approve(
     state: LinkState,
     *,
@@ -766,13 +1065,14 @@ async def approve(
     role on (NothingOffered for none), the link's nonce spent once, the consent on exactly
     those, each at the role shown. Then, with the claim let go, the audit row, written
     whenever the consent landed, a cancellation's included, and the redirect to the bot
-    with a code and its state.
+    with a code and its state. A renewal link is LinkInvalid here: it approves a renewal
+    (`approve_renewal`).
 
-    Nothing is spent while no code can be signed. Once the nonce is spent, a store failure
-    before the consent lands, or a write still running at the claims' end, is
-    LinkSpentUnrecorded; a claim's time bound (`grant_claims.CHANGE_S`) that cuts the
-    change off once the consent landed changes nothing the bot gets; and a code that
-    cannot be signed is BotNotTold: neither is retryable, since the link is spent."""
+    Nothing is spent while no code can be signed. Past the spend, failures are answered
+    as `_approval` says, and a code that cannot be signed is BotNotTold, not retryable
+    either, since the link is spent."""
+    if state.renew_of:
+        raise LinkInvalid("a renewal link renews a consent; it approves no new one")
     now = datetime.now(UTC)
     m = await opened_by(
         state,
@@ -783,55 +1083,28 @@ async def approve(
         now=now,
     )
     roles = await shown(m)
-    spent = False
     seen = Seen()  # how far the consent's write got, a cut-off included
-    try:
-        try:
-            async with bot_change(state.bot):
-                m = await returning_bot(state)
-                with _unavailable("read the bot's namespaces"):
-                    held = {ns for ns, _ in await machines.live_roles(m)}
-                roles = [(ns, role) for ns, role in roles if ns in held]
-                if not roles:
-                    raise NothingOffered(
-                        f"bot {state.bot!r} holds none of the namespaces you were shown any more"
-                    )
-                keyring.signing_key()  # unread, stale or keyless: refused before any spend
-                if not await _spend_once(
-                    f"delegation-link:{state.nonce}", int(state.expires_at.timestamp()), "link"
-                ):
-                    raise LinkSpent("this approval link was used already")
-                spent = True
-                await record(
-                    org,
-                    state.bot,
-                    person,
-                    roles=roles,
-                    days=settings.auth_delegation_max_days,
-                    seen=seen,
+    async with _approval(seen):
+        async with bot_change(state.bot):
+            m = await returning_bot(state)
+            with _unavailable("read the bot's namespaces"):
+                held = {ns for ns, _ in await machines.live_roles(m)}
+            roles = [(ns, role) for ns, role in roles if ns in held]
+            if not roles:
+                raise NothingOffered(
+                    f"bot {state.bot!r} holds none of the namespaces you were shown any more"
                 )
-        # The claim's bound raises at its block's end, past any handler inside it.
-        except LoomServerError as e:
-            if seen.landed:  # a cut-off after it landed changes nothing the bot gets
-                log.warning(
-                    "delegation consent: the approval was cut off once it landed: %s", e.code
-                )
-            elif not spent or e.status_code < 500:
-                raise
-            else:  # a resend only finds the link spent
-                log.warning("delegation consent: not recorded after the link was spent: %s", e.code)
-                raise LinkSpentUnrecorded(
-                    "Loom may not have recorded your approval, and this link is used up; ask "
-                    "the bot for a new link",
-                    outcome_unknown=seen.sent,  # a write sent and cut off may still land
-                    reason="not_recorded",
-                    retryable=False,
-                    retry_after_s=None,
-                ) from e
-    finally:  # a consent that landed is audited, past a cancellation too
-        if seen.landed and seen.consent is not None:
-            granted = announce(seen.consent, renewed=seen.renewed)
-            await to_its_end(granted, name=f"consent-grant-audit {seen.consent.consent_id}")
+            keyring.signing_key()  # unread, stale or keyless: refused before any spend
+            await _spend_link(state)
+            seen.spent = True
+            await record(
+                org,
+                state.bot,
+                person,
+                roles=roles,
+                days=settings.auth_delegation_max_days,
+                seen=seen,
+            )
     consent = seen.consent
     assert seen.landed and consent is not None  # the block records the consent or raises
     try:
@@ -851,26 +1124,84 @@ async def deny(state: LinkState) -> str:
     """The redirect that tells the bot the person denied the link: the bot still sends
     people to the link's return URL (`returning_bot`), and the link's nonce is spent, so no
     Approve follows the answer. The read and the spend hold the bot's claim, as an
-    approval's do, so no replace drops the return URL between them. Records no consent."""
+    approval's do, so no replace drops the return URL between them. Records no consent.
+    '' for a renewal link that carries no return URL: nothing is sent, and the consent
+    keeps its end."""
     async with bot_change(state.bot):
         await returning_bot(state)
-        if not await _spend_once(
-            f"delegation-link:{state.nonce}", int(state.expires_at.timestamp()), "link"
-        ):
-            raise LinkSpent("this approval link was used already")
-    return redirect(state, {"error": "access_denied"})
+        await _spend_link(state)
+    return redirect(state, {"error": "access_denied"}) if state.return_url else ""
+
+
+def _renewed_key(state: LinkState) -> ConsentKey:
+    """The consent a renewal link names: its id, of the link's bot and of the person the
+    link was signed for, who is the consent's person as stored (`renewal_link`)."""
+    return ConsentKey(state.bot, state.hint, state.renew_of)
+
+
+async def renewing(
+    state: LinkState, *, person: str, org: str, verified_email: str, signed_in_at: int
+) -> Consent:
+    """The live consent the renewal link `state` names, after `opened_by`'s checks: the
+    link fresh, delegation on, the signed-in person not revoked and the consent's, and its
+    bot still consented. ConsentEnded for a consent revoked or expired, or not the link's
+    bot's and person's; LinkInvalid for a consent link."""
+    if not state.renew_of:
+        raise LinkInvalid("not a renewal link")
+    now = datetime.now(UTC)
+    await opened_by(
+        state,
+        person=person,
+        org=org,
+        verified_email=verified_email,
+        signed_in_at=signed_in_at,
+        now=now,
+    )
+    consent = await _by_key(state.org, _renewed_key(state))
+    if consent is None or consent.revoked or consent.expires_at <= now:
+        raise ConsentEnded("this consent has ended")
+    return consent
+
+
+async def approve_renewal(
+    state: LinkState, *, person: str, org: str, verified_email: str, signed_in_at: int
+) -> Consent:
+    """Approve the renewal link `state`: `renewing`'s checks, then under the bot's claim,
+    as an approval holds it, the bot read again, the link's nonce spent once and `extend`,
+    which ends the consent `auth_delegation_max_days` from now; then its audit row. No
+    code: the bot's refresh grant still opens, and its next exchange re-signs it for the
+    later expiry. Failures past the spend are answered as `_approval` says."""
+    await renewing(
+        state, person=person, org=org, verified_email=verified_email, signed_in_at=signed_in_at
+    )
+    seen = Seen()
+    async with _approval(seen):
+        async with bot_change(state.bot):
+            await returning_bot(state)
+            await _spend_link(state)
+            seen.spent = True
+            await extend(
+                state.org, _renewed_key(state), days=settings.auth_delegation_max_days, seen=seen
+            )
+    assert seen.landed and seen.consent is not None  # the block extends the consent or raises
+    return seen.consent
 
 
 # ---- the code, the refresh grant and the token ---------------------------------------------
 
 
 def _counted_refusal(
-    description: str, *, error: str = "invalid_grant", outcome: str = "refused"
+    description: str,
+    *,
+    error: str = "invalid_grant",
+    outcome: str = "refused",
+    extra: dict[str, str] | None = None,
 ) -> machines.Refused:
     """The token endpoint's refusal of a redemption or an exchange (`error` its OAuth
-    code), counted in `loom.auth.delegation` under `outcome` as it is built."""
+    code, `extra` the fields its answer carries beside it), counted in
+    `loom.auth.delegation` under `outcome` as it is built."""
     metrics.record_delegation(outcome=outcome)
-    return machines.Refused(error, description)
+    return machines.Refused(error, description, extra=extra)
 
 
 @contextmanager
@@ -883,11 +1214,12 @@ def _counted_unavailable() -> Iterator[None]:
         raise
 
 
-def _artifact(token: str, kind: str) -> dict[str, Any]:
+def _artifact(token: str, kind: str, *, allow_expired: bool = False) -> dict[str, Any]:
     """The claims of a code or refresh grant; `invalid_grant` for one this deployment did
-    not sign as one, or past its `exp`; ConsentUnavailable while the keyring is not read."""
+    not sign as one, or past its `exp` unless `allow_expired`; ConsentUnavailable while the
+    keyring is not read."""
     try:
-        return open_artifact(token, audience=_audience(kind))
+        return open_artifact(token, audience=_audience(kind), allow_expired=allow_expired)
     except AuthUnavailable as e:
         raise ConsentUnavailable("the signing keyring is not read; retry", retryable=True) from e
     except TokenError:
@@ -904,13 +1236,19 @@ def _consented(m: machines.Machine) -> None:
         )
 
 
+def _grant_expiry(consent: Consent) -> int:
+    """When a refresh grant of `consent` expires (unix seconds): `auth_delegation_max_days`
+    past the consent, so a renewal never strands it."""
+    return int(consent.expires_at.timestamp()) + settings.auth_delegation_max_days * 86400
+
+
 def refresh_grant(consent: Consent, *, now: datetime) -> str:
-    """The refresh grant a redeemed code answers, with no row of its own: the bot
-    exchanges it, with a fresh proof of its key each time, for access tokens. It outlives
-    the consent by `auth_delegation_max_days`, so a renewal never strands it: the consent
-    row, read at every exchange, decides whether a token is minted."""
+    """The refresh grant a redeemed code answers, and an exchange after a renewal, with no
+    row of its own: the bot exchanges it, with a fresh proof of its key each time, for
+    access tokens. It outlives the consent (`_grant_expiry`), so a renewal never strands
+    it: the consent row, read at every exchange, decides whether a token is minted."""
     issued = int(now.timestamp())
-    ttl = int(consent.expires_at.timestamp()) - issued + settings.auth_delegation_max_days * 86400
+    ttl = _grant_expiry(consent) - issued
     claims = {
         "sub": consent.person,
         "act": machines.subject(consent.bot),
@@ -920,11 +1258,12 @@ def refresh_grant(consent: Consent, *, now: datetime) -> str:
     return sign_artifact(claims, audience=_audience("refresh"), ttl_s=ttl, issued_at=issued)
 
 
-def _read_grant(token: str, m: machines.Machine) -> tuple[str, str]:
-    """The person and the consent id of the refresh grant `token` signs for bot `m`;
-    `invalid_grant` for one this deployment did not sign, past its `exp`, or of another bot
-    or org; ConsentUnavailable while the keyring is not read."""
-    claims = _artifact(token, "refresh")
+def _read_grant(token: str, m: machines.Machine) -> RefreshGrant:
+    """The refresh grant `token` signs for bot `m`, past its `exp` too (`exchange` refuses
+    that one as needing consent again); `invalid_grant` for one this deployment did not
+    sign, or of another bot or org, which names no person of the bot's;
+    ConsentUnavailable while the keyring is not read."""
+    claims = _artifact(token, "refresh", allow_expired=True)
     fields = [claims.get(k) for k in ("org", "sub", "act", "cid")]
     if not all(isinstance(v, str) and v for v in fields):
         raise _counted_refusal("not a delegation refresh grant")
@@ -933,7 +1272,78 @@ def _read_grant(token: str, m: machines.Machine) -> tuple[str, str]:
         raise _counted_refusal("this refresh grant is another bot's")
     if org != m["org"]:
         raise _counted_refusal("this refresh grant is of another org than the bot's")
-    return person, cid
+    return RefreshGrant(person, cid, int(claims["exp"]))
+
+
+def link_params(form: Mapping[str, str], m: machines.Machine) -> LinkParams | None:
+    """The exchange's optional `consent_code_challenge`, `consent_return_url` and
+    `consent_client_state`, which a consent link it answers needs; None without the first
+    two. `invalid_request` naming the field for a malformed challenge, a return URL bot
+    `m` does not register, or a state past `CLIENT_STATE_MAX`."""
+    challenge = form.get("consent_code_challenge", "")
+    return_url = form.get("consent_return_url", "")
+    client_state = form.get("consent_client_state", "")
+    if not (challenge and return_url):
+        return None
+    if not _CHALLENGE.fullmatch(challenge):
+        raise _invalid("consent_code_challenge: not a PKCE S256 challenge")
+    if return_url not in m["redirect_uris"]:
+        raise _invalid("consent_return_url: not one of the bot's registered redirect URIs")
+    if len(client_state) > CLIENT_STATE_MAX:
+        raise _invalid(f"consent_client_state: longer than {CLIENT_STATE_MAX} characters")
+    return LinkParams(challenge, return_url, client_state)
+
+
+def _invalid(description: str) -> machines.Refused:
+    return _counted_refusal(description, error="invalid_request")
+
+
+def _link_url(
+    m: machines.Machine, grant: RefreshGrant, params: LinkParams, *, origin: str, now: datetime
+) -> str:
+    """The page at `origin` of a consent link for the grant's person and bot `m`, signed for
+    the exchange's refusal with the bot's `params`; `invalid_request` when they and the
+    person's address make it longer than a sign-in carries, naming the bot's state when it
+    sent one."""
+    try:
+        state, _ = link(
+            m["org"],
+            m["name"],
+            hint=grant.person,
+            return_url=params.return_url,
+            client_state=params.client_state,
+            code_challenge=params.code_challenge,
+            now=now,
+        )
+    except LinkTooLong as e:
+        field = "consent_client_state" if params.client_state else "consent_return_url"
+        raise _invalid(
+            f"{field}: with the person's address it makes the link longer than a sign-in "
+            "carries; send a shorter one"
+        ) from e
+    return page_url(origin, state)
+
+
+def _required(
+    m: machines.Machine, grant: RefreshGrant, params: LinkParams | None, now: datetime
+) -> machines.Refused:
+    """The refusal of an exchange whose consent is not live, or whose refresh grant passed
+    its own expiry: the person must approve again, through `consent_link` when the bot sent
+    what a consent link needs and the server names an address of its own for it to open
+    (`page_origin`). Counted as a refusal."""
+    extra = {"reason": DELEGATION_REQUIRED}
+    origin = page_origin(m["org"])
+    if params is None or not origin:
+        description = (
+            "the person's consent for this bot is not live: ask delegation.consent_link for "
+            "a link and show it to them alone"
+        )
+    else:
+        extra["consent_link"] = _link_url(m, grant, params, origin=origin, now=now)
+        description = (
+            "the person's consent for this bot is not live: show them consent_link, to them alone"
+        )
+    return _counted_refusal(description, extra=extra)
 
 
 async def redeem_code(
@@ -974,15 +1384,49 @@ async def redeem_code(
 
 
 async def exchange(
-    m: machines.Machine, subject_token: str, *, since: int, jkt: str = ""
+    m: machines.Machine,
+    subject_token: str,
+    *,
+    since: int,
+    params: LinkParams | None = None,
+    jkt: str = "",
 ) -> dict[str, Any]:
     """An access token for bot `m` (its key already proved) under its refresh grant
-    `subject_token`: the bot consented and the consent live, read strongly. `since` was
+    `subject_token`: the bot consented, the grant within its own expiry and the consent
+    live, read strongly; else `delegation_required` (`_required`, with a consent link from
+    `params`). The answer carries `consent_expires_at`, a `renewal_link` within the renewal
+    notice, and a re-signed `refresh_token` when the grant ends before the consent's expiry
+    plus `auth_delegation_max_days` (a renewal moved it, or the setting grew). `since` was
     taken before anything was read; `jkt`, when given, the DPoP key the token is bound
     to."""
     with _counted_unavailable():
-        consent = await _live_consent(m, *_read_grant(subject_token, m))
+        grant = _read_grant(subject_token, m)
+        consent = await _consent_of(m, grant.person, grant.consent_id)
+        now = _now()
+        if (
+            consent is None
+            or consent.revoked
+            or consent.expires_at <= now
+            or grant.expires_at <= now.timestamp()
+        ):
+            raise _required(m, grant, params, now)
         answer = await _mint(m, consent, await _checked_roles(m, consent, since), since, jkt)
+    if renewal_due(consent.expires_at, now):
+        # The token is issued already: a link too long for a sign-in to carry is left out,
+        # as whoami leaves it, and `consent_expires_at` still says when the consent ends.
+        with suppress(LinkTooLong):
+            if url := renewal_link(
+                m["org"],
+                m["name"],
+                grant.person,
+                consent.consent_id,
+                now=now,
+                return_url=params.return_url if params else "",
+                client_state=params.client_state if params else "",
+            ):
+                answer["renewal_link"] = url
+    if grant.expires_at < _grant_expiry(consent):
+        answer["refresh_token"] = refresh_grant(consent, now=now)
     return {**answer, "issued_token_type": machines.ACCESS_TOKEN_TYPE}
 
 
@@ -990,12 +1434,17 @@ def _now() -> datetime:
     return datetime.now(UTC)
 
 
-async def _live_consent(m: machines.Machine, person: str, consent_id: str) -> Consent:
-    """`person`'s consent `consent_id` for bot `m`, read by the table's whole key and still
-    live; `invalid_grant` otherwise, `unauthorized_client` for a bot that no longer reads as
-    people. A consent of another bot or person reads as a missing one."""
+async def _consent_of(m: machines.Machine, person: str, consent_id: str) -> Consent | None:
+    """`person`'s consent `consent_id` for bot `m`, read by the table's whole key; None for
+    none, so a consent of another bot or person reads as a missing one.
+    `unauthorized_client` for a bot that no longer reads as people."""
     _consented(m)
-    consent = await _by_key(m["org"], ConsentKey(m["name"], person, consent_id))
+    return await _by_key(m["org"], ConsentKey(m["name"], person, consent_id))
+
+
+async def _live_consent(m: machines.Machine, person: str, consent_id: str) -> Consent:
+    """`_consent_of`'s consent while live; `invalid_grant` otherwise."""
+    consent = await _consent_of(m, person, consent_id)
     if consent is None or consent.revoked:
         raise _counted_refusal("the consent was revoked")
     if consent.expires_at <= _now():
@@ -1084,6 +1533,7 @@ async def _mint(
         jti=jti,
         bot_flags=bot_flags.to_claim(bot_flags.from_row(m)),
         cnf_jkt=jkt,
+        consent_exp=int(consent.expires_at.timestamp()),
         **token_claims(consent.person, bot, consent.consent_id, ns_roles, since=since, ttl=ttl),
     )
     await audit.emit(
@@ -1100,8 +1550,12 @@ async def _mint(
     )
     metrics.record_delegation(outcome="issued")
     expires_in = since + ttl - int(time.time())
-    token_type = "DPoP" if jkt else "Bearer"
-    return {"access_token": token, "token_type": token_type, "expires_in": expires_in}
+    return {
+        "access_token": token,
+        "token_type": "DPoP" if jkt else "Bearer",
+        "expires_in": expires_in,
+        "consent_expires_at": iso_utc_ms(consent.expires_at),
+    }
 
 
 # ---- every request -------------------------------------------------------------------------

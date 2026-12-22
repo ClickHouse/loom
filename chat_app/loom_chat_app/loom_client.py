@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from typing import Any, Literal
 
 import loom
-from loom.assistant import AssistantAnswer
+from loom.assistant import AssistantAnswer, AssistantStep
 from loom.errors import LoomError
 from loom.machine import MachineLogin
 
@@ -50,10 +50,32 @@ class AnswerResult:
 
 
 @dataclass(frozen=True)
+class Step:
+    """The steps the answer took so far, at each progress event."""
+
+    steps: tuple[AssistantStep, ...]
+
+
+@dataclass(frozen=True)
+class TextRetry:
+    """The text streamed so far is void: the answer writes it again."""
+
+
+@dataclass(frozen=True)
+class Chart:
+    """One chart of the answer, just before `Final`."""
+
+    chart: Mapping[str, Any]
+
+
+@dataclass(frozen=True)
 class Final:
     """The whole answer, after the stream ended: the only input a post is built from."""
 
     answer: AnswerResult
+
+
+LoomEvent = Step | TextRetry | Chart | Final
 
 
 class LoomFailure(Exception):
@@ -201,9 +223,10 @@ class LoomClient:
             elif agent is not self._agent:
                 await agent.close()
 
-    async def answer(self, req: AskRequest) -> AsyncIterator[Final]:
-        """The answer to `req`, once it ended. A cancelled caller closes the stream,
-        and Loom then releases the turn key. Every SDK error is raised as a
+    async def answer(self, req: AskRequest) -> AsyncIterator[LoomEvent]:
+        """The events of the answer to `req`. The stream is read without progress, so the
+        one event is `Final`, once the answer ended. A cancelled caller closes the
+        stream, and Loom then releases the turn key. Every SDK error is raised as a
         `LoomFailure`; the bot login's agent is built, and refused, when the client is."""
         try:
             async with self._agent_now(req) as agent:

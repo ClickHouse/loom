@@ -1358,6 +1358,10 @@ def test_reconcile_records_its_org_on_a_recording_cell_only_when_it_heals(
     monkeypatch.setattr(cell, "cli_gate_reason", lambda: "")
     monkeypatch.setattr(ch_mod, "get_client", lambda: types.SimpleNamespace(connected=True))
     monkeypatch.setattr(code_maintenance, "_repo_cfg", lambda _a: types.SimpleNamespace(org="acme"))
+    monkeypatch.setattr(
+        "server.embedding.embedder.get_embedder",
+        lambda: types.SimpleNamespace(model_name="text-embedding-3-small"),
+    )
 
     class _Stop(Exception):
         pass

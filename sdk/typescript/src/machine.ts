@@ -151,6 +151,17 @@ export class MachineLogin implements TokenProvider {
     return run;
   }
 
+  /** Whether the bot proves a key (LOOM_CLIENT_KEY_*), not a workload token. */
+  get hasKey(): boolean {
+    return this.#key !== undefined;
+  }
+
+  /** A fresh proof of the bot's key for the token endpoint, which a delegation exchange and a code redemption send. */
+  async clientAssertion(): Promise<string> {
+    if (!this.#key) throw new AuthError(`bot ${this.clientId}: reading as a person needs the bot's key`);
+    return this.#assertion(await this.#assertionAudience(), await this.#keyPem(this.#key), this.#key.source);
+  }
+
   /** What JSON.stringify and inspect show: never the token. */
   toJSON(): Record<string, unknown> {
     return { baseUrl: this.baseUrl, clientId: this.clientId };

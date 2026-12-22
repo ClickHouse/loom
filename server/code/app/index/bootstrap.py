@@ -44,6 +44,7 @@ from server.code.domain.index.state import (
     CLONE_TIMED_OUT,
     SANDBOX_REQUIRED_REFUSAL,
     STAGE_KEY,
+    stage_stamp_key,
 )
 from server.core.background import gather_or_cancel
 from server.core.ch import sequential_reads
@@ -129,9 +130,9 @@ def bootstrap_embedder() -> Any | None:
 async def _tree_in_scope(cfg: Any, sha: str) -> dict[str, str]:
     """path -> blob of the files of `cfg`'s entry at `sha` that its rules take."""
     from server.code.app.index import gitrepo
-    from server.code.app.index.ingest_pass import _scope_of
+    from server.code.app.index.denylist import scope_at
 
-    scope = await _scope_of(cfg, sha)
+    scope = await scope_at(cfg, sha)
     return {p: b for p, b in (await gitrepo.ls_tree_blobs(cfg.git_dir, sha)).items() if scope(p)}
 
 
@@ -901,7 +902,7 @@ async def record_backfill_stamps(repo: Any, org: str, ns: str) -> None:
         await repo.set_state(
             org,
             ns,
-            f"extractor_stamp_{s}",
+            stage_stamp_key(s),
             current[s],
             detail=json.dumps({"at": now, "from": "", "backfill": True}),
         )

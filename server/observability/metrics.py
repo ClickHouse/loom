@@ -269,6 +269,7 @@ def init_domain_metrics(meter: Any) -> None:
         _init_task_instruments(meter)
         _init_read_batch_instruments(meter)
         _init_rerank_instruments(meter)
+        _init_read_receipt_instruments(meter)
         _init_live_instruments(meter)
         _init_upstream_budget_instruments(meter)
         from server.observability import pg_pipeline
@@ -1068,8 +1069,9 @@ def _init_auth_instruments(meter: Any) -> None:
         name="loom.auth.delegation",
         description=(
             "Steps of delegation, by outcome: link_issued (a bot got a consent link),"
-            " approved, denied, hint_mismatch (the link was opened by another account than"
-            " the one it was made for), issued (a code redemption or an exchange minted a"
+            " approved, renewed (a renewal link extended a consent), denied, hint_mismatch"
+            " (the link was opened by another account than the one it was made for),"
+            " issued (a code redemption or an exchange minted a"
             " token), refused (the consent, code or grant does not hold), inactive"
             " (delegation off, or the bot or the person not active) or unavailable (what"
             " decides it could not be read)"
@@ -1517,8 +1519,8 @@ def record_agent_provisioned(*, outcome: str) -> None:
 
 @public_only
 def record_delegation(*, outcome: str) -> None:
-    """One tick of `loom.auth.delegation`; `outcome` is link_issued, approved, denied,
-    hint_mismatch, issued, refused, inactive or unavailable. Never raises."""
+    """One tick of `loom.auth.delegation`; `outcome` is link_issued, approved, renewed,
+    denied, hint_mismatch, issued, refused, inactive or unavailable. Never raises."""
     if _delegation is None:
         return
     try:
@@ -3086,6 +3088,59 @@ def record_rerank(endpoint: str, *, called: bool, skipped: str | None, ms: int) 
             _rerank_duration.record(ms, attributes={"endpoint": endpoint})
         if skipped is not None:
             _rerank_skips.add(1, attributes={"endpoint": endpoint, "reason": skipped})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+_receipt_commit_wait: Any = None
+_receipt_commit_refused: Any = None
+# The receipt tables, so the refusal counter starts each one's series at zero when it is
+# created after them.
+_receipt_tables: set[str] = set()
+
+
+def _init_read_receipt_instruments(meter: Any) -> None:
+    """The receipts a read commits before its reply under `audit_reads_required`, by
+    table: how long each commit waited, and the reads refused because theirs were not
+    committed."""
+    global _receipt_commit_wait, _receipt_commit_refused
+    _receipt_commit_wait = meter.create_histogram(
+        name="loom.read_receipts.commit_wait",
+        description="Wait of a read's receipt commit before its reply, by table",
+        unit="ms",
+    )
+    _receipt_commit_refused = meter.create_counter(
+        name="loom.read_receipts.commit_refused",
+        description="Reads refused because their receipts could not be committed, by table",
+        unit="1",
+    )
+    # A zero per table, so the first refusal after a start moves increase().
+    for table in sorted(_receipt_tables):
+        _receipt_commit_refused.add(0, attributes={"table": table})
+
+
+def start_receipt_commit_series(*tables: str) -> None:
+    """Start each of `tables`' series of the refusal counter at zero, now or when the
+    counter is created, so the first refusal after a start moves increase()."""
+    _receipt_tables.update(tables)
+    if _receipt_commit_refused is not None:
+        try:
+            for table in tables:
+                _receipt_commit_refused.add(0, attributes={"table": table})
+        except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+            pass
+
+
+# Not `public_only`: a wait and a count by table say nothing of what was read, and a
+# private read's refusal is part of the outage the alert reports.
+def record_receipt_commit(table: str, wait_ms: float | None, *, refused: bool) -> None:
+    """Record one commit of a read's receipts into `table`: its wait when an insert ran
+    (`wait_ms`), and a refusal when the read was refused. Never raises."""
+    try:
+        if wait_ms is not None and _receipt_commit_wait is not None:
+            _receipt_commit_wait.record(wait_ms, attributes={"table": table})
+        if refused and _receipt_commit_refused is not None:
+            _receipt_commit_refused.add(1, attributes={"table": table})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 

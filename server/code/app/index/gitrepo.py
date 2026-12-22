@@ -548,6 +548,21 @@ async def is_ancestor(
     return None
 
 
+async def first_parent_ancestor(git_dir: str, ancestor: str, head: str) -> bool:
+    """Whether `ancestor` is `head` or one of its first-parent ancestors: a commit the
+    ingest pass could have reached on its way to `head`. False as well for a commit the
+    mirror does not hold. GitError when git fails or either value is no object id."""
+    if _object_id(ancestor) == _object_id(head):
+        return True
+    if await is_ancestor(git_dir, ancestor, head) is not True:
+        return False
+    # Each first-parent commit of `head` that `ancestor` does not reach, with its first
+    # parent: the oldest one's parent is `ancestor` when `ancestor` is on that line.
+    out = await _git(git_dir, "rev-list", "--first-parent", "--parents", head, f"^{ancestor}")
+    oldest = out.strip().splitlines()[-1:]
+    return bool(oldest) and oldest[0].split()[1:2] == [ancestor]
+
+
 async def has_commit(git_dir: str, sha: str) -> bool:
     """Whether the mirror holds `sha` (an old commit is gone after a history rewrite and
     a re-clone). A mirror git cannot read raises GitError: that is not a lost commit."""

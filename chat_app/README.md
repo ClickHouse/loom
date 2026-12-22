@@ -62,11 +62,18 @@ store:
 ## Commands
 
 ```text
+chat-app [--config PATH] [--json] serve
 chat-app [--config PATH] [--json] replay TURN_ID
 chat-app [--config PATH] [--json] replay --list [--limit N]
 chat-app [--config PATH] [--json] forget --person ID [--workspace W]
 ```
 
+- `serve` runs one replica: it takes the platform's events, answers turns and posts,
+  until SIGTERM or SIGINT. Then it drains: no new event or turn is taken, the turns in
+  flight get `store.shutdown_grace_s` to end, the rest go back to the store, and it
+  exits 0. When the platform's event stream ends first, it drains the same way and
+  exits 4. Any other error that ends intake drains the same way and then ends the process
+  with that error. It logs one JSON object per line on stderr, with or without `--json`.
 - `replay TURN_ID` sends a dead turn back to be answered, with its attempts reset. The
   turn first looks for an answer its last attempt posted, and settles from it without
   asking Loom again. A turn id that names no dead turn exits 1.
@@ -78,7 +85,8 @@ chat-app [--config PATH] [--json] forget --person ID [--workspace W]
 
 Output is text by default; `--json` prints one JSON object per line instead. The exit
 codes are the same either way: 2 for a config refusal and 3 when the store cannot be
-reached, each with its message on stderr.
+reached, each with its message on stderr, and 4 when `serve` stopped because the
+platform's event stream ended.
 
 ## Install
 
@@ -101,4 +109,16 @@ LOOM_CHAT_APP_TEST_DSN=postgresql://postgres:chatapp@127.0.0.1:55432/postgres \
   chat_app/.venv/bin/python -m pytest -q chat_app/tests
 chat_app/.venv/bin/ruff check chat_app && chat_app/.venv/bin/mypy --strict chat_app/loom_chat_app
 docker rm -f chat-app-pg
+```
+
+The fake Loom's stream and its refusal of a turn key already answered or running come
+from `tests/fixtures/streams/` (`ok` and `duplicate`), one file per stream of the
+assistant's contract snapshot (`tests/unit/snapshots/assistant_contract.json` at the
+repository root), which `tests/test_contract_fixtures.py` holds them to. Any other error
+a test sets for one question is the test's own. After a snapshot change, write the files
+again instead of editing them:
+
+```bash
+LOOM_UPDATE_CHAT_FIXTURES=1 chat_app/.venv/bin/python -m pytest -q \
+  chat_app/tests/test_contract_fixtures.py
 ```
