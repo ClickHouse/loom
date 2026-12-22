@@ -579,43 +579,11 @@ the second pass at nine tenths of what is left of the lease's block, a wave's at
 what is left of its claim's. A cut pass ends as a failed one does and leaves the rest of
 the block its time: the removal's is logged, and a wave's fails the wave as any of its
 failed steps does. For a day after a removal, the governance pass retracts what the
-removed source still holds (`source_governance._retired_links`). Only a removal retracts
-a source's links, so the pass takes a retired source only while its sync state carries
-the mark `knowledge.source.remove` writes once the source's row is retired: the source's
-id and the removal's time. Every other retirement writes no mark and is left alone
-whatever its namespace reads now: a source retired with its namespace (deleted, erased,
-or its repository removed), a namespace registered again within the day included; one
-retired because its owner's authority is gone, whose links stay with its copies until
-each is deleted; and one whose connected account was disconnected. A marked source whose
-namespace reads inactive, or that an open erasure may cover, is left to the namespace's
-collector or the erasure. The pass runs first in its sources leg, within a tenth of the
-leg's time. It reads the marks with one keyed read of the sync states for each org that
-has a source retired in the last day in an active namespace, each counted against the
-tenth, and takes the marks not done, oldest removal first, so each is reached once those
-removed before it are done: every attempt keeps the pages it finished. Each is taken
-under the source's turn lease, which every turn of the source holds, so no turn that
-raced the removal still writes, once the reads under the lease find no active source of
-the name, the mark still there and not done, and no erasure opened since that may cover
-the namespace. The pass then reads the namespace's derivation records, filtered by the
-source, and retracts the source when one of its items has a record that reads `pending`
-or `current`, cut at the end of the tenth. Once the source holds nothing, the mark
-records the repair done (`done_at`), and later passes skip it for the cost of its org's
-keyed read. A cut or failed retraction leaves the mark open and lets the lease expire by
-its two-minute TTL rather than release it: a statement already sent runs on to its
-deadline, within the TTL, and an erasure's first step (`retire_sources_of`) waits for
-the lease, so the erasure's later deletes run after that statement has ended. A busy
-lease, a cut retraction, a sources lease too busy for the done write, or an org or
-source the pass did not reach marks the pass behind, and a later pass that day takes it
-up. What holds: within the day, a removed source whose namespace stays active and that
-no erasure may cover holds no live link once a pass has finished it, and each removal
-costs one probe under its lease while nothing interrupts it; a source no pass finished
-within the day keeps what is left until each item is written again or purged. A mirrored
-source added again under its name gets a new id, and its row replaces the removed one's:
-the removed id's leftovers are not read again, and stay until each item is written again
-or purged. A declarer's links survive the removal; only their item's deletion removes
-them. A moved item's live links and aliases are written again under its new address at
-new versions with their `asserted_at` kept, before the old address's tombstone retracts
-them (`carry_on_move`); a failed carry is logged and the move stands.
+removed source still holds ([below](#repairing-a-removed-sources-links)). A declarer's
+links survive the removal; only their item's deletion removes them. A moved item's live
+links and aliases are written again under its new address at new versions with their
+`asserted_at` kept, before the old address's tombstone retracts them (`carry_on_move`); a
+failed carry is logged and the move stands.
 
 A sync turn of a `gdrive`, `notion` or `recording` source, unless the source is mirrored
 or a worker source, reads the derivation records of the stored copies it compares
@@ -636,10 +604,11 @@ and of the recent writes, not the namespace's. Each wave derives the live items 
 retracts, by the row before it, each one whose head was deleted or is absent. A wave
 that fails once its heads are read marks its copies `pending`, as a failed document wave
 does. A failure no retry would pass, such as a contributor's error on one item's text or
-a refused insert, fails that wave alone, and the waves after it run, since it would fail
-the same way at every turn; the wave's other copies stay `pending` with the failing one
-and take a wave slot at every turn until that item changes or is removed. Any other
-failure stops the turn's waves. A `slack` or `linear` source, a mirrored source and a
+a refused insert, would fail the same way at every turn, so the wave is split in halves,
+each a wave of its own, until the copy that fails is alone: only that copy stays
+`pending`, and the wave's other copies and the waves after it are derived. The halves
+count against the turn's 20 waves, so a failure on every item costs a turn no more waves
+than before. Any other failure stops the turn's waves. A `slack` or `linear` source, a mirrored source and a
 worker source mark no copy behind, so their catch-up takes up only their `pending`
 records. A source assigned to a worker subject runs no catch-up: its `pending` records
 wait for each item's next write.
@@ -655,6 +624,56 @@ the source's sync state (`links_written`, `links_retracted`, `links_invalid`,
 source page shows to the namespace's administrators. A mirrored, worker or connected
 source's answer leaves its counts at their zero defaults (`sync_shown`), and the
 dashboard shows no block for it.
+
+### Repairing a removed source's links
+
+For a day after a removal (`RETIRED_LINKS_FOR`), the source governance pass retracts what
+a wave that raced the removal wrote under the removed source when the removal's last
+retraction failed or was cut (`source_governance._retired_links`).
+
+- **The mark.** Only a removal retracts a source's links, so the pass takes a retired
+  source only while its sync state carries the mark `knowledge.source.remove` writes once
+  the source's row is retired: the source's id and the removal's time. Every other
+  retirement writes no mark and is left alone whatever its namespace reads now: a source
+  retired with its namespace (deleted, erased, or its repository removed), a namespace
+  registered again within the day included; one retired because its owner's authority is
+  gone, whose links stay with its copies until each is deleted; and one whose connected
+  account was disconnected.
+- **Erasures.** A marked source whose namespace reads inactive, or that an open erasure
+  may cover, is left to the namespace's collector or the erasure. The ledger is read again
+  under the source's turn lease, which an erasure's first step (`retire_sources_of`) waits
+  for.
+- **Order and budget.** The pass runs first in its sources leg, within a tenth of the
+  leg's time. It takes an org at a time: one keyed read of the removal marks of its
+  sources retired in the last day in an active namespace (the `removal` member alone),
+  then those not done, oldest removal first. A budget that ends in an org leaves the pass
+  behind, and the next pass starts at that org, so every org is reached in turn; the place
+  is kept in the process, and a new process starts at the first org.
+- **The retraction.** Each source is repaired under its turn lease, which every turn of
+  the source holds, so no turn that raced the removal still writes, once the reads under
+  the lease find no active source of the name, the mark still open, and no erasure opened
+  since that may cover the namespace. The pass then probes the namespace's derivation
+  records, filtered by the source, and when one of its items has a record that reads
+  `pending` or `current` retracts the source, cut at the end of the tenth. With nothing of
+  the tenth left after the reads it sends nothing, and the pass is behind. Every attempt
+  keeps the pages it finished.
+- **The lease's expiry.** Each statement of the retraction is bounded well inside the
+  lease's two-minute TTL (`leases.statement_bound`), whatever the write timeout says. A
+  cut or failed retraction leaves the mark open and lets the lease expire rather than
+  release it, so a statement already sent ends before the lease does, and before an
+  erasure's later deletes run.
+- **Done.** Once the source holds nothing, the mark records the repair done (`done_at`)
+  under the namespace's sources lease, waited for no longer than the tenth has left, and
+  later passes skip it for the cost of its org's keyed read. A busy turn lease, a cut
+  retraction, a sources lease too busy for the done write, or an org or source the pass
+  did not reach marks the pass behind, and a later pass that day takes it up.
+- **What holds.** Within the day, a removed source whose namespace stays active and that
+  no erasure may cover holds no live link once a pass has finished it, and each removal
+  costs one probe under its lease while nothing interrupts it. A source no pass finished
+  within the day keeps what is left until each item is written again or purged. A
+  mirrored source added again under its name gets a new id, and its row replaces the
+  removed one's: the removed id's leftovers are not read again, and stay until each item
+  is written again or purged.
 
 ## Erasure
 
