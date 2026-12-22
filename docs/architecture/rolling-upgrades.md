@@ -14574,8 +14574,8 @@ in ClickHouse as before.
      index has, and N does not run the pass after the watermark. Its files stay as at the
      pinned commit until content reconciliation re-ingests the ones that changed since,
      and the pinned-commit row stays until N's `loom code backfill` clears it. The owed
-     row stays, so a full `loom code backfill` of either build runs the pass. An N-1 `loom code backfill`
-     reads N's position as an owed pass and runs it whole. One that declines it with
+     row stays, so a full `loom code backfill` of either build runs the pass. An N-1
+     `loom code backfill` reads N's position as an owed pass and runs it whole. One that declines it with
      `--no-edges-second-pass` clears the row, also where N recorded `workers` with a
      position. An N-1 `loom code backfill` ignores the pinned commit: it resumes N's cursor
      on the tip's files, so files before the cursor that changed or were added since the
