@@ -34,10 +34,12 @@ from server.identity.app.ontology_refs import CURSOR_NS
 from server.identity.domain.ontology_refs import (
     FILE_REF_PRINT,
     STALE_SHOWN,
+    around_change,
     carried_since,
     change_kind,
     direct_members,
     material_change,
+    section_lines,
     settled_state,
     shown_state,
 )
@@ -266,6 +268,26 @@ class OntologyRefs:
         file, d = found
         return direct_members(d, file.defs, file.lines, language(path))
 
+    async def _section_lines(self, commit: str, path: str, name: str) -> list[str] | None:
+        found = await self._at(commit, path, name)
+        return section_lines(found[1], found[0].lines, language(path)) if found else None
+
+    async def _member_lists(
+        self, r: RefRow, base: tuple[str, str, str], now: tuple[str, str, str]
+    ) -> tuple[list[str], list[str]]:
+        """What a reviewer compares of a members or columns change, at `base` (the
+        baseline's commit, path and name) and `now`: the direct members, the baseline's
+        kept from the first such change until the baseline moves. A Markdown section's
+        are its lines around their difference, which depends on both texts, so its
+        baseline is read again at each change; when it cannot be, the lists the row holds
+        stay, which show the change it was flagged at."""
+        if r["symbol_kind"] != "section":
+            return r["members_before"] or await self._members(*base), await self._members(*now)
+        before = await self._section_lines(*base)
+        if before is None:
+            return r["members_before"], r["members_now"]
+        return around_change(before, await self._section_lines(*now) or [])
+
     @staticmethod
     def _material(r: RefRow, a: Prints, b: Prints) -> bool:
         return material_change(r["symbol_kind"], r["def_kind"], a, b)
@@ -447,10 +469,10 @@ class OntologyRefs:
         else:
             fields |= {"last_change_commit": "", "members_before": [], "members_now": []}
         if shown == "changed" and fields["change_kind"] in ("members", "columns"):
-            # the members moved and the head did not: show them, not two equal heads.
-            # members_before is the baseline's, kept until the baseline moves
-            fields["members_before"] = r["members_before"] or await self._members(bc, bp, bn)
-            fields["members_now"] = await self._members(head, link.path, link.qualified_name)
+            # the members moved and the head did not: show them, not two equal heads
+            at_head = (head, link.path, link.qualified_name)
+            lists = await self._member_lists(r, (bc, bp, bn), at_head)
+            fields["members_before"], fields["members_now"] = lists
         new = ref_row(r, follows=r["version"], **fields)
         if not relinked:
             return [new]
@@ -683,10 +705,10 @@ async def _rehashed(subject: OntologyRefs, r: RefRow, at: str) -> dict[str, Any]
             "last_change_commit": r["last_change_commit"] or r["checked_commit"],
         }
         if kind in ("members", "columns") and not r["members_before"]:
-            fields["members_before"] = await subject._members(at, bp, base.qualified_name)
-            fields["members_now"] = await subject._members(
-                read_at, read_path, checked.qualified_name
+            lists = await subject._member_lists(
+                r, (at, bp, base.qualified_name), (read_at, read_path, checked.qualified_name)
             )
+            fields["members_before"], fields["members_now"] = lists
     else:
         # no change to show: a rename read as a change under other rules lists no members
         # either, and stays flagged from the commit it was first flagged at

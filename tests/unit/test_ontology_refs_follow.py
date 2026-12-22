@@ -5,14 +5,16 @@ in a referenced class, a parameter added, a message field retyped and a Go struc
 renamed or embedded read Changed, with the members or the signatures before and after
 and the commit of the change; a definition renamed on a lane without a grammar reads
 Renamed, or Unresolved for a small one under an unrelated name, and a reformat there is
-quiet; a Markdown section reads Changed with its text; a ref whose code comes back leaves
+quiet; a Markdown section reads Changed with its lines around the change, read again
+against its baseline at each change; a ref whose code comes back leaves
 the stale states with nothing left over; a file ref is never Changed; and rows printed
 under other rules are printed again without a flag (a checked text gone with a rewrite
 reads as the baseline, and a change the older rules read settles as these read it), or
 baselined at head when their baseline cannot be printed again (a flagged row keeps its flag,
 its next change judged against the text it was last checked at when that was its
-baseline's, whose fingerprint it takes under new rules), while a change behind them is still found, also when the backlog outlasts a
-slice."""
+baseline's, whose fingerprint it takes under new rules, and read as a new change when
+that text has left the mirror too), while a change behind them is still found, also when
+the backlog outlasts a slice."""
 
 from __future__ import annotations
 
@@ -33,6 +35,7 @@ from server.identity.app.code_refs import ResolvedRef
 from server.identity.app.ontology_refs import pending_row
 from server.identity.app.ontology_refs_follow import OntologyRefs, settle_owed
 from server.identity.app.ontology_refs_pass import RefsResult
+from server.identity.domain.ontology_refs import MEMBER_CHARS
 from server.identity.store import ontology_refs as store
 from server.identity.store.ontology_refs import RefRow, ref_row
 from tests.unit.ch_fake import RecordingCH
@@ -516,6 +519,88 @@ async def test_a_markdown_section_reads_changed_with_its_text(
     )
 
 
+# a section with an intro, two subsections, a line past MEMBER_CHARS and more lines than
+# MEMBERS_MAX
+_HOLD = "A hold keeps the card authorization until the parcel ships, " * 3 + "and then it lapses."
+GUIDE = (
+    "# Guide\n\nRead this first.\n\n## Refunds\n\nRefunds are accepted for 30 days.\n\n"
+    f"## Holds\n\n{_HOLD}\n\n" + "".join(f"- step {i}\n" for i in range(40)) + "\nThe end.\n"
+)
+_HOLD_HEAD, _HOLD_TAIL = _HOLD[:MEMBER_CHARS], _HOLD[MEMBER_CHARS:]
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "before", "now"),
+    [
+        # a sentence in a subsection
+        (
+            "30 days",
+            "14 days",
+            ["## Refunds", "Refunds are accepted for 30 days.", "## Holds"],
+            ["## Refunds", "Refunds are accepted for 14 days.", "## Holds"],
+        ),
+        # the section's own intro
+        (
+            "Read this first.",
+            "Read this before anything.",
+            ["Read this first.", "## Refunds"],
+            ["Read this before anything.", "## Refunds"],
+        ),
+        # past the cut of a long line
+        (
+            "it lapses.",
+            "it is released.",
+            [_HOLD_HEAD, _HOLD_TAIL, "- step 0"],
+            [_HOLD_HEAD, _HOLD_TAIL.replace("it lapses.", "it is released."), "- step 0"],
+        ),
+        # past the section's first MEMBERS_MAX lines
+        ("The end.", "The last line.", ["- step 39", "The end."], ["- step 39", "The last line."]),
+    ],
+)
+async def test_a_markdown_section_lists_its_lines_around_the_change(
+    table: RefsTable, repo: _Repo, old: str, new: str, before: list[str], now: list[str]
+) -> None:
+    """A section changes with its text, its subsections' included, so its lists are its
+    lines around the change: neither its subsections' headings alone nor its first lines,
+    each cut at MEMBER_CHARS, which can be equal while the text is not."""
+    c0 = repo.commit({"r.md": GUIDE})
+    await _baselined(table, c0, "r.md", "Guide", kind="section", def_kind="leaf")
+    c1 = repo.commit({"r.md": GUIDE.replace(old, new)})
+    row, _ = await _followed(table, c0, c1)
+    assert (row["shown_state"], row["change_kind"]) == ("changed", "members")
+    assert (row["members_before"], row["members_now"]) == (before, now)
+
+
+async def test_a_markdown_section_changed_again_lists_its_newest_change(
+    table: RefsTable, repo: _Repo
+) -> None:
+    """Where a section's lists start depends on the text now, so a later change is listed
+    against the baseline read again, not against the lists of the first change."""
+    c0 = repo.commit({"r.md": GUIDE})
+    await _baselined(table, c0, "r.md", "Guide", kind="section", def_kind="leaf")
+    c1 = repo.commit({"r.md": GUIDE.replace("30 days", "14 days")})
+    first, _ = await _followed(table, c0, c1)
+    assert first["members_now"][1] == "Refunds are accepted for 14 days."
+    # the first change undone, another made at the end
+    c2 = repo.commit({"r.md": GUIDE.replace("The end.", "The last line.")})
+    again, _ = await _followed(table, c1, c2)
+    assert (again["shown_state"], again["last_change_commit"]) == ("changed", c2)
+    assert (again["members_before"], again["members_now"]) == (
+        ["- step 39", "The end."],
+        ["- step 39", "The last line."],
+    )
+    # a baseline that cannot be read again keeps the lists the row holds
+    commit, path, name = anchor_follow.baseline_source(ref_row(again))
+    table.put(ref_row(again, baseline_commit="f" * 40, baseline_path=path, baseline_name=name))
+    c3 = repo.commit({"r.md": GUIDE.replace("The end.", "The final line.")})
+    kept, _ = await _followed(table, c2, c3)
+    assert (kept["shown_state"], kept["members_before"], kept["members_now"]) == (
+        "changed",
+        again["members_before"],
+        again["members_now"],
+    )
+
+
 async def test_a_graphql_reformat_is_quiet(table: RefsTable, repo: _Repo) -> None:
     c0 = repo.commit({"s.graphql": WISHLIST_GRAPHQL})
     await _baselined(table, c0, "s.graphql", "Wishlist", kind="struct", def_kind="container")
@@ -623,8 +708,15 @@ async def test_a_prints_version_bump_rehashes_without_a_flag(table: RefsTable, r
             "s.graphql", WISHLIST_GRAPHQL, "Wishlist", (": ", " : "), "struct", "container",
             "members", ("fresh", "current", "", [], []),
         ),
+        # a sentence in a section's subsection: a change of its lines, listed around it
+        (
+            "r.md", GUIDE, "Guide", ("30 days", "14 days"), "section", "leaf", "signature",
+            ("changed", "changed", "members",
+             ["## Refunds", "Refunds are accepted for 30 days.", "## Holds"],
+             ["## Refunds", "Refunds are accepted for 14 days.", "## Holds"]),
+        ),
     ],
-    ids=["go-field-rename", "sql-rename", "graphql-reformat"],
+    ids=["go-field-rename", "sql-rename", "graphql-reformat", "md-section-text"],
 )  # fmt: skip
 async def test_a_change_version_1_of_the_prints_read_settles_as_this_build_reads_it(
     table: RefsTable,
@@ -983,6 +1075,42 @@ async def test_a_flag_kept_over_a_fingerprint_bump_reads_no_change_by_itself(
     assert result.flagged == 0
 
 
+@pytest.mark.parametrize("shown", ["renamed", "missing"])
+async def test_a_flag_kept_with_no_prints_reads_changed_after_a_fingerprint_bump(
+    table: RefsTable, repo: _Repo, monkeypatch: pytest.MonkeyPatch, shown: str
+) -> None:
+    """With its checked commit gone too, nothing gives the kept row the baseline's
+    fingerprint under new rules: the recheck after a fingerprint rule change reads the
+    code against the old one, and the row reads Changed with nothing material changed."""
+    state = _State()  # the follow's parked paths, read by the retry
+    monkeypatch.setattr(memory_links, "CodeRepo", lambda *_: state)
+    c0 = repo.commit({"a.py": ACCOUNT, "b.py": "TAX = 1\n"})
+    await _baselined(table, c0, "a.py", "Account", kind="class", def_kind="container")
+    renamed = ACCOUNT.replace("class Account:", "class Ledger:")
+    c1 = repo.commit({"a.py": renamed if shown == "renamed" else None})
+    flagged, _ = await _followed(table, c0, c1)
+    older: dict[str, Any] = {
+        "fingerprint_version": "older",
+        "body_hash": "old",
+        "checked_hash": "old",
+        "checked_commit": "f" * 40,
+    }
+    table.put(ref_row(_unprintable(flagged, "commit"), **older))
+    c2 = repo.commit({"a.py": renamed + "\nX = 1\n" if shown == "renamed" else ACCOUNT})
+    result = RefsResult()
+    files = _files()
+    subject = OntologyRefs(ORG, CNS, c2, files, result)
+    assert await anchor_follow.follow_to(subject, ORG, CNS, c1, c2, files, result)
+    assert await settle_owed(subject, until=math.inf)
+    await anchor_follow.retry_unparsed(subject, ORG, CNS, c2, files, result)
+    (now,) = table.live()
+    assert (now["shown_state"], now["change_kind"], now["last_change_commit"]) == (
+        "changed",
+        "signature",
+        c2,
+    )
+
+
 async def test_a_ref_removed_while_changed_reads_changed_when_that_code_comes_back(
     table: RefsTable, repo: _Repo
 ) -> None:
@@ -1006,6 +1134,57 @@ async def test_a_ref_removed_while_changed_reads_changed_when_that_code_comes_ba
         c3,
     )
     assert (result.quiet, result.flagged) == (0, 1)
+
+
+@pytest.mark.parametrize("later", ["body", "head"])
+@pytest.mark.parametrize("shown", ["changed", "renamed", "missing"])
+async def test_a_kept_flag_whose_checked_commit_left_the_mirror_reads_any_change_as_new(
+    table: RefsTable, repo: _Repo, shown: str, later: str
+) -> None:
+    """A flagged row whose baseline cannot be printed again and whose checked commit has
+    left the mirror too keeps its flag with no prints. Nothing stands in for its baseline
+    and nothing tells a change from its last check, so its next change, a method body
+    edit included, reads Changed at that change's commit: a Renamed or Missing ref as a
+    change of its head, a Changed one keeping its kind."""
+    # the head that flags it ('' removes its file), and a later change of that head
+    heads = {
+        "changed": ("class Account(Base):", "class Account(Base, Mixin):"),
+        "renamed": ("class Ledger:", "class Ledger(Base):"),
+        "missing": ("", "class Account(Base):"),
+    }
+    flag, changed_head = heads[shown]
+    c0 = repo.commit({"a.py": ACCOUNT, "b.py": "TAX = 1\n"})
+    await _baselined(table, c0, "a.py", "Account", kind="class", def_kind="container")
+    c1 = repo.commit({"a.py": ACCOUNT.replace("class Account:", flag) if flag else None})
+    flagged, _ = await _followed(table, c0, c1)
+    assert flagged["shown_state"] == shown
+    # printed under older rules; a rewrite took its baseline commit and the commit it was
+    # last checked at
+    table.put(ref_row(_unprintable(flagged, "commit"), checked_commit="f" * 40))
+    result = RefsResult()
+    assert await settle_owed(OntologyRefs(ORG, CNS, c1, _files(), result), until=math.inf)
+    (now,) = table.live()
+    kept = ("state", "shown_state", "state_since", "change_kind", "last_change_commit")
+    for k in (*kept, "body_hash", "checked_hash"):
+        assert now[k] == flagged[k], k
+    checked_prints = tuple(now[f"checked_{k}"] for k in _PRINT_KEYS)
+    assert (now["checked_commit"], now["prints_version"]) == ("f" * 40, PRINTS_VERSION)
+    assert (_baseline_prints(now), checked_prints) == (("", "", "", ""), ("", "", "", ""))
+    assert result.errors and "its flag is kept" in result.errors[0]
+    # a method body edit, or a change of its head; a Missing ref's code comes back with it
+    head = changed_head if later == "head" else flag or "class Account:"
+    text = ACCOUNT.replace("class Account:", head).replace("return True", "return 1")
+    c2 = repo.commit({"a.py": text})
+    edited, _ = await _followed(table, c1, c2)
+    kind = flagged["change_kind"] or "signature"
+    assert (edited["shown_state"], edited["change_kind"], edited["last_change_commit"]) == (
+        "changed",
+        kind,
+        c2,
+    )
+    # and no checked text stood in for the baseline, which stays where it was
+    place = ("baseline_commit", "baseline_path", "baseline_name", *_PRINT_KEYS)
+    assert [edited[k] for k in place] == [now[k] for k in place]
 
 
 async def test_a_lost_rehash_whose_checked_commit_left_the_mirror_reads_the_baseline(
