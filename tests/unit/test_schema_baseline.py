@@ -409,7 +409,7 @@ def test_the_journal_files() -> None:
         "332_code_repo_indexer.sql",
         "333_code_repo_name_stem.sql",
         "334_recording_scope_gate.sql",
-        "334_delegation_consents.sql",
+        "335_delegation_consents.sql",
     ]
 
 
