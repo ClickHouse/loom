@@ -366,7 +366,11 @@ def unreachable_error(
 
 # The headers the SDK builds from an argument, by the name it writes them under: the
 # refusal of one names that argument.
-_ARGUMENT_HEADERS = {"Idempotency-Key": "idempotency_key", "X-Loom-Namespace": "namespace"}
+_ARGUMENT_HEADERS = {
+    "Idempotency-Key": "idempotency_key",
+    "X-Loom-Namespace": "namespace",
+    "X-Loom-On-Behalf-Of": "on_behalf_of",
+}
 
 # The header names the HTTP library reads or writes itself, as a refusal lists them: a
 # caller's header of one of these names is refused, in any letter case, so the library
@@ -457,6 +461,17 @@ def check_headers(where: str, headers: Mapping[Any, Any], source: str) -> None:
             )
         argument = _ARGUMENT_HEADERS.get(name, f"a header value of {source}")
         check_header_value(where, value, argument)
+
+
+def _caller_headers(where: str, headers: Mapping[str, str] | None) -> dict[str, str]:
+    """`headers` a caller passed for one request to `where`, checked (`check_headers`).
+    An `Authorization` in any letter case is refused the same way: the transport sends
+    the credential, and httpx would let a request's own header replace it."""
+    given = dict(headers or {})
+    check_headers(where, given, "headers")
+    if any(name.lower() == "authorization" for name in given):
+        raise _not_sent(where, "headers cannot carry a credential: the transport sends it")
+    return given
 
 
 # The request header that declares session protection; the server reads exactly `v1`.
@@ -959,6 +974,7 @@ class Transport:
         json: Mapping[str, Any],
         headers: Mapping[str, str] | None = None,
         read_timeout_s: float | None = None,
+        request_id: str | None = None,
     ) -> AsyncIterator[httpx.Response]:
         """One streamed POST to a route outside the op registry (the assistant's chat):
         the open response once the server answered 2xx, for the caller to read as it
@@ -968,18 +984,21 @@ class Transport:
         Raises the typed error for a 4xx/5xx and for a redirect, which is not
         followed, and `unreachable_error` for a connection that fails before or while
         the body is read. `read_timeout_s` bounds each read (default: the transport's
-        timeout). A `path` that is not a path on this server raises `ValueError`, and a
-        header of `headers` that a request cannot carry raises the `input` `LoomError`
-        of `check_headers`; nothing is sent for either."""
+        timeout). `request_id` is sent as `X-Request-Id` when it is of the form the server
+        keeps, else a new uuid is (`post_with_meta`). A header of `headers` never
+        replaces `X-Request-Id` or an identity header. A `path` that is not a path on
+        this server raises `ValueError`, and a header of `headers` that a request cannot
+        carry, or an `Authorization`, raises the `input` `LoomError` of
+        `_caller_headers`; nothing is sent for either."""
         require_automatic_allowed(self.session_protection)
         roots = response_roots(self.session_protection)
         automatic = automatic_roots(self.session_protection)
         self._require_path(path)
-        check_headers(path, headers or {}, "headers")
-        request_id = str(uuid.uuid4())
+        caller = _caller_headers(path, headers)
+        request_id = _request_id_to_send(path, request_id)
         sent = {
+            **caller,
             **self._ident_headers,
-            **(headers or {}),
             "Accept": "text/event-stream",
             "X-Request-Id": request_id,
         }

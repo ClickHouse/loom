@@ -38,6 +38,7 @@ ConfigCode = Literal[
     "out_of_bounds",
     "invalid_value",
     "unknown_adapter",
+    "help_pointer_form",
 ]
 
 DEFAULT_PATH = Path("/etc/loom-chat-app/config.yaml")
@@ -132,6 +133,8 @@ class LoomConfig(_Strict):
 
 class PlatformConfig(_Strict):
     adapter: str = Field(min_length=1, max_length=64)
+    # The adapter's credential files by name; a package adapter names the ones it needs
+    # (its REQUIRED_CREDENTIALS).
     credential_files: dict[str, FilePath] = Field(default_factory=dict)
 
 
@@ -149,11 +152,28 @@ class LimitsConfig(_Strict):
     inflight_per_replica: int = Field(default=8, ge=1, le=256)
 
 
+class UiConfig(_Strict):
+    # Where a person gets help: a channel, a link or a team, such as #help. A note the
+    # person cannot act on alone ends with "For help: <pointer>.", so it is one place on
+    # one line, with no end mark of its own.
+    help_pointer: str = Field(default="", max_length=200)
+
+    @field_validator("help_pointer")
+    @classmethod
+    def _one_place(cls, pointer: str) -> str:
+        if "".join(pointer.splitlines()) != pointer or pointer.endswith((".", "?", "!")):
+            raise PydanticCustomError(
+                "help_pointer_form", "name one place, on one line, with no end mark"
+            )
+        return pointer
+
+
 class ChatAppConfig(_Strict):
     loom: LoomConfig
     platform: PlatformConfig
     store: StoreConfig = StoreConfig()
     limits: LimitsConfig = LimitsConfig()
+    ui: UiConfig = UiConfig()
 
 
 def _repeated(node: yaml.Node, path: tuple[str, ...]) -> str | None:
@@ -220,4 +240,8 @@ def load(path: Path) -> ChatAppConfig:
         raise _refusal(e) from None
     if cfg.platform.adapter not in adapters.names():
         raise ConfigError("unknown_adapter", "platform.adapter", "no adapter has this name")
+    for name in adapters.required_credentials(cfg.platform.adapter):
+        if name not in cfg.platform.credential_files:
+            key = f"platform.credential_files.{name}"
+            raise ConfigError("missing_key", key, "the adapter needs this credential file")
     return cfg

@@ -22,6 +22,7 @@ FIELDS = frozenset(
         "error",
         "turns",
         "feedback",
+        "latency_ms",
     }
 )
 

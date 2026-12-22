@@ -69,6 +69,21 @@ class PlatformEvent:
 
 
 @dataclass(frozen=True)
+class Person:
+    """A platform user as the core reads them."""
+
+    user_id: str
+    email: str
+    email_verified: bool  # the platform confirmed the email is the person's
+    is_bot: bool
+    bot_id: str
+    is_guest: bool
+    deactivated: bool
+    external: bool  # a member of another organisation
+    display_name: str
+
+
+@dataclass(frozen=True)
 class ThreadMessage:
     ref: MessageRef
     author: str
@@ -101,6 +116,9 @@ class Adapter(Protocol):
     async def message(self, ref: MessageRef) -> ThreadMessage | None:
         """The message as it reads now; None once it was deleted."""
 
+    async def person(self, user_id: str) -> Person:
+        """The platform user; `PlatformError` when the lookup fails."""
+
     def render(self, doc: ir.Document) -> ir.Payload:
         """The platform payload of a document. Only `inventory.render` calls it, and seals
         what it returns."""
@@ -108,7 +126,8 @@ class Adapter(Protocol):
     async def post(
         self, target: Target, payload: ir.Rendered, *, metadata: Mapping[str, str]
     ) -> Posted:
-        """Post an inventory payload, carrying `metadata` with the post."""
+        """Post an inventory payload, carrying `metadata` with the post. A payload whose
+        entry the inventory lacks is refused."""
 
     async def find_post(self, target: Target, turn_id: str) -> list[FoundPost]:
         """The app's posts in the target's conversation whose metadata names this turn
