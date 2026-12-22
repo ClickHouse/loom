@@ -669,6 +669,54 @@ describe("Bots that read as you", () => {
     await waitFor(() => expect(toast).toHaveBeenCalledWith("triage-bot was already stopped", "ok"));
   });
 
+  const grouped = (bot: string, more: Partial<delegationApi.DelegationRow> = {}) =>
+    consent(bot, { kind: "admin_group", group: "support-team", last_used_at: null, ...more });
+
+  it("lists a group consent that holds the person with Opt out, and an opt-out alone", async () => {
+    vi.mocked(delegationApi.listDelegations).mockResolvedValue(
+      page([consent("triage-bot"), grouped("desk-bot"), grouped("notes-bot", { opted_out: true })]),
+    );
+    const { container } = render(<ConnectedAccounts />);
+    await screen.findByRole("button", { name: "Opt out of desk-bot" });
+    const text = (await section()).textContent ?? "";
+    expect(text).toContain("desk-bot reads as you through your group support-team, until Jan 30, 2027");
+    expect(text).toContain("You opted out of notes-bot reading as you through a group");
+    expect(screen.queryByRole("button", { name: "Opt out of notes-bot" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Revoke desk-bot" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Revoke triage-bot" })).toBeInTheDocument();
+    expect(text).not.toContain("delegation.");
+    expect(await axeViolations(container)).toEqual([]);
+  });
+
+  it("opts out after the confirmation and says when it takes effect", async () => {
+    vi.mocked(delegationApi.listDelegations)
+      .mockResolvedValueOnce(page([grouped("desk-bot")]))
+      .mockResolvedValueOnce(page([grouped("desk-bot", { opted_out: true })]));
+    vi.mocked(delegationApi.revokeDelegation).mockResolvedValue({
+      consent_id: grouped("desk-bot").consent_id,
+      revoked: false,
+      opted_out: true,
+      effective_within_s: 30,
+    });
+    render(<ConnectedAccounts />);
+    await userEvent.click(await screen.findByRole("button", { name: "Opt out of desk-bot" }));
+    expect(confirmAction).toHaveBeenCalledWith({
+      title: "Opt out of desk-bot?",
+      message: "It will stop reading as you through any group. To let it read as you again, approve it when it asks.",
+      confirmLabel: "Opt out",
+      danger: true,
+    });
+    await waitFor(() =>
+      expect(toast).toHaveBeenCalledWith(
+        "desk-bot no longer reads as you through a group; its next request is refused within 30 seconds",
+        "ok",
+      ),
+    );
+    await waitFor(async () =>
+      expect(await section()).toHaveTextContent("You opted out of desk-bot reading as you through a group"),
+    );
+  });
+
   it("lists nothing for a service account", () => {
     useStore.setState({
       whoami: { authenticated: true, subject: "sa:ci", org: "acme", roles: ["viewer"], is_service_account: true },

@@ -15,7 +15,7 @@ from typing import Any
 
 import pytest
 
-from server.auth import aliases, authz, consent, fail_closed, org_view, sharing
+from server.auth import aliases, authz, consent, fail_closed, machines, org_view, sharing
 from server.auth import context as auth_context
 from server.auth.jwt import AuthInfo
 from server.auth.org_view import OrgWideView
@@ -26,6 +26,7 @@ from server.core.errors import (
     AuthInsufficientError,
     BackendUnavailableError,
     NotFoundError,
+    OverloadedError,
     ValidationError,
 )
 from server.identity.api.models_delegation import DelegationListInput, DelegationRevokeInput
@@ -87,6 +88,11 @@ class World:
         self.revoked: list[tuple[str, str, str]] = []
         self.directory_fails = False
         self.unverified = 0
+        self.coverage: dict[str, consent.Coverage] = {}
+        self.covering_asked: list[tuple[str, list[str], str]] = []
+        self.groups_fail = False
+        self.opted: list[tuple[str, str, str]] = []
+        self.fleet = True
 
 
 @pytest.fixture
@@ -112,8 +118,29 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     async def tied(org: str, subject: str, **_: Any) -> list[str]:
         return ["user:ada"] if subject == "ada@example.com" else []
 
-    async def by_id(org: str, consent_id: str) -> consent.Consent | None:
-        return next((c for c in w.consents if (c.org, c.consent_id) == (org, consent_id)), None)
+    async def by_id(
+        org: str, consent_id: str, *, kinds: tuple[str, ...] = (consent.PERSON,)
+    ) -> consent.Consent | None:
+        return next(
+            (
+                c
+                for c in w.consents
+                if (c.org, c.consent_id) == (org, consent_id) and c.kind in kinds
+            ),
+            None,
+        )
+
+    async def covering(
+        org: str, subject: str, spellings: list[str], *, bot: str = ""
+    ) -> dict[str, consent.Coverage]:
+        w.covering_asked.append((subject, list(spellings), bot))
+        if w.groups_fail:
+            raise BackendUnavailableError("the person's groups cannot be read; retry")
+        return {b: c for b, c in w.coverage.items() if bot in ("", b)}
+
+    async def opt_out(org: str, bot: str, person: str, *, admin_consent_id: str) -> bool:
+        w.opted.append((bot, person, admin_consent_id))
+        return len(w.opted) == 1
 
     async def revoke(org: str, key: consent.ConsentKey, *, by: str, reason: str) -> bool:
         w.revoked.append((key.consent_id, by, reason))
@@ -122,11 +149,21 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     async def row_reach(org: str, ns: str, role: Any) -> bool | None:
         return w.reach.get(ns, False)
 
+    async def require_fleet(ch: Any, migration: int) -> None:
+        assert migration == consent.ADMIN_CONSENT_MIGRATION
+        if not w.fleet:
+            raise OverloadedError(
+                machines.ROLLOUT_INCOMPLETE, retry_after_s=30, reason="rollout_incomplete"
+            )
+
     monkeypatch.setattr(settings, "auth_required", True)
+    monkeypatch.setattr(machines, "require_fleet", require_fleet)
     monkeypatch.setattr(consent, "listing", listing)
     monkeypatch.setattr(consent, "last_used", last_used)
     monkeypatch.setattr(consent, "by_id", by_id)
     monkeypatch.setattr(consent, "revoke", revoke)
+    monkeypatch.setattr(consent, "covering", covering)
+    monkeypatch.setattr(consent, "opt_out", opt_out)
     monkeypatch.setattr(org_view, "org_wide_view", view)
     monkeypatch.setattr(aliases, "canonical_subject", canonical)
     monkeypatch.setattr(aliases, "aliases_of", tied)
@@ -440,6 +477,106 @@ async def test_a_bot_never_revokes_the_consent_it_reads_under(world: World) -> N
     with pytest.raises(AuthInsufficientError):
         await _revoke(token)
     assert world.revoked == []
+
+
+# -- group consents --------------------------------------------------------------------------
+
+GROUP_CID = "9" * 32
+
+
+def _covered(*, opted_out: bool = False, **over: Any) -> consent.Coverage:
+    group = _consent(
+        consent_id=GROUP_CID,
+        person="",
+        kind=consent.ADMIN_GROUP,
+        group="support-team",
+        granted_by="lead@example.com",
+        **over,
+    )
+    return consent.Coverage(
+        consent=None if opted_out else group, opted_out=opted_out, covering=(group,)
+    )
+
+
+async def test_a_persons_first_page_lists_the_group_consents_that_hold_them(
+    world: World,
+) -> None:
+    world.coverage = {"helpdesk": _covered()}
+    out = await _list(_person())
+    assert world.covering_asked == [("ada@example.com", ["ada@example.com", "user:ada"], "")]
+    own, group = out.delegations
+    assert own.kind == "person" and own.consent_id == CID
+    assert (group.consent_id, group.kind, group.group, group.opted_out) == (
+        GROUP_CID,
+        "admin_group",
+        "support-team",
+        False,
+    )
+    assert group.person == "ada@example.com" and group.namespaces == ["support"]
+    assert group.renewable is False and group.last_used_at is None
+
+
+async def test_an_opt_out_is_listed_and_a_consent_the_view_hides_is_not(world: World) -> None:
+    world.coverage = {"helpdesk": _covered(opted_out=True)}
+    [_, group] = (await _list(_person())).delegations
+    assert group.opted_out is True
+    world.coverage = {"helpdesk": _covered(roles=(("secret", "viewer"),))}
+    assert [r.kind for r in (await _list(_person())).delegations] == ["person"]
+
+
+async def test_a_later_page_and_an_org_listing_read_no_groups(world: World) -> None:
+    world.more = True
+    out = await _list(_person(), limit=1)
+    await _list(_person(), cursor=out.next_cursor)
+    world.org_admin = True
+    await _list(_person(), scope="org")
+    assert len(world.covering_asked) == 1
+
+
+async def test_groups_that_cannot_be_read_refuse_the_listing(world: World) -> None:
+    world.groups_fail = True
+    with pytest.raises(BackendUnavailableError):
+        await _list(_person())
+
+
+async def test_a_member_revoking_a_group_consent_opts_out_of_its_bot(world: World) -> None:
+    world.consents.append(_covered().covering[0])
+    world.coverage = {"helpdesk": _covered()}
+    out = await _revoke(_person(), GROUP_CID)
+    assert (out.consent_id, out.revoked, out.opted_out) == (GROUP_CID, False, True)
+    assert world.opted == [("helpdesk", "ada@example.com", GROUP_CID)] and world.revoked == []
+    assert world.covering_asked[-1][2] == "helpdesk"
+    # Again: the answer holds, and nothing new is written.
+    assert (await _revoke(_person(), GROUP_CID)).opted_out is True
+    assert h.revoke_audit_subject(
+        DelegationRevokeInput(org="acme", consent_id=GROUP_CID), out.model_dump()
+    ) == {"consent_id": GROUP_CID, "revoked": False, "opted_out": True}
+
+
+async def test_until_every_replica_runs_the_kinds_migration_an_opt_out_answers_503(
+    world: World,
+) -> None:
+    """Fails when an opt-out is written while a replica a release behind still serves:
+    that replica reads the opt-out's row as a person's live consent."""
+    world.fleet = False
+    world.consents.append(_covered().covering[0])
+    world.coverage = {"helpdesk": _covered()}
+    with pytest.raises(OverloadedError) as e:
+        await _revoke(_person(), GROUP_CID)
+    assert e.value.extra["reason"] == "rollout_incomplete" and world.opted == []
+
+
+async def test_a_group_consent_that_does_not_hold_the_caller_answers_as_missing(
+    world: World,
+) -> None:
+    world.consents.append(_covered().covering[0])
+    with pytest.raises(NotFoundError):
+        await _revoke(_person("bob@example.com"), GROUP_CID)
+    world.org_admin = True
+    with pytest.raises(ValidationError) as admin:
+        await _revoke(_person("lead@example.com"), GROUP_CID)
+    assert admin.value.extra["reason"] == "use_admin_consent_revoke"
+    assert world.opted == [] and world.revoked == []
 
 
 def test_a_cursor_is_the_rows_key_and_nothing_else() -> None:

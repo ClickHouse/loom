@@ -298,6 +298,34 @@ async def test_an_answer_for_a_delegation_token_reads_as_the_person_and_ends_wit
 
 
 @pytest.mark.asyncio
+async def test_a_child_of_a_group_consent_token_keeps_its_group_and_dies_with_an_opt_out(
+    world, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a token minted from a group-consent token drops its group: the child
+    would read as the person after they left the group."""
+    opt_out = "f" * 32
+    parent = verify_token(
+        _delegation_token(parents=[CONSENT, opt_out], delegation_group="support-team")
+    )
+    assert parent.delegation_group == "support-team"
+    d = await delegate(
+        parent,
+        org=ORG,
+        requested={"a": "viewer"},
+        scoped=True,
+        ttl_seconds=60,
+        is_service_account=False,
+    )
+    raw = d.mint("alice")
+    child = verify_token(raw)
+    assert (child.delegation_id, child.delegation_group) == (CONSENT, "support-team")
+    assert d.as_auth("alice").delegation_group == "support-team"
+    monkeypatch.setattr(revocation, "_revoked_jtis", frozenset({opt_out}))
+    with pytest.raises(TokenError, match="parent"):
+        verify_token(raw)
+
+
+@pytest.mark.asyncio
 async def test_a_delegation_token_mints_no_service_account_token(world) -> None:
     message = await _refused(verify_token(_delegation_token()), {"a": "viewer"})
     assert "mints no service-account token" in message
@@ -315,6 +343,7 @@ async def test_a_delegation_token_mints_no_service_account_token(world) -> None:
         {"parent_subjects": ["sa:other"]},  # nor the bot its parent subject
         {"creator": "bob"},  # reads as another than its subject
         {"ceiling_bound": False},
+        {"delegation_group": 7},  # a group that is no name
     ],
 )
 def test_malformed_delegation_claims_are_refused(over: dict[str, Any]) -> None:

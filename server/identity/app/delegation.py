@@ -16,28 +16,47 @@ neither lists nor revokes their consents. Both cut every consent to the caller's
 (`org_view.admits_org_wide`): the person's own, so a namespace they can no longer read is
 never named to them, or an org admin's. A consent the view reaches none of is not read, and
 a revoke of one answers as for an unknown id.
+
+An org admin's group consents (`delegation.admin_consent.*`) are set, revoked and listed by
+an org admin of the org on a token they use themselves. The person's own listing shows each
+group consent that holds them, and their `delegation.revoke` of one opts them out of that
+bot's group consents; it never ends the consent for anyone else.
 """
 
 from __future__ import annotations
 
 import asyncio
 import base64
+import binascii
 import json
 import logging
 import math
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from server.auth import agents, aliases, authz, consent, fail_closed, machines, org_view
+from server.auth import (
+    agents,
+    aliases,
+    authz,
+    bot_flags,
+    consent,
+    fail_closed,
+    machines,
+    org_view,
+    sharing,
+)
 from server.auth.authz import Role
 from server.auth.context import current_auth
+from server.auth.grant_claims import bot_change
 from server.auth.jwt import AuthInfo
 from server.auth.reader_identity import reader_subject
 from server.auth.sessions import is_primary_session
 from server.core import admission, ch
+from server.core.datetimes import as_aware_utc
 from server.core.errors import (
     AuthInsufficientError,
     BackendUnavailableError,
+    CursorInvalidError,
     LoomServerError,
     NotFoundError,
     PreconditionFailedError,
@@ -45,6 +64,13 @@ from server.core.errors import (
 )
 from server.core.logging_config import log_value
 from server.identity.api.models_delegation import (
+    AdminConsent,
+    AdminConsentListInput,
+    AdminConsentListOutput,
+    AdminConsentRevokeInput,
+    AdminConsentRevokeOutput,
+    AdminConsentSetInput,
+    AdminConsentSetOutput,
     DelegationConsentLinkInput,
     DelegationConsentLinkOutput,
     DelegationGrantInput,
@@ -55,7 +81,7 @@ from server.identity.api.models_delegation import (
     DelegationRevokeOutput,
     DelegationRow,
 )
-from server.identity.app import bot_view
+from server.identity.app import bot_view, org_admin
 from server.observability import metrics
 from server.settings import settings
 
@@ -309,25 +335,62 @@ async def handle_delegation_list(input: DelegationListInput) -> DelegationListOu
     used = await consent.last_used(input.org, whole)
     last = used or {}
     now = datetime.now(UTC)
+    rows = [
+        DelegationRow(
+            consent_id=c.consent_id,
+            bot=c.bot,
+            person=c.person,
+            namespaces=seen,
+            granted_at=c.granted_at,
+            expires_at=c.expires_at,
+            last_used_at=last.get(c.consent_id),
+            renewable=consent.renewal_due(c.expires_at, now),
+        )
+        for c, seen in shown
+    ]
+    if input.scope == "own" and not input.cursor and persons:
+        rows += await _group_rows(input.org, persons, view)
     return DelegationListOutput(
         org=input.org,
         scope=input.scope,
-        delegations=[
-            DelegationRow(
-                consent_id=c.consent_id,
-                bot=c.bot,
-                person=c.person,
-                namespaces=seen,
-                granted_at=c.granted_at,
-                expires_at=c.expires_at,
-                last_used_at=last.get(c.consent_id),
-                renewable=consent.renewal_due(c.expires_at, now),
-            )
-            for c, seen in shown
-        ],
+        delegations=rows,
         next_cursor=_cursor(consents[-1]) if more else "",
         last_use_unread=used is None,
     )
+
+
+async def _group_rows(
+    org: str, persons: list[str], view: org_view.OrgWideView | None
+) -> list[DelegationRow]:
+    """One row per group consent that holds the person (`persons`, the canonical spelling
+    first), with whether they opted out of its bot, each cut to their view as their own
+    consents are; one the view reaches none of is left out. Listed on the first page, whole:
+    a membership or consent read that fails answers 503."""
+    person = persons[0]
+    held = await consent.covering(org, person, persons)
+    rows = []
+    for bot in sorted(held):
+        coverage = held[bot]
+        for c in sorted(coverage.covering, key=lambda c: c.consent_id):
+            seen = _seen(c.namespaces, view)
+            if not seen:
+                continue
+            rows.append(
+                DelegationRow(
+                    consent_id=c.consent_id,
+                    bot=c.bot,
+                    person=person,
+                    kind="admin_group",
+                    group=c.group,
+                    opted_out=coverage.opted_out,
+                    namespaces=seen,
+                    granted_at=c.granted_at,
+                    expires_at=c.expires_at,
+                    last_used_at=None,
+                    renewable=False,
+                )
+            )
+    return rows
 
 
 async def _revoker(auth: AuthInfo | None, c: consent.Consent) -> str:
@@ -361,7 +424,11 @@ async def _revoker(auth: AuthInfo | None, c: consent.Consent) -> str:
 async def handle_delegation_revoke(input: DelegationRevokeInput) -> DelegationRevokeOutput:
     auth = current_auth()
     _no_delegation_token(auth)
-    found = await consent.by_id(input.org, input.consent_id)
+    found = await consent.by_id(
+        input.org, input.consent_id, kinds=(consent.PERSON, consent.ADMIN_GROUP)
+    )
+    if found is not None and found.kind == consent.ADMIN_GROUP:
+        return await _opt_out(auth, found)
     revoker = "" if found is None else await _revoker(auth, found)
     if found is None or not revoker:
         raise NotFoundError(f"no consent {input.consent_id} here")
@@ -386,7 +453,202 @@ async def handle_delegation_revoke(input: DelegationRevokeInput) -> DelegationRe
     )
 
 
+async def _opt_out(auth: AuthInfo | None, found: consent.Consent) -> DelegationRevokeOutput:
+    """`delegation.revoke` of a group consent: a person it holds opts out of its bot's
+    group consents, which stand for everyone else, once every live process reads an opt-out;
+    an org admin is sent to `delegation.admin_consent.revoke`; anyone else is told it is
+    missing, as for an id of no consent."""
+    persons: list[str] = []
+    try:
+        persons = await _person(auth)
+    except AuthInsufficientError:
+        pass  # no person: the org admin's check decides
+    if persons:
+        person = persons[0]
+        held = (await consent.covering(found.org, person, persons, bot=found.bot)).get(found.bot)
+        if held is not None and found.consent_id in {c.consent_id for c in held.covering}:
+            await machines.require_fleet(ch.get_client(), consent.ADMIN_CONSENT_MIGRATION)
+            if await consent.opt_out(
+                found.org, found.bot, person, admin_consent_id=found.consent_id
+            ):
+                log.info(
+                    "delegation opted out bot=%s opt_out=%s",
+                    log_value(found.bot),
+                    log_value(consent.opt_out_id(found.org, found.bot, person)),
+                )
+            return DelegationRevokeOutput(
+                consent_id=found.consent_id,
+                revoked=False,
+                effective_within_s=math.ceil(settings.jwt_revocation_cache_ttl_seconds),
+                opted_out=True,
+            )
+    if auth is not None and authz.org_wide_admin(auth, found.org):
+        raise ValidationError(
+            "a group consent is revoked with delegation.admin_consent.revoke",
+            reason="use_admin_consent_revoke",
+        )
+    raise NotFoundError(f"no consent {found.consent_id} here")
+
+
 def revoke_audit_subject(input: DelegationRevokeInput, output: Any) -> dict[str, Any]:
     """What delegation.revoke's audit row records: ids, never the person's address."""
-    revoked = output.get("revoked") if isinstance(output, dict) else None
-    return {"consent_id": input.consent_id, "revoked": revoked}
+    if not isinstance(output, dict):
+        return {"consent_id": input.consent_id, "revoked": None}
+    return {
+        "consent_id": input.consent_id,
+        "revoked": output.get("revoked"),
+        **({"opted_out": True} if output.get("opted_out") else {}),
+    }
+
+
+# ---- an org admin's group consents ---------------------------------------------------------
+
+_IN_OWN_NAME = "an org admin records a group consent in their own name"
+_GROUP_ADMIN = "an org admin of this org manages its group consents"
+
+
+def _org_admin_person(auth: AuthInfo | None, org: str) -> str:
+    """The org admin of `org` managing its group consents, on a token they use themselves:
+    no bot reading as a person, no token another minted for them, no impersonation and no
+    service account. 403 otherwise. With auth off there is no caller to check."""
+    org_admin.one_org(org)
+    if auth is None:
+        if settings.auth_actually_required():
+            raise AuthInsufficientError(_GROUP_ADMIN)
+        return "admin"
+    if auth.act or auth.creator or auth.impersonated_by or auth.is_service_account:
+        raise AuthInsufficientError(_IN_OWN_NAME, reason="person_required")
+    if not authz.org_wide_admin(auth, org):
+        raise AuthInsufficientError(_GROUP_ADMIN)
+    return auth.subject
+
+
+def _admin_consent(c: consent.Consent, view: org_view.OrgWideView | None) -> AdminConsent:
+    return AdminConsent(
+        consent_id=c.consent_id,
+        bot=c.bot,
+        group=c.group,
+        namespaces=_seen(c.namespaces, view),
+        granted_by=c.granted_by,
+        granted_at=c.granted_at,
+        expires_at=c.expires_at,
+    )
+
+
+async def _readable_bot(org: str, bot: str) -> machines.Machine:
+    """The active bot `bot` of `org`, registered to read as people with a key of its own;
+    404 for a bot that is missing, disabled or of another org, alike; 422 for one that
+    does not read as people; 503 when its row cannot be read."""
+    try:
+        m = await machines.get(bot)
+    except LoomServerError:
+        raise
+    except Exception as e:  # any store failure refuses, never a missing bot
+        raise BackendUnavailableError("the bot cannot be read; retry", retryable=True) from e
+    if m is None or m["org"] != org:
+        raise NotFoundError(f"no bot {bot} in this org")
+    flags = bot_flags.from_row(m)
+    if flags.delegation != "consented" or flags.public_client:
+        raise ValidationError(
+            "this bot is not registered to read as people",
+            reason="not_delegation_bot",
+            field="bot",
+        )
+    return m
+
+
+async def handle_admin_consent_set(input: AdminConsentSetInput) -> AdminConsentSetOutput:
+    auth = current_auth()
+    by = _org_admin_person(auth, input.org)
+    if not settings.auth_delegation_enabled:
+        raise _disabled()
+    now = datetime.now(UTC)
+    asked = as_aware_utc(input.expires_at)
+    # What the DateTime64(3) column keeps.
+    expires_at = asked.replace(microsecond=asked.microsecond // 1000 * 1000)
+    days = settings.auth_delegation_max_days
+    if not now < expires_at <= now + timedelta(days=days):
+        raise ValidationError(
+            f"expires_at must be after now and at most {days} days ahead",
+            reason="expires_at",
+            field="expires_at",
+        )
+    if f"group:{input.group}" not in await sharing.groups_with_members(input.org):
+        raise ValidationError(
+            "no group with members has this id", reason="group_unknown", field="group"
+        )
+    view = await bot_view.view_for(auth, input.org)
+    await machines.require_fleet(ch.get_client(), consent.ADMIN_CONSENT_MIGRATION)
+    # The bot's claim from its read to the consent's write, as an approval holds it: no
+    # disable lands between them, so none leaves a group consent to a disabled bot.
+    async with bot_change(input.bot):
+        m = await _readable_bot(input.org, input.bot)
+        roles = await machines.live_roles(m)
+        if not roles:
+            raise ValidationError("the bot reads no namespace", reason="no_ceiling", field="bot")
+        c, created = await consent.set_admin(
+            input.org, input.bot, input.group, expires_at=expires_at, roles=roles, by=by
+        )
+    log.info(
+        "delegation admin consent set consent=%s bot=%s group=%s created=%s",
+        log_value(c.consent_id),
+        log_value(c.bot),
+        log_value(c.group),
+        created,
+    )
+    return AdminConsentSetOutput(consent=_admin_consent(c, view), created=created)
+
+
+async def handle_admin_consent_revoke(input: AdminConsentRevokeInput) -> AdminConsentRevokeOutput:
+    # No bot read and no setting check: an admin ends the consent of a disabled or deleted
+    # bot too, and may always narrow.
+    by = _org_admin_person(current_auth(), input.org)
+    ended = await consent.revoke_admin(input.org, input.bot, input.group, by=by)
+    for consent_id in ended:
+        log.info(
+            "delegation admin consent revoked consent=%s bot=%s group=%s",
+            log_value(consent_id),
+            log_value(input.bot),
+            log_value(input.group),
+        )
+    return AdminConsentRevokeOutput(
+        bot=input.bot,
+        group=input.group,
+        revoked=bool(ended),
+        # The revocation list's refresh on every other replica.
+        effective_within_s=math.ceil(settings.jwt_revocation_cache_ttl_seconds),
+    )
+
+
+def _admin_cursor(c: consent.Consent) -> str:
+    raw = json.dumps([c.bot, c.consent_id], separators=(",", ":"))
+    return base64.urlsafe_b64encode(raw.encode()).decode()
+
+
+def _admin_after(cursor: str) -> tuple[str, str]:
+    """The key a page of group consents starts after; 422 for a cursor no page answered."""
+    if not cursor:
+        return "", ""
+    try:
+        key = json.loads(base64.urlsafe_b64decode(cursor.encode()))
+    except (binascii.Error, ValueError, UnicodeDecodeError):
+        key = None
+    if not (isinstance(key, list) and len(key) == 2 and all(isinstance(k, str) for k in key)):
+        raise CursorInvalidError("cursor: not a next_cursor this op answered", field="cursor")
+    return key[0], key[1]
+
+
+async def handle_admin_consent_list(input: AdminConsentListInput) -> AdminConsentListOutput:
+    auth = current_auth()
+    _org_admin_person(auth, input.org)
+    after = _admin_after(input.cursor)
+    view = await bot_view.view_for(auth, input.org)
+    consents, more = await consent.admin_listing(
+        input.org, bot=input.bot, view=view, after=after, limit=input.limit
+    )
+    return AdminConsentListOutput(
+        org=input.org,
+        consents=[_admin_consent(c, view) for c in consents],
+        next_cursor=_admin_cursor(consents[-1]) if more else "",
+        max_days=settings.auth_delegation_max_days,
+    )

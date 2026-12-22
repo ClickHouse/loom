@@ -147,6 +147,9 @@ module ClickHouse
         "decision.record" => OpSpec.new("decision.record", "decision", "record", true, false, "writer", "experimental", %w[audience org namespace agent user_id session_id run_id category scenario reasoning outcome alternatives confidence stage decision_maker caused_by influenced_by depends_on tags valid_at files source_class source_resource_id answered_via supersedes include_per_item].freeze, %w[org namespace agent category scenario reasoning outcome].freeze),
         "decision.review" => OpSpec.new("decision.review", "decision", "review", true, false, "viewer", "experimental", %w[org namespace memory_id action if_match_sha256 fields reason note].freeze, %w[org namespace memory_id action].freeze),
         "decision.review_queue" => OpSpec.new("decision.review_queue", "decision", "review_queue", true, true, "viewer", "experimental", %w[audience reply_chars reply_offset reply_item_offset reply_set org namespace origin source has_check_flags needs_evidence participant_mine window_days source_uri memory_key marked_wrong include_quotes limit cursor include_per_item].freeze, %w[org namespace].freeze),
+        "delegation.admin_consent.list" => OpSpec.new("delegation.admin_consent.list", "delegation", "admin_consent_list", true, false, "org_admin", "experimental", %w[org bot limit cursor].freeze, %w[org].freeze),
+        "delegation.admin_consent.revoke" => OpSpec.new("delegation.admin_consent.revoke", "delegation", "admin_consent_revoke", true, false, "org_admin", "experimental", %w[org bot group].freeze, %w[org bot group].freeze),
+        "delegation.admin_consent.set" => OpSpec.new("delegation.admin_consent.set", "delegation", "admin_consent_set", true, false, "org_admin", "experimental", %w[org bot group expires_at].freeze, %w[org bot group expires_at].freeze),
         "delegation.consent_link" => OpSpec.new("delegation.consent_link", "delegation", "consent_link", true, false, "viewer", "experimental", %w[org platform_user_hint return_url client_state code_challenge].freeze, %w[platform_user_hint return_url code_challenge].freeze, false),
         "delegation.grant" => OpSpec.new("delegation.grant", "delegation", "grant", false, false, "viewer", "experimental", %w[state].freeze, %w[state].freeze, false),
         "delegation.list" => OpSpec.new("delegation.list", "delegation", "list", true, true, "viewer", "experimental", %w[reply_chars reply_offset reply_item_offset reply_set org scope bot person limit cursor].freeze, %w[org].freeze),
@@ -1936,6 +1939,27 @@ module ClickHouse
 
       # The `delegation.*` operations.
       class DelegationOps < OpGroup
+        # `delegation.admin_consent.list` (org_admin, Idempotency-Key, experimental).
+        # List the org's live group consents, each cut to your view of the org.
+        # Required: org.
+        def admin_consent_list(body = nil, request_options: nil, **fields)
+          call_op("delegation.admin_consent.list", body, fields, request_options)
+        end
+
+        # `delegation.admin_consent.revoke` (org_admin, Idempotency-Key, experimental).
+        # End a bot's group consent for every member of the group.
+        # Required: org, bot, group.
+        def admin_consent_revoke(body = nil, request_options: nil, **fields)
+          call_op("delegation.admin_consent.revoke", body, fields, request_options)
+        end
+
+        # `delegation.admin_consent.set` (org_admin, Idempotency-Key, experimental).
+        # Let a consented bot read as any member of one group, with no approval of theirs,
+        # Required: org, bot, group, expires_at.
+        def admin_consent_set(body = nil, request_options: nil, **fields)
+          call_op("delegation.admin_consent.set", body, fields, request_options)
+        end
+
         # `delegation.consent_link` (viewer, Idempotency-Key, no replay, experimental).
         # Ask for a link a person opens to approve this bot reading as them. Called by the bot
         # Required: platform_user_hint, return_url, code_challenge.
@@ -1958,7 +1982,7 @@ module ClickHouse
         end
 
         # `delegation.revoke` (viewer, Idempotency-Key, experimental).
-        # End a consent: the bot no longer reads as the person under it.
+        # End a consent: the bot no longer reads as the person under it. On a group consent
         # Required: org, consent_id.
         def revoke(body = nil, request_options: nil, **fields)
           call_op("delegation.revoke", body, fields, request_options)

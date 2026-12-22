@@ -40,14 +40,14 @@ groups:
       # exchanges and per-request checks it refused or could not judge.
       - alert: LoomDelegationRefusals
         expr: |
-          sum(rate(loom_auth_delegation_total{job="__JOB__", outcome=~"refused|inactive|unavailable"}[10m]))
-            > 0.2 * sum(rate(loom_auth_delegation_total{job="__JOB__", outcome=~"issued|refused|inactive|unavailable"}[10m]))
-          and sum(rate(loom_auth_delegation_total{job="__JOB__", outcome=~"issued|refused|inactive|unavailable"}[10m])) > 0.05
+          sum(rate(loom_auth_delegation_total{job="__JOB__", outcome=~"refused|not_member|opted_out|person_unknown|inactive|unavailable"}[10m]))
+            > 0.2 * sum(rate(loom_auth_delegation_total{job="__JOB__", outcome=~"issued|member_issued|refused|not_member|opted_out|person_unknown|inactive|unavailable"}[10m]))
+          and sum(rate(loom_auth_delegation_total{job="__JOB__", outcome=~"issued|member_issued|refused|not_member|opted_out|person_unknown|inactive|unavailable"}[10m])) > 0.05
         for: 15m
         labels:
           severity: warning
           job: __JOB__
         annotations:
           summary: Delegation refusals are more than a fifth of delegation tokens issued and refused
-          description: "Bots that read as people are refused: consents revoked or expired (refused), delegation turned off, a bot disabled or a person deactivated (inactive), or the consent, bot or account reads failing (unavailable)."
+          description: "Bots that read as people are refused: consents revoked or expired (refused), people no group consent covers or who opted out (person_unknown, not_member, opted_out), delegation turned off, a bot disabled, a person deactivated or a person who left the group (inactive), or the consent, bot, account or group reads failing (unavailable)."
           runbook_url: __RUNBOOK_URL__#loomdelegationrefusals

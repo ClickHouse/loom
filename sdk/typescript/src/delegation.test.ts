@@ -18,6 +18,22 @@ import type { FetchLike } from "./transport.js";
 const BASE = "http://loom.test";
 const RETURN = "https://bot.example/loom/return";
 const PERSON = "ada@example.com";
+/** A login handle: no address, so no person assertion names it. */
+const HANDLE = "ada-handle";
+const JWT = "urn:ietf:params:oauth:token-type:jwt";
+const REFRESH = "urn:ietf:params:oauth:token-type:refresh_token";
+
+function requiredAnswer(link = ""): Answer {
+  return {
+    status: 400,
+    body: {
+      error: "invalid_grant",
+      error_description: "not live",
+      reason: "delegation_required",
+      ...(link ? { consent_link: link } : {}),
+    },
+  };
+}
 
 type Answer = { status: number; body: Record<string, unknown> };
 
@@ -46,6 +62,7 @@ function bot(fetch: (url: string, init: RequestInit) => Promise<Response>, key =
     fetch,
   });
   vi.spyOn(login, "clientAssertion").mockResolvedValue("key-proof");
+  vi.spyOn(login, "personAssertion").mockImplementation(async (email) => `person-proof:${email}`);
   vi.spyOn(login, "token").mockResolvedValue("bot-token");
   return new LoomClient({ baseUrl: BASE, tokenProvider: login, fetch: fetch as unknown as FetchLike });
 }
@@ -89,15 +106,15 @@ describe("Delegation.tokenFor", () => {
     const store = new MemoryGrantStore();
     const options: DelegationOptions = { store, returnUrl: RETURN, fetch: s.fetch };
     const d = new Delegation(loom, options);
-    const first = await d.tokenFor({ person: PERSON, clientState: "thread-7" }).catch((e: unknown) => e);
-    await expect(d.tokenFor({ person: PERSON })).rejects.toBeInstanceOf(DelegationRequired);
+    const first = await d.tokenFor({ person: HANDLE, clientState: "thread-7" }).catch((e: unknown) => e);
+    await expect(d.tokenFor({ person: HANDLE })).rejects.toBeInstanceOf(DelegationRequired);
     expect(first).toBeInstanceOf(DelegationRequired);
     expect(first).toBeInstanceOf(AuthError);
     expect((first as DelegationRequired).consentLink).toBe(`${BASE}/oauth/delegate?state=s1`);
-    const verifier = store.get(`verifier:${PERSON}`) ?? "";
+    const verifier = store.get(`verifier:${HANDLE}`) ?? "";
     expect(verifier.length).toBeGreaterThanOrEqual(43);
     expect(s.links[0]).toMatchObject({
-      platform_user_hint: PERSON,
+      platform_user_hint: HANDLE,
       return_url: RETURN,
       client_state: "thread-7",
       code_challenge: challenge(verifier),
@@ -118,10 +135,10 @@ describe("Delegation.tokenFor", () => {
       drop: async (k) => void values.delete(k),
     };
     await expect(
-      new Delegation(loom, { store, returnUrl: RETURN, fetch: s.fetch }).tokenFor({ person: PERSON }),
+      new Delegation(loom, { store, returnUrl: RETURN, fetch: s.fetch }).tokenFor({ person: HANDLE }),
     ).rejects.toBeInstanceOf(DelegationRequired);
     expect(warn.mock.calls.filter(([m]) => String(m).includes("process's memory"))).toHaveLength(0);
-    expect(values.has(`verifier:${PERSON}`)).toBe(true);
+    expect(values.has(`verifier:${HANDLE}`)).toBe(true);
   });
 
   it("exchanges a grant with the key proof and the link fields", async () => {
@@ -174,26 +191,25 @@ describe("Delegation.tokenFor", () => {
     expect(tok).toBeInstanceOf(DelegatedToken);
   });
 
-  it("drops the grant of a consent that no longer holds and throws the link", async () => {
+  it("drops the grant of a consent that no longer holds, tries the group consent once, and throws its link", async () => {
     const link = `${BASE}/oauth/delegate?state=again`;
-    const s = server([
-      {
-        status: 400,
-        body: {
-          error: "invalid_grant",
-          error_description: "not live",
-          reason: "delegation_required",
-          consent_link: link,
-        },
-      },
-    ]);
+    const s = server([requiredAnswer(link), requiredAnswer(`${BASE}/oauth/delegate?state=group`)]);
     const store = withGrant();
     const err = await new Delegation(bot(s.fetch), { store, returnUrl: RETURN, fetch: s.fetch })
       .tokenFor({ person: PERSON })
       .catch((e: unknown) => e);
     expect(err).toBeInstanceOf(DelegationRequired);
-    expect((err as DelegationRequired).consentLink).toBe(link);
+    expect((err as DelegationRequired).consentLink).toMatch(/state=group$/);
+    expect(s.forms.map((f) => f.subject_token_type)).toEqual([REFRESH, JWT]);
     expect(store.get(`grant:${PERSON}`)).toBeUndefined();
+    // A handle that is no address gets the refused exchange's own link.
+    store.put(`grant:${HANDLE}`, "grant-2");
+    const t = server([requiredAnswer(link)]);
+    const handle = await new Delegation(bot(t.fetch), { store, returnUrl: RETURN, fetch: t.fetch })
+      .tokenFor({ person: HANDLE })
+      .catch((e: unknown) => e);
+    expect((handle as DelegationRequired).consentLink).toBe(link);
+    expect(t.forms).toHaveLength(1);
   });
 
   it("keeps the grant on a plain refusal", async () => {
@@ -234,10 +250,80 @@ describe("Delegation.tokenFor", () => {
     const s = server();
     const agent = new Agent("acme", "support", "triage", bot(s.fetch));
     expect(agent.delegation).toBe(agent.delegation);
-    await expect(new Delegation(agent, { fetch: s.fetch }).tokenFor({ person: PERSON })).rejects.toBeInstanceOf(
+    await expect(new Delegation(agent, { fetch: s.fetch }).tokenFor({ person: HANDLE })).rejects.toBeInstanceOf(
       DelegationRequired,
     );
     expect(s.links[0]?.return_url).toBe(RETURN);
+  });
+});
+
+describe("Delegation.tokenFor under an org admin's group consent", () => {
+  it("exchanges a person assertion for an address with no grant, and keeps no grant", async () => {
+    const s = server([issued("member-1")]);
+    const store = new MemoryGrantStore();
+    const d = new Delegation(bot(s.fetch), { store, returnUrl: RETURN, fetch: s.fetch });
+    const tok = await d.tokenFor({ person: PERSON, clientState: "thread-7" });
+    expect(s.forms).toEqual([
+      {
+        grant_type: "urn:ietf:params:oauth:grant-type:token-exchange",
+        client_id: "triage-bot",
+        actor_token: "key-proof",
+        actor_token_type: JWT,
+        subject_token: `person-proof:${PERSON}`,
+        subject_token_type: JWT,
+        consent_code_challenge: challenge(store.get(`verifier:${PERSON}`) ?? ""),
+        consent_return_url: RETURN,
+        consent_client_state: "thread-7",
+      },
+    ]);
+    expect(tok.accessToken).toBe("member-1");
+    expect(store.get(`grant:${PERSON}`)).toBeUndefined();
+    expect(await d.tokenFor({ person: PERSON })).toBe(tok);
+    expect(s.links).toEqual([]);
+  });
+
+  it("throws the exchange's own link when no group consent holds the person, asking for no other", async () => {
+    const link = `${BASE}/oauth/delegate?state=signed`;
+    const s = server([requiredAnswer(link)]);
+    const err = await new Delegation(bot(s.fetch), { returnUrl: RETURN, fetch: s.fetch })
+      .tokenFor({ person: PERSON })
+      .catch((e: unknown) => e);
+    expect((err as DelegationRequired).consentLink).toBe(link);
+    expect(s.links).toEqual([]);
+  });
+
+  it("takes the person's own grant first once a redemption stored it", async () => {
+    const s = server([issued("at1", { refresh_token: "grant-1", expires_in: 10 }), issued("at2")]);
+    const store = new MemoryGrantStore();
+    store.put(`verifier:${PERSON}`, "v".repeat(64));
+    const d = new Delegation(bot(s.fetch), { store, returnUrl: RETURN, fetch: s.fetch });
+    await d.redeem({ code: "code-1", person: PERSON });
+    expect((await d.tokenFor({ person: PERSON })).accessToken).toBe("at2");
+    expect(s.forms[1]).toMatchObject({ subject_token: "grant-1", subject_token_type: REFRESH });
+  });
+
+  it("falls back to the consent link on a server that takes only a grant, or for a handle", async () => {
+    const s = server([{ status: 400, body: { error: "invalid_request", error_description: "send a refresh_token" } }]);
+    const d = new Delegation(bot(s.fetch), { returnUrl: RETURN, fetch: s.fetch });
+    const err = await d.tokenFor({ person: PERSON }).catch((e: unknown) => e);
+    expect((err as DelegationRequired).consentLink).toBe(`${BASE}/oauth/delegate?state=s1`);
+    await expect(d.tokenFor({ person: HANDLE })).rejects.toBeInstanceOf(DelegationRequired);
+    await expect(d.tokenFor({ person: "ada@team@example.com" })).rejects.toBeInstanceOf(DelegationRequired);
+    expect(s.forms).toHaveLength(1);
+    expect(s.links.map((l) => l.platform_user_hint)).toEqual([PERSON, HANDLE, "ada@team@example.com"]);
+  });
+
+  it("reads a fleet not ready for group tokens as retryable", async () => {
+    const s = server([{ status: 503, body: { error: "temporarily_unavailable" } }]);
+    const err = await new Delegation(bot(s.fetch), { returnUrl: RETURN, fetch: s.fetch })
+      .tokenFor({ person: PERSON })
+      .catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(BackendUnavailable);
+    expect(s.links).toEqual([]);
+  });
+
+  it("stays the one call", () => {
+    expect("tokenForMember" in Delegation.prototype).toBe(false);
   });
 });
 

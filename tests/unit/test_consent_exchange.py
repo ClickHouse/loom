@@ -1,6 +1,9 @@
-"""A consented bot at /oauth/token (`server.auth.consent.redeem_code`, `.exchange`): the
-code a person's approval sent it and its refresh grant each give a short-lived token that
-reads as the person within the bot's roles, and nothing else does."""
+"""A consented bot at /oauth/token (`server.auth.consent.redeem_code`, `.exchange`,
+`.exchange_for_member`): the code a person's approval sent it, its refresh grant, and a
+person assertion for a member of a group an org admin consented for each give a
+short-lived token that reads as the person within the bot's roles, and nothing else does.
+A person the group consent does not cover gets one refusal whoever they are, and each
+person assertion is spent once."""
 
 from __future__ import annotations
 
@@ -16,10 +19,10 @@ import jwt as pyjwt
 import pytest
 from fastapi.testclient import TestClient
 
-from server.auth import consent, fail_closed, machines, oauth, revocation, scim
+from server.auth import aliases, consent, fail_closed, login, machines, oauth, revocation, scim
 from server.auth.jwt import AuthUnavailable, TokenError, verify_token
 from server.core import ch
-from server.core.errors import BackendTimeoutError, OverloadedError
+from server.core.errors import BackendTimeoutError, BackendUnavailableError, OverloadedError
 from server.observability import metrics
 from server.settings import settings
 from tests.unit.oauth_store_fake import MemoryOAuthStore, oauth_app
@@ -441,7 +444,7 @@ def test_a_refresh_grant_is_only_its_own_bots_and_orgs(bed: Bed) -> None:
 @pytest.mark.parametrize(
     "over",
     [
-        {"subject_token_type": "urn:ietf:params:oauth:token-type:jwt"},
+        {"subject_token_type": "urn:ietf:params:oauth:token-type:access_token"},
         {"actor_token_type": "urn:ietf:params:oauth:token-type:access_token"},
         {"subject_token": ""},
     ],
@@ -650,3 +653,246 @@ def test_a_refusals_extra_fields_sit_beside_the_oauth_error_and_never_replace_it
     exc = oauth.OAuthError("invalid_grant", description="ask again", extra={"reason": "r"})
     body = json.loads(bytes(oauth.oauth_error_response(None, exc).body))  # type: ignore[arg-type]
     assert body == {"error": "invalid_grant", "reason": "r", "error_description": "ask again"}
+
+
+# -- a member of a group an org admin consented for ----------------------------------------
+
+
+GROUP_CID = "9" * 32
+
+
+class Members:
+    """The directory, the groups and the opt-outs the exchange reads for a person."""
+
+    def __init__(self, bed: Bed) -> None:
+        now = datetime.now(UTC)
+        self.gate = True
+        self.addresses = {"ada@example.com": "ada", "bob@example.com": "bob"}
+        self.members = {"ada"}
+        self.opted: set[str] = set()
+        self.groups_fail = False
+        self.asked: list[tuple[str, list[str], str]] = []
+        self.consent = consent.Consent(
+            org="acme",
+            bot="helpdesk",
+            person="",
+            consent_id=GROUP_CID,
+            kind=consent.ADMIN_GROUP,
+            group="support-team",
+            roles=(("support", "writer"), ("faq", "viewer"), ("secret", "writer")),
+            granted_at=now,
+            expires_at=now + timedelta(days=30),
+            revoked=False,
+            granted_by="lead@example.com",
+        )
+
+
+@pytest.fixture
+def members(bed: Bed, monkeypatch: pytest.MonkeyPatch) -> Members:
+    w = Members(bed)
+
+    async def fleet_at_cached(migration: int) -> bool:
+        if migration == consent.ADMIN_CONSENT_MIGRATION:
+            return w.gate
+        return bed.fleet or migration != consent.DELEGATION_MIGRATION
+
+    async def resolve(email: str, *, org: str) -> list[str]:
+        assert org == "acme"
+        return [w.addresses[email]] if email in w.addresses else []
+
+    async def canonical(org: str, subject: str) -> str:
+        return subject
+
+    async def aliases_of(org: str, person: str) -> list[str]:
+        return [person, f"user:{person}"]
+
+    async def covering(
+        org: str, subject: str, spellings: list[str], *, bot: str = ""
+    ) -> dict[str, consent.Coverage]:
+        w.asked.append((subject, list(spellings), bot))
+        if w.groups_fail:
+            raise BackendUnavailableError("the person's groups cannot be read; retry")
+        if subject not in w.members:
+            return {}
+        out = subject in w.opted
+        return {
+            "helpdesk": consent.Coverage(
+                consent=None if out else w.consent, opted_out=out, covering=(w.consent,)
+            )
+        }
+
+    monkeypatch.setattr(machines, "fleet_at_cached", fleet_at_cached)
+    monkeypatch.setattr(login, "resolve_identity_for_email", resolve)
+    monkeypatch.setattr(aliases, "canonical_subject", canonical)
+    monkeypatch.setattr(aliases, "aliases_of", aliases_of)
+    monkeypatch.setattr(consent, "covering", covering)
+    return w
+
+
+def _person(key: bytes, email: str = "ada@example.com", **over: Any) -> str:
+    from cryptography.hazmat.primitives.serialization import load_pem_private_key
+
+    now = int(time.time())
+    claims = {
+        "iss": "helpdesk",
+        "sub": email,
+        "aud": ENDPOINT,
+        "iat": now,
+        "exp": now + 60,
+        "jti": uuid.uuid4().hex,
+        **over,
+    }
+    typ = claims.pop("typ", machines.PERSON_ASSERTION_TYP)
+    return pyjwt.encode(
+        claims, load_pem_private_key(key, password=None), algorithm="ES256", headers={"typ": typ}
+    )
+
+
+def _member_exchange(bed: Bed, person: str, *, actor: str = "", **over: str) -> Any:
+    form = {
+        "grant_type": machines.TOKEN_EXCHANGE,
+        "client_id": "helpdesk",
+        "subject_token": person,
+        "subject_token_type": machines.JWT_TOKEN_TYPE,
+        "actor_token": actor or _assertion(bed.key),
+        "actor_token_type": machines.JWT_TOKEN_TYPE,
+        **over,
+    }
+    return TestClient(oauth_app()).post("/oauth/token", data=form)
+
+
+def test_a_member_of_a_consented_group_gets_a_token_that_reads_as_them(
+    bed: Bed, members: Members
+) -> None:
+    r = _member_exchange(bed, _person(bed.key, "Ada@Example.com"))
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["issued_token_type"] == machines.ACCESS_TOKEN_TYPE
+    assert "refresh_token" not in body and "renewal_link" not in body
+    claims = _decode(body["access_token"])
+    assert (claims["sub"], claims["creator"], claims["act"]) == (
+        "ada",
+        "ada",
+        {"sub": "sa:helpdesk"},
+    )
+    assert (claims["delegation_id"], claims["delegation_group"]) == (GROUP_CID, "support-team")
+    # The opt-out id a member's opt-out revokes, beside the group consent's own.
+    assert claims["parents"] == [GROUP_CID, consent.opt_out_id("acme", "helpdesk", "ada")]
+    assert claims["ns_roles"] == {"support": "writer", "faq": "viewer"}
+    assert members.asked == [("ada", ["ada", "user:ada"], "helpdesk")]
+    assert bed.outcomes == ["member_issued"]
+    [(event, kw)] = bed.audit
+    assert event == "auth.delegation_token"
+    assert (kw["subject"]["kind"], kw["subject"]["group"]) == ("admin_group", "support-team")
+
+
+def test_the_token_never_outlives_the_group_consent(bed: Bed, members: Members) -> None:
+    ends = datetime.now(UTC) + timedelta(seconds=90)
+    members.consent = replace(members.consent, expires_at=ends)
+    claims = _decode(_member_exchange(bed, _person(bed.key)).json()["access_token"])
+    assert claims["exp"] <= int(ends.timestamp())
+
+
+def test_an_unknown_address_a_non_member_and_an_opted_out_member_get_one_refusal(
+    bed: Bed, members: Members
+) -> None:
+    members.opted.add("ada")
+    answers = [
+        _member_exchange(bed, _person(bed.key, "nobody@example.com")),
+        _member_exchange(bed, _person(bed.key, "bob@example.com")),
+        _member_exchange(bed, _person(bed.key, "ada@example.com")),
+    ]
+    assert {(a.status_code, a.json()["error"]) for a in answers} == {(400, "invalid_grant")}
+    assert len({a.text for a in answers}) == 1, [a.text for a in answers]
+    assert answers[0].json()["reason"] == "delegation_required"
+    assert "consent_link" not in answers[0].json()
+    assert bed.outcomes == ["person_unknown", "not_member", "opted_out"]
+    assert bed.audit == []
+
+
+def test_a_refusal_carries_a_consent_link_for_the_address_when_the_bot_sent_what_one_needs(
+    bed: Bed, members: Members
+) -> None:
+    from urllib.parse import parse_qs, urlsplit
+
+    r = _member_exchange(bed, _person(bed.key, "bob@example.com"), **_with_link())
+    assert r.json()["reason"] == "delegation_required", r.text
+    state = parse_qs(urlsplit(r.json()["consent_link"]).query)["state"][0]
+    link = consent.read_link(state, now=datetime.now(UTC))
+    assert (link.hint, link.bot, link.org) == ("bob@example.com", "helpdesk", "acme")
+
+
+def test_a_person_whose_account_is_not_active_gets_the_same_refusal(
+    bed: Bed, members: Members
+) -> None:
+    bed.inactive.add("ada")
+    r = _member_exchange(bed, _person(bed.key))
+    unknown = _member_exchange(bed, _person(bed.key, "nobody@example.com"))
+    assert r.text == unknown.text and r.json()["reason"] == "delegation_required"
+
+
+def test_each_person_assertion_is_spent_once(bed: Bed, members: Members) -> None:
+    person = _person(bed.key)
+    assert _member_exchange(bed, person).status_code == 200
+    again = _member_exchange(bed, person)
+    assert (again.status_code, again.json()["error"]) == (400, "invalid_grant")
+    assert "used already" in again.json()["error_description"]
+
+
+def test_until_every_replica_checks_group_tokens_the_exchange_spends_nothing(
+    bed: Bed, members: Members
+) -> None:
+    members.gate = False
+    person, actor = _person(bed.key), _assertion(bed.key)
+    r = _member_exchange(bed, person, actor=actor)
+    assert (r.status_code, r.json()["error"]) == (503, "temporarily_unavailable")
+    assert r.headers["Retry-After"] == "30"
+    assert members.asked == [] and bed.audit == []
+    # Neither assertion was spent: the bot sends both again once the fleet is ready.
+    members.gate = True
+    assert _member_exchange(bed, person, actor=actor).status_code == 200
+
+
+@pytest.mark.parametrize(
+    "over",
+    [
+        {"typ": "JWT"},
+        {"sub": "ada"},
+        {"sub": "ada@@example.com"},
+        {"sub": "@example.com"},
+        {"sub": " ada@example.com"},
+        {"sub": "a" * 320 + "@example.com"},
+        {"iss": "other"},
+        {"aud": "https://elsewhere.example.com/oauth/token"},
+        {"exp": int(time.time()) + 3600},
+    ],
+)
+def test_a_person_assertion_the_bot_did_not_make_for_this_endpoint_is_refused(
+    bed: Bed, members: Members, over: dict[str, Any]
+) -> None:
+    r = _member_exchange(bed, _person(bed.key, **over))
+    assert (r.status_code, r.json()["error"]) == (400, "invalid_grant"), r.text
+    assert "reason" not in r.json()
+    assert members.asked == [] and bed.outcomes == ["refused"]
+
+
+def test_a_client_assertion_is_no_person_assertion(bed: Bed, members: Members) -> None:
+    r = _member_exchange(bed, _assertion(bed.key))
+    assert (r.status_code, r.json()["error"]) == (400, "invalid_grant")
+    assert "loom-person+jwt" in r.json()["error_description"]
+
+
+def test_a_person_assertion_signed_by_another_key_is_refused(bed: Bed, members: Members) -> None:
+    other, _ = machines.generate_key()
+    r = _member_exchange(bed, _person(other))
+    assert (r.status_code, r.json()["error"]) == (400, "invalid_grant")
+    assert members.asked == []
+
+
+def test_groups_that_cannot_be_read_answer_unavailable_not_a_refusal(
+    bed: Bed, members: Members
+) -> None:
+    members.groups_fail = True
+    r = _member_exchange(bed, _person(bed.key))
+    assert (r.status_code, r.json()["error"]) == (503, "temporarily_unavailable")
+    assert bed.audit == []

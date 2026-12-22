@@ -15284,6 +15284,33 @@ in ClickHouse as before.
      sources in place, serving nothing until N serves again; N-1 removes one as it
      removes any source. `tests/unit/test_live_engine_seams_mixed.py` checks N-1's side
      with the adapter removed; the mixed-version gate does not check this rule.
+670. **An org admin's group consent lets a bot read as the group's members once every
+     process reads consents by kind and checks membership** (`351_group_consents.sql`;
+     `consent.ADMIN_CONSENT_MIGRATION`). The migration adds `kind`, `group_name` and
+     `granted_by` to `loom.delegation_consents`; their defaults read as a person's own
+     consent, so a row N-1 writes stays one. N writes rows of kinds `admin_group` and
+     `opt_out`, and reads people's own consents by `kind`. N-1 reads every row as a
+     person's consent: it would list a group consent to an org admin as a consent of no
+     person, read a member's opt-out as their consent to the bot, and revoke both when the
+     bot is disabled, its tombstones dropping their kind. N mints a token under a group
+     consent with a `delegation_group` claim, which every request checks still names a
+     group of the person; N-1 ignores the claim and would serve the token after the person
+     left the group. So until `machines.fleet_at` says every live process runs migration
+     351, N writes no group consent or opt-out (`delegation.admin_consent.set`, and a
+     member's `delegation.revoke` of a group consent, answer 503 `OVERLOADED` with `reason:
+rollout_incomplete` and `retry_after_s` 30), and answers the person-assertion exchange
+     (`subject_token_type` a jwt) with 503 `temporarily_unavailable` and `Retry-After: 30`,
+     before it spends either assertion. N-1 never meets a row of the new kinds during the
+     roll. It answers the three `delegation.admin_consent.*` ops 404 and the
+     person-assertion exchange `invalid_request`, which the SDKs read as a server with no
+     group consent and fall back to the consent link. N's user erasure of the admin who set
+     a group consent revokes its tokens before it deletes its rows. A rollback first ends
+     every group consent, or turns delegation off and waits 15 minutes, as
+     `docs/operations/upgrades.md` says; N-1 then reads each member's opt-out as a consent
+     with no namespace, which grants nothing, and a disable of the bot or the member's own
+     approval of it on N-1 ends the opt-out. `tests/unit/test_consent_exchange.py` checks
+     the exchange's gate, `tests/unit/test_delegation_admin_ops.py` the writes' gate, and
+     `tests/unit/test_consent.py` that a person's consent is read by kind.
 
 670. **A read's ledger row names its `fields`, and rows count what a document read served
      and what a live query sent upstream** (no migration, no statement; keys of the `args`

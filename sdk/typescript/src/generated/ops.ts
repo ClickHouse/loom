@@ -6444,6 +6444,76 @@ export interface DecisionReviewQueueOutput {
   degraded?: string[];
 }
 
+export interface DelegationAdminConsentListInput {
+  /** The org; the token's. */
+  org: string;
+  /** One bot's only. */
+  bot?: string;
+  /** Consents per page; 100 by default, at most 500. */
+  limit?: number;
+  /** The `next_cursor` of the previous page. */
+  cursor?: string;
+}
+
+export interface AdminConsent {
+  /** The group consent's id. */
+  consent_id: string;
+  bot: string;
+  group: string;
+  /** What the bot may read as a member: its roles when the consent was set, of what your view of the org reaches. */
+  namespaces: string[];
+  /** The org admin who created it. */
+  granted_by: string;
+  /** When it was created (UTC). */
+  granted_at: string; // date-time
+  /** When it ends (UTC). */
+  expires_at: string; // date-time
+}
+
+export interface DelegationAdminConsentListOutput {
+  org: string;
+  consents: AdminConsent[];
+  /** Pass as `cursor` for the next page. */
+  next_cursor?: string;
+  /** The longest a group consent may last from now (auth_delegation_max_days). */
+  max_days: number;
+}
+
+export interface DelegationAdminConsentRevokeInput {
+  /** The org; the token's. */
+  org: string;
+  /** The bot. */
+  bot: string;
+  /** The group's id (no `group:`). */
+  group: string;
+}
+
+export interface DelegationAdminConsentRevokeOutput {
+  bot: string;
+  group: string;
+  /** False: none was live, and nothing changed. */
+  revoked: boolean;
+  /** Seconds within which every server refuses the bot's next request with it. */
+  effective_within_s: number;
+}
+
+export interface DelegationAdminConsentSetInput {
+  /** The org; the token's. */
+  org: string;
+  /** The bot, registered with delegation consented. */
+  bot: string;
+  /** The group's id, as group grants name it (no `group:`). */
+  group: string;
+  /** When the consent ends: after now, at most auth_delegation_max_days ahead. */
+  expires_at: string; // date-time
+}
+
+export interface DelegationAdminConsentSetOutput {
+  consent: AdminConsent;
+  /** False: a live consent of this bot and group took the new expiry. */
+  created: boolean;
+}
+
 export interface DelegationConsentLinkInput {
   /** The bot's org; defaults to the token's. */
   org?: string | null;
@@ -6506,6 +6576,12 @@ export interface DelegationRow {
   bot: string;
   /** The person it reads as. */
   person: string;
+  /** `person`: the person approved it. `admin_group`: an org admin's group consent that holds you as a member of `group`, listed in your own scope only. */
+  kind?: "person" | "admin_group";
+  /** With kind `admin_group`: the group's id. */
+  group?: string;
+  /** With kind `admin_group`: you opted out of this bot reading as you through any group; it does not, unless you approve it yourself. */
+  opted_out?: boolean;
   /** What it may read as the person, of what your view of the org reaches. */
   namespaces: string[];
   /** When it was approved (UTC). */
@@ -6541,6 +6617,8 @@ export interface DelegationRevokeOutput {
   revoked: boolean;
   /** Seconds within which every server refuses the bot's next request with it. */
   effective_within_s: number;
+  /** A group consent's member opted out: the consent stands for everyone else, and the bot no longer reads as you through any group. */
+  opted_out?: boolean;
 }
 
 export interface EntityDecideInput {
@@ -26194,6 +26272,9 @@ export type OpName =
   | "decision.record"
   | "decision.review"
   | "decision.review_queue"
+  | "delegation.admin_consent.list"
+  | "delegation.admin_consent.revoke"
+  | "delegation.admin_consent.set"
   | "delegation.consent_link"
   | "delegation.grant"
   | "delegation.list"
@@ -26779,6 +26860,9 @@ export interface OpMap {
   "decision.record": { input: DecisionRecordInput; output: DecisionRecordOutput };
   "decision.review": { input: DecisionReviewInput; output: DecisionReviewOutput };
   "decision.review_queue": { input: DecisionReviewQueueInput; output: DecisionReviewQueueOutput };
+  "delegation.admin_consent.list": { input: DelegationAdminConsentListInput; output: DelegationAdminConsentListOutput };
+  "delegation.admin_consent.revoke": { input: DelegationAdminConsentRevokeInput; output: DelegationAdminConsentRevokeOutput };
+  "delegation.admin_consent.set": { input: DelegationAdminConsentSetInput; output: DelegationAdminConsentSetOutput };
   "delegation.consent_link": { input: DelegationConsentLinkInput; output: DelegationConsentLinkOutput };
   "delegation.grant": { input: DelegationGrantInput; output: DelegationGrantOutput };
   "delegation.list": { input: DelegationListInput; output: DelegationListOutput };
@@ -27364,6 +27448,9 @@ export const OPS: readonly OpSpec[] = [
   { name: "decision.record", group: "decision", method: "record", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 1500, audit: true, readOnly: false, appliedFields: {"depends_on": "", "supersedes": "", "audience": "audience"} },
   { name: "decision.review", group: "decision", method: "review", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 2000, audit: true, readOnly: false },
   { name: "decision.review_queue", group: "decision", method: "reviewQueue", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 2000, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
+  { name: "delegation.admin_consent.list", group: "delegation", method: "adminConsentList", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 200, audit: false, readOnly: false },
+  { name: "delegation.admin_consent.revoke", group: "delegation", method: "adminConsentRevoke", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 1000, audit: false, readOnly: false },
+  { name: "delegation.admin_consent.set", group: "delegation", method: "adminConsentSet", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 1000, audit: false, readOnly: false },
   { name: "delegation.consent_link", group: "delegation", method: "consentLink", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 100, audit: true, readOnly: false, replays: false },
   { name: "delegation.grant", group: "delegation", method: "grant", idempotent: false, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: true, readOnly: false, replays: false },
   { name: "delegation.list", group: "delegation", method: "list", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
