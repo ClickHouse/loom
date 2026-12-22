@@ -52,13 +52,18 @@ def item_id(source_uri: str, match_hmac: str) -> str:
     return hashlib.sha256(f"{source_uri}\0{match_hmac}".encode()).hexdigest()[:24]
 
 
+def preview_window(place: tuple[int, int]) -> tuple[int, int]:
+    """The preview in document coordinates. Slicing clips the end to the text."""
+    start, end = place
+    room = max(0, PREVIEW_CHARS - (end - start)) // 2
+    return max(0, start - room), end + room
+
+
 def preview(text: str, place: tuple[int, int]) -> str:
     """Up to PREVIEW_CHARS characters of stored `text` centred on the placeholder at
     `place`: placeholders stay as they are, anything else that reads as a credential is
     masked, and invisible characters are written as escapes."""
-    start, end = place
-    room = max(0, PREVIEW_CHARS - (end - start)) // 2
-    lo, hi = max(0, start - room), min(len(text), end + room)
+    lo, hi = preview_window(place)
     return escape_invisible(mask_high(text[lo:hi]))
 
 
@@ -396,7 +401,8 @@ async def listed(
     client = ch or _default_client()
     with query_tag("knowledge.held.list"):
         rows = await client.query_all(
-            "SELECT item_id, source_uri, match_hmac, kind, revision, chunk_idx, preview, held_at "
+            "SELECT item_id, source_uri, match_hmac, kind, revision, chunk_idx, preview, held_at, "
+            "arrayElementOrNull(char_starts, 1) AS first_start, placeholder_ref "
             f"FROM {TABLE} FINAL "
             "WHERE org = {org:String} AND namespace = {ns:String} AND source_name = {name:String} "
             "AND state = 'held' AND removed = 0 "

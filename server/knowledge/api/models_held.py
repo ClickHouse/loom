@@ -6,9 +6,11 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Annotated, Final, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, PrivateAttr
 
 from server.core.content_tag import CONTENT
+from server.knowledge.api.models_discussion import DiscussionHit
+from server.knowledge.domain.discussion import CitedSpan
 from server.operations.arguments import PerItemInput
 
 HELD_LIST_MAX: Final = 200  # not a setting: the items one list answer holds
@@ -65,6 +67,12 @@ class HeldItemOut(BaseModel):
         "credential-shaped value masked.",
     )
     held_at: datetime = Field(..., description="When the value was first held.")
+    discussion: DiscussionHit | None = Field(
+        default=None,
+        description="Who said the words around the placeholder in a meeting or chat. "
+        "Character ranges count the stored document before masking and escaping the preview.",
+    )
+    _cited: CitedSpan | None = PrivateAttr(default=None)
 
 
 class KnowledgeSourceHeldOutput(BaseModel):

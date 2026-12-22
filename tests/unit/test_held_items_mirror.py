@@ -6,6 +6,7 @@ unknown id does; a check that cannot run refuses and writes nothing."""
 
 from __future__ import annotations
 
+import json
 from types import SimpleNamespace
 from typing import Any
 
@@ -15,6 +16,7 @@ from server.core.errors import NotFoundError, OverloadedError
 from server.knowledge.api.models_held import KnowledgeSourceHeldInput
 from server.knowledge.app import held_items as app
 from server.knowledge.app.source_access import ReadPlan
+from server.knowledge.domain.transcripts import Entry, recording_turn_map
 from tests.unit.held_items_world import MIRROR, URI, World, mirrored, row
 
 OTHER = "kb://acme/board.md"
@@ -61,6 +63,50 @@ async def test_the_list_reads_the_mirror_and_leaves_out_what_the_caller_may_not_
     # The source's own namespace is checked, its mirror's copies admitted.
     assert world.events("prepare") == [["docs"]]
     assert world.events("admitted") == [("docs", [(MIRROR, OTHER), (MIRROR, URI)])]
+
+
+async def test_a_preview_names_only_the_turns_in_its_live_admitted_window(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    text, turn_map = recording_turn_map(
+        [
+            Entry(0, 10, "A", "First"),
+            Entry(10, 20, "B", "word " * 40 + "here" + " word" * 40),
+            Entry(20, 30, "C", "Last"),
+        ],
+        recording_start=None,
+        item_time=None,
+        recording_link="https://example.com/meeting",
+    )
+    meta = json.dumps(
+        {"ingested_format": "transcript", "source_kind": "recording", "source_name": "calls"}
+    )
+    world.labels = {u: {"revision": 2, "metadata": meta} for u in (URI, OTHER)}
+    world.pages = [
+        [
+            row(1, first_start=text.index("here"), preview="masked"),
+            row(2, uri=OTHER),
+            row(3, revision=1),
+        ]
+    ]
+    key = (MIRROR, URI, 2)
+
+    async def maps(org: str, keys: Any) -> Any:
+        assert org == "acme" and keys == [key]
+        return {key: turn_map}
+
+    async def links(org: str, sources: Any) -> frozenset[Any]:
+        assert org == "acme" and sources == {(MIRROR, "calls")}
+        return frozenset()
+
+    monkeypatch.setattr(app.discussion_hits.discussion_turns, "turn_maps_many", maps)
+    monkeypatch.setattr(app.discussion_hits, "links_allowed", links)
+    (item,) = (await call()).items
+    assert item.discussion.speakers == ["B"]
+    assert item.discussion.turns[0].char_start == turn_map.turns[1].char_start
+    assert item.discussion.recording_link is None
+    assert item.preview == "masked"
+    assert "_cited" not in item.model_dump()
 
 
 async def test_a_release_reads_the_item_in_the_mirror(world: World) -> None:

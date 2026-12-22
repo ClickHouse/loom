@@ -55936,6 +55936,8 @@ pub struct HeldItemOut {
     #[serde(default = "default_held_item_out_preview")]
     pub preview: String,
     pub held_at: String,
+    #[serde(default = "default_held_item_out_discussion")]
+    pub discussion: Option<DiscussionHit>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -129428,6 +129430,9 @@ fn default_held_item_out_chunk_idx() -> Integer {
 }
 fn default_held_item_out_preview() -> String {
     serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_held_item_out_discussion() -> Option<DiscussionHit> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_source_held_output_items() -> Vec<HeldItemOut> {
     serde_json::from_str("[]").expect("schema default")

@@ -40,6 +40,7 @@ from server.knowledge.api.models_held import (
 )
 from server.knowledge.app import (
     copy_freshness,
+    discussion_hits,
     discussion_reads,
     legal_holds,
     mirrors,
@@ -51,7 +52,7 @@ from server.knowledge.app import (
 from server.knowledge.app import sources as source_ops
 from server.knowledge.app.removal_audit import address_sha256
 from server.knowledge.app.source_access import ReadPlan
-from server.knowledge.domain import hidden_text, screen
+from server.knowledge.domain import discussion, hidden_text, screen
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.source_controls import HELD_DECISIONS_MIGRATION
 from server.knowledge.domain.sources import KnowledgeSource
@@ -88,7 +89,9 @@ async def handle_knowledge_source_held(
     )
     if input.action == "list":
         await screening.require_open()
-        return await _list(src, input.cursor)
+        page = await _list(src, input.cursor)
+        await discussion_hits.attach_discussion(src.org, page.items, include_turns=False)
+        return page
     # An older build's purge of a document's older versions deletes a decision below its
     # floor, so none is stored while one serves.
     await machines.require_fleet(ch.get_client(), HELD_DECISIONS_MIGRATION)
@@ -203,8 +206,38 @@ async def _listable(
             preview=str(r["preview"]),
             held_at=r["held_at"],
         )
+        item._cited = _preview_span(home, item, head, r)
         out.append(((uri, str(r["match_hmac"])), item))
     return out
+
+
+def _preview_span(
+    home: str, item: HeldItemOut, head: dict[str, Any], row: dict[str, Any]
+) -> discussion.CitedSpan | None:
+    """Place the first placeholder's window before masking changes its length."""
+    metadata = domain.json_object(head.get("metadata") or "")
+    kind = discussion.discussion_kind(metadata)
+    if not kind:
+        return None
+    lo = hi = -1
+    if (start := row["first_start"]) is not None:
+        token = screen.HELD_TEMPLATE.format(kind=item.kind, ref=row["placeholder_ref"])
+        lo, hi = held_items.preview_window((start, start + len(token)))
+    return discussion.CitedSpan(
+        namespace=home,
+        source_uri=item.source_uri,
+        revision=item.revision,
+        doc_start=lo,
+        doc_end=hi,
+        narrow=None,
+        base=0,
+        limit=None,
+        kind=kind,
+        title=item.title,
+        source_link=None,
+        item_time=None,
+        link_source=discussion.link_source_of(home, metadata),
+    )
 
 
 def _digest(src: KnowledgeSource) -> str:
