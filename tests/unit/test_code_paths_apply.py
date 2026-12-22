@@ -1522,6 +1522,75 @@ async def test_a_complete_snapshot_settles_the_commits_abandoned_before_the_entr
     assert (state[ABANDONED_KEY][0], state["git_head"][0]) == ("", C)
 
 
+async def _written_by_a_commit(env: Any, path: str) -> None:
+    """What a commit of this deployment's own pass wrote over `path`: a newer version of
+    its file row and of its chunk."""
+    for table in ("code_files", "code_chunks"):
+        row = env.store.live(table, ORG, NS, path=path)[0]
+        written = {**row, "indexed_commit": C, "version": row["version"] + 1}
+        await env.store.insert_rows(table, [written])
+
+
+def _commit_of(env: Any, table: str, path: str) -> str:
+    return str(env.store.live(table, ORG, NS, path=path)[0]["indexed_commit"])
+
+
+@pytest.mark.parametrize("phase", ["records", "retire"])
+async def test_a_commit_abandoned_between_the_passes_of_a_snapshot_stays_unsettled(
+    env: Any, monkeypatch: pytest.MonkeyPatch, phase: str
+) -> None:
+    """The pass stops after it applied a.py, among the records or before it retires. A
+    commit that leaves the branch then has written a.py, which no later round of this batch
+    applies again, so the batch must not clear its cursor. The next snapshot does."""
+    monkeypatch.setattr(settings, "code_ingest_round_files", 1)
+    a, b = _file("src/a.py", "f", commit=A), _file("src/b.py", "g", commit=A)
+    assert await _apply(env, _ship(env, 1, [a, b], commit_sha=A)) == "applied"
+    later = [_file("src/a.py", "h", commit=B)]
+    if phase == "records":
+        later.append(_file("src/b.py", "k", commit=B))
+    batch_id = _ship(env, 2, later, commit_sha=B)
+    env.clock.allow(1 if phase == "records" else 2)
+    assert await _apply(env, batch_id) == "partial"
+    assert env.store.batch(batch_id)["paths_applied"] == 1
+
+    await _written_by_a_commit(env, "src/a.py")
+    left = f"{A}..{C}:1"
+    await env.store.set_state(ORG, NS, ABANDONED_KEY, left)
+    env.clock.allow(float("inf"))
+    assert await _apply(env, batch_id) == "applied"
+    assert _commit_of(env, "code_files", "src/a.py") == C
+    assert env.store.state_of(ORG, NS)[ABANDONED_KEY][0] == left
+
+    assert await _apply(env, _ship(env, 3, later, commit_sha=B)) == "applied"
+    assert _commit_of(env, "code_files", "src/a.py") == B
+    assert env.store.state_of(ORG, NS)[ABANDONED_KEY][0] == ""
+
+
+async def test_a_snapshot_settles_the_cursor_it_began_with_in_its_last_pass(
+    env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "code_ingest_round_files", 1)
+    records = [_file("src/a.py", "f"), _file("src/b.py", "g")]
+    await env.store.set_state(ORG, NS, ABANDONED_KEY, f"{A}..{B}:1")
+    batch_id = _ship(env, 1, records)
+    env.clock.allow(1)
+    assert await _apply(env, batch_id) == "partial"
+    env.clock.allow(float("inf"))
+    assert await _apply(env, batch_id) == "applied"
+    assert env.store.state_of(ORG, NS)[ABANDONED_KEY][0] == ""
+
+
+async def test_a_batch_taken_with_no_kept_cursors_settles_none(env: Any) -> None:
+    """A batch another build took holds a cursor and no row of what it may settle."""
+    left = f"{A}..{B}:1"
+    await env.store.set_state(ORG, NS, ABANDONED_KEY, left)
+    batch_id = _ship(env, 1, [_file("src/a.py", "f")])
+    batch = await env.store.get_paths_batch(ORG, NS, batch_id)
+    await env.store.write_paths_batch(batch, cursor=f"0:0:{0:064x}")
+    assert await _apply(env, batch_id) == "applied"
+    assert env.store.state_of(ORG, NS)[ABANDONED_KEY][0] == left
+
+
 async def _left_without_a_file_row(env: Any, path: str) -> None:
     """A chunk and a symbol of `path` with no file row: what a round that ended between
     its inserts left of a file it added."""

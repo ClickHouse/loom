@@ -70,6 +70,7 @@ from server.code.domain.index.state import (
     SHIPMENT_CHAIN_KEY,
     SHIPMENT_KEY,
     SHIPMENT_SETTINGS_KEY,
+    SHIPMENT_SETTLES_KEY,
     SHIPMENT_STAMPS_KEY,
     SHIPMENT_UNFINISHED_KEY,
     IndexState,
@@ -249,8 +250,8 @@ class _Run:
     digest: int = 0
     # Whether this pass has seen to it that the entry's state names the batch (`_name`).
     named: bool = False
-    # `abandoned_slice` as the pass opened: the commits a complete snapshot settles.
-    abandoned: str = ""
+    # The cursors a complete snapshot settles, by state key (`_settles`).
+    settles: dict[str, str] = field(default_factory=dict)
 
     @property
     def cursor(self) -> str:
@@ -665,7 +666,7 @@ async def _retire_unlisted(run: _Run) -> Outcome | None:
     # deployment writes it after the others, so those paths are read too when one waits.
     with sequential_reads():
         live = await run.repo.live_path_set(run.org, run.ns)
-        if run.abandoned:
+        if run.settles:
             live |= await run.repo.paths_without_file_row(run.org, run.ns, run.model)
     for paths in rounds(sorted(live - listed), round_size() or _DEFAULT_ROUND):
         if why := await run.pass_ends():
@@ -781,12 +782,33 @@ async def _keep_chain(run: _Run, state: IndexState) -> None:
 
 
 async def _clear_abandoned(run: _Run) -> None:
-    """Take the commits `abandoned_slice` held as the pass opened out of the row, once a
+    """Take the commits `abandoned_slice` held as the batch began out of the row, once a
     complete snapshot has replaced every row they wrote: no pass or backfill of this
     deployment does it for the entry. A commit added since stays, as it may have written a
     row after the snapshot's round (`code_backfill._clear_abandoned`)."""
-    if run.abandoned:
-        await drop_settled(run.repo, run.org, run.ns, run.abandoned.split(";"))
+    if held := run.settles.get(ABANDONED_KEY):
+        await drop_settled(run.repo, run.org, run.ns, held.split(";"))
+
+
+async def _settles(run: _Run) -> dict[str, str]:
+    """The cursors of this deployment's own commits a complete snapshot settles, by state
+    key: the ones the entry held before the batch was taken, so before its first round. They
+    are kept in a state row for the passes that go on with the batch. A cursor added since
+    may have written a path an earlier round had done. A batch taken by a build that kept no
+    row settles none, and the next complete snapshot does."""
+    batch_id = str(run.batch["batch_id"])
+    with sequential_reads():
+        state: IndexState = await run.repo.all_state(run.org, run.ns)
+    kept = state.get(SHIPMENT_SETTLES_KEY) or {}
+    if run.batch["cursor"]:
+        return json.loads(kept["detail"]) if kept.get("value") == batch_id else {}
+    found = {key: held for key in (ABANDONED_KEY,) if (held := _recorded(state, key))}
+    # a row an earlier try kept is rewritten too, so it never outlives what it was read from
+    if found or kept.get("value") == batch_id:
+        await run.repo.set_state(
+            run.org, run.ns, SHIPMENT_SETTLES_KEY, batch_id, detail=json.dumps(found)
+        )
+    return found
 
 
 async def _finish(run: _Run) -> None:
@@ -910,8 +932,7 @@ async def _apply(run: _Run) -> Outcome:
     if why_waits := await _require_on_base(run):
         return why_waits
     if run.header.complete:
-        with sequential_reads():
-            run.abandoned = str(await run.repo.get_state(run.org, run.ns, ABANDONED_KEY) or "")
+        run.settles = await _settles(run)
     run.model = get_embedder().model_name
     run.rules = denylist_for(run.cfg)
     run.body = _Body(run.batches, run.org, run.ns, run.batch)
