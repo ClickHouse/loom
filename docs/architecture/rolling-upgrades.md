@@ -14688,7 +14688,7 @@ in ClickHouse as before.
      that a base build names the field, over HTTP and the MCP fetch tool
      (`fetch_fresh_across`).
 
-651. **Continuations of reads that may ask a model** (no migration; wire change;
+653. **Continuations of reads that may ask a model** (no migration; wire change;
      `search_pages.store_page` and the `code.search` pool rows). N names a `cut.next` on
      a reply-budget cut of `code.search`, `code.bisect_candidates`, `decision.precedents`,
      `memory.demonstrate` and `procedure.match`, which N-1 cuts with none. A
