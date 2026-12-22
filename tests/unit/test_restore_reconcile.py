@@ -1670,7 +1670,9 @@ def test_an_applied_reconcile_leaves_one_restore_record(
     assert body == {
         "run_id": body["run_id"],
         "points": [["clickhouse", iso_utc_ms(point)]],
-        "replayed": {"erasures": 1, "open_erasures": 1, "redactions": 1},
+        "listed": {"erasures": 1, "open_erasures": 1, "redactions": 1},
+        "failed": 0,
+        "completed": True,
     }
     assert mark["record_id"] == governance_journal.stable_record_id(
         "restore.reconciled", body["run_id"]

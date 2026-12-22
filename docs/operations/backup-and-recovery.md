@@ -357,12 +357,14 @@ keeps every public part, retired keys included.
 
 After a ClickHouse restore the `audit_verifier` worker seals the windows after the
 restore point again. With a governance journal store configured, `loom reconcile
---apply` ends by handing the governance outbox a `restore.reconciled` record of the store
-restored, its point and how many erasures, open erasures and redactions it ran again, so
-the journal shows the restore before the checkpoint records of the windows sealed again
-([evidence records](../architecture/governance-journal.md#evidence-records)). It writes
-the record whether or not a step failed, and exits 1 when the outbox refuses it; a dry
-run writes none.
+--apply` ends by handing the governance outbox a `restore.reconciled` record, so the
+journal shows the restore before the checkpoint records of the windows sealed again
+([evidence records](../architecture/governance-journal.md#evidence-records)). The record
+names the store restored and its point, counts the erasures listed to run again, the open
+erasures left to the recovery worker and the redactions listed, counts those and the index
+reset that did not complete, and says whether every step completed. It is written whether
+or not a step failed, and the run exits 1 when the outbox refuses it; a dry run writes
+none.
 
 ## Undoing changes inside a namespace
 

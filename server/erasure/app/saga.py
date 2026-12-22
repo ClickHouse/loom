@@ -36,10 +36,12 @@ from server.core.datetimes import iso_utc_ms
 from server.core.error_summary import error_summary
 from server.core.errors import (
     BackendUnavailableError,
+    GovernanceOutboxUnavailable,
     HoldsUnreadableError,
     OverloadedError,
     caller_text,
 )
+from server.core.governance_fields import FiledOn
 from server.core.naming import is_mirror_name
 from server.core.pg import PostgresUnavailableError
 from server.erasure.api.erasure import (
@@ -313,6 +315,13 @@ async def _checkpoint_running(row: RequestRow, completed: set[str]) -> None:
         await erasure_pg_ledger.reopen(row["org"], str(row["id"]))
 
 
+def _filed(input: ErasureRequestInput) -> tuple[str, FiledOn]:
+    """Where an erasure's governance records are filed: on the scope's namespace when its
+    audit rows carry one (`audit_namespace`), else on the org."""
+    namespace = audit_namespace(input.scope_type, input.scope_value)
+    return ("", "org") if namespace == "-" else (namespace, "namespace")
+
+
 def _erasure_change(
     input: ErasureRequestInput, erasure_id: str, actor: str
 ) -> governance_journal.Change:
@@ -324,14 +333,14 @@ def _erasure_change(
         "scope_type": input.scope_type,
         **governance_journal.text_field("scope_value", input.scope_value),
     }
-    namespace = audit_namespace(input.scope_type, input.scope_value)
+    namespace, filed_on = _filed(input)
     return governance_journal.removal_change(
         "erasure.request",
         org=input.org,
-        namespace="" if namespace == "-" else namespace,
+        namespace=namespace,
         body=body,
         actor=actor,
-        filed_on="org" if namespace == "-" else "namespace",
+        filed_on=filed_on,
         record_id=governance_journal.stable_record_id("erasure", erasure_id),
     )
 
@@ -344,34 +353,30 @@ async def record_erasure_again(input: ErasureRequestInput, erasure_id: str, acto
     await governance_journal.record(_erasure_change(input, erasure_id, actor))
 
 
-def _receipt_change(
-    run: _Run, completed_at: datetime, census: Mapping[str, int] | None
-) -> governance_journal.Change:
-    """The erasure's completion record, filed where its request's record is
-    (`_erasure_change`): what a replay after a restore that lost the ledger row needs
-    beside that record, ids, times and counts only. `residue` is None when a store went
-    uncounted."""
-    input, row = run.input, run.row
-    namespace = audit_namespace(input.scope_type, input.scope_value)
-    body = {
-        "erasure_id": run.erasure_id,
-        "scope_type": input.scope_type,
-        "urgency": input.urgency,
-        "requested_at": iso_utc_ms(run.requested_at),
-        "completed_at": iso_utc_ms(completed_at),
-        "steps_completed": sorted(run.completed),
-        "residue": None if census is None else int(run.verify.get("count") or 0),
-        "mirror_marked": bool(row.get("mirror_marked")),
-    }
-    return governance_journal.Change(
+def _receipt_change(run: _Run, completed_at: datetime) -> governance_journal.Change:
+    """The erasure's completion record, filed where its request's record is: what a replay
+    after a restore that lost the ledger row needs beside that record, ids, times and
+    counts only. `residue` is None when a store went uncounted (`_census`)."""
+    input, row, verify = run.input, run.row, run.verify
+    counted = verify.get("verified_at") is not None
+    namespace, filed_on = _filed(input)
+    return governance_journal.evidence_change(
         "erasure.receipt",
-        "restrictive",
-        input.org,
-        "" if namespace == "-" else namespace,
-        "org" if namespace == "-" else "namespace",
-        body,
+        run.erasure_id,
+        org=input.org,
+        namespace=namespace,
+        filed_on=filed_on,
+        body={
+            "erasure_id": run.erasure_id,
+            "scope_type": input.scope_type,
+            "urgency": input.urgency,
+            "requested_at": iso_utc_ms(run.requested_at),
+            "completed_at": iso_utc_ms(completed_at),
+            "steps_completed": sorted(run.completed),
+            "residue": int(verify.get("count") or 0) if counted else None,
+            "mirror_marked": bool(row.get("mirror_marked")),
+        },
         actor=audit_actor(row),
-        record_id=governance_journal.stable_record_id("erasure.receipt", run.erasure_id),
     )
 
 
@@ -848,9 +853,10 @@ async def _record_failed(run: _Run, error: Exception) -> ErasureRequestOutput:
 
 
 async def _record_completed(run: _Run) -> ErasureRequestOutput:
-    """The terminal rows of a run whose steps all ran: the webhook event, the completed
-    row, the Postgres ledger row and the audit receipt; then a speaker saga's removal
-    requests."""
+    """The terminal rows of a run whose steps all ran: the webhook event, the governance
+    receipt, the completed row, the Postgres ledger row and the audit receipt; then a
+    speaker saga's removal requests. A refused governance receipt leaves the saga open
+    (`_receipt_refused`)."""
     input, row, erasure_id = run.input, run.row, run.erasure_id
     # After the census and before the checkpoint: a crash in between reopens the saga,
     # which announces again under the same event id. The event names the erasure only,
@@ -862,7 +868,10 @@ async def _record_completed(run: _Run) -> ErasureRequestOutput:
     census = _census(run.verify)
     # Before the completed row, so every completed erasure has its record; a run that
     # stops in between writes the same record id again.
-    await governance_journal.record(_receipt_change(run, completed_at, census))
+    try:
+        await governance_journal.record(_receipt_change(run, completed_at))
+    except GovernanceOutboxUnavailable as e:
+        return await _receipt_refused(run, e)
     reach = await _reach(run, census, completed_at)
     row["detail"] = receipts.with_reach(row.get("detail", ""), reach, completed_at)
     await checkpoint(
@@ -894,6 +903,24 @@ async def _record_completed(run: _Run) -> ErasureRequestOutput:
         copies_reached=_reach_out(reach),
         steps_completed=sorted(run.completed),
     )
+
+
+async def _receipt_refused(run: _Run, e: GovernanceOutboxUnavailable) -> ErasureRequestOutput:
+    """Every step ran and the census found nothing, but the outbox refused the receipt:
+    the saga answers `in_progress`, and the recovery worker completes it from the
+    checkpoint written here once the row is stale. The attempt is given back, since an
+    outage never abandons a deletion."""
+    log.warning(
+        "erasure %s: receipt refused, left to recovery: %s", run.erasure_id, error_summary(e)
+    )
+    run.row["attempts"] = max(0, int(run.row["attempts"]) - 1)
+    await checkpoint(
+        row=run.row,
+        status="in_progress",
+        steps_completed=sorted(run.completed),
+        current_step=len(run.completed),
+    )
+    return _in_progress(run)
 
 
 async def _reach(

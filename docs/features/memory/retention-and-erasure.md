@@ -607,7 +607,10 @@ flowchart TD
   ([a mutation that keeps failing](#a-mutation-that-keeps-failing)). A saga still running
   a minute before its call's [write
   deadline](../../architecture/failure-and-recovery.md#the-write-deadline) stops there:
-  the call answers `in_progress` and the worker resumes it.
+  the call answers `in_progress` and the worker resumes it. So does a saga whose steps
+  all ran when the governance outbox refuses its receipt
+  ([evidence records](../../architecture/governance-journal.md#evidence-records)): its
+  attempt is given back, and the worker completes it once the outbox takes the record.
 - **Document sources stop before the documents go.** A namespace erasure retires the
   namespace's [document sources](../knowledge.md#document-sources) in
   `knowledge_sources.retire` (`pg_knowledge_sources.retire` under the Postgres authority),

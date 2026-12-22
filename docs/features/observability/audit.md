@@ -303,8 +303,11 @@ sealing a later window failed: a pass that stops in between hands the record at 
 run. An outbox that refuses leaves `journalled_through` where it was and is noted on the
 pass, and the window stays sealed and signed in ClickHouse. A record's id is derived from
 its window and `checkpoint_hash`, so a window handed again is the same record, and a
-window sealed again with other contents, after a restore, is another. With no store the
-field is cleared, so a store configured later walks from the oldest checkpoint again.
+window sealed again with other contents, after a restore, is another. Each run walks from
+no later than the first window it sealed, so a progress row restored ahead of the
+checkpoint table, whose windows past the table's end seal again, still has every window
+handed. With no store the field is cleared, so a store configured later walks from the
+oldest checkpoint again.
 
 ### What a recount finds
 

@@ -120,7 +120,9 @@ class AuditVerifierResult:
     receipt_recounts_skipped: int = 0
     # Start of the oldest window the walk verified rows of.
     oldest_verified: int | None = None
-    # Checkpoint records the governance outbox took this pass.
+    # Start of the first window this pass sealed, and the checkpoint records the
+    # governance outbox took.
+    first_sealed: int | None = None
     checkpoints_journalled: int = 0
 
 
@@ -297,6 +299,8 @@ async def _seal_closed(
             **kw,
         )
         prev_hash, seq = cp.checkpoint_hash, seq + 1
+        if result.first_sealed is None:
+            result.first_sealed = int(_epoch(ws))
         result.windows_sealed += 1
         result.receipts_sealed += sealed
         metrics.record_receipts_sealed(sealed)
@@ -346,13 +350,11 @@ def checkpoint_change(cp: Checkpoint) -> governance_journal.Change:
     that stopped before its progress row, an older build's progress row that drops the
     field) is the same record, and a window sealed again with other contents is another."""
     start = int(_epoch(cp.window_start))
-    return governance_journal.Change(
+    return governance_journal.evidence_change(
         "audit.checkpoint",
-        "restrictive",
-        "",
-        "",
-        "deployment",
-        {
+        f"{start}:{cp.checkpoint_hash}",
+        filed_on="deployment",
+        body={
             "window_start": start,
             "window_end": int(_epoch(cp.window_end)),
             "row_count": cp.row_count,
@@ -365,9 +367,6 @@ def checkpoint_change(cp: Checkpoint) -> governance_journal.Change:
             "key_id": cp.key_id,
         },
         actor=ACTOR,
-        record_id=governance_journal.stable_record_id(
-            "audit.checkpoint", f"{start}:{cp.checkpoint_hash}"
-        ),
     )
 
 
@@ -400,6 +399,10 @@ async def _journal(p: verify.Progress, result: AuditVerifierResult) -> None:
     if governance_journal.store() is None:
         p.journalled_through = None
         return
+    if result.first_sealed is not None and p.journalled_through is not None:
+        # Every window this leg sealed is handed, also under a progress row restored
+        # ahead of the checkpoint table, whose windows past the table's end seal again.
+        p.journalled_through = min(p.journalled_through, result.first_sealed - 1)
     try:
         p.journalled_through, result.checkpoints_journalled = await journal_checkpoints(
             p.journalled_through

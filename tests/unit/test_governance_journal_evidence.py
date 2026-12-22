@@ -15,6 +15,7 @@ from typing import Any
 import pytest
 
 from server.core import governance_journal
+from server.core.datetimes import iso_utc_ms
 from server.core.errors import GovernanceOutboxUnavailable
 from server.core.store import governance_outbox
 from server.erasure.store import ledger as erasure_ledger
@@ -125,6 +126,22 @@ def _starts(outbox: Outbox) -> list[int]:
     return [json.loads(r["body"])["window_start"] for r in outbox.evidence("audit.checkpoint")]
 
 
+def test_an_evidence_record_is_restrictive_under_its_stable_id() -> None:
+    change = governance_journal.evidence_change(
+        "restore.reconciled", "r-1", body={"run_id": "r-1"}, actor="a", filed_on="deployment"
+    )
+    assert (change.effect, change.org, change.namespace, change.record_id) == (
+        "restrictive",
+        "",
+        "",
+        _id("restore.reconciled:r-1"),
+    )
+    with pytest.raises(ValueError, match="not an evidence kind"):
+        governance_journal.evidence_change(
+            "erasure.request", "e-1", body={}, actor="a", filed_on="org"
+        )
+
+
 # -- checkpoints ---------------------------------------------------------------------
 
 
@@ -219,6 +236,30 @@ async def test_with_no_store_the_walk_reads_nothing_and_starts_over_later(
     assert p.journalled_through is None and sealed.reads == []
 
 
+async def test_a_progress_row_ahead_of_the_table_still_hands_every_window_the_leg_sealed(
+    outbox: Outbox, sealed: Sealed
+) -> None:
+    """A restore brought back a progress row newer than its checkpoint table, so the
+    windows past the table's end seal again: the walk starts at the first window the leg
+    sealed, whatever `journalled_through` says, and a refused outbox keeps it there. A
+    leg that seals after the cursor walks from the cursor."""
+    sealed.rows += [_cp(0), _cp(1, h="f" * 64), _cp(2, h="e" * 64)]
+    p = verify.Progress(through=0, journalled_through=_epoch(4))
+    outbox.refuse.add("audit.checkpoint")
+    with pass_context.ensure_pass("audit_verifier"):
+        await mod._journal(p, mod.AuditVerifierResult(first_sealed=_epoch(1)))
+    assert p.journalled_through == _epoch(1) - 1
+    outbox.refuse.clear()
+    result = mod.AuditVerifierResult()
+    await mod._journal(p, result)
+    assert (p.journalled_through, result.checkpoints_journalled) == (_epoch(2), 2)
+    assert _starts(outbox) == [_epoch(1), _epoch(2)]
+    sealed.rows.append(_cp(3))
+    await mod._journal(p, mod.AuditVerifierResult(first_sealed=_epoch(4)))
+    assert p.journalled_through == _epoch(3)
+    assert sealed.reads[-1] == T0 + timedelta(hours=2, seconds=1)
+
+
 def test_the_progress_row_keeps_the_walk_and_an_older_row_starts_it_over() -> None:
     """An older build's progress row has no field: the next walk starts at the oldest
     checkpoint, and hands records the journal holds again under their ids."""
@@ -233,11 +274,14 @@ def test_the_progress_row_keeps_the_walk_and_an_older_row_starts_it_over() -> No
 
 @pytest.fixture
 def erasure(monkeypatch: pytest.MonkeyPatch, log: list[tuple[str, Any]], outbox: Outbox) -> Any:
-    """A whole saga over the stub store, its ledger checkpoints logged beside the outbox."""
+    """A whole saga over the stub store, its ledger checkpoints logged beside the outbox
+    and kept whole in `rows`."""
     run = saga_runner(monkeypatch)
+    run.rows = []
 
     async def checkpoint_row(row: Any) -> None:
         log.append(("checkpoint", row["status"]))
+        run.rows.append(dict(row))
 
     monkeypatch.setattr(erasure_ledger, "insert_request_checkpoint", checkpoint_row)
     return run
@@ -255,26 +299,64 @@ async def test_a_completed_erasure_records_its_receipt_before_its_completed_row(
     order = _order(log)
     assert order.index("erasure.receipt") == order.index("checkpoint:completed") - 1
     (receipt,) = outbox.evidence("erasure.receipt")
+    completed = erasure.rows[-1]
+    assert completed["status"] == "completed"
     assert receipt["record_id"] == _id("erasure.receipt:" + out.erasure_id)
-    assert (receipt["org"], receipt["namespace"], receipt["filed_on"]) == ("o", "A", "namespace")
-    body = json.loads(receipt["body"])
-    assert body["erasure_id"] == out.erasure_id
-    assert (body["scope_type"], body["urgency"], body["residue"]) == ("namespace", "normal", 0)
-    assert body["steps_completed"] == sorted(out.steps_completed)
-    assert body["requested_at"].endswith("Z") and body["completed_at"].endswith("Z")
+    assert (receipt["org"], receipt["namespace"], receipt["filed_on"], receipt["actor"]) == (
+        "o",
+        "A",
+        "namespace",
+        completed["actor"],
+    )
     # The requester's free text stays in the ledger row: a journal record is never erased.
-    assert "requester" not in body and "reference" not in body
+    assert json.loads(receipt["body"]) == {
+        "erasure_id": out.erasure_id,
+        "scope_type": "namespace",
+        "urgency": "normal",
+        "requested_at": iso_utc_ms(out.requested_at),
+        "completed_at": iso_utc_ms(completed["completed_at"]),
+        "steps_completed": sorted(out.steps_completed),
+        "residue": 0,
+        "mirror_marked": False,
+    }
 
 
-async def test_a_refused_receipt_leaves_the_erasure_open(
-    erasure: Any, outbox: Outbox, log: list[tuple[str, Any]]
+async def test_a_refused_receipt_leaves_the_erasure_in_progress_without_spending_an_attempt(
+    erasure: Any, outbox: Outbox
 ) -> None:
-    """The recovery worker completes it later, under the same record id."""
+    """Every step ran: the op answers `in_progress` with them and writes no completed row,
+    and its last checkpoint gives the attempt back. A recovery attempt refused the same
+    way is not counted either, so the erasure is never abandoned for it, and the attempt
+    the outbox takes completes it under the same record id."""
+    from server.erasure.api.erasure import ErasureRequestInput
+    from server.erasure.app import saga
+    from server.erasure.workers import recovery
+
     outbox.refuse.add("erasure.receipt")
-    with pytest.raises(GovernanceOutboxUnavailable):
-        await erasure("namespace", "B")
-    assert "checkpoint:completed" not in _order(log)
+    request = ErasureRequestInput(org="o", scope_type="namespace", scope_value="B", requester="ops")
+    request, row, erasure_id, now = await saga.begin_erasure(request)
+    out = await saga.run_saga(
+        input=request, row=row, erasure_id=erasure_id, requested_at=now, previously_completed=set()
+    )
+    left = erasure.rows[-1]
+    assert (out.status, out.steps_completed) == ("in_progress", left["steps_completed"])
+    assert "verify.residue" in out.steps_completed
+    assert (left["status"], left["attempts"]) == ("in_progress", 0)
+    assert "completed" not in {r["status"] for r in erasure.rows}
     assert outbox.records("erasure.request") and not outbox.records("erasure.receipt")
+
+    cfg = recovery.RecoveryConfig(max_attempts=5)
+    stuck = {**left, "attempts": 4}  # one attempt short of the budget
+    result = recovery.RecoveryResult()
+    await recovery._recover_one(row=stuck, cfg=cfg, result=result)  # type: ignore[arg-type]
+    assert (erasure.rows[-1]["status"], erasure.rows[-1]["attempts"]) == ("in_progress", 4)
+    assert result.failed_permanently == 0
+    outbox.refuse.clear()
+    result = recovery.RecoveryResult()
+    await recovery._recover_one(row=stuck, cfg=cfg, result=result)  # type: ignore[arg-type]
+    assert result.completed == 1 and erasure.rows[-1]["status"] == "completed"
+    (receipt,) = outbox.evidence("erasure.receipt")
+    assert receipt["record_id"] == _id("erasure.receipt:" + erasure_id)
 
 
 # -- evidence packs ------------------------------------------------------------------

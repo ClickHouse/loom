@@ -214,17 +214,16 @@ async def _signing_key() -> tuple[audit_keys.AuditKey, tuple[tuple[str, str], ..
 
 def _export_change(hold: _Hold, manifest_sha256: str, key_id: str) -> governance_journal.Change:
     """The export's `compliance.export` record: the manifest's digest pins every file of
-    the pack, and the record is written before the manifest, so a pack whose record the
-    outbox refused has none."""
-    return governance_journal.Change(
+    the pack. It is written before the manifest, so a pack whose record the outbox
+    refused has none; a pack that fails after it keeps it, and the export row's state
+    (`done` or `failed`) says whether the pack completed."""
+    return governance_journal.evidence_change(
         "compliance.export",
-        "restrictive",
-        hold.plan.org,
-        "",
-        "org",
-        {**hold.subject(), "manifest_sha256": manifest_sha256, "key_id": key_id},
+        hold.export_id,
+        org=hold.plan.org,
+        filed_on="org",
+        body={**hold.subject(), "manifest_sha256": manifest_sha256, "key_id": key_id},
         actor=hold.actor,
-        record_id=governance_journal.stable_record_id("compliance.export", hold.export_id),
     )
 
 
