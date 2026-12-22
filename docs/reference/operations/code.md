@@ -1865,6 +1865,7 @@ Index another branch of a repository the caller maintains.
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `branch` | `str` | required | The branch to index as a new namespace; it must exist on the remote. |
+| `inherits_trunk_access` | `bool` | `True` | Whether the new branch takes its trunk's readers (it must also be classified as the trunk is, with a join rule no stricter); false closes the new branch to the trunk's readers from creation. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |

@@ -37,6 +37,7 @@ JOURNALLED_ELSEWHERE = {
     "server.auth.machines._save": _INNER,
     "server.code.app.index.maintainers._write_grants": _INNER,
     "server.code.store.index.code_repos._deactivate": _INNER,
+    "server.code.store.index.code_repos._decide_inheritance": _INNER,
     "server.core.org_admins._insert_admin": _INNER,
     "server.core.runtime_overrides._store": _INNER,
     "server.identity.store.invites._put": _INNER,

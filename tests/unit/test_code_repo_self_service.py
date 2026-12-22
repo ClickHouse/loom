@@ -10,6 +10,7 @@ import json
 import os
 import pwd
 import re
+from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -1102,6 +1103,84 @@ async def test_a_branch_copies_its_self_service_source_s_maintainer_link(plane, 
     assert _link_rows(plane) == [
         (ORG, "code-widgets-release-1-2", links.OVERRIDE_KEY, "tracker-w,tracker-desk"),
     ]  # no `qa_branch_of`: a self-service root is never followed
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("inherits", "column"), [(True, 1), (False, 0)])
+async def test_a_branch_is_stored_taking_its_trunks_readers_unless_the_call_says_not(
+    plane, inherits: bool, column: int
+) -> None:
+    """The source's own row is left undecided, which the refresher decides; a branch
+    stores the call's answer from creation."""
+    await admin.handle_code_repo_add(
+        CodeRepoAddInput(org=ORG, repo="acme/widgets", branch="main", join_policy="open")
+    )
+    await admin.handle_code_repo_add_branch(
+        CodeRepoAddBranchInput(
+            org=ORG,
+            namespace="code-widgets",
+            branch="release/1.2",
+            inherits_trunk_access=inherits,
+        )
+    )
+    source, branch = _registered(plane)
+    assert (source["namespace"], source["inherits_trunk_access"]) == ("code-widgets", 2)
+    assert (branch["namespace"], branch["inherits_trunk_access"]) == (
+        "code-widgets-release-1-2",
+        column,
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("inherits", "column"), [(True, 2), (False, 0)])
+async def test_a_branch_of_a_repository_with_no_trunk_is_stored_undecided_unless_the_call_says_not(
+    plane, inherits: bool, column: int
+) -> None:
+    """With no trunk yet, true is set for no trunk: the branch is stored undecided, which
+    the refresher decides by the rule against the trunk a writer adds later."""
+    await admin.handle_code_repo_add(
+        CodeRepoAddInput(org=ORG, repo="acme/widgets", branch="develop", join_policy="open")
+    )
+    await admin.handle_code_repo_add_branch(
+        CodeRepoAddBranchInput(
+            org=ORG,
+            namespace="code-widgets-develop",
+            branch="release/1.2",
+            inherits_trunk_access=inherits,
+        )
+    )
+    _, branch = _registered(plane)
+    assert (branch["namespace"], branch["inherits_trunk_access"]) == (
+        "code-widgets-release-1-2",
+        column,
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("source", "column"), [("code-widgets-develop", 2), ("code-widgets", 1)])
+async def test_a_branch_copied_from_one_registered_before_its_trunk_is_stored_undecided(
+    plane, source: str, column: int
+) -> None:
+    """The trunk's readers never read a branch registered before that trunk, so true on a
+    copy of it is undecided and the rule decides it against the trunk (no on a restricted
+    repository); a copy of the trunk stores true."""
+    await admin.handle_code_repo_add(
+        CodeRepoAddInput(org=ORG, repo="acme/widgets", branch="develop", join_policy="open")
+    )
+    await admin.handle_code_repo_add_branch(
+        CodeRepoAddBranchInput(org=ORG, namespace="code-widgets-develop", branch="main")
+    )
+    develop, trunk = _registered(plane)
+    assert trunk["namespace"] == "code-widgets"
+    develop["created_at"] = trunk["created_at"] - timedelta(minutes=1)
+    await admin.handle_code_repo_add_branch(
+        CodeRepoAddBranchInput(org=ORG, namespace=source, branch="release/1.2")
+    )
+    *_, branch = _registered(plane)
+    assert (branch["namespace"], branch["inherits_trunk_access"]) == (
+        "code-widgets-release-1-2",
+        column,
+    )
 
 
 @pytest.mark.asyncio
@@ -2361,6 +2440,8 @@ async def test_a_branch_of_an_operator_entry_over_a_path_is_registered(
         "git_proxy_identity": "",
         "base_namespace": "code-widgets",
         "name_stem": "",
+        # a branch takes its trunk's readers unless the call says not to
+        "inherits_trunk_access": 1,
         "created_by": "alice@x",
         "active": True,
         "indexer": "local",

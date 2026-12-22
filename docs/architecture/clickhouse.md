@@ -2992,7 +2992,8 @@ A step whose reads are told apart from the rest of its request runs them under
 `server.core.ch.query_step_tag(<step>)`, which adds the step's name after the request's
 tag and so keeps the operation and the request id first: `namespace.tune <id>
 code.domain_types` for the reads that draft entity types from code, and `facts.traverse
-<id> memory.facts_closure` for a closure's hops.
+<id> memory.facts_closure` for a closure's walk: its hops and the identity reads for the
+names they reach.
 
 ```sql
 -- ClickHouse work per operation over the last hour
