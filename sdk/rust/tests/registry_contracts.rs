@@ -12851,7 +12851,7 @@ fn delegation_grant() {
         serde_json::from_str("{\"state\":\"sample\"}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
-    let value: clickhouse_loom::DelegationGrantOutput = serde_json::from_str("{\"redirect_url\":\"sample\",\"consent_id\":\"sample\",\"expires_at\":\"sample\",\"namespaces\":[]}").unwrap();
+    let value: clickhouse_loom::DelegationGrantOutput = serde_json::from_str("{\"redirect_url\":\"sample\",\"consent_id\":\"sample\",\"expires_at\":\"sample\",\"ns_roles\":[]}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
 }

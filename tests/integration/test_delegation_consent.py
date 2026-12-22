@@ -289,7 +289,7 @@ async def _rows(w: World, bot: str = "") -> list[dict[str, Any]]:
     """Every stored version of the bot's consents in the org, oldest first."""
     with sequential_reads():
         rows = await w.ch.query_all(
-            "SELECT consent_id, person_id, ns_roles, audiences, revoked, version"
+            "SELECT consent_id, person_id, ns_roles, revoked, version"
             " FROM loom.delegation_consents"
             " WHERE org = {org:String} AND bot_id = {bot:String} ORDER BY version",
             params={"org": w.org, "bot": bot or w.bot},
@@ -304,7 +304,7 @@ def _query(location: str) -> dict[str, list[str]]:
 
 async def test_a_person_approves_on_the_page_and_one_consent_is_recorded(world: World) -> None:
     """Deny records nothing and sends `access_denied` with the bot's state; the page names
-    the bot, the namespace ada holds a grant on alone, the audiences and the expiry; Approve
+    the bot, the namespace ada holds a grant on alone and the expiry; Approve
     records one consent on exactly what the page showed and sends a code with the bot's
     state."""
     from server.settings import settings
@@ -320,7 +320,7 @@ async def test_a_person_approves_on_the_page_and_one_consent_is_recorded(world: 
     assert page.status_code == 200, page.text[:600]
     days = settings.auth_delegation_max_days
     until = (datetime.now(UTC) + timedelta(days=days)).strftime("%Y-%m-%d")
-    for shown in (w.bot, w.ordinary, "Audiences: only you", f"Until: {until}", w.ada):
+    for shown in (w.bot, w.ordinary, f"Until: {until}", w.ada):
         assert shown in page.text, (shown, page.text[:1200])
     # The namespaces ada holds no grant on are named nowhere, nor counted: the restricted
     # one, and the ordinary one an org-wide view of the org would show.
@@ -335,7 +335,7 @@ async def test_a_person_approves_on_the_page_and_one_consent_is_recorded(world: 
     assert len(rows) == 1, rows
     roles = [tuple(pair) for pair in rows[0]["ns_roles"]]
     assert (rows[0]["person_id"], roles) == (w.ada, [(w.ordinary, "viewer")])
-    assert (list(rows[0]["audiences"]), rows[0]["revoked"]) == ([], 0)
+    assert rows[0]["revoked"] == 0
 
 
 async def test_another_person_opening_the_link_is_refused_and_nothing_is_recorded(
@@ -402,7 +402,7 @@ async def test_delegation_grant_approves_once_from_the_persons_own_session(
     r = await _op(w, session, "delegation.grant", {"state": state})
     assert r.status_code == 200, r.text[:400]
     answer = r.json()
-    assert answer["namespaces"] == [w.ordinary], answer
+    assert answer["ns_roles"] == [[w.ordinary, "viewer"]], answer
     back = _query(answer["redirect_url"])
     assert back["state"] == ["cs-2"] and back["code"][0], back
     rows = await _rows(w)
@@ -461,7 +461,9 @@ async def test_delegation_grant_out_of_reach_answers_as_missing(world: World) ->
     assert await _rows(w) == []
 
     own = await _op(w, w.session(w.ada), "delegation.grant", {"state": state})
-    assert own.status_code == 200 and own.json()["namespaces"] == [w.ordinary], own.text[:400]
+    assert own.status_code == 200 and own.json()["ns_roles"] == [[w.ordinary, "viewer"]], own.text[
+        :400
+    ]
 
 
 async def test_on_mcp_delegation_grant_is_hidden_and_says_where_the_person_approves(

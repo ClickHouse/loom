@@ -51,6 +51,7 @@ from server.auth import (
     authz,
     bot_flags,
     fail_closed,
+    keyring,
     machines,
     org_host,
     reader_identity,
@@ -74,7 +75,6 @@ TABLE: Final = "loom.delegation_consents"
 # wait until every live process runs it (`machines.fleet_at`), so no process without the
 # page sees a delegation sign-in.
 DELEGATION_CONSENTS_MIGRATION: Final = 328
-PERSON: Final = "person"
 # The authorization page a consent link opens (server/auth/delegation_page.py).
 PAGE_PATH: Final = "/oauth/delegate"
 CODE_TTL_S: Final = 60  # not a setting: a code is redeemed the moment the bot receives it
@@ -101,8 +101,7 @@ STATE_MAX: Final = 2048  # not a setting: the sealed cookie's size bounds it
 # so every registered URI fits a link.
 RETURN_URL_MAX: Final = STATE_MAX // 4
 _COLUMNS: Final = (
-    "bot_id, person_id, consent_id, kind, group_name, ns_roles, audiences, client_kind, "
-    "granted_by, granted_at, expires_at, revoked"
+    "bot_id, person_id, consent_id, ns_roles, granted_by, granted_at, expires_at, revoked"
 )
 
 
@@ -147,6 +146,11 @@ class SignInRevoked(ValueError):
     sign-in."""
 
 
+class BotNotTold(BackendUnavailableError):
+    """503: the consent was recorded and the link spent, but no code could be signed for the
+    bot, so nothing reaches it. Not retryable: the bot's new link renews the consent."""
+
+
 class NothingOffered(ValueError):
     """The bot holds a role on none of the namespaces the person was shown any more: the
     approval records nothing and leaves the link unspent."""
@@ -166,12 +170,8 @@ class Consent:
     bot: str
     person: str
     consent_id: str
-    kind: str
-    group: str
     # Each namespace with the role the person approved on it, as the page showed them.
     roles: tuple[tuple[str, str], ...]
-    audiences: tuple[str, ...]
-    client_kind: str
     granted_at: datetime
     expires_at: datetime
     revoked: bool
@@ -213,11 +213,7 @@ def _consent(org: str, row: Mapping[str, Any]) -> Consent:
         bot=str(row["bot_id"]),
         person=str(row["person_id"]),
         consent_id=str(row["consent_id"]),
-        kind=str(row["kind"]),
-        group=str(row["group_name"]),
         roles=tuple((str(ns), str(role)) for ns, role in row["ns_roles"]),
-        audiences=tuple(str(a) for a in row["audiences"]),
-        client_kind=str(row["client_kind"]),
         granted_at=as_aware_utc(row["granted_at"]),
         expires_at=as_aware_utc(row["expires_at"]),
         revoked=bool(row["revoked"]),
@@ -243,7 +239,7 @@ async def live(org: str, bot: str, person: str) -> Consent | None:
         SELECT {_COLUMNS}
         FROM {TABLE} FINAL
         WHERE org = {{org:String}} AND bot_id = {{bot:String}} AND person_id = {{person:String}}
-          AND kind = '{PERSON}' AND revoked = 0 AND expires_at > now64(3)
+          AND revoked = 0 AND expires_at > now64(3)
         ORDER BY granted_at DESC
         LIMIT 1
         """,
@@ -260,7 +256,7 @@ async def _by_key(org: str, key: ConsentKey) -> Consent | None:
         SELECT {_COLUMNS}
         FROM {TABLE} FINAL
         WHERE org = {{org:String}} AND bot_id = {{bot:String}} AND person_id = {{person:String}}
-          AND consent_id = {{cid:String}} AND kind = '{PERSON}'
+          AND consent_id = {{cid:String}}
         LIMIT 1
         """,
         {"org": org, "bot": key.bot, "person": key.person, "cid": key.consent_id},
@@ -292,11 +288,7 @@ def _row(consent: Consent) -> dict[str, Any]:
         "bot_id": consent.bot,
         "person_id": consent.person,
         "consent_id": consent.consent_id,
-        "kind": consent.kind,
-        "group_name": consent.group,
         "ns_roles": [tuple(pair) for pair in consent.roles],
-        "audiences": list(consent.audiences),
-        "client_kind": consent.client_kind,
         "granted_by": consent.granted_by,
         "granted_at": to_naive_utc(consent.granted_at),
         "expires_at": to_naive_utc(consent.expires_at),
@@ -338,11 +330,7 @@ async def grant(
             bot=bot,
             person=person,
             consent_id=current.consent_id if current else secrets.token_hex(16),
-            kind=PERSON,
-            group="",
             roles=tuple(roles),
-            audiences=(),
-            client_kind="confidential",
             granted_at=now,
             expires_at=now + timedelta(days=days),
             revoked=False,
@@ -391,11 +379,19 @@ async def revoke(org: str, key: ConsentKey, *, by: str, reason: str) -> None:
 
 
 async def revoke_each(org: str, keys: Iterable[ConsentKey], *, by: str, reason: str) -> None:
-    """`revoke` each of the consents `keys` of `org`, a few at a time."""
-    await bounded_gather(
-        _REVOKE_CONCURRENCY,
-        [revoke(org, key, by=by, reason=reason) for key in keys],
-    )
+    """`revoke` each of the consents `keys` of `org`, a few people at a time. One person's
+    consents to one bot go one after another: each revoke holds the pair's claim, and a
+    person can hold two unended consents to a bot, an expired one a token may outlive and
+    the one they approved since."""
+    by_pair: dict[tuple[str, str], list[ConsentKey]] = {}
+    for key in keys:
+        by_pair.setdefault((key.bot, key.person), []).append(key)
+
+    async def in_turn(pair: list[ConsentKey]) -> None:
+        for key in pair:
+            await revoke(org, key, by=by, reason=reason)
+
+    await bounded_gather(_REVOKE_CONCURRENCY, [in_turn(pair) for pair in by_pair.values()])
 
 
 async def unended(org: str, bot: str, *, limit: int = 0) -> list[ConsentKey]:
@@ -416,8 +412,7 @@ async def unended(org: str, bot: str, *, limit: int = 0) -> list[ConsentKey]:
             f"""
             SELECT person_id, consent_id
             FROM {TABLE} FINAL
-            WHERE org = {{org:String}} AND bot_id = {{bot:String}} AND kind = '{PERSON}'
-              AND {UNENDED}
+            WHERE org = {{org:String}} AND bot_id = {{bot:String}} AND {UNENDED}
             {cap}
             """,
             params,
@@ -685,7 +680,8 @@ async def approve(
     read again (`returning_bot`), those namespaces cut to the ones it still holds a live
     role on (NothingOffered for none), the link's nonce spent once, the consent on exactly
     those, each at the role shown, and the redirect to the bot with a code and its state.
-    A failure after the nonce is spent needs a new link."""
+    Nothing is spent while no code can be signed. A failure after the nonce is spent needs
+    a new link, and one after the consent is recorded is BotNotTold."""
     now = datetime.now(UTC)
     m = await opened_by(
         state,
@@ -705,6 +701,7 @@ async def approve(
             raise NothingOffered(
                 f"bot {state.bot!r} holds none of the namespaces you were shown any more"
             )
+        keyring.signing_key()  # unread, stale or keyless: refused before anything is spent
         if not await _spend(state):
             raise LinkSpent("this approval link was used already")
         consent = await grant(
@@ -715,14 +712,25 @@ async def approve(
             days=settings.auth_delegation_max_days,
             by=person,
         )
-    return consent, redirect(state, {"code": _code(consent, state, now)})
+    try:
+        code = _code(consent, state, now)
+    except Exception as e:  # the consent is recorded: any failure answers BotNotTold
+        log.warning("delegation consent: the bot's code was not signed: %s", type(e).__name__)
+        raise BotNotTold(
+            "your approval was recorded, but Loom could not tell the bot; ask it for a new link",
+            reason="bot_not_told",
+            retryable=False,
+        ) from e
+    return consent, redirect(state, {"code": code})
 
 
 async def deny(state: LinkState) -> str:
     """The redirect that tells the bot the person denied the link: the bot still sends
     people to the link's return URL (`returning_bot`), and the link's nonce is spent, so no
-    Approve follows the answer. Records no consent."""
-    await returning_bot(state)
-    if not await _spend(state):
-        raise LinkSpent("this approval link was used already")
+    Approve follows the answer. The read and the spend hold the bot's claim, as an
+    approval's do, so no replace drops the return URL between them. Records no consent."""
+    async with bot_change(state.bot):
+        await returning_bot(state)
+        if not await _spend(state):
+            raise LinkSpent("this approval link was used already")
     return redirect(state, {"error": "access_denied"})

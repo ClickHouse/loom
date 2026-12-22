@@ -773,7 +773,7 @@ link starts with the server's own address, so a server that sets neither
 `LOOM_PUBLIC_BASE_URL` nor `LOOM_OAUTH_ISSUER` answers 409 with `reason: no_public_address`.
 The person opens it and signs in through the org's identity provider (or the deployment's,
 under `oauth_login_provider: oidc`), or with a password otherwise. The page names the bot
-and its org, the namespaces it asks for with a role on each, the audiences and the expiry
+and its org, the namespaces it asks for with a role on each and the expiry
 (`LOOM_AUTH_DELEGATION_MAX_DAYS`, 90 days by default), and says who is signed in. It asks
 to let the bot read as the person when every role it lists is viewer, and to act as them
 otherwise.
@@ -781,8 +781,13 @@ Approve records the consent in `loom.delegation_consents` and sends the browser 
 redirect URI with a single-use code, which lasts 60 s, and the bot's state; Deny records
 nothing and sends `error=access_denied`. Either answer spends the link, so a second answer
 from it is refused. A link whose redirect URI the bot no longer registers sends nothing
-there: the page refuses it, Approve and Deny alike. No endpoint exchanges the code for a
-token: Loom records the consent, and the bot reads with its own roles.
+there: the page refuses it, Approve and Deny alike. An Approve after a sign-in through the
+org's identity provider records nothing once the org's connection is disabled or changed
+since the sign-in started, and asks the person to open the bot's link again. Nothing is
+spent while no code can be signed; a code that cannot be signed once the consent is
+recorded gets a page that says the approval was recorded but the bot was not told, and
+`delegation.grant` answers 503 with `reason: bot_not_told`. No endpoint exchanges the code
+for a token: Loom records the consent, and the bot reads with its own roles.
 
 The page shows only what the person reads themself, through their own grants and their
 sign-in's claims: a namespace of the bot's the person cannot read, a restricted one or a

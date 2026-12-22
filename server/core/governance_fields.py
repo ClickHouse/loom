@@ -394,17 +394,14 @@ GOVERNED_FIELDS: Final[Mapping[tuple[str, str], FieldRule]] = {
         ("loom.machine_identities", attribute): _bot_flag("set_diff")
         for attribute in ("redirect_uris", "reads_as", "audience_groups")
     },
-    # -- a person's consent to a bot reading as them: a new consent, a namespace or an
-    # audience added and a later expiry widen; a revoke and an earlier expiry restrict
+    # -- a person's consent to a bot reading as them: a new consent, a namespace or a role
+    # added and a later expiry widen; a revoke and an earlier expiry restrict
     ("loom.delegation_consents", ""): FieldRule(
         "presence", "org", _CONSENT_REDO, set_restricts=False, since=_CONSENTS_SINCE
     ),
-    **{
-        ("loom.delegation_consents", field): FieldRule(
-            "set_diff", "org", _CONSENT_REDO, since=_CONSENTS_SINCE
-        )
-        for field in ("ns_roles", "audiences")
-    },
+    ("loom.delegation_consents", "ns_roles"): FieldRule(
+        "set_diff", "org", _CONSENT_REDO, since=_CONSENTS_SINCE
+    ),
     ("loom.delegation_consents", "expires_at"): FieldRule(
         "limit", "org", _CONSENT_REDO, since=_CONSENTS_SINCE
     ),
@@ -785,7 +782,6 @@ ORDINARY_FIELDS: Final[Mapping[tuple[str, str], str]] = {
     ),
     **_ordinary("loom.machine_identities", _BOOK, "updated_by", "updated_at", "version"),
     **_ordinary("loom.delegation_consents", _KEY, "org", "bot_id", "person_id", "consent_id"),
-    **_ordinary("loom.delegation_consents", _FIXED, "kind", "group_name", "client_kind"),
     **_ordinary(
         "loom.delegation_consents",
         _BOOK,

@@ -18,14 +18,9 @@ CREATE TABLE IF NOT EXISTS loom.delegation_consents
     `person_id` String,
     -- 32 hex characters
     `consent_id` String,
-    `kind` LowCardinality(String) DEFAULT 'person',
-    `group_name` String DEFAULT '',
     -- each namespace and the role the person approved on it, as the page showed them: the
     -- bot's role there, cut to what the person does there themself
     `ns_roles` Array(Tuple(String, String)),
-    -- the audiences a token may be bound to; [] reads as the person alone
-    `audiences` Array(String) DEFAULT [],
-    `client_kind` LowCardinality(String) DEFAULT 'confidential',
     `granted_by` String,
     `granted_at` DateTime64(3),
     `expires_at` DateTime64(3),

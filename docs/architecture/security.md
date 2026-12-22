@@ -71,6 +71,29 @@ are in [tokens and grants](../guides/tokens-and-grants.md).
   operation transport: 401 `AUTH_INVALID` for a missing, foreign-scheme or failing token;
   503 `AUTH_UNAVAILABLE` with `Retry-After` while revocation or the keyring is not loaded.
 
+**Signed artifacts.** A bot's consent link and the authorization code an approval answers
+(`server/auth/consent.py`) are JWTs the keyring signs (`jwt.sign_artifact`) for audiences
+of their own, `<LOOM_JWT_AUDIENCE>#delegation-link` and `<LOOM_JWT_AUDIENCE>#delegation-code`.
+Neither is ever `LOOM_JWT_AUDIENCE`, so `verify_token` refuses both: a link or a code is
+data the server hands out and reads back, and a bot or a browser that holds one must not
+call an op with it. `jwt.open_artifact` reads one back under the same key choice, issuer
+check and expiry as a token, for its own audience alone, so a code never opens as a link,
+and refuses while the keyring is not loaded or is stale. A link carries a nonce that its
+first answer, Approve or Deny, spends in the OAuth store (`use_once`), so a link answers
+once; a code lasts 60 seconds. Approve checks that a code can be signed before it spends
+the nonce.
+
+**The consent page.** `/oauth/delegate`, the page a consent link opens
+(`server/auth/delegation_page.py`), is a sign-in surface of its own. With an org connection
+on the org's host, or `oauth_login_provider: oidc`, it starts a round trip of its own kind,
+`delegation`, that names the link's org; otherwise its password form signs in to that org
+alone. Either way the sign-in passes the checks every sign-in does (the org host's org, the
+SCIM refusal, an account whose login handle no token carries), keeps no identity provider
+token and mints no Loom token. The page then refuses a person revoked outright or by a
+cutoff after the sign-in, and refuses while the revocation list is not loaded. Its Approve
+records nothing through an org connection that no longer serves at the version the sign-in
+started at, as a connect approval mints nothing then.
+
 **Mirrored reader identity.** `server/auth/reader_identity.py` selects the person a
 credential may read document permission lists as. A primary sign-in token with `sid`
 and no `creator` reads as its own subject. A delegated token reads as its creator only

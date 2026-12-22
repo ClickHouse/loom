@@ -1765,6 +1765,9 @@ class BackendUnavailableError(LoomServerError):
     false` and no retry hint when a held value cannot be opened, because the secret it
     was sealed under is not set on this server: an operator fixes the deployment's
     settings, and nothing was written.
+    `delegation.grant` answers it with `reason: "bot_not_told"` and `retryable: false`
+    when the consent was recorded and the link spent but no code could be signed for the
+    bot: ask the bot for a new link, whose approval renews the consent.
 
     The proof is not read when it runs past its deadline, or when the store is too busy
     to run one of its statements: every pooled connection in use, or ClickHouse short of

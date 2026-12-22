@@ -69,9 +69,9 @@ class DelegationGrantOutput(BaseModel):
     )
     consent_id: str = Field(description="The consent's id.")
     expires_at: datetime = Field(description="When the consent ends (UTC).")
-    namespaces: list[str] = Field(
+    ns_roles: list[tuple[str, str]] = Field(
         description=(
-            "The namespaces the consent records, each at the role the person was shown: the"
-            " bot's role there, cut to what the person does there themself."
+            "What the consent records: each namespace and the role the person approved on it,"
+            " the bot's role there cut to what the person does there themself."
         )
     )

@@ -16413,7 +16413,7 @@ class DelegationGrantOutput(TypedDict, total=False):
     redirect_url: Required[str]
     consent_id: Required[str]
     expires_at: Required[str]  # date-time as ISO-8601 text
-    namespaces: Required[list[str]]
+    ns_roles: Required[list[tuple[str, str]]]
 
 
 class EntityDecideInput(TypedDict, total=False):

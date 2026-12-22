@@ -328,6 +328,55 @@ def test_an_erasure_revokes_a_consent_that_expired_a_moment_ago(tmp_path: Path) 
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_an_erasure_of_a_list_of_namespaces_ends_and_trims_the_consents_naming_any(
+    tmp_path: Path,
+) -> None:
+    """Fails when a list scope reaches the consent statements unrewritten: the namespace
+    sits inside `arrayExists`'s lambda, so `namespace = {ns:String}` bound to a list
+    refuses or matches nothing, in the read and in the trim of a narrowed consent alike."""
+    from server.auth import consent
+    from server.erasure.store.predicates import CONSENT_NS
+    from server.erasure.store.steps_principals import (
+        delete_consents,
+        delete_older_versions,
+        matched_consents,
+    )
+
+    def version(cid: str, roles: str, n: int = 1) -> str:
+        return (
+            f"('acme', 'helpdesk', 'ada', '{cid}', {roles}, 'ada', now64(3), "
+            f"now64(3) + INTERVAL 1 DAY, 0, {n})"
+        )
+
+    insert = (
+        "INSERT INTO loom.delegation_consents (org, bot_id, person_id, consent_id, ns_roles,"
+        " granted_by, granted_at, expires_at, revoked, version) VALUES "
+    )
+    first = [
+        version("support", "[('support', 'viewer')]"),
+        version("faq", "[('docs', 'viewer'), ('faq', 'writer')]"),
+        version("narrowed", "[('support', 'viewer'), ('docs', 'viewer')]"),
+        version("elsewhere", "[('docs', 'viewer')]"),
+    ]
+    # The narrowing is a later insert, as a renewal is: one insert keeps one version a key.
+    narrowing = version("narrowed", "[('docs', 'viewer')]", n=2)
+    ch = KeptCH(tmp_path, ddl("delegation_consents"), insert + ", ".join(first), insert + narrowing)
+    scope = {"ns": ["support", "faq"]}
+    matched = asyncio.run(matched_consents(ORG, CONSENT_NS, scope, unended=consent.UNENDED, ch=ch))
+    assert {c.consent_id: (c.version, c.named) for c in matched} == {
+        "support": (1, True),
+        "faq": (1, True),
+        "narrowed": (2, False),
+    }
+    assert asyncio.run(delete_consents(ORG, ["support", "faq"], ch=ch)) == 2
+    assert asyncio.run(delete_older_versions(ORG, CONSENT_NS, scope, {"narrowed": 2}, ch=ch)) == 1
+    left = asyncio.run(
+        ch.query_all("SELECT consent_id, version FROM loom.delegation_consents ORDER BY ALL")
+    )
+    assert [(r["consent_id"], r["version"]) for r in left] == [("elsewhere", 1), ("narrowed", 2)]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 def test_a_user_erasure_ends_the_consents_the_user_revoked_for_others(tmp_path: Path) -> None:
     """Fails when the user predicate leaves the revoker: a bot's disable writes the
     operator into the tombstone of every consent people gave the bot, after `admin:`, and

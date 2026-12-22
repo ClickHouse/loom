@@ -1,6 +1,6 @@
 """The authorization page a bot's consent link opens (`server.auth.consent`): the person signs
-in, sees the bot, the namespaces it asks for with a role on each, the audiences and the
-expiry, and approves or denies.
+in, sees the bot, the namespaces it asks for with a role on each and the expiry, and
+approves or denies.
 
 1. `GET /oauth/delegate?state=` reads the link and starts a sign-in of its own kind,
    `delegation`, at the identity provider, or shows the password form, which posts to
@@ -9,12 +9,15 @@ expiry, and approves or denies.
 2. `consent_page` runs once the person is signed in (`oauth._signed_in_as`, or after the
    password post): the link again, the person not revoked and the one it was made for, the
    bot consented, and `consent.offered`, the bot's roles on what the person reads themself.
-   What it shows is saved in a single-use ticket, which the page's form posts back.
+   What it shows is saved in a single-use ticket, which the page's form posts back, with the
+   org connection the sign-in came through and its version then.
 3. `POST /oauth/delegate/decide` approves through `consent.approve`, with the namespaces
    and roles the ticket holds less any namespace the bot no longer holds a role on, and
    sends the browser to the bot with a code and its state; or denies through
    `consent.deny`, recording no consent, with `error=access_denied`. Either spends the
-   link, so it gets one answer.
+   link, so it gets one answer. An approval of a sign-in through an org connection that
+   no longer serves at the version the sign-in started at records nothing, as a connect
+   approval mints nothing then (`oauth._pending_connection`).
 
 Every page after the sign-in says who is signed in. A page that refuses records nothing. The
 link's state is never logged: it names the person's address.
@@ -31,7 +34,7 @@ from typing import TYPE_CHECKING, Any
 from fastapi import APIRouter, Request
 from fastapi.responses import RedirectResponse, Response
 
-from server.auth import claims, consent, machines, oauth, scim
+from server.auth import claims, consent, machines, oauth, org_connections, scim
 from server.auth.attempts import client_address
 from server.auth.authz import Role
 from server.auth.context import set_current_auth
@@ -88,6 +91,17 @@ def _not_yet(shown: str = "") -> Response:
 def _unrecorded(request_id: str, shown: str = "") -> Response:
     return _page(
         f"<h2>Not recorded</h2><p>{html.escape(_UNRECORDED)}</p>"
+        f"<p>Request id: <code>{html.escape(request_id)}</code></p>",
+        503,
+        shown=shown,
+    )
+
+
+def _untold(request_id: str, shown: str) -> Response:
+    return _page(
+        "<h2>Approved, but the bot was not told</h2><p>Loom recorded your approval but could "
+        "not send the bot its answer. Ask the bot for a new link: approving it renews this "
+        "approval.</p>"
         f"<p>Request id: <code>{html.escape(request_id)}</code></p>",
         503,
         shown=shown,
@@ -312,6 +326,8 @@ async def consent_page(
                 "link": str(pending.get("link", "")),
                 "roles": [list(pair) for pair in roles],
                 "signed_in_at": signed_in_at,
+                # The connection the sign-in came through, at its version then; {} for none.
+                "sign_in": org_connections.Via.from_pending(pending).pending_fields(),
             },
         )
     except claims.Busy:
@@ -327,9 +343,6 @@ async def consent_page(
         f"""<h2>Let <b>{bot}</b> {verb} as you?</h2>
 <p><b>{bot}</b> of {html.escape(link.org)} asks to {verb} as you in Loom, with these roles:</p>
 <table><tr><th>Namespace</th><th>Role</th></tr>{rows}</table>
-<p>On each namespace it does no more than the role shown, nor more than you can do
-yourself.</p>
-<p>Audiences: only you</p>
 <p>Until: {until.strftime("%Y-%m-%d")}</p>
 <p>Loom sends your answer to <b>{html.escape(oauth.destination(link.return_url))}</b>.</p>
 <form method="post" action="{PATH}/decide">
@@ -383,6 +396,16 @@ async def decide(request: Request) -> Response:
         await _take(tid)
         metrics.record_delegation(outcome="denied")
         return RedirectResponse(denied, 303)
+    sign_in = ticket.get("sign_in") or {}
+    try:
+        changed = bool(org_connections.Via.from_pending(sign_in).connection_id) and (
+            await oauth._pending_connection(sign_in) is None
+        )
+    except LoomServerError as e:
+        return _failed(e, rid, shown)
+    if changed:  # the org connection changed since the sign-in: nothing is recorded through it
+        await _take(tid)
+        return expired
     held = [(str(ns), str(role)) for ns, role in ticket["roles"]]
 
     async def on_the_page(_: machines.Machine) -> list[tuple[str, str]]:
@@ -414,6 +437,9 @@ async def decide(request: Request) -> Response:
         return _bot_gone(shown)
     except consent.NothingOffered:
         return _nothing(shown)
+    except consent.BotNotTold:
+        await _take(tid)
+        return _untold(rid, shown)
     except LoomServerError as e:
         return _failed(e, rid, shown)
     await _take(tid)

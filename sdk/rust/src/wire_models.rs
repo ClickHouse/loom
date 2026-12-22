@@ -37082,7 +37082,7 @@ pub struct DelegationGrantOutput {
     pub redirect_url: String,
     pub consent_id: String,
     pub expires_at: String,
-    pub namespaces: Vec<String>,
+    pub ns_roles: Vec<(String, String)>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

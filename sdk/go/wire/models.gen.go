@@ -7151,7 +7151,7 @@ type DelegationGrantOutput struct {
 	RedirectURL string             `json:"redirect_url"`
 	ConsentID   string             `json:"consent_id"`
 	ExpiresAt   string             `json:"expires_at"`
-	Namespaces  []string           `json:"namespaces"`
+	NsRoles     [][2]string        `json:"ns_roles"`
 }
 
 // DemonstrationRow is a model used by Loom operations.

@@ -126,7 +126,8 @@ def consent_link_audit_subject(
 
 async def handle_grant(input: DelegationGrantInput) -> DelegationGrantOutput:
     auth = current_auth()
-    if auth is None or not is_primary_session(auth):
+    # A primary session carries the time it was issued; the second test narrows the type.
+    if auth is None or not is_primary_session(auth) or auth.issued_at is None:
         raise AuthInsufficientError(_NOT_THE_PERSON)
 
     async def shown(m: machines.Machine) -> list[tuple[str, str]]:
@@ -144,7 +145,7 @@ async def handle_grant(input: DelegationGrantInput) -> DelegationGrantOutput:
             person=auth.subject,
             org=auth.org,
             verified_email="",
-            signed_in_at=auth.issued_at or 0,  # none known: every cutoff is later
+            signed_in_at=auth.issued_at,
             shown=shown,
         )
     except consent.LinkInvalid as e:
@@ -176,7 +177,7 @@ async def handle_grant(input: DelegationGrantInput) -> DelegationGrantOutput:
         redirect_url=url,
         consent_id=approved.consent_id,
         expires_at=approved.expires_at,
-        namespaces=list(approved.namespaces),
+        ns_roles=list(approved.roles),
     )
 
 

@@ -156,7 +156,7 @@ def test_with_an_identity_provider_the_link_starts_a_delegation_sign_in_in_its_o
     )
 
 
-def test_the_page_names_the_bot_what_it_reads_the_audiences_and_the_expiry(
+def test_the_page_names_the_bot_what_it_reads_and_the_expiry(
     site: dict[str, Any], store: Store
 ) -> None:
     page = _sign_in(_client(), _link())
@@ -166,8 +166,7 @@ def test_the_page_names_the_bot_what_it_reads_the_audiences_and_the_expiry(
     assert "<td>support</td><td>writer</td>" in text and "<td>faq</td><td>viewer</td>" in text
     # It lists a writer role, so it asks to act, not to read.
     assert "Let <b>helpdesk</b> act as you?" in text and "asks to act as you" in text
-    assert "no more than the role shown, nor more than you can do" in text
-    assert "Audiences: only you" in text and "Until: " in text
+    assert "Until: " in text and "Audiences" not in text and "nor more than" not in text
     assert "helpdesk.example.com" in text
     assert store.rows == []
 
@@ -208,6 +207,48 @@ async def test_a_revoked_person_signing_in_at_the_identity_provider_is_refused(
     body = page.body.decode()
     assert page.status_code == 403 and "Your sign-in is revoked" in body
     assert 'name="ticket"' not in body and store.rows == []
+
+
+@pytest.mark.parametrize("now", [None, 4, 3], ids=["disabled", "version-changed", "unchanged"])
+def test_an_approval_through_an_org_connection_that_changed_records_nothing(
+    now: int | None, site: dict[str, Any], store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when Approve records a consent through an org connection disabled or changed
+    since the sign-in started at it, as a connect approval never mints through one."""
+    import asyncio
+    from types import SimpleNamespace
+
+    from server.auth import delegation_page, org_connections
+
+    via = org_connections.Via("acme", "conn-1", "https://idp.acme.example", 3)
+    pending = {"kind": "delegation", "link": _link(), **via.pending_fields()}
+    page = asyncio.run(delegation_page.consent_page(pending, PEOPLE["ada"], "ada@example.com"))
+    ticket = re.search(r'name="ticket" value="([^"]+)"', page.body.decode())
+    assert ticket is not None
+    serving = None if now is None else SimpleNamespace(connection_id="conn-1", version=now)
+    monkeypatch.setattr(org_connections, "serving", AsyncMock(return_value=serving))
+    client = _client()
+    r = _decide(client, ticket.group(1), "approve")
+    if now == 3:
+        assert r.status_code == 303 and len(store.rows) == 1
+        return
+    assert r.status_code == 400 and "This approval has expired" in r.text
+    assert store.rows == []
+    # The ticket is taken: the same approval sent again answers the same.
+    assert _decide(client, ticket.group(1), "approve").status_code == 400
+
+
+def test_an_approval_whose_code_is_not_signed_says_it_was_recorded(
+    site: dict[str, Any], store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the page answers "Not recorded" for a consent it recorded: the person
+    would approve again and believe the first approval never took."""
+    client = _client()
+    ticket = _ticket(_sign_in(client, _link()))
+    monkeypatch.setattr(consent, "_code", Mock(side_effect=RuntimeError("keyring went stale")))
+    r = _decide(client, ticket, "approve")
+    assert r.status_code == 503 and "Approved, but the bot was not told" in r.text
+    assert "Not recorded" not in r.text and "req-2" in r.text and len(store.rows) == 1
 
 
 def test_a_cutoff_after_the_page_was_shown_refuses_its_approval(

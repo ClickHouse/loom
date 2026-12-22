@@ -2231,13 +2231,9 @@ CREATE TABLE IF NOT EXISTS loom.delegation_consents
     `bot_id` String,
     `person_id` String,
     `consent_id` String,
-    `kind` LowCardinality(String) DEFAULT 'person',
-    `group_name` String DEFAULT '',
     `ns_roles` Array(Tuple(
         String,
         String)),
-    `audiences` Array(String) DEFAULT [],
-    `client_kind` LowCardinality(String) DEFAULT 'confidential',
     `granted_by` String,
     `granted_at` DateTime64(3),
     `expires_at` DateTime64(3),
