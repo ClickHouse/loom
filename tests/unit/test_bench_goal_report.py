@@ -247,6 +247,29 @@ def test_a_malformed_manifest_is_refused_naming_the_file_and_the_key(
     assert (code, capsys.readouterr().err) == (2, f"goal_report: refused: {refusal}\n")
 
 
+@pytest.mark.parametrize(
+    ("calibration", "cause"),
+    [
+        ({"fpr": 0.05, "n_pos": 200, "n_neg": 200}, "no 'tpr'"),
+        # Written as `Infinity`: `int()` raises an OverflowError, not a ValueError.
+        (
+            {"tpr": 0.9, "fpr": 0.05, "n_pos": float("inf"), "n_neg": 200},
+            "cannot convert float infinity to integer",
+        ),
+    ],
+)
+def test_a_calibration_file_it_cannot_read_is_refused_naming_the_file_once(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], calibration: dict[str, float], cause: str
+) -> None:
+    w = gw.world()
+    w.calibration = calibration
+    path = gw.write(w, tmp_path / "records")
+    code = gr.main(["--from", str(path), "--out", str(tmp_path / "out")])
+    file = path.parent / "run" / "calibration.json"
+    why = f"{file} cannot be read as a calibration file (tpr, fpr, n_pos, n_neg): {cause}"
+    assert (code, capsys.readouterr().err) == (2, f"goal_report: refused: {why}\n")
+
+
 # ---------------------------------------------------------------- verdict sentences
 
 

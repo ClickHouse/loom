@@ -484,12 +484,7 @@ async def _reconcile(
     if store == "clickhouse":
         await _print_republication(after)
     if not apply:
-        with _timed(steps, "source_cleanup"):
-            failed = await _private_sources(ch, apply=False, restored=store)
-        if store == "postgres" and not failed:
-            await _source_requests(after, apply=False, ch=ch, steps=steps)
-        await _records(after, apply=False, ch=ch, steps=steps)
-        return max(failed, await _transfers(ch, store, apply=False, live=live, steps=steps))
+        return await _dry_run(ch, store, after, live=live, steps=steps)
     from server.code.app.index import repo_registry
 
     await _code_repos_mirror(ch, steps)
@@ -525,11 +520,14 @@ async def _reconcile(
         [*erasures, *still_open], point, steps
     ):
         return 1
-    failed = await _erasures(ch, store, point, erasures, still_open, steps)
-    failed += await _index_reset(steps)
+    # Before the erasures: a replay runs beside the legal holds the restored store holds.
+    if not await _legal_holds(ch, store, apply=True, steps=steps):
+        return 1
+    unfinished = await _erasures(ch, store, point, erasures, still_open, steps)
+    failed = unfinished + await _index_reset(steps)
     if store == "clickhouse":
         # After the erasures: a row republished before one ran would be deleted with it.
-        await _republish(after, ch, steps)
+        await _republish(after, ch, steps, held=not unfinished)
     await _records(after, apply=True, ch=ch, steps=steps)
     with _timed(steps, "redactions") as step:
         step.rows = len(redactions)
@@ -606,9 +604,29 @@ async def _unindexed_transfers(ch: Any, *, apply: bool) -> Any:
     return found
 
 
-async def _republish(after: datetime, ch: Any, steps: list[StepTime]) -> None:
+async def _dry_run(
+    ch: Any, store: Restored, after: datetime, *, live: bool, steps: list[StepTime]
+) -> int:
+    """What a dry run lists past the erasures and redactions: the source cleanup, after a
+    Postgres restore the sources to list in full again, the legal holds the restored
+    store is behind on, the record heads and projection records to send again or close,
+    and after a Postgres restore the instance transfers to end. Its exit code."""
+    with _timed(steps, "source_cleanup"):
+        failed = await _private_sources(ch, apply=False, restored=store)
+    if store == "postgres" and not failed:
+        await _source_requests(after, apply=False, ch=ch, steps=steps)
+    if not await _legal_holds(ch, store, apply=False, steps=steps):
+        return 1
+    await _records(after, apply=False, ch=ch, steps=steps)
+    return max(failed, await _transfers(ch, store, apply=False, live=live, steps=steps))
+
+
+async def _republish(after: datetime, ch: Any, steps: list[StepTime], *, held: bool) -> None:
     """After a ClickHouse restore: the memory rows committed since `after` published
-    again, then the knowledge documents held for publication."""
+    again, then, with `held`, the knowledge documents held for publication. Without it,
+    when an erasure did not complete, they stay held: the erasure runs again at the next
+    run, and its record of held documents reads which addresses ClickHouse lists, so it
+    must list then what the restore brought back and no head committed since."""
     from server.knowledge.app import restore_reconcile as knowledge_reconcile
     from server.memory.app import restore_reconcile
 
@@ -619,6 +637,9 @@ async def _republish(after: datetime, ch: Any, steps: list[StepTime]) -> None:
             f"  republished: {sent.rows} memory rows; older vectors retired under "
             f"{sent.retired} heads that serve no search document"
         )
+    if not held:
+        print("  published: no knowledge document, since an erasure did not complete")
+        return
     with _timed(steps, "publish") as step:
         step.rows = await knowledge_reconcile.publish_held()
         print(f"  published: {step.rows} knowledge documents")
@@ -750,8 +771,10 @@ async def _erasures(
 ) -> int:
     """The completed erasures run again, then the open ones left to the recovery worker:
     how many did not complete. An entry whose run raises is counted and the rest run:
-    the republication runs whatever an erasure did. After a Postgres restore the registry's
-    mirror then takes the deliveries the replays owe it (`_land_namespaces_mirror`)."""
+    the republication of memory rows runs whatever an erasure did, and the knowledge
+    documents held for publication are published only when every entry completed
+    (`_republish`). After a Postgres restore the registry's mirror then takes the
+    deliveries the replays owe it (`_land_namespaces_mirror`)."""
     from server.erasure.app import replay as erasure_replay
     from server.erasure.store.steps_pg import threads_copy_unchecked
 
@@ -890,6 +913,36 @@ async def _copy_refusals_back(
             return False
         step.rows = copied
         print(f"  refusal rows in ClickHouse's twin: {copied}, each copied where missing")
+    return True
+
+
+async def _legal_holds(ch: Any, store: Restored, *, apply: bool, steps: list[StepTime]) -> bool:
+    """The restored store brought up to the other's newer row of each legal hold, before
+    any erasure runs again: after a ClickHouse restore the recorded rows ClickHouse lacks
+    or holds at an older version are inserted there, after a Postgres restore the
+    ClickHouse rows the record lacks or holds at an older version are recorded
+    (`server.knowledge.app.legal_holds_boot`). The dry run lists them. False, with the
+    failure printed, when they were not all brought forward; then nothing else runs."""
+    from server.erasure.store import org_deletions
+    from server.knowledge.app import legal_holds_boot
+
+    with _timed(steps, "legal_holds") as step:
+        if store == "clickhouse":
+            found = await _run_entry(legal_holds_boot.write_back(ch, apply=apply))
+        else:
+            found = await _run_entry(
+                legal_holds_boot.record_behind(ch, org_deletions.past_batches, apply=apply)
+            )
+        if found == "failed":
+            print(
+                "loom reconcile: the legal holds were not brought forward, and no erasure "
+                "was run again; run again",
+                file=sys.stderr,
+            )
+            return False
+        step.rows = len(found.behind)
+        for line in legal_holds_boot.lines(found, store, apply=apply):
+            print(line)
     return True
 
 

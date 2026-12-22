@@ -1731,6 +1731,14 @@ export async function installApi(page: Page, options: InstallOptions = {}): Prom
             connect_url: `/settings/connected-accounts?kind=${kind}`,
           })),
         });
+      case "/v1/delegation.list":
+        return json({
+          org: String(body.org ?? ""),
+          scope: "own",
+          delegations: [],
+          next_cursor: "",
+          last_use_unread: false,
+        });
       // Well-shaped empties for the four reads of Health's namespace section, which its Is it
       // good tab opens with every other section of that tab; the default answer's bare rows
       // would make them throw.

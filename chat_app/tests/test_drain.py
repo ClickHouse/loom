@@ -13,6 +13,7 @@ from loom_chat_app import intake
 from loom_chat_app.adapters.base import Posted, Target
 from loom_chat_app.adapters.testing import MemoryPlatform
 from loom_chat_app.lifecycle import Runner
+from loom_chat_app.renderer import ir
 from loom_chat_app.scheduler import Scheduler
 from loom_chat_app.store.base import Store, turn_id
 
@@ -72,8 +73,10 @@ async def test_a_turn_drained_after_its_post_settles_from_it_without_asking_agai
 
     posting = platform.post
 
-    async def post_then_hang(target: Target, text: str, *, metadata: Mapping[str, str]) -> Posted:
-        await posting(target, text, metadata=metadata)
+    async def post_then_hang(
+        target: Target, payload: ir.Rendered, *, metadata: Mapping[str, str]
+    ) -> Posted:
+        await posting(target, payload, metadata=metadata)
         await asyncio.Future()  # the post is in chat; the drain cancels the call here
         raise AssertionError("unreachable")
 

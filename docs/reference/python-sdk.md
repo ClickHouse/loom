@@ -564,6 +564,32 @@ it never uses, with the counts behind each hint) and logs up to three hints.
 `await bot.guide()` returns how to use Loom as Markdown (`mentor.guide`), for the
 system prompt of an agent with no plugin; `part="reference"` lists every plane.
 
+## Reading as a person
+
+A bot registered to read as people (`delegation` on, a key in `LOOM_CLIENT_KEY_*`) gets a
+token that reads as one person from `agent.delegation`, a `DelegationClient`:
+
+- `await agent.delegation.token_for(person, *, client_state="", refused="")` answers a
+  `DelegatedToken` (`access_token`, `expires_at` in Unix seconds, `consent_expires_at`, and
+  `renewal_link` within the renewal notice). It hands out the cached token while it has
+  30 s left, and exchanges the person's refresh grant with a fresh proof of the bot's key
+  otherwise, or when `refused` is the token a call just answered 401 for. With no grant, or
+  one whose consent was revoked or ended, it raises `DelegationRequired` (an
+  `AuthInvalid`) whose `consent_link` the bot shows that person alone. `client_state` rides
+  through the approval to the return URL.
+- `await agent.delegation.redeem(code, person=person)` turns the `code` the approval sent
+  the return URL into the person's grant.
+
+The return URL is `LOOM_DELEGATION_RETURN_URL`, one of the bot's registered redirect URIs;
+`token_for` raises `ValueError` without one, and `AuthInvalid` for an agent with no bot key.
+Grants and PKCE verifiers live in a `GrantStore` (`get`, `put` and `drop` by key), by
+default a `MemoryGrantStore` in the process, which logs a warning on its first link. A bot
+on several replicas, or one that restarts, passes its own once:
+`agent.delegation = DelegationClient(agent, store=..., return_url=...)`. The `repr` of a
+`DelegatedToken` shows neither the token nor the link. The
+[headless bots guide](../guides/headless-bots.md#reading-as-the-person-who-asks) shows the
+loop a bot runs each turn.
+
 ## Publications
 
 `bot.publication(publication_id)` writes a set of documents, or other writes, that

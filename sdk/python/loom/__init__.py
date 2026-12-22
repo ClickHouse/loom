@@ -30,6 +30,7 @@ from loom.capabilities import Capabilities
 from loom.client import OpsClient
 from loom.credentials import login, logout, whoami
 from loom.datapack import Datapack
+from loom.delegation import DelegatedToken, DelegationClient, GrantStore, MemoryGrantStore
 from loom.errors import (
     INVALID_RESPONSE_CODE,
     NETWORK_ERROR_CODE,
@@ -37,6 +38,7 @@ from loom.errors import (
     AuthInsufficient,
     AuthInvalid,
     BackendUnavailable,
+    DelegationRequired,
     ErrorCategory,
     IdempotentConflict,
     Locked,
@@ -80,10 +82,15 @@ __all__ = [
     "CallResult",
     "Capabilities",
     "Datapack",
+    "DelegatedToken",
+    "DelegationClient",
+    "DelegationRequired",
     "ErrorCategory",
+    "GrantStore",
     "IdempotentConflict",
     "Locked",
     "LoomError",
+    "MemoryGrantStore",
     "NotAppliedError",
     "NotFound",
     "OlderReplicaError",

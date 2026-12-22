@@ -221,7 +221,7 @@ async def _holder(org: str, namespaces: Sequence[str], recorded: datetime) -> st
         if await leases.has_live_holder(entry_lease_name(org, ns)):
             return f"a compiler-tier pass holds the entry lock of {ns!r}"
         if await leases.has_live_holder(refresh_lease_name(org, ns)):
-            return f"a code.refresh pass is indexing {ns!r}"
+            return f"the refresh lease of {ns!r} is held"
     landed_by = recorded + timedelta(seconds=1 + PART_LEASE_TTL_S + LEDGER_CLOCK_MARGIN_S)
     if shipped and _now() < landed_by:
         ns = min(shipped)

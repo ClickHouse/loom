@@ -74,6 +74,8 @@ from server.code.domain.index.state import (
     IndexState,
     chain_detail,
     heal_recorded,
+    language_stamp_key,
+    stage_stamp_key,
     stamps_shipped,
 )
 from server.code.store.index import CodeRepo, build_row, counts_fingerprint
@@ -698,10 +700,8 @@ def header_stamps(header: PathsHeader) -> dict[str, str]:
         SHIPMENT_STAMPS_KEY: _canonical(stamps),
         SHIPMENT_SETTINGS_KEY: _canonical(header.settings),
     }
-    held |= {f"extractor_stamp_{s}": header.stage_stamps.get(s, "") for s in STAGES}
-    held |= {
-        f"extractor_stamp_lang_{f}": header.language_stamps.get(f, "") for f in LANGUAGE_FAMILIES
-    }
+    held |= {stage_stamp_key(s): header.stage_stamps.get(s, "") for s in STAGES}
+    held |= {language_stamp_key(f): header.language_stamps.get(f, "") for f in LANGUAGE_FAMILIES}
     return held
 
 
@@ -731,10 +731,10 @@ async def _record_stamps(run: _Run, state: IndexState) -> None:
         return
     if stamps_shipped(state) and all(_recorded(state, k) == v for k, v in held.items()):
         return
-    stages = {s: held[f"extractor_stamp_{s}"] for s in STAGES}
-    families = {f: held[f"extractor_stamp_lang_{f}"] for f in LANGUAGE_FAMILIES}
-    had_stages = {s: _recorded(state, f"extractor_stamp_{s}") for s in STAGES}
-    had_families = {f: _recorded(state, f"extractor_stamp_lang_{f}") for f in LANGUAGE_FAMILIES}
+    stages = {s: held[stage_stamp_key(s)] for s in STAGES}
+    families = {f: held[language_stamp_key(f)] for f in LANGUAGE_FAMILIES}
+    had_stages = {s: _recorded(state, stage_stamp_key(s)) for s in STAGES}
+    had_families = {f: _recorded(state, language_stamp_key(f)) for f in LANGUAGE_FAMILIES}
     await _record_stage_stamps(run.repo, run.cfg, stages, had_stages, "shipment")
     await _record_language_stamps(run.repo, run.cfg, families, had_families, "shipment")
     for key in (SHIPMENT_STAMPS_KEY, SHIPMENT_SETTINGS_KEY):

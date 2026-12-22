@@ -173,11 +173,15 @@ async def require_fleet(ch: Any, migration: int) -> None:
 
 
 class Refused(Exception):
-    """A proof Loom does not accept; `error` is the OAuth error code."""
+    """A proof Loom does not accept; `error` is the OAuth error code, and `extra` the
+    fields the answer carries beside it, each a string the server built."""
 
-    def __init__(self, error: str, description: str = "") -> None:
+    def __init__(
+        self, error: str, description: str = "", *, extra: dict[str, str] | None = None
+    ) -> None:
         super().__init__(description or error)
         self.error, self.description = error, description
+        self.extra = extra or {}
 
 
 # The token subject of a machine identity: `sa:<name>`, its agents' `sa:<name>:<agent>`.
