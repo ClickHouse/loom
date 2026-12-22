@@ -181,12 +181,6 @@ def _missing(workflow: dict, needed: dict[str, str]) -> list[str]:
     ]
 
 
-def _roots(name: str, workflow: dict) -> list[Path]:
-    # The lab's run step starts dev/contributor-lab/bootstrap.sh, whose check.py runs `_TESTS`.
-    run_elsewhere = _lab_tests() if name == _LAB else []
-    return _job_roots(_sparse_checkout(workflow)[1], ROOT, run_elsewhere)
-
-
 @pytest.mark.parametrize("name", _WORKFLOWS)
 def test_the_sparse_checkout_and_path_filters_carry_every_imported_tests_module(
     name: str,
@@ -194,7 +188,10 @@ def test_the_sparse_checkout_and_path_filters_carry_every_imported_tests_module(
     """Fails when a tests/ module the job imports is missing from the sparse checkout or a
     path filter; the message names each file and the lines to add."""
     workflow = yaml.safe_load((ROOT / name).read_text())
-    missing = _missing(workflow, _closure(_roots(name, workflow), ROOT))
+    _, job, _ = _sparse_checkout(workflow)
+    # The lab's run step starts dev/contributor-lab/bootstrap.sh, which runs check.py's `_TESTS`.
+    roots = _job_roots(job, ROOT, _lab_tests() if name == _LAB else [])
+    missing = _missing(workflow, _closure(roots, ROOT))
     assert not missing, f"{name} leaves out tests/ modules its job imports:\n" + "\n".join(missing)
 
 
