@@ -79,6 +79,7 @@ PASSTHROUGH: Final = (
     "formats",
     "block_types",
     "brute_force",
+    "rerank",
 )
 
 

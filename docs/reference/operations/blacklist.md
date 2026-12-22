@@ -20,7 +20,7 @@ Refuse future memory writes whose value matches a pattern.
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `pattern` | `str` | required | The text to refuse: as a substring in any case (in a stored value its ASCII letters, in plain text every letter), or as a regex of at most 256 characters, as written (`(?i)` ignores case). |
 | `pattern_type` | `Literal['substring', 'regex']` | `'substring'` | `substring` (plain text) or `regex` (RE2, on writes and in the sweep; bounded at add). |
-| `scope` | `Literal['namespace', 'org', 'global']` | `'namespace'` | Reach: `namespace` (this one), `org` (every namespace; needs org admin) or `global` (every tenant; needs platform admin). |
+| `scope` | `Literal['namespace', 'org', 'global']` | `'namespace'` | Reach: `namespace` (this one), `org` (every namespace; needs org admin) or `global` (every tenant; needs platform admin); MCP serves `namespace` only. |
 | `reason` | `str` | `''` | Why the pattern exists; stored and listed. |
 | `created_by` | `str` | `''` | Author recorded only when the call has no authenticated principal to stamp. |
 | `sweep` | `bool` | `False` | Also tombstone the live rows the pattern already matches: inside this org, and inside the namespace for a namespace-scoped pattern. |

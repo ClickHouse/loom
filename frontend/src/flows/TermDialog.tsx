@@ -80,6 +80,8 @@ const ATTRIBUTE_TYPES: RelationAttributeType[] = ["keyword", "enum", "number", "
 const NONE = "-";
 // The endpoint types a direction offers when its end allows any.
 const ANY_END = ["item", "entity"];
+// The shortest endpoint type the wire takes (`item`).
+const ENDPOINT_MIN = 4;
 const RELATION_FIELDS = Object.keys(RELATION_DEFAULTS) as (keyof RelationFields)[];
 // The order a name check names the terms it found in: the ones a register would refuse first.
 const STATUS_ORDER: Record<OntologyStatus, number> = { accepted: 0, pending: 1, tombstoned: 2 };
@@ -244,6 +246,19 @@ function takenWords(name: string, other: OntologyEntry): string {
  *  verb with none as a memory verb (`RelationDef.has_relation_fields`). */
 const hasRelationFields = (f: Partial<RelationFields>) =>
   RELATION_FIELDS.some((k) => !same(f[k] ?? RELATION_DEFAULTS[k], RELATION_DEFAULTS[k]));
+
+/** A relation's fields without the values the wire refuses while they are typed, an
+ *  attribute with no name yet and an endpoint type shorter than any: the line is asked of the
+ *  rest, so typing them does not replace it with the wire's refusal. */
+const typedSoFar = (f: RelationFields): RelationFields => {
+  const typed = (types: string[]) => types.filter((v) => v.length >= ENDPOINT_MIN);
+  return {
+    ...f,
+    from_types: typed(f.from_types),
+    to_types: typed(f.to_types),
+    attributes: f.attributes.filter((a) => a.name),
+  };
+};
 
 /** The form relation spellings are compared in (server/identity/domain/relations.py::fold). */
 const foldSpelling = (s: string) =>
@@ -472,28 +487,25 @@ export function TermDialog({
   const written = refs.filter((r) => r.text.trim());
   const refKeys = written.map((r) => r.key);
 
-  /** The fields of a save that make the line an agent reads: the description and status
-   *  always, and the usage notes, code refs, aliases and transitive only when the person
-   *  changed them. The line is asked of these, so it shows what a save stores. */
-  const lineChanges = (): Omit<TryTerm, "kind" | "name"> => {
+  /** The fields of a save that the line is asked of: the description and status always; the
+   *  usage notes, code refs, aliases and transitive, which make the line an agent reads, only
+   *  when the person changed them; and a relation's other fields the person changed, from
+   *  `fields`, which decide the aliases it serves (with every one at its default, a seed
+   *  relation's). So the line shows what a save stores, and refuses what a save would. */
+  const checkedChanges = (fields = relationFields()): Omit<TryTerm, "kind" | "name"> => {
     const out: Omit<TryTerm, "kind" | "name"> = { description: form.description, status: form.status };
     if (form.usage_notes !== loaded.usage_notes) out.usage_notes = form.usage_notes;
     const sentRefs = written.map(sentRef);
     if (!same(sentRefs, entry?.code_refs_declared ?? [])) out.code_refs = sentRefs;
     if (kind !== "attribute" && !same(list(aliases), loaded.aliases)) out.aliases = list(aliases);
-    if (kind === "relation_verb" && form.transitive !== loaded.transitive) out.transitive = form.transitive;
-    return out;
-  };
-
-  /** Every field a save sends: the line's, the cardinality, and a relation's other fields
-   *  the person changed. */
-  const changes = (): TermChanges => {
-    const out: TermChanges = { ...lineChanges(), cardinality: form.cardinality };
     if (kind !== "relation_verb") return out;
-    const fields = relationFields();
+    if (form.transitive !== loaded.transitive) out.transitive = form.transitive;
     for (const k of RELATION_FIELDS) if (!same(fields[k], loaded[k])) Object.assign(out, { [k]: fields[k] });
     return out;
   };
+
+  /** Every field a save sends: the checked ones and the cardinality. */
+  const changes = (): TermChanges => ({ ...checkedChanges(), cardinality: form.cardinality });
 
   /** Where a refusal of `sent` shows: its field, else the dialog's line. `sentKeys` are the
    *  form keys of the refs `sent` holds, in order. */
@@ -556,10 +568,11 @@ export function TermDialog({
     return null;
   };
 
-  // The line an agent reads, asked of the fields of a save that make it. Its refusal of a
+  // The line an agent reads, asked of the fields of a save its checks read. Its refusal of a
   // field is placed as a save's would be; one that names no field is the line's own failure.
   // A taken name is not asked of: the server would render the term that holds it.
-  const ask: PreviewAsk | null = name && !taken ? { entry: { kind, name, ...lineChanges() }, refKeys } : null;
+  const ask: PreviewAsk | null =
+    name && !taken ? { entry: { kind, name, ...checkedChanges(typedSoFar(relationFields())) }, refKeys } : null;
   const preview = useLinePreview(scope, ask, (e, a) => {
     const r = refusalOf(e, a.entry, a.refKeys);
     return r.line === undefined ? r : null;

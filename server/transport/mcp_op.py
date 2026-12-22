@@ -354,6 +354,37 @@ _TRACKER_CREDENTIAL = _credential_instead(
     "the user enters it under Trackers on the dashboard's Repositories page"
 )
 
+
+def _org_admin_change(what: str) -> str:
+    """The refusal of a change to an org's administration that no dashboard page makes:
+    the org admin who does `what` makes it over HTTP, an SDK or the CLI."""
+    return person_decision(
+        f"over HTTP or an SDK, where an org admin {what}",
+        "the CLI's `loom call` with this operation",
+    )
+
+
+# One text for the reads of what an org trusts: its sign-in connections, token issuers
+# and mail domains.
+_ORG_TRUST_READ = operator_read("over HTTP or an SDK", "the CLI's `loom call` with this operation")
+# One text for both alias changes: the Users page makes them.
+_ALIAS_CHANGE = person_decision(
+    "in the dashboard, where an org admin opens Users → a person → Aliases",
+    "the CLI's `loom call` with this operation",
+)
+# One text for both changes to the extraction rules: the Guardrails page makes them.
+_EXTRACTION_RULES = person_decision(
+    "on the dashboard's Guardrails page, where an org admin sets or removes the extraction "
+    "rules of the org or of a namespace",
+    "`loom guardrails rules set` or `loom guardrails rules clear`, each a dry run until "
+    "`--apply` (the SDK CLI)",
+)
+# One text for both changes to a projection failure: the Health page makes them.
+_PROJECTION_REPAIR = person_decision(
+    "on the dashboard's Health page, where an org admin retries or dismisses a projection failure",
+    "the CLI's `loom call` with this operation",
+)
+
 # What an agent does instead of an op hidden from MCP. A model that reaches
 # for one ("write two facts in one call", a locked key) would otherwise read
 # "no op reachable" plus look-alikes and guess: a help call, a grep of the
@@ -495,6 +526,35 @@ _INSTEAD: dict[str, str] = {
     "org.sso.set": _credential_instead(
         "an org admin sets the org's sign-in secret through the API or an SDK"
     ),
+    "org.sso.get": _ORG_TRUST_READ,
+    "org.sso.delete": _org_admin_change("removes the org's sign-in connection"),
+    "org.issuers.get": _ORG_TRUST_READ,
+    "org.issuers.set": _org_admin_change("registers the org's token issuers"),
+    "org.issuers.delete": _org_admin_change("removes the org's token issuers"),
+    "org.domain.add": _org_admin_change("verifies the org's mail domain"),
+    "org.domain.verify": _org_admin_change("verifies the org's mail domain"),
+    "org.domain.list": _ORG_TRUST_READ,
+    "org.domain.remove": _org_admin_change("releases the org's mail domain"),
+    "org.set_retention": _org_admin_change("sets the org's default retention"),
+    "person.alias_add": _ALIAS_CHANGE,
+    "person.alias_remove": _ALIAS_CHANGE,
+    "extraction_policy.set": _EXTRACTION_RULES,
+    "extraction_policy.clear": _EXTRACTION_RULES,
+    "org.set_model_calls": person_decision(
+        "on the dashboard's Guardrails page, where an org admin switches the org's model "
+        "calls off or on",
+        "the CLI's `loom call` with this operation",
+    ),
+    "admin.users": (
+        f"{OPERATOR_READ}, on the dashboard's Users page, or the CLI's `loom call` with this "
+        f"operation; to read who reaches one namespace, call grants.list. {_TELL_THE_USER}"
+    ),
+    "ops.projection_failures.list": operator_read(
+        "on the dashboard's Health page, under Projection failures",
+        "the CLI's `loom call` with this operation",
+    ),
+    "ops.projection_failures.resolve": _PROJECTION_REPAIR,
+    "ops.projection_failures.retry": _PROJECTION_REPAIR,
     "memory.search": "call loom_search (memory, profile, knowledge and conversations in one call)",
     "memory.recall": "call conversation.search with phrase or thread_id, or loom_search",
     "namespace.list": "call namespace.list_mine",
@@ -638,6 +698,14 @@ _PERSON_FIELD_INSTEAD = {
         "privacy --dry-run`, then the same command with `--confirm <source> --preview-sha256 "
         "<hash>` (the SDK CLI). The same call without mode is served: it excludes the "
         f"document restorably. {_NO_WORKAROUND}"
+    ),
+    "scope": (
+        "An org admin adds a never-save pattern for the whole org, and a platform admin one "
+        "for the deployment: in the dashboard (Settings → Memory → Never save, with the "
+        'scope Org or Global) or with `loom guardrails never-save add "<pattern>" '
+        "--namespace <ns> --scope org` or `--scope global` (the SDK CLI). The same call "
+        "without scope is served: "
+        f"its pattern refuses the writes of this namespace that match it. {_NO_WORKAROUND}"
     ),
     "delete_documents": (
         "A person removes a source's documents for good, which cannot be restored: in the "

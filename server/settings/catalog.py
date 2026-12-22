@@ -25,7 +25,7 @@ from dataclasses import field as dataclass_field
 from email.message import EmailMessage
 from email.utils import getaddresses
 from types import MappingProxyType
-from typing import Annotated, Any, Final, Literal
+from typing import Annotated, Any, Final, Literal, get_args
 from urllib.parse import urlsplit
 
 import httpx
@@ -54,7 +54,7 @@ from server.settings._env import (
     decode_json_or_b64,
     json_map_items,
 )
-from server.settings._live import LIVE
+from server.settings._live import LIVE, UNECHOED
 
 # Validation context of a check of values already loaded (`Settings.validated`): what a
 # load said about them is not said again.
@@ -2361,7 +2361,9 @@ class CodeSettings(BaseModel):
     # values as the per-request `rerank`: a builtin or a name in
     # LOOM_RERANK_ENDPOINTS_JSON; rerank="none" turns it off). Empty = no default rerank.
     # A builtin:local alias that is not pinned or that LOOM_LOCAL_RERANKERS does not list
-    # fails the load; with no fastembed the server refuses to start.
+    # fails the load; with no fastembed the server refuses to start. A name no endpoint of
+    # the URL map holds reranks nothing, and the health finding rerank_endpoint_unmatched
+    # says so.
     code_search_rerank_default: str = ""
     # Prose question kinds the default rerank applies to (`any` = all);
     # symbol-shaped or constrained searches are never default-reranked.
@@ -3088,7 +3090,9 @@ class KnowledgeSettings(BaseModel):
     # A builtin:local alias that is not pinned or that LOOM_LOCAL_RERANKERS does not list
     # fails the load; a live change naming one is refused, and a stored override a replica
     # cannot run is ignored there. With no fastembed the server refuses to start, and a
-    # live change to builtin:local is logged once as not used.
+    # live change to builtin:local is logged once as not used. A live change naming no
+    # endpoint of the URL map is refused; such a name from the environment reranks nothing,
+    # and the health finding rerank_endpoint_unmatched says so.
     knowledge_search_rerank_default: Annotated[str, LIVE] = ""
     # How many fused hits a rerank reads (the legs fetch at least this many);
     # builtin:local scores at most the first 30, the rest keeping their fused order.
@@ -3098,8 +3102,15 @@ class KnowledgeSettings(BaseModel):
     knowledge_search_rerank_excerpt_chars: Annotated[int, LIVE] = Field(
         default=800, ge=100, le=4000
     )
-    # Seconds a knowledge.search waits on its reranker before it keeps the fused order.
+    # Seconds a document search waits on its reranker before it keeps the fused order,
+    # for an endpoint with no timeout_s of its own (rerank_endpoint_options_json).
     knowledge_search_rerank_timeout_s: Annotated[float, LIVE] = Field(default=8.0, gt=0)
+    # Share of a rerank endpoint's calls over 15 minutes that end in a timeout or an
+    # error, above which the LoomRerankSkipping alert fires for the endpoint. Exported as
+    # the gauge loom.rerank.skip_incident_share, so the alert reads the value in force.
+    knowledge_search_rerank_skip_incident_share: Annotated[float, LIVE] = Field(
+        default=0.2, ge=0.01, le=1.0
+    )
     # How many passage authors, 1 to 200, a search hit's `locator.authors` lists;
     # `locator.authors_total` counts them all.
     knowledge_hit_authors_max: Annotated[int, LIVE] = Field(default=20, ge=1, le=200)
@@ -5202,10 +5213,11 @@ class MemorySearchSettings(BaseModel):
     # it as one more leg; off serves the request with no rewrite, named in `applied`.
     search_rewrite_enabled: Annotated[bool, LIVE] = False
 
-    # Seconds memory.search's reranker (a named endpoint of rerank_endpoints_json,
-    # builtin:cohere, builtin:openai or builtin:local) may take to answer, connect
-    # included; past it the search keeps its input order and says so in `degraded`. It
-    # also bounds builtin:local for code.search.
+    # Seconds memory.search's reranker (builtin:cohere, builtin:openai, builtin:local, or a
+    # named endpoint of rerank_endpoints_json with no timeout_s of its own in
+    # rerank_endpoint_options_json) may take to answer, connect included; past it the
+    # search keeps its input order and says so in `degraded`. It also bounds builtin:local
+    # for code.search.
     memory_search_rerank_timeout_s: Annotated[float, LIVE] = Field(default=8.0, gt=0)
     # Places a memory or knowledge search hit moves down within the served results when
     # its linked code (or a knowledge hit's section's described code) changed, was not
@@ -6466,6 +6478,175 @@ def local_rerank_refusal(name: str, served: tuple[str, ...], *, package: bool = 
 
 # A configured rerank endpoint's name: what a request or a namespace sends instead of a URL.
 RERANK_NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
+# The request shapes a rerank endpoint takes: Loom's candidate contract (`loom`), or the
+# common body {query, documents, top_n} read back as results[{index, relevance_score}].
+RerankShape = Literal["loom", "common"]
+RERANK_SHAPES: Final[tuple[RerankShape, ...]] = get_args(RerankShape)
+# The bounds of a rerank endpoint's own timeout, in seconds.
+RERANK_TIMEOUT_MIN_S: Final = 0.05
+RERANK_TIMEOUT_MAX_S: Final = 60.0
+
+
+@dataclass(frozen=True)
+class RerankEndpoint:
+    """A configured rerank endpoint: its name and URL, the request shape it takes, and its
+    own timeout (None: the calling search's rerank timeout)."""
+
+    name: str
+    url: str
+    shape: RerankShape = "loom"
+    timeout_s: float | None = None
+
+
+def _rerank_name_refusal(setting: str, name: str) -> str:
+    """Why `name` is no rerank endpoint name in `setting`; "" when it is one."""
+    if RERANK_NAME_RE.fullmatch(name) and name != "none":
+        return ""
+    return (
+        f"{setting}: {name[:64]!r} is not a valid name "
+        "(letters, digits, '_' or '-', at most 64, not 'none')"
+    )
+
+
+@functools.lru_cache(maxsize=16)
+def rerank_options(raw: str) -> tuple[tuple[str, RerankShape, float | None], ...]:
+    """LOOM_RERANK_ENDPOINT_OPTIONS_JSON as (name, shape, timeout_s) entries, decoded and
+    checked once per raw value: each name a valid endpoint name, each entry an object of
+    `shape` (`loom` or `common`) and `timeout_s` (seconds within the bounds) alone.
+    ValueError naming the entry otherwise."""
+    if not raw.strip():
+        return ()
+    setting = "LOOM_RERANK_ENDPOINT_OPTIONS_JSON"
+    parsed = decode_json_or_b64(raw, "rerank_endpoint_options_json")
+    if not isinstance(parsed, dict):
+        raise ValueError(f"{setting} must be a JSON object")
+    out: list[tuple[str, RerankShape, float | None]] = []
+    for name, entry in parsed.items():
+        if refusal := _rerank_name_refusal(setting, str(name)):
+            raise ValueError(refusal)
+        if not isinstance(entry, dict) or set(entry) - {"shape", "timeout_s"}:
+            raise ValueError(f"{setting}: {name!r} takes an object of shape and timeout_s only")
+        shape = entry.get("shape", "loom")
+        if shape not in RERANK_SHAPES:
+            raise ValueError(f"{setting}: {name!r} shape is one of {', '.join(RERANK_SHAPES)}")
+        timeout = entry.get("timeout_s")
+        if timeout is not None and (
+            isinstance(timeout, bool)
+            or not isinstance(timeout, int | float)
+            or not RERANK_TIMEOUT_MIN_S <= timeout <= RERANK_TIMEOUT_MAX_S
+        ):
+            raise ValueError(
+                f"{setting}: {name!r} timeout_s is seconds from {RERANK_TIMEOUT_MIN_S} "
+                f"to {RERANK_TIMEOUT_MAX_S:g}"
+            )
+        out.append((str(name), shape, None if timeout is None else float(timeout)))
+    return tuple(out)
+
+
+def rerank_endpoint_map(raw: str) -> dict[str, str]:
+    """The rerank endpoints a LOOM_RERANK_ENDPOINTS_JSON value names, name → URL. A
+    caller passes the setting as it reads it, so an override reaches the next call."""
+    return dict(json_map_items(raw, "rerank_endpoints_json")) if raw.strip() else {}
+
+
+@functools.lru_cache(maxsize=16)
+def rerank_endpoints(urls: str, options: str) -> Mapping[str, RerankEndpoint]:
+    """The rerank endpoints of LOOM_RERANK_ENDPOINTS_JSON value `urls`, each joined with
+    its entry of LOOM_RERANK_ENDPOINT_OPTIONS_JSON value `options`, once per pair of
+    values; an options entry naming no endpoint is left out."""
+    url_of = rerank_endpoint_map(urls)
+    joined = {name: RerankEndpoint(name, url) for name, url in url_of.items()}
+    for name, shape, timeout_s in rerank_options(options):
+        if name in joined:
+            joined[name] = RerankEndpoint(name, url_of[name], shape, timeout_s)
+    return MappingProxyType(joined)
+
+
+# A rerank URL's fault when it holds userinfo, a query string or a fragment.
+_RERANK_URL_CARRIES: Final = "carries a credential or a query"
+
+
+@functools.lru_cache(maxsize=16)
+def rerank_tokens(raw: str) -> Mapping[str, str]:
+    """LOOM_RERANK_ENDPOINT_TOKENS_JSON as endpoint URL → bearer token, each URL without a
+    trailing `/` (`rerank_url_key`), decoded and checked once per raw value: each URL one
+    the URL map may hold (`rerank_url_fault`), and no two naming one URL. ValueError naming
+    the entry, never the URL or the token, otherwise."""
+    if not raw.strip():
+        return MappingProxyType({})
+    setting = "LOOM_RERANK_ENDPOINT_TOKENS_JSON"
+    out: dict[str, str] = {}
+    items = json_map_items(raw, "rerank_endpoint_tokens_json", strings_only=True)
+    for i, (url, token) in enumerate(items, 1):
+        if fault := rerank_url_fault(url):
+            raise ValueError(f"{setting}: entry {i} {fault}")
+        key = rerank_url_key(url)
+        if key in out:  # `https://x/v1` and `https://x/v1/`: one token would be dropped
+            raise ValueError(f"{setting}: entry {i} names the URL of an earlier entry again")
+        out[key] = token
+    return MappingProxyType(out)
+
+
+def rerank_url_key(url: str) -> str:
+    """What a token entry's URL and an endpoint's URL are matched by: the URL without a
+    trailing `/`, so `https://x/v1` and `https://x/v1/` name one endpoint, as extractor
+    tokens are matched."""
+    return url.rstrip("/")
+
+
+def rerank_url_fault(url: str) -> str:
+    """What keeps `url` from being a rerank endpoint's URL, which a stored and audited map
+    may show: not http(s) with a host, or holding userinfo, a query string or a fragment
+    (`_RERANK_URL_CARRIES`); "" when nothing does."""
+    parts = urlsplit(url)
+    if parts.scheme not in ("http", "https") or not parts.hostname:
+        return "is not an http(s) URL"
+    if parts.username is not None or parts.password is not None or parts.query or parts.fragment:
+        return _RERANK_URL_CARRIES
+    return ""
+
+
+# The LIVE fields `rerank_unmatched` joins, whose live write can leave an entry
+# unmatched; the token map and the code search default it also reads are read at startup
+# only.
+RERANK_JOINED_LIVE = frozenset(
+    {"rerank_endpoints_json", "rerank_endpoint_options_json", "knowledge_search_rerank_default"}
+)
+
+
+def rerank_unmatched(values: Any) -> list[str]:
+    """One sentence per entry of the token or options map of `values`, and per rerank
+    default, that names no endpoint of its URL map, with its effect, sorted: a token entry
+    by its place, an options entry or a default by its name, never a token or URL.
+    `values` is any object with the rerank settings' fields: the settings, or a copy of
+    their values. A default names an endpoint when it is an endpoint's name
+    (`RERANK_NAME_RE`, not `none`): a builtin or a URL names none."""
+    known = rerank_endpoint_map(values.rerank_endpoints_json)
+    served = {rerank_url_key(url) for url in known.values()}
+    defaults = (
+        ("LOOM_CODE_SEARCH_RERANK_DEFAULT", values.code_search_rerank_default.strip()),
+        ("LOOM_KNOWLEDGE_SEARCH_RERANK_DEFAULT", values.knowledge_search_rerank_default.strip()),
+    )
+    return sorted(
+        [
+            f"LOOM_RERANK_ENDPOINT_TOKENS_JSON: entry {i} names no URL of "
+            "LOOM_RERANK_ENDPOINTS_JSON, so its token is sent nowhere"
+            for i, url in enumerate(rerank_tokens(values.rerank_endpoint_tokens_json), 1)
+            if url not in served
+        ]
+        + [
+            f"LOOM_RERANK_ENDPOINT_OPTIONS_JSON: {name!r} names no endpoint of "
+            "LOOM_RERANK_ENDPOINTS_JSON, so its options are not used"
+            for name, _, _ in rerank_options(values.rerank_endpoint_options_json)
+            if name not in known
+        ]
+        + [
+            f"{env}: {name!r} names no endpoint of LOOM_RERANK_ENDPOINTS_JSON, so it "
+            "reranks nothing"
+            for env, name in defaults
+            if not _rerank_name_refusal(env, name) and name not in known
+        ]
+    )
 
 
 # RFC 9110 token characters: what an HTTP header name may hold.
@@ -7068,18 +7249,28 @@ class ProviderSettings(ModelSettings):
     llm_policy_by_traffic_class: Annotated[str, JsonObject] = '{"bench": {"llm_cache": true}}'
     # JSON {name: url}: the rerank endpoints a request's `rerank`, a namespace's
     # `rerank_endpoint`, LOOM_CODE_SEARCH_RERANK_DEFAULT and
-    # LOOM_KNOWLEDGE_SEARCH_RERANK_DEFAULT may name. Names are
-    # short identifiers, URLs http(s). Loom posts candidate text only to these. A
-    # secret: its URLs can carry a credential, though one in the query string is no key
-    # (model_endpoint_insecure_allowed).
-    rerank_endpoints_json: Annotated[str, JsonObject] = "{}"
+    # LOOM_KNOWLEDGE_SEARCH_RERANK_DEFAULT may name. Names are short identifiers, URLs
+    # http(s) with a host and no userinfo, query string or fragment: a credential goes in
+    # LOOM_RERANK_ENDPOINT_TOKENS_JSON. Loom posts candidate text only to these.
+    rerank_endpoints_json: Annotated[str, JsonObject, LIVE, UNECHOED] = "{}"
+    # JSON {URL: bearer token}: the token Loom sends the rerank endpoint at that URL, a
+    # trailing `/` aside, as `Authorization: Bearer <token>`, so none holds another's, and a
+    # live change of LOOM_RERANK_ENDPOINTS_JSON sends no token to another host. A URL no
+    # endpoint in force names is not used, and the health finding rerank_endpoint_unmatched
+    # says so.
+    rerank_endpoint_tokens_json: Annotated[str, JsonObject] = "{}"
+    # JSON {name: {"shape": "loom" or "common", "timeout_s": 0.05-60}}: each rerank
+    # endpoint's options. `loom` (the default) posts Loom's candidate contract; `common`
+    # posts {query, documents, top_n} and reads results[{index, relevance_score}]. An
+    # endpoint with no timeout_s waits as long as the calling search's rerank timeout. A
+    # live write may not name an endpoint the URL map lacks; such a name from the
+    # environment is not used, and the health finding rerank_endpoint_unmatched says so.
+    rerank_endpoint_options_json: Annotated[str, JsonObject, LIVE] = "{}"
 
-    def rerank_endpoint_map(self) -> dict[str, str]:
-        """The operator's rerank endpoints, name → URL."""
-        raw = self.rerank_endpoints_json.strip()
-        if not raw:
-            return {}
-        return dict(json_map_items(raw, "rerank_endpoints_json"))
+    def rerank_endpoint_token(self, url: str) -> str:
+        """The bearer token of the rerank endpoint at `url`, a trailing `/` aside
+        (`rerank_url_key`); "" when it has none."""
+        return rerank_tokens(self.rerank_endpoint_tokens_json).get(rerank_url_key(url), "")
 
     # JSON {host: reason}: the plain-HTTP or keyless model endpoints that may receive
     # restricted content; '{}' allows none beyond loopback.
@@ -7111,7 +7302,7 @@ class ProviderSettings(ModelSettings):
         out = _model_roots(self.model_dump(include=set(_GATEWAY_CHECKED)), local=local)
         if self._dashboard_local_llm_root:
             out.append(("Models & keys", self._dashboard_local_llm_root))
-        for name, url in self.rerank_endpoint_map().items():
+        for name, url in rerank_endpoint_map(self.rerank_endpoints_json).items():
             out.append((f"rerank_endpoints_json[{name}]", url))
         return out
 
@@ -7168,9 +7359,9 @@ class ProviderSettings(ModelSettings):
                 f"LOOM_INFERENCE_GATEWAY_HOSTS does not list {host}, the host of "
                 "LOOM_INFERENCE_TOKEN_URL: the token exchange goes to the gateway too"
             )
-        for name, url in self.rerank_endpoint_map().items():
+        for name, url in rerank_endpoint_map(self.rerank_endpoints_json).items():
             if self.off_gateway(url):
-                # The entry, never its URL: it can carry a credential.
+                # The entry, never its URL, as every rerank endpoint refusal names it.
                 return (
                     f"{why} refuses LOOM_RERANK_ENDPOINTS_JSON entry {name!r}: not a gateway host"
                 )
@@ -7217,17 +7408,27 @@ class ProviderSettings(ModelSettings):
 
     @model_validator(mode="after")
     def _check_rerank_endpoints(self) -> ProviderSettings:
-        """Every name is a short identifier and every URL http(s) with a host. The
-        error names the entry, never the URL (it can carry a credential)."""
-        for name, url in self.rerank_endpoint_map().items():
-            if not RERANK_NAME_RE.fullmatch(name) or name == "none":
-                raise ValueError(
-                    f"LOOM_RERANK_ENDPOINTS_JSON: {name[:64]!r} is not a valid name "
-                    "(letters, digits, '_' or '-', at most 64, not 'none')"
+        """Every endpoint name is a short identifier and every URL, of the map and of the
+        token map, http(s) with a host and no userinfo, query string or fragment
+        (`rerank_url_fault`), so the map, which a live write stores and audits, holds no
+        credential; no two token entries name one URL (`rerank_tokens`). Every options
+        name is a valid name and every options entry well formed. That each token URL and
+        options name is one of the map is judged on a live write only
+        (`settings_overrides`): at startup the map in force is not known before the stored
+        overrides are laid over it. An error names the entry, never the URL or a token."""
+        setting = "LOOM_RERANK_ENDPOINTS_JSON"
+        for name, url in rerank_endpoint_map(self.rerank_endpoints_json).items():
+            if refusal := _rerank_name_refusal(setting, name):
+                raise ValueError(refusal)
+            if fault := rerank_url_fault(url):
+                where = (
+                    "; a credential goes in LOOM_RERANK_ENDPOINT_TOKENS_JSON, keyed by the URL"
+                    if fault == _RERANK_URL_CARRIES
+                    else ""
                 )
-            parts = urlsplit(url)
-            if parts.scheme not in ("http", "https") or not parts.hostname:
-                raise ValueError(f"LOOM_RERANK_ENDPOINTS_JSON: {name!r} is not an http(s) URL")
+                raise ValueError(f"{setting}: {name!r} {fault}{where}")
+        rerank_tokens(self.rerank_endpoint_tokens_json)
+        rerank_options(self.rerank_endpoint_options_json)
         return self
 
     # Skip the rerank when the vector top hit's cosine is ≥ this (strong
