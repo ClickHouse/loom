@@ -1049,8 +1049,8 @@ SAME_WRITE = (
 )
 SAME_SET = (
     "remove the alias from references in the same write: in Structure, or by sending "
-    "`aliases: []`, or by adding `--remove-alias related_to` to the `loom ontology set` "
-    f"command that sent this write; or {RETIRE_RELATED_TO}"
+    "`aliases: []`, or, if `loom ontology set` sent this write, by adding `--remove-alias "
+    f"related_to` to that command; or {RETIRE_RELATED_TO}"
 )
 SEED_SERVED = (
     "Not registered: references would serve the seed relation's alias related_to, which is "
@@ -1062,14 +1062,18 @@ STORED_KEPT = (
     "Not registered: references would serve its stored alias related_to, which is already "
     f"the name of entity type RelatedTo; {SAME_WRITE}"
 )
-# A write that leaves `references` serving the alias as its only relation field: without it
-# the term would follow the seed, so the same write also sets another relation field.
+# A write that leaves `references` serving only aliases other terms hold as its relation
+# fields: with no alias the term would follow the seed and serve an alias another term holds,
+# so the same write also sets another relation field.
+LAST_FIELD_TAIL = (
+    "remove every alias of references and set another relation field or alias in the same "
+    "write: in Structure, or by sending `aliases: []` with another relation field, or another "
+    "alias in `aliases`; or "
+)
 LAST_FIELD = (
-    "alias related_to, which is already the name of entity type RelatedTo; without the "
-    "alias references would have no relation field set and would follow the seed relation, "
-    "which serves it too; remove the alias and set another relation field or alias of "
-    "references in the same write: in Structure, or by sending `aliases: []` with another "
-    f"relation field, or another alias in `aliases`; or {RETIRE_RELATED_TO}"
+    "alias related_to, which is already the name of entity type RelatedTo; with no alias "
+    "references would have no relation field set and would follow the seed relation, which "
+    f"serves it too; {LAST_FIELD_TAIL}{RETIRE_RELATED_TO}"
 )
 STORED_LAST = f"Not registered: references would serve its stored {LAST_FIELD}"
 SEED_LAST = f"Not registered: references would serve the seed relation's {LAST_FIELD}"
@@ -1086,12 +1090,12 @@ INVOICE_SERVED = (
     "Structure, or by sending "
 )
 INVOICE_KEPT = (
-    f"{INVOICE_SERVED}`aliases: [\"overdue\"]`, or by adding `--remove-alias 'unpaid bill'` "
-    f"to the `loom ontology set` command that sent this write; or {RETIRE_UNPAID_BILLS}"
+    f'{INVOICE_SERVED}`aliases: ["overdue"]`, or, if `loom ontology set` sent this write, '
+    f"by adding `--remove-alias 'unpaid bill'` to that command; or {RETIRE_UNPAID_BILLS}"
 )
 INVOICE_BOTH_TAKEN = (
-    f"{INVOICE_SERVED}`aliases: []`, or by adding `--remove-alias 'unpaid bill' "
-    "--remove-alias overdue` to the `loom ontology set` command that sent this write; or "
+    f"{INVOICE_SERVED}`aliases: []`, or, if `loom ontology set` sent this write, by adding "
+    "`--remove-alias 'unpaid bill' --remove-alias overdue` to that command; or "
     f"{RETIRE_UNPAID_BILLS}"
 )
 SEED_FOLLOWED = (
@@ -1296,9 +1300,50 @@ def test_the_command_a_refusal_of_an_unsent_alias_names_lets_the_write_register(
     assert asyncio.run(_register(name="references", **fields)).registered
 
 
+# `references` stored pending with aliases as its only relation field, every one held by
+# another term, while `RelatedTo` holds the seed's alias: the refused alias is its own `foo`
+# and the seed serves another one, or is the seed's `related_to` and the term stores `foo`
+# beside it. With no alias the term would follow the seed and serve `related_to`.
+HELD_FOO = (
+    "Not registered: references would serve its stored alias foo, which is already the name "
+    "of entity type Foo; with no alias references would have no relation field set and would "
+    "follow the seed relation, which serves related_to, already the name of entity type "
+    f"RelatedTo; {LAST_FIELD_TAIL}retire Foo: in Structure, or with `loom ontology retire Foo "
+    "--kind entity_type --namespace eng`."
+)
+
+
+@pytest.mark.parametrize(
+    ("aliases", "message"), [(["foo"], HELD_FOO), (["related_to", "foo"], STORED_LAST)]
+)
+async def test_a_relation_with_only_aliases_others_hold_is_told_to_set_another_field(
+    table: Ontology,
+    fleet: list[int],
+    clock: list[datetime],
+    aliases: list[str],
+    message: str,
+) -> None:
+    await _register(name="references", **{**ONLY_ALIAS, "aliases": aliases}, status="pending")
+    await _entity(name="Foo")
+    await _entity(name="RelatedTo")
+    with pytest.raises(ValidationError) as refused:
+        await _register(name="references", inverse="")
+    assert refused.value.message == message
+    # The aliases removed alone leave the term following the seed, refused for its alias;
+    # with another relation field set too, the same write registers.
+    with pytest.raises(ValidationError) as refused:
+        await _register(name="references", inverse="", **REMOVED)
+    assert refused.value.message == SEED_FOLLOWED
+    assert (await _register(name="references", **REMOVED_AND_INVERSE)).registered
+    [row] = [r for r in table.final() if r["name"] == "references"]
+    assert (row["status"], row["aliases"], row["inverse"]) == ("accepted", [], "cited_by")
+
+
 # The `--remove-alias` flags a refusal names for the `loom ontology set` command that sent
 # the write, and the aliases it names for the same write.
-SET_FLAGS = re.compile(r"by adding `(--remove-alias [^`]+)` to the `loom ontology set` command")
+SET_FLAGS = re.compile(
+    r"if `loom ontology set` sent this write, by adding `(--remove-alias [^`]+)`"
+)
 SENT_ALIASES = re.compile(r"by sending `aliases: (\[[^`]*\])`")
 INVOICE: dict[str, Any] = {
     "kind": "entity_type",
