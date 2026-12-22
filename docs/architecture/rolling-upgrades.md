@@ -13654,7 +13654,44 @@ in ClickHouse as before.
      `tests/unit/test_rolling_sweep.py` checks the gate; the mixed-version gate does not
      check this rule.
 
-617. **A Go module the tier moved past without building** (no migration): N's
+617. **A custom name for a repository's namespace**
+     (`333_code_repo_name_stem.sql` for ClickHouse, `144_code_repo_name_stem.sql` for the
+     Postgres head; `CODE_REPO_NAME_STEM_MIGRATION`). Every add path of N holds an account
+     claim on the repository and branch before the namespace's own; N-1 takes the
+     namespace claim alone, so a plain add on N-1 and a named one on N could register one
+     branch under two namespaces. So N stores a name for the namespace (`name` on
+     `code.repo.add`) and a stem that `code.repo.add_branch` inherits only once every live
+     process runs the migration (`machines.fleet_at`). N checks at entry and again under
+     both claims before the first write for each named branch. A build that returns during
+     the remote probe causes a 503 `OVERLOADED` (`reason: rollout_incomplete`, retry after
+     30 s). An extra branch refused at that point goes in `skipped` and the primary stays
+     registered. An add without a stem works on either build. N-1 ignores the column,
+     copies a row whole and derives branch namespaces from the repository's own name.
+     Its upsert also leaves the stem of a retired row
+     on the entry that takes its place, so N inherits a stored stem only when it gives
+     that entry's own namespace (`inherited_stem`). A rollback keeps the column and the
+     stored stems. A writer can still start after the last check. Before bringing back
+     N-1, [pause and drain repository adds](../operations/upgrades.md#rollback) so its
+     duplicate check sees every completed registration.
+     `tests/integration/test_code_repo_name_stem.py` covers the gate and the drain.
+
+618. **Weighted fusion, ranking preferences and the rewrite leg** (no migration; wire
+     change). N's `search.query` and `knowledge.search` take `prefer` and `rewrite`.
+     N-1 names both in `ignored_args` and ranks by plain reciprocal-rank fusion. No
+     SDK checks either: both are ranking hints, and N-1's answer is the one
+     `prefer: []` and `rewrite: "off"` give, an order that drops no hit, which N also
+     gives while `search_rewrite_enabled` is off. N's settings `search_fusion_weights`
+     and `search_fusion_rrf_k` start at the fusion N-1 runs (every leg weight 1, k 60),
+     so both builds rank a request without `prefer` and `rewrite` alike; change them
+     only once every replica runs N, since N-1 ranks with its fixed fusion whatever
+     they hold. N accepts a weight for `live`, a leg N does not fuse, so an override
+     that names it, set while a later build rolls out, holds on N's replicas too. The
+     rewrite leg's hypothetical answer lives for one request: nothing stores it. A
+     cursor's digest gains `prefer` and `rewrite` only when they are set, so a cursor
+     either build issued without them reads on the other. The mixed-version gate does
+     not check this rule.
+
+619. **A Go module the tier moved past without building** (no migration): N's
      `code_scip_go_delta` marks each changed file of it that holds compiler rows, and
      every such file of it when the window changed its own `go.mod` or `go.sum`, a
      `go.work` or `go.work.sum` in its directory or above it, or, below a `go.work` the
@@ -13662,7 +13699,7 @@ in ClickHouse as before.
      value `unbuilt:` and the run's base), before it moves `scip_commit_go`, and a later
      run from that base that builds the module ends the mark, also for a file whose change
      was reverted, which no apply names, unless the file's fast-tier row holds bytes the
-     run's target lacks: the mark then becomes the target's revision mark (rule 618), one
+     run's target lacks: the mark then becomes the target's revision mark (rule 620), one
      an unbuilt mark may have replaced. N-1 reads
      the mark as in force, as it reads any non-empty one, and empties it when it applies
      the file. A base build older than rule 150 neither reads nor empties any mark, and
@@ -13691,7 +13728,7 @@ in ClickHouse as before.
      lacks or the batch's read of the builds' manifests passed 100,000 names before that
      build's. It takes and
      gives up the namespace's
-     file-rows fence (rule 618) before its first read, then inside the fence reads the rows
+     file-rows fence (rule 620) before its first read, then inside the fence reads the rows
      stamped since and writes the
      watermark, stamped two seconds before the second it took the fence in again. N-1's
      apply worker writes no mark, takes no fence and stamps the watermark when it writes
@@ -13783,7 +13820,7 @@ in ClickHouse as before.
      N-1 alone, until a window N runs that changes the file or that config, or N's next
      full run. The mixed-version gate does not check this rule.
 
-618. **A build ties the fast tier's rows to its commit** (no migration): N's apply of a
+620. **A build ties the fast tier's rows to its commit** (no migration): N's apply of a
      compiler delta of any tier but the JVM's marks each file it applied whose fast-tier
      row, no newer than the tier's watermark, was indexed at a commit the delta's commit
      does not contain, with a blob other than the file's there, by the entry's mirror
@@ -13798,7 +13835,7 @@ in ClickHouse as before.
      commit, where N-1 reads the rows by their age. An apply that finds the row covered ends
      the mark, and so does a later N move that finds the row holding the bytes of the mark's
      commit; a Go module that does not build replaces the mark with its unbuilt one (rule
-     617), and so does an uploaded Go batch for a file of a module whose `go.mod` or
+     619), and so does an uploaded Go batch for a file of a module whose `go.mod` or
      `go.sum` changed, or in the directory of a `go.work` or `go.work.sum` that did or below
      it, or in that of any `go.work` of the batch's commit where any `go.mod` or `go.sum`
      changed, and a batch past an unbuilt window for a file it marks. N's fast tier stamps every live file row, and inserts it, inside the namespace's

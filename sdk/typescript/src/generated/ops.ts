@@ -2762,6 +2762,8 @@ export interface CodeRepoAddInput {
   /** GitHub owner/name or an HTTPS/SSH Git URL. */
   repo: string;
   branch?: string;
+  /** The stem of the index's namespace: `code-<name>` for a `main` or `master` branch, `code-<name>-<branch>` for any other, in place of the last segment of the repo */
+  name?: string;
   join_policy?: "open" | "approval";
   classification?: "standard" | "restricted";
   /** Token for a private HTTPS remote; stored encrypted, never returned. */
@@ -7017,22 +7019,12 @@ export interface DocSetReport {
   from_mirrors?: number;
   form?: "external" | "parameter";
   truncated?: boolean;
-  cut?: Cut | null;
+  cut?: DocSetCut | null;
   resolve_ms?: number;
 }
 
-export interface Cut {
-  reason: "deadline" | "cap" | "limit" | "hub" | "nodes" | "reply_budget" | "transport_ceiling";
-  dropped?: number | null;
-  clipped?: number | null;
-  remaining?: number | null;
-  next?: NextCall | null;
-  next_live?: NextCall | null;
-}
-
-export interface NextCall {
-  op: string;
-  arguments?: Record<string, unknown>;
+export interface DocSetCut {
+  reason: "cap" | "deadline";
 }
 
 export interface InsightsQueryOutput {
@@ -7429,6 +7421,20 @@ export interface KnowledgeCatalogInput {
   lint?: boolean;
   cursor?: string | null;
   include_per_item?: boolean | "own" | null;
+}
+
+export interface Cut {
+  reason: "deadline" | "cap" | "limit" | "hub" | "nodes" | "reply_budget" | "transport_ceiling";
+  dropped?: number | null;
+  clipped?: number | null;
+  remaining?: number | null;
+  next?: NextCall | null;
+  next_live?: NextCall | null;
+}
+
+export interface NextCall {
+  op: string;
+  arguments?: Record<string, unknown>;
 }
 
 export interface CatalogCard {
@@ -10342,6 +10348,8 @@ export interface KnowledgeSearchInput {
   collapse_documents?: boolean;
   dedupe?: boolean;
   exclude?: string[];
+  prefer?: Array<"recent" | "current" | "authoritative">;
+  rewrite?: "off" | "on";
   uri_prefix?: string[];
   session_ids?: string[];
   source_classes?: string[];
@@ -21797,6 +21805,8 @@ export interface SearchQueryInput {
   exclude?: string[];
   dedupe?: boolean;
   collapse_documents?: boolean;
+  prefer?: Array<"recent" | "current" | "authoritative">;
+  rewrite?: "off" | "on";
   include_per_item?: boolean | "own" | null;
 }
 

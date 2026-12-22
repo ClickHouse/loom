@@ -111,6 +111,20 @@ async def test_a_blank_namespace_is_the_one_a_local_add_gets(receiving: Any) -> 
     assert out.namespace == "code-widgets"
 
 
+async def test_an_external_add_derives_a_named_namespace_only_without_an_explicit_one(
+    receiving: Any,
+) -> None:
+    with pytest.raises(ValidationError) as conflict:
+        await admin.handle_code_repo_add(_external(name="parts"))
+    assert conflict.value.to_detail()["code"] == "BAD_NAMESPACE"
+    out = await admin.handle_code_repo_add(
+        _external(name="parts", branch="dev", index_namespace="")
+    )
+    assert out.namespace == "code-parts-dev"
+    (row,) = _registered(receiving)
+    assert (row["indexer"], row["name_stem"]) == ("external", "parts")
+
+
 async def test_the_ingest_pass_starts_no_git_for_the_added_entry(
     receiving: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
