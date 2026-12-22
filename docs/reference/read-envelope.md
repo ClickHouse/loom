@@ -629,7 +629,8 @@ listings leave them out, and only a `next` sends them. Since a `next` repeats th
 large call spends its length on every page, and a call whose arguments take more than half
 its page, with no room left beside them for one item or the least page of its text (through
 its first non-blank character, or a page of the whitespace before it), is cut with no `next`
-rather than refused. A replay whose answer digests otherwise than the first page's is still
+rather than refused, except a text of whitespace alone, which is refused for the page that
+holds its `next`. A replay whose answer digests otherwise than the first page's is still
 served from its position, with `set_changed: true`: the answer changed between pages, so an
 item may be repeated or missed. The digest leaves out an item's age, which each call counts
 anew (`age_s` of `ops.incidents`, `age_seconds` of `session.brief_list`), so a page of an

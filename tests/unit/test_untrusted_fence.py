@@ -1509,20 +1509,29 @@ def test_a_copied_text_led_by_whitespace_the_page_holds_alone_serves_the_whitesp
     assert sent.whole(served) <= chars
 
 
-def test_a_copied_text_led_by_whitespace_is_walked_at_the_budget_a_refusal_names() -> None:
+@pytest.mark.parametrize(
+    "lead", [" " * 400, "\u3000" * 20, "\xa0" * 20], ids=["space", "ideographic", "no-break"]
+)
+def test_a_copied_text_led_by_whitespace_is_walked_at_the_budget_a_refusal_names(
+    lead: str,
+) -> None:
     """Followed by `next` at the budget a refusal names, a copied text led by whitespace is
     read to its end with no refusal: the pages of the whitespace, never fenced, and the
     page that reaches its first character past it, fenced with the line on the markers,
-    each fit."""
+    each fit as MCP measures them, the longer of the text block and the structured
+    content. Whitespace the text block writes as itself (U+3000, U+00A0) is six
+    characters a piece in the structured content."""
     import asyncio
 
     from server.core.errors import ReplyBudgetTooSmallError
     from server.core.read_envelope import ReplyBudget
     from server.operations.reply_shape import OFFSET, ReplyShape
+    from server.transport.mcp_outcome import _SentText
     from server.transport.reply_budget import Measure, ResumeAt, fit_reply
 
-    sent = Measure(whole=lambda p: len(lean_results.tool_text(None, p)), ascii=True, fenced=True)
-    content = " " * 400 + "c" * 2_000
+    text = _SentText(lambda p: lean_results.tool_text(None, p), fenced=True)
+    sent = Measure(whole=text.measure, ascii=True, fenced=True)
+    content = lead + "c" * 2_000
     answer = {"source_uri": "doc/harbor", "content": content, "source_class": "imported"}
     shape = ReplyShape(kind="ranges", paths=("content",), resume=OFFSET)
 

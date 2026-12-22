@@ -44,8 +44,9 @@ its position, with `set_changed`. The digest leaves out the item fields each cal
 anew (`ReplyShape.per_call`). The `next` repeats the call's arguments, so a large call
 spends their length on every page, and one whose arguments take more than half its page,
 with no room left beside them for an item or the least page of its text, is cut with no
-`next` rather than refused. A cut an answer already carries (`cut`) is merged with the
-fit's, never replaced. Its continuation is kept only while the fit leaves whole the text the
+`next` rather than refused, except a text of whitespace alone, which is refused for the page
+that holds its `next`. A cut an answer already carries (`cut`) is merged with the fit's,
+never replaced. Its continuation is kept only while the fit leaves whole the text the
 answer's op paged; a cut of that text also leaves out the count still to read, and the page
 then says it no longer covers the whole text (`evidence.as_partial`). A reply within its
 budget is sent as it is, unless its parker names a rest the answer does not hold (a parked
@@ -58,9 +59,10 @@ whitespace before that character when the page cannot hold both: a reply that ca
 refused with `ReplyBudgetTooSmallError`, which names the least budget that serves one with
 its continuation. Fitting measures the skeleton once, each item once and a text by the
 escaped length of its slices, and measures the whole reply only to find it over, to confirm
-the result, to size the least reply that keeps a range's text, which bounds the cut, and,
-for a refusal, the least reply that keeps an item, so a large reply costs a few full
-measures.
+the result, to size the least reply that keeps a range's text, which bounds the cut, to size
+a page of the whitespace that leads a text and the page after it when that least reply is
+over, and, for a refusal, the least reply that keeps an item, so a large reply costs a few
+full measures.
 """
 
 from __future__ import annotations
@@ -982,20 +984,27 @@ async def _fit_range(fit: _Fit, *, lead: bool = False) -> Fitted:
     # the least a refusal names and the retries' floor.
     one = len(text) - len(text.lstrip()) + 1 if text.strip() else 1
     continues = fit.text_next(1) is not None
-    if not continues and one == 1 and not text.strip():
-        # A page of whitespace alone with no continuation (`plain`, the fallback of a large
-        # replayed call) is no answer: refused, so the cut with its `next` is refused instead.
+    if not continues and not text.strip():
+        # A page of whitespace alone that names no continuation is no answer: refused for
+        # the whole reply; under `plain`, `fit_reply` raises the refusal of the cut with
+        # its `next`.
         raise fit.refuse(fit.measure.whole(fit.payload))
     least, end = least_at(one), len(text)
     if least > fit.chars and one > 1 and continues:
         # Leading whitespace the page cannot hold with the character after it is paged by
         # characters, up to that character, when the page after it, which holds that
         # character alone with what it brings (its fence and the line on the markers), fits
-        # too: a blank page is never fenced, so it is measured as sent. Otherwise the cut is
-        # refused for the larger of the two pages, so a walk at that budget reads on past
-        # the whitespace. A cut with no continuation serves no page of it.
+        # too: a blank page is never fenced, so it is measured as sent. That page is
+        # measured whole, since the text block and the structured content count some
+        # whitespace differently. Otherwise the cut is refused for the larger of the two
+        # pages, so a walk at that budget reads on past the whitespace. A cut with no
+        # continuation serves no page of it.
         blank = least_at(1)
-        after = least - fit.measure.text(text[: one - 1])
+        after = fit.measure.whole(
+            fit.with_cut(
+                with_values(rest, {key: text[one - 1 : one]}), cut_of(one), fit.text_next(one)
+            )
+        )
         if max(blank, after) > fit.chars:
             raise fit.refuse(max(blank, after))
         end = one - 1
