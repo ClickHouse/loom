@@ -1726,8 +1726,9 @@ class ModelEndpointInsecure(ModelCallRefused):
     setting, and its host only to a platform admin. A setting to fix: never retried. A
     background job leaves the scope's calls for `hold_s`, no attempt spent; a call the
     answer can do without, such as a reranker, a classifier, the duplicate check's judge,
-    code.ask's question embedding or synthesis, or the vector leg of a code search, a
-    tracker search or the bisect fusion, falls back as for any failure of that call."""
+    code.ask's question embedding, or the vector leg of a code search, a tracker search or
+    the bisect fusion, falls back as for any failure of that call. Without its synthesis,
+    code.ask abstains with the cited evidence, as when the synthesis fails."""
 
     code = "MODEL_ENDPOINT_INSECURE"
     status_code = 503

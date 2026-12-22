@@ -838,8 +838,9 @@ async def test_a_code_answer_is_judged_by_the_tracker_its_history_quotes(sent, m
         with degradations.unit():
             assert held(await answer({"verdict": "a bisected cause"}, "secret"))
             assert _held_note("llm: synthesis_skipped")
-        # records with no namespace named
-        assert held(await answer({"verdict": "a bisected cause"}, ""))
+        with degradations.unit():  # records with no namespace named
+            assert held(await answer({"verdict": "a bisected cause"}, ""))
+            assert _held_note("llm: synthesis_skipped")
         assert sent == []
         assert not held(await answer({}, "secret"))  # the history holds no tracker record
         assert not held(await answer({"verdict": "a bisected cause"}, "qa-open"))
@@ -917,7 +918,9 @@ async def test_a_code_answer_quotes_records_judged_by_the_tracker_read_not_the_b
         return await answers._grounded_answer(ctx, WireLLM(sent), retrieval, history)
 
     with customer.for_org(ORG, namespace="code-x"):
-        held = await ask("secret", rebound_to="qa-open")
+        with degradations.unit():
+            held = await ask("secret", rebound_to="qa-open")
+            assert _held_note("llm: synthesis_skipped")
         assert (held.abstain_reason, sent) == ("synthesis_unavailable", [])
         assert (await ask("qa-open", rebound_to="secret")).abstain_reason == ""
     assert len(sent) == 1

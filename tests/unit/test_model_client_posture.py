@@ -17,6 +17,7 @@ from server.core import ttl_cache
 from server.core.errors import CLASS_BY_CODE, ModelCallRefused, ModelEndpointInsecure
 from server.llm import customer
 from server.llm import endpoint_posture as ep
+from server.observability import degradations
 from server.settings import settings
 from tests.unit.clock_fake import ManualClock
 from tests.unit.posture_world import (
@@ -309,11 +310,17 @@ async def test_a_code_answer_is_judged_by_its_units_and_its_memory_excerpts(
         return answers.MemoryContext(org=ORG, namespace="secret", items=(excerpt,))
 
     async def held(units: list[object]) -> bool:
-        """Whether the synthesis was held: the answer is the cited evidence's abstain."""
+        """Whether the synthesis was held for its endpoint: the answer is the cited
+        evidence's abstain, and its one note names the hold as the cause."""
         ctx = SimpleNamespace(repo=None, org="beta", ns="open", question="q", model="m")
         retrieval = SimpleNamespace(units=units, history={}, history_as_caller=False)
-        answer = await answers._grounded_answer(ctx, WireLLM(sent), retrieval, [])
-        return answer.abstain_reason == "synthesis_unavailable"
+        with degradations.unit():
+            answered = await answers._grounded_answer(ctx, WireLLM(sent), retrieval, [])
+            notes = degradations.current()
+        cause = "llm: synthesis_skipped (MODEL_ENDPOINT_INSECURE: "
+        return answered.abstain_reason == "synthesis_unavailable" and [
+            note.startswith(cause) for note in notes
+        ] == [True]
 
     monkeypatch.setattr(answers, "_inject_memory_context", no_memory)
     # The code org is beta: `secret` is restricted only in acme, the bound memory's org.
