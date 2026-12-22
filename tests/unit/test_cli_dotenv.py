@@ -286,8 +286,8 @@ def test_a_file_the_copy_cannot_apply_stops_the_command_naming_it(
 ) -> None:
     """An undecodable file, a value os.environ refuses and a file the process may not read
     raise from the load, and the command stops with exit code 2 and a line naming the
-    file, rather than run with every provider key unset, an embedding command on the fake
-    embedder: fails when the load swallows one or the command runs on."""
+    file, where a NUL byte ran it with part of the file and the other two ended it with a
+    traceback: fails when the load swallows one or the command runs on."""
     from server.cli import _entrypoint
 
     env = cwd / ".env"

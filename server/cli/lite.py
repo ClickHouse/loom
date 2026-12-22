@@ -666,7 +666,7 @@ def _key_copied(env_file: str | None) -> bool:
     dotenv copy sets (`dotenv_copies`, which leaves out a name the environment holds,
     even empty), under the key's own name, which only Windows matches in any letter
     case."""
-    if not env_file or not os.path.isfile(env_file):
+    if not env_file:
         return False
     keys = set(KEY_ENV_BY_PROVIDER.values())
     return any(
