@@ -422,9 +422,10 @@ async def test_a_retried_module_whose_pass_stops_after_its_apply_runs_whole_next
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("first", ["move", "marks"])
 @pytest.mark.parametrize("second", ["skips", "applies", "fails"])
 async def test_a_module_an_overlapping_pass_left_owed_in_full_stays_owed_past_a_move(
-    ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, second: str
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, first: str, second: str
 ) -> None:
     """`b` changes `svc/go.mod` and `svc` fails, owed a retry from `a` with the watermark at
     `b`. Two passes then run at once, as where no lease keeps them apart (the ClickHouse
@@ -432,10 +433,13 @@ async def test_a_module_an_overlapping_pass_left_owed_in_full_stays_owed_past_a_
     back (and adds `svc/new.go` where its run of `svc` applies or fails), and reads the key
     while the first builds. The first owes `svc` in full, applies `b`'s build of
     `svc/old.go` at the watermark's own commit, an apply no claim marks, and stops before
-    its move. The second runs `svc` from `a`, which finds nothing to build, applies
-    `new.go` alone, or fails, and its claim finds `svc` owed in full: no run of it built
-    `svc` in full, so its move leaves `svc` owed so, and `old.go`, whose rows hold `b`'s
-    build, marked stale. The next pass runs `svc` in full, and the file reads current."""
+    its move, or inside the apply once its rows are written, before it ends the file's
+    unbuilt mark from `a`. The second runs `svc` from `a`, which finds nothing to build,
+    applies `new.go` alone, or fails, and its claim finds `svc` owed in full: no run of it
+    built `svc` in full, so its move leaves `svc` owed so, and `old.go`, whose rows hold
+    `b`'s build, marked stale, by its own mark or by the one from `a`, which the move does
+    not end. The next pass runs `svc` in full, and the file reads current."""
+    from server.code.app.index import scip_delta
     from server.code.app.index.entry_lock import tier_rows
 
     org, ns = unique_org("scip-go-overlap"), "code-go-overlap"
@@ -502,18 +506,28 @@ async def test_a_module_an_overlapping_pass_left_owed_in_full_stays_owed_past_a_
         _fast_tier_writes(ch_client, org, ns, added, _ago(30))  # `d` adds `new.go`
     move = go_worker._move_watermark
 
+    mark_stale = scip_delta._mark_stale
+
     async def stopped(repo: CodeRepo, cfg: Any, target: str, *args: Any) -> None:
         if target == b:  # the first pass stops after its apply
             raise TimeoutError("move")
         await move(repo, cfg, target, *args)
 
+    async def unmarked(repo: Any, org: str, ns: str, tier: str, commit: str, *args, **kw):
+        if commit == b:  # the first pass stops in its apply, its rows written
+            raise TimeoutError("marks")
+        return await mark_stale(repo, org, ns, tier, commit, *args, **kw)
+
     with monkeypatch.context() as patch:
-        patch.setattr(go_worker, "_move_watermark", stopped)
-        first = asyncio.create_task(native_pass(b))
+        if first == "move":
+            patch.setattr(go_worker, "_move_watermark", stopped)
+        else:
+            patch.setattr(scip_delta, "_mark_stale", unmarked)
+        started = asyncio.create_task(native_pass(b))
         await asyncio.wait_for(first_built.wait(), 30)  # it read its target and the key
         later = asyncio.create_task(native_pass(d))
-        with pytest.raises(TimeoutError, match="move"):
-            await first
+        with pytest.raises(TimeoutError, match=first):
+            await started
         assert await repo.get_state(org, ns, go_worker.RETRY) == json.dumps({"svc": ""})
         assert await _names(repo, org, ns, old) == {"old.b"}
         first_stopped.set()

@@ -3436,8 +3436,9 @@ may have stopped after an apply no claim marks, as a retry's at the watermark's 
 commit is, and a run from the commit this pass read for the module does not answer for
 the rows that apply wrote. Unless a run of the pass builds that module in full, the pass
 marks the module's files with rows stale before its move, as a full run marks a module
-it did not build, and leaves the module owed in full after it: the next pass builds it
-whole and ends the marks.
+it did not build, keeps a mark that stands there, as one the stopped pass did not end
+once it wrote the rows, ends none of the module's marks after the move, and leaves the
+module owed in full: the next pass builds it whole and ends the marks.
 A batch whose apply or move fails marks each file its delta names stale at its commit
 and gives the key up before it is recorded failed, so a later native move does not read
 those rows current; a later delta that applies a file ends its mark. While the key still
