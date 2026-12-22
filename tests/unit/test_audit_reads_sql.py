@@ -228,6 +228,14 @@ async def test_the_export_reads_the_private_store_once_the_ordinary_one_runs_out
     assert position == ExportPosition("private", ("n1", _at(2026, 12, 1), "k"))
 
 
+@pytest.mark.parametrize("table", receipts.TABLES.values())
+def test_the_export_block_is_the_receipt_tables_granule(table: str) -> None:
+    """A block of `GRANULE_ROWS` is one granule of each receipt table: a granularity changed
+    in a migration and not here would have the walk read past its page in each part."""
+    _, name = table.split(".")
+    assert re.findall(r"index_granularity = (\d+)", ddl(name)) == [str(receipts.GRANULE_ROWS)]
+
+
 _ROWS = (
     "INSERT INTO loom.{table} (ts, org, namespace, kind, item_key, operation, actor)"
     " SELECT toDateTime('2026-09-20 00:00:00') + intDiv(number, 2) * 86400 * 3, '{org}',"

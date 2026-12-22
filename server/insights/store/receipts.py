@@ -64,7 +64,7 @@ EXPORT_KEYS: dict[Store, tuple[tuple[str, str], ...]] = {
 GRANULE_ROWS = 8192
 
 # The step of `ts`, which holds whole seconds.
-SECOND = timedelta(seconds=1)
+TS_STEP = timedelta(seconds=1)
 
 
 @dataclass(frozen=True)
@@ -190,7 +190,7 @@ async def read_page(
     the continuation's first slice carries the keyset: every later one lies below it."""
     bound = {**scope.params, **params, "org": org}
     # The newest second the page may hold; `ts` holds whole seconds.
-    month = _month_start(before[0] if before is not None else until - SECOND)
+    month = _month_start(before[0] if before is not None else until - TS_STEP)
     rows: list[dict[str, Any]] = []
     hi: datetime | None = None  # where the slice above began; None on the first slice
     k = 0
@@ -255,7 +255,13 @@ async def read_export_page(
     None. One statement a page in the store `after` names, and one in the next store once
     that one is exhausted. A page holds `limit` rows, more where receipts tie on the key at
     its end, so the next page starts past every receipt of that key. Returns the rows and
-    the position after the last one (None after the last page)."""
+    the position after the last one (None after the last page).
+
+    A statement reads its rows and a few granules more in each part the window touches,
+    whatever `limit` is: the rest of the granule its position falls in, and the block that
+    runs past the page's end. A page smaller than a granule reads them all the same, so a
+    walk reads each receipt about once only when its pages hold several granules for each
+    part the window touches; smaller pages read those granules again on every page."""
     stores: list[Store] = ["ordinary", "private"] if scope.private else ["ordinary"]
     if after is not None:
         stores = stores[stores.index(after.store) :]

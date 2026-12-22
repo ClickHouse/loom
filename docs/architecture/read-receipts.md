@@ -943,10 +943,12 @@ platform admin, the private table by `(namespace, ts, item_key)`. A page ends at
 every receipt that ties on it, and the next page starts past that key through a keyset of
 nested `OR`s over it (`namespace > x OR (namespace = x AND (kind > y OR ...))`), so the
 primary index starts the read at the position. A statement reads in blocks of one granule
-with no read-ahead, so it stops within a granule or two of its rows in each part, and a walk
-of a window whose pages hold several granules (8,192 rows each) reads each receipt about
-once. An order past the key, such as `receipt_id`, would read each part to the end of the
-window on every page.
+with no read-ahead, so it reads its rows and a few granules more in each part the window
+touches, however small the page: the rest of the granule its position falls in, and the
+block that runs past the page's end. A walk reads each receipt about once only when its
+pages hold several granules (8,192 rows each) for each part the window touches; smaller
+pages read those granules again on every page. An order past the key, such as
+`receipt_id`, would read each part to the end of the window on every page.
 
 ### The op that reads a run
 
@@ -1871,7 +1873,11 @@ replica's schema is at the migration of the private store and the reader columns
 `server/core/instances.py`). A catch-up position waits on the same gate. A person erasure
 is refused with 503 `OVERLOADED`, reason `rollout_incomplete`, until every live replica
 of every deployment runs that migration: an older build resuming the saga would skip
-`speaker.receipts`, and its census would pass with the receipts left. A receipt already
+`speaker.receipts`, and its census would pass with the receipts left. `audit.reads` is
+refused the same way, with a 30-second retry, before it reads anything: an older build
+writes its receipts without the reader columns, and a mirror leg's into the ordinary
+table. An older build answers the op as unknown. `receipt_reads_wait_for_the_fleet` in
+the mixed-version gate checks both answers. A receipt already
 in the process's receipt queue stays there until the process's sender writes it. The gate
 also closes while the process has no recent read of the list of live replicas: with none,
 it cannot tell that no older replica serves. The process's heartbeat reads the list on a

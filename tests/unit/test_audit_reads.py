@@ -3,10 +3,11 @@
 The gates, the scope helpers and the page read are faked, so each case pins one decision
 of the handler: a named namespace the caller cannot read answers an empty page and one it
 only views a 403; a member's org-level view holds the namespaces it administers; an
-org-wide admin's view drops the restricted namespaces, repositories and collections it
-only views, so it is never wider than the namespaces it may name; only a platform admin's
-org-level view reads the private store, whose rows show codes and ids. Reading receipts
-writes no audit row.
+org-wide admin's view drops the restricted namespaces, repositories, collections and
+claimed namespaces it only views, and an org admin token whose reach does not administer
+the org reads as a member, so neither is wider than the namespaces it may name; only a
+platform admin's org-level view reads the private store, whose rows show codes and ids.
+Reading receipts writes no audit row.
 """
 
 from __future__ import annotations
@@ -18,7 +19,7 @@ import pytest
 from pydantic import ValidationError as InputError
 
 from server.auth import authz, context, fail_closed, machines, sharing
-from server.auth.context import OrgScopeFilter
+from server.auth.context import OrgScopeFilter, collections_where
 from server.auth.directory import ClassificationUnavailable
 from server.auth.jwt import AuthInfo
 from server.core import request_work
@@ -113,6 +114,9 @@ class World:
         world = self
 
         class Gate:
+            def __init__(self) -> None:
+                self.auth = auth
+
             async def admits(self, namespace: str, role: Role) -> bool:
                 assert role == Role.ADMIN
                 world.asked.append(namespace)
@@ -155,15 +159,17 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
         w.gated.append(op)
 
     async def every_namespace_scope(org: str, **k: Any) -> OrgScopeFilter:
+        """The view as the real one binds it: the readable collections, then the hidden."""
+        where, params = collections_where(w.collections)
         return OrgScopeFilter(
             accessible=True,
-            where=" AND namespace NOT IN {ns_hidden:Array(String)}",
-            params={"ns_hidden": ["r1"]},
+            where=where + " AND namespace NOT IN {ns_hidden:Array(String)}",
+            params={**params, "ns_hidden": ["r1"]},
             hidden=("r1",),
         )
 
     async def readable_collections(org: str) -> list[str] | None:
-        return w.collections
+        raise AssertionError("the view has read the readable collections once already")
 
     async def roles(auth: Any, org: str, namespaces: list[str]) -> dict[str, Role | None]:
         return {ns: w.collection_roles.get(ns) for ns in namespaces}
@@ -253,13 +259,16 @@ async def test_a_member_who_administers_no_namespace_is_refused(world: World) ->
 
 
 async def test_an_org_admins_view_drops_the_collections_it_only_views(world: World) -> None:
+    """Of the collections the view keeps, as it read them, only those with an admin grant
+    in their tree stay."""
     world.auth = _auth((Role.ORG_ADMIN,))
     world.collections = ["col-team", "col-viewed"]
     world.collection_roles = {"col-team": Role.ADMIN, "col-viewed": Role.VIEWER}
     out = await reads.handle_audit_reads(AuditReadsInput(org=ORG))
     (page,) = world.pages
     scope = page["scope"]
-    assert scope.where.startswith(" AND namespace NOT IN {ns_hidden:Array(String)}")
+    assert " AND namespace NOT IN {ns_hidden:Array(String)}" in scope.where
+    assert scope.params["col_readable"] == ["col-team", "col-viewed"]
     assert scope.where.endswith(
         " AND (NOT startsWith(namespace, {col_prefix:String})"
         " OR namespace IN {col_admin:Array(String)})"
@@ -271,10 +280,10 @@ async def test_an_org_admins_view_drops_the_collections_it_only_views(world: Wor
 async def test_an_org_admins_view_is_never_wider_than_the_namespaces_it_may_name(
     world: World,
 ) -> None:
-    """The org-wide view keeps restricted namespace r2 (a viewer grant and a claim) and two
-    repositories; the caller administers r3 and repo-b alone, so r2 and repo-a are left
-    out, as naming either is refused."""
-    world.auth = _auth((Role.ORG_ADMIN,))
+    """The org-wide view keeps restricted namespace r2 (a viewer grant and a claim), two
+    repositories and n9, which the token's claim names; the caller administers r3 and
+    repo-b alone, so r2, repo-a and n9 are left out, as naming any of them is refused."""
+    world.auth = _auth((Role.ORG_ADMIN,), ("*", "n9"))
     world.restricted = {"r1", "r2", "r3"}
     world.repositories = {"repo-a", "repo-b"}
     world.admin = {"r3": True, "repo-b": True}
@@ -282,13 +291,54 @@ async def test_an_org_admins_view_is_never_wider_than_the_namespaces_it_may_name
     (page,) = world.pages
     scope = page["scope"]
     assert " AND namespace NOT IN {ns_unadmin:Array(String)}" in scope.where
-    assert scope.params["ns_unadmin"] == ["r2", "repo-a"]
+    assert scope.params["ns_unadmin"] == ["n9", "r2", "repo-a"]
     # r1 the view leaves out already, and an ordinary namespace is the org admin's.
-    assert sorted(world.asked) == ["r2", "r3", "repo-a", "repo-b"]
-    world.readable |= {"r2", "repo-a"}
-    for named in ("r2", "repo-a"):
+    assert sorted(world.asked) == ["n9", "r2", "r3", "repo-a", "repo-b"]
+    world.readable |= {"n9", "r2", "repo-a"}
+    for named in ("n9", "r2", "repo-a"):
         with pytest.raises(AuthInsufficientError):
             await reads.handle_audit_reads(AuditReadsInput(org=ORG, namespace=named))
+
+
+@pytest.mark.parametrize(
+    "auth",
+    [
+        # The write claim bounds an org admin's reach at writer and above: naming n2,
+        # outside it, is refused at admin.
+        AuthInfo(
+            subject="ada@example.com",
+            org=ORG,
+            namespaces=("*",),
+            roles=(Role.ORG_ADMIN,),
+            is_service_account=False,
+            write_namespaces=("n1",),
+        ),
+        # A third party's sign-in session: its principal does not use the token itself, so
+        # it holds no org admin's reach, and its claim of n2 is capped at a viewer grant.
+        AuthInfo(
+            subject="ada@example.com",
+            org=ORG,
+            namespaces=("*", "n2"),
+            roles=(Role.ORG_ADMIN,),
+            is_service_account=False,
+            session_id="s-1",
+        ),
+    ],
+    ids=["write_claim", "no_own_reach"],
+)
+async def test_an_org_admin_token_whose_reach_does_not_administer_the_org_reads_as_a_member(
+    world: World, auth: AuthInfo
+) -> None:
+    """The token reads every namespace of the org, but the gate refuses it at admin on n2:
+    its org-level view lists the namespaces through the gate at admin, as a member's."""
+    assert context.reads_every_namespace(auth, ORG)
+    world.auth = auth
+    world.admin = {"n1": True}
+    await reads.handle_audit_reads(AuditReadsInput(org=ORG))
+    (page,) = world.pages
+    assert page["scope"].where == " AND namespace IN {ns_list:Array(String)}"
+    assert page["scope"].params == {"ns_list": ["n1"]}
+    assert world.asked == ["n1", "n2"]
 
 
 async def test_an_org_admins_view_reads_nothing_when_the_classification_is_unread(

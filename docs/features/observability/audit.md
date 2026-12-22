@@ -393,11 +393,15 @@ Who reads which receipts:
   but does not administer is refused with 403; naming one it cannot read returns the empty
   page, as a namespace that does not exist does.
 - With no `namespace`, the caller reads every namespace of the org it administers. An org
-  admin reads the org's namespaces less the restricted namespaces, repositories and
-  collections it does not administer: a restricted namespace needs its direct admin grant and
-  a token that names it, and a collection an admin grant in its tree. A platform admin reads
-  every namespace `audit.list` shows it. Any other caller reads the namespaces its grants or
-  token make it admin of. A caller who administers no namespace of the org is refused with 403.
+  admin reads the org's namespaces less the restricted namespaces, repositories,
+  collections and namespaces its token names that it does not administer: a restricted
+  namespace needs its direct admin grant and a token that names it, and a collection an
+  admin grant in its tree. A platform admin reads every namespace `audit.list` shows it. Any
+  other caller reads the namespaces its grants or token make it admin of, and so does an org
+  admin whose token carries a write claim (`ns_write`) or that its principal does not use
+  itself: a token scoped to namespaces or made from another token, a session of another
+  application, or a call acting for another subject. A caller who administers no namespace
+  of the org is refused with 403.
 - Only a platform admin also reads the org's private receipts: those of mirror legs, of
   private work and of reserved names. Such a row has `store: "private"`, its namespace reads
   `mirror` or `private`, and it carries no version and no content hash. The answer's

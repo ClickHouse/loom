@@ -9,7 +9,10 @@ statement's rows read come from its own progress.
 - a person filter's page over the whole window reads under a tenth of the org's receipts;
 - a file's walk of the window returns each receipt once and reads under twice the org's
   receipts, plus a granule per part per statement: each statement reads its own rows and
-  stops within a granule or two of them in each part.
+  stops within a granule or two of them in each part;
+- a file's page smaller than a granule reads a few granules in each part of its store, at
+  most four, wherever it stands in the window: the floor every page pays, which a walk's
+  pages must hold several granules per part to make small.
 
 A defect these fail on: a slice widened to the whole remaining window, a page that reads a
 month past its position, a person term no index serves, or a key-order read that runs each
@@ -171,3 +174,27 @@ async def test_a_files_walk_reads_each_receipt_about_once(
     total = _receipts(kept)
     assert len(walked) == len(set(walked)) == total
     assert sum(ch.read) < 2 * total + 2 * GRANULE * len(ch.read)
+
+
+async def test_a_files_page_smaller_than_a_granule_reads_four_granules_a_part_at_most(
+    kept: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Pages of 10 receipts over granules of 64, at the window's start and 3,000 receipts
+    on each time: each reads at most four granules in each part of its store, the
+    position's and the block past its end among them."""
+    monkeypatch.setattr(receipts, "GRANULE_ROWS", GRANULE)
+    ordinary = ReadsScope(PLATFORM.where, PLATFORM.params)  # one store, whose parts it reads
+    parts = _parts(kept) // len(TABLES)
+    after = None
+    for _ in range(4):
+        ch = Measured(kept)
+        rows, at = await receipts.read_export_page(
+            ORG, ordinary, "", {}, since=SINCE, until=UNTIL, after=after,
+            limit=10, ch=ch,  # type: ignore[arg-type]
+        )  # fmt: skip
+        assert len(rows) >= 10 and len(ch.read) == 1
+        assert ch.read[0] <= 4 * GRANULE * parts, ch.read
+        _, after = await receipts.read_export_page(
+            ORG, ordinary, "", {}, since=SINCE, until=UNTIL, after=at,
+            limit=3000, ch=Measured(kept),  # type: ignore[arg-type]
+        )  # fmt: skip

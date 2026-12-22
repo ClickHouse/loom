@@ -44,6 +44,7 @@ OP = "audit.reads"
 # months its window touches, so the default stays short. Not a setting: a request option's
 # default, which a caller widens up to the receipt retention.
 DEFAULT_WINDOW = timedelta(hours=24)
+_SECOND = timedelta(seconds=1)
 # An org-wide view keeps only the collections with an admin grant in their tree:
 # `every_namespace_scope` keeps every collection the caller can read.
 _ADMIN_COLLECTIONS = (
@@ -60,7 +61,7 @@ def _whole_second(at: datetime) -> datetime:
     """`at` in aware UTC, rounded up to a whole second: `ts` holds whole seconds, so a bound
     rounded up keeps exactly the rows the exact bound keeps."""
     at = as_aware_utc(at)
-    return at.replace(microsecond=0) + receipts.SECOND if at.microsecond else at
+    return at.replace(microsecond=0) + _SECOND if at.microsecond else at
 
 
 def _window(input: AuditReadsInput) -> tuple[datetime, datetime]:
@@ -99,16 +100,29 @@ async def _not_administered(gate: authz.CachedGate, names: Sequence[str]) -> set
     return refused
 
 
+def _reach_administers(auth: AuthInfo, org: str) -> bool:
+    """Whether an org admin's own reach admits the caller at admin on every namespace of
+    `org` that is not restricted, a repository or a collection (`authz._platform_covers`):
+    a token with that reach (`authz.org_reach`) and no `ns_write` claim, which bounds the
+    reach at writer and above."""
+    return authz.org_reach(auth, org) and not auth.write_namespaces
+
+
 async def _kept_unadministered(
     gate: authz.CachedGate, org: str, hidden: Sequence[str]
 ) -> list[str] | None:
-    """The restricted namespaces and repositories of `org` an org-wide view keeps (all but
-    `hidden`) that the caller does not administer: `every_namespace_scope` keeps each one
-    the caller reads. None when the classification cannot be read."""
+    """The namespaces of `org` an org-wide view keeps (all but `hidden`) that the caller
+    does not administer, of those the gate may decide apart from an org admin's reach: the
+    restricted namespaces, the repositories, and those its claim names, a claim a live
+    grant caps (`authz.claim_cap`). `every_namespace_scope` keeps each one the caller
+    reads. None when the classification cannot be read."""
     try:
-        names = directory().restricted_code_namespaces(org)
-        names |= await directory().restricted_set(org)
-        names |= await directory().repositories(org)
+        names = {
+            *directory().restricted_code_namespaces(org),
+            *await directory().restricted_set(org),
+            *await directory().repositories(org),
+            *context.named_claims(gate.auth, org),
+        }
     except ClassificationUnavailable:
         note_answered_unverified()
         return None
@@ -126,9 +140,10 @@ async def reads_scope(org: str, namespace: str | None) -> ReadsScope | None:
     cannot read answers None (an empty page, which confirms nothing), one it reads without
     being its admin a 403. With none named: a platform admin's view of every namespace
     `audit.list` shows it, with the org's private store; an org-wide admin's view of every
-    namespace less the restricted namespaces, repositories and collections it does not
-    administer; a member's view of the namespaces it administers, a 403 when there are
-    none."""
+    namespace less the restricted namespaces, repositories, collections and namespaces
+    its claim names that it does not administer; anyone else's view, an org admin's
+    whose reach a write claim bounds or that its principal does not use itself included,
+    of the namespaces it administers among its own, a 403 when there are none."""
     if namespace is not None:
         # The check notes the namespace it admits the caller on, and the transport writes
         # its restricted-access row once the handler has answered (`gates.handled`).
@@ -143,7 +158,7 @@ async def reads_scope(org: str, namespace: str | None) -> ReadsScope | None:
         view = await context.every_namespace_scope(org)
         return ReadsScope(view.where, dict(view.params), private=True) if view.accessible else None
     gate = authz.CachedGate(auth, org)
-    if context.reads_every_namespace(auth, org):
+    if _reach_administers(auth, org):
         # One registry read answers the view's repositories and the admin check of each.
         with repositories_read_once():
             view = await context.every_namespace_scope(org)
@@ -157,13 +172,15 @@ async def reads_scope(org: str, namespace: str | None) -> ReadsScope | None:
             term, bound = none_of("namespace", unadministered, "ns_unadmin")
             where += f" AND {term}"
             params |= bound
-        readable = await context.readable_collections(org) or []
+        # The collections the view keeps, as `every_namespace_scope` read them.
+        readable = list(view.params.get("col_readable", []))
         params |= {
             "col_prefix": COLLECTION_PREFIX,
             "col_admin": await _administered_collections(auth, org, readable),
         }
         return ReadsScope(where + _ADMIN_COLLECTIONS, params)
-    # Never `resolve_org_scope` alone: a member's list holds its viewer namespaces too.
+    # Never `resolve_org_scope` alone: a member's list holds its viewer namespaces too,
+    # and an org admin's reach that does not administer the org reads as a member's.
     member = await context.rollup_member_namespaces(org)
     refused = await _not_administered(gate, member)
     administered = [ns for ns in member if ns not in refused]

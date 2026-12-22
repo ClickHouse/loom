@@ -5,13 +5,19 @@ back. A namespace's admin reads its ordinary receipts, a viewer is refused, a pl
 admin also reads the org's private receipts but none of a restricted namespace it holds no
 grant on, another org's caller gets what a missing namespace gets, an org admin reads no
 restricted namespace or collection it only views, each filter returns exactly the rows it
-matches and only in the caller's view, 120 receipts page as 50, 50 and 20 through `next`
-and the SDK's iterator, a continuation past its lifetime is refused, and a read of receipts
-writes no audit row but the access row a restricted namespace's reads leave.
+matches and only in the caller's view, a person matches by subject as by address, 120
+receipts page as 50, 50 and 20 through `next` and the SDK's iterator, a continuation past
+its lifetime is refused, and a read of receipts writes no audit row but the access row a
+restricted namespace's reads leave.
+
+Two cases read the receipts real reads write: a bot's listing of three mirrored copies is
+one request of three private receipts in the platform admin's view, and a person's read in
+a run names the persons its ledger row and its run name.
 """
 
 from __future__ import annotations
 
+import asyncio
 import json
 import sys
 import time
@@ -30,7 +36,11 @@ sys.path.insert(0, str(ROOT / "sdk" / "python"))
 from server.auth.jwt import mint_token  # noqa: E402
 from server.core.ch import get_client  # noqa: E402
 from tests.integration import _in_process  # noqa: E402
-from tests.integration._eventually import overrides_adopted_sync, wait_until  # noqa: E402
+from tests.integration._eventually import (  # noqa: E402
+    eventually,
+    overrides_adopted_sync,
+    wait_until,
+)
 from tests.integration._resources import grant_rows, register_rows, unique_org  # noqa: E402
 
 ORG = unique_org("audit-reads")
@@ -271,6 +281,45 @@ def test_each_filter_returns_exactly_the_rows_it_matches(
     now = datetime.now(UTC)
     earlier = {"since": (now - timedelta(hours=3)).isoformat()}
     assert keys(**earlier, until=(now - timedelta(hours=2)).isoformat()) == []
+
+
+def test_a_person_filter_matches_the_person_by_subject_and_by_email(
+    control_plane_url: str, ch_client: Any
+) -> None:
+    """The directory ties the subject `u-<tag>` to its address: a filter by either spelling
+    returns the receipts that name the person under either, as the reader, the person read
+    for and in the audience, and none of another person's."""
+    tag = uuid.uuid4().hex[:6]
+    subject, email, ns = f"u-{tag}", f"u-{tag}@example.com", _ns("subject")
+    now = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
+    account = {
+        "org": ORG,
+        "namespace": f"home-{tag}",
+        "owner_email": subject,
+        "contact_email": email,
+        "description": "",
+        "active": True,
+        "visibility": "private",
+        "created_at": now,
+        "updated_at": now,
+    }
+
+    async def seed() -> None:
+        await register_rows(get_client(), [account])
+
+    _in_process.run(seed)
+    rows = [
+        _receipt(ns, 0, actor=subject),
+        _receipt(ns, 1, person=email),
+        _receipt(ns, 2, audience=[f"user:{subject}"]),
+        _receipt(ns, 3, audience=[f"user:{email.upper()}"]),
+        _receipt(ns, 4, actor="someone@example.com", person="else@example.com"),
+    ]
+    _insert(ch_client, "loom.read_receipts", rows)
+    token = _admin(ns)
+    for person in (subject, email):
+        body = {"org": ORG, "namespace": ns, "person": person}
+        assert sorted(_keys(_post(control_plane_url, token, body))) == ["k0", "k1", "k2", "k3"]
 
 
 def test_120_receipts_page_as_50_50_and_20_through_next(
@@ -619,3 +668,166 @@ def test_a_continuation_past_its_lifetime_is_refused_as_expired(
 def test_a_labelled_read_in_a_collection_lists_only_as_a_private_receipt() -> None:
     """A read of a labelled item in a collection leaves its receipt in the private store
     alone: the platform admin's page lists it as `private`, the collection admin's none."""
+
+
+async def test_a_bots_listing_of_three_mirrored_copies_is_one_request_of_three_receipts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Bot b1, acting for a person, lists a namespace whose mirrored source holds three
+    copies anyone may read. The one request leaves three receipts in the private store, and
+    the platform admin's `audit.reads` by its request id lists exactly those rows, each
+    naming the bot, the person, no audience (a copy is never read for an audience), the
+    source and the credential mode of an indexed copy, under `mirror` with no version and
+    no hash. The handlers run here as the transport runs them, on a server that requires
+    auth, which is where a copy is served."""
+    from server.auth import machines
+    from server.auth.context import set_current_auth
+    from server.auth.jwt import AuthInfo
+    from server.core import instances, request_work
+    from server.core.logging_config import request_id_var
+    from server.insights.api.models_reads import AuditReadsInput
+    from server.knowledge.api.models_knowledge import KnowledgeListInput
+    from server.knowledge.domain.access_list import AccessList, to_json
+    from server.memory.store import read_receipts as store
+    from server.operations.base import Role
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from server.settings import settings
+    from tests.integration import _mirrored_copy
+
+    async def current(*_: Any) -> bool:
+        return True
+
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
+    # This process sends no heartbeat: every replica reads as at the receipt tables'
+    # migration, so receipts are written and `audit.reads` serves.
+    monkeypatch.setattr(instances, "live_rows", lambda: [{"schema_version": store.MIGRATION_V2}])
+    monkeypatch.setattr(machines, "fleet_at_cached", current)
+    monkeypatch.setattr(settings, "read_receipts_enabled", True)
+    ns, person, rid = _ns("bot"), "pat@example.com", f"ar-bot-{uuid.uuid4().hex[:12]}"
+    # A trusted bot acting for a person, as `gateway.effective_auth` makes its token.
+    bot = AuthInfo(
+        subject=person,
+        org=ORG,
+        namespaces=(ns,),
+        roles=(Role.VIEWER,),
+        is_service_account=True,
+        impersonated_by="sa:b1",
+    )
+    platform = AuthInfo(
+        subject="ops@example.com",
+        org=ORG,
+        namespaces=("*",),
+        roles=(Role.PLATFORM_ADMIN,),
+        is_service_account=False,
+    )
+
+    async def served(op: str, input: Any, auth: AuthInfo, request_id: str) -> Any:
+        """One request in a task of its own, as the transport runs it."""
+
+        async def call() -> Any:
+            set_current_auth(auth)
+            request_id_var.set(request_id)
+            with request_work.bind(request_work.RequestWork()):
+                return await OPERATIONS_BY_NAME[op].handler(input)
+
+        return await asyncio.create_task(call())
+
+    async def listed_by_request() -> Any:
+        out = await served(
+            "audit.reads", AuditReadsInput(org=ORG, request_id=rid), platform, f"{rid}-audit"
+        )
+        return out if len(out.rows) == 3 else None
+
+    async with _in_process.stores() as ch:
+        anyone = AccessList(anyone=True)
+        copy = await _mirrored_copy.install(ORG, ns, "the first copy", anyone)
+        addresses = [copy.uri]
+        for n in (2, 3):
+            addresses.append(f"gdrive:copy-{n}#{copy.source}")
+            await _mirrored_copy.document(
+                ORG, copy.mirror, addresses[-1], f"copy {n}", title=f"Copy {n}",
+                access_json=to_json(anyone), tags=(f"source-id:{copy.source}",),
+            )  # fmt: skip
+        listing = await served(
+            "knowledge.list", KnowledgeListInput(org=ORG, namespace=ns), bot, rid
+        )
+        out = await eventually(listed_by_request, max_wait=30, description="three receipts")
+        stored = await ch.query_all(
+            "SELECT toString(receipt_id) AS id FROM loom.read_receipts_private"
+            " WHERE org = {org:String} AND request_id = {rid:String}",
+            params={"org": ORG, "rid": rid},
+        )
+
+    assert len(listing.rows) == 3
+    assert out.private_read is True
+    assert sorted(row.receipt_id for row in out.rows) == sorted(str(r["id"]) for r in stored)
+    assert sorted(row.item_key for row in out.rows) == sorted(addresses)
+    for row in out.rows:
+        assert (row.store, row.namespace, row.request_id) == ("private", "mirror", rid)
+        assert (row.version, row.content_sha256) == (None, None)
+        assert (row.kind, row.leg) == ("list_entry", "indexed")
+        assert (row.bot, row.person, row.audience) == ("b1", person, [])
+        assert (row.source_id, row.credential_mode) == (copy.source, "")
+
+
+@pytest.mark.lite_differs(
+    "insights.query answers 503 ANALYSIS_UNAVAILABLE: SQL access runs as the analyst user, "
+    "which chDB does not have"
+)
+def test_a_receipt_names_the_persons_its_ledger_row_and_its_run_name(
+    control_plane_url: str,
+) -> None:
+    """A person reads a memory in a run, for an end user. The receipt the namespace's admin
+    lists names the person as the reader and as the person read for, and the user and run,
+    as the request's ledger row names them to the namespace's viewer through
+    `insights.query`, and as `run.list` by the served key names the run and its user."""
+    tag = uuid.uuid4().hex[:8]
+    ns, reader, rid = _ns("persons"), f"pat-{tag}@example.com", f"ar-persons-{tag}"
+    writer = _person_token(ORG, [ns], ["writer"], reader)
+    viewer = _person_token(ORG, [ns], ["viewer"], f"viewer-{tag}@example.com")
+    admin = _admin(ns)
+    identity = {"org": ORG, "namespace": ns, "agent": "w", "user_id": f"end-{tag}"}
+
+    def call(op: str, body: dict[str, Any], token: str = writer, **headers: str) -> Any:
+        r = httpx.post(
+            f"{control_plane_url}/v1/{op}",
+            json=body,
+            headers={"Authorization": f"Bearer {token}", **headers},
+            timeout=30.0,
+        )
+        assert r.status_code == 200, f"{op}: {r.text}"
+        return r.json()
+
+    call("memory.set", {**identity, "memory_key": "plan", "value": "the plan holds"})
+    run = call("run.begin", {**identity, "goal": "answer from the plan"})["run_id"]
+    read = call(
+        "memory.get", {**identity, "memory_key": "plan"},
+        **{"X-Loom-Run-Id": run, "X-Request-Id": rid},
+    )  # fmt: skip
+    assert read["found"], read
+
+    def receipt() -> dict[str, Any]:
+        rows = call("audit.reads", {"org": ORG, "namespace": ns, "request_id": rid}, admin)
+        return dict(rows["rows"][0]) if rows["rows"] else {}
+
+    def ledger() -> list[list[Any]]:
+        sql = (
+            "SELECT subject, user_id, run_id FROM loom.analysis_agent_events"
+            f" WHERE request_id = '{rid}'"
+        )
+        return list(
+            call("insights.query", {"org": ORG, "namespace": ns, "sql": sql}, viewer)["rows"]
+        )
+
+    got = wait_until(receipt, max_wait=30, description="the read's receipt")
+    [(subject, user, ledger_run)] = wait_until(ledger, max_wait=30, description="its ledger row")
+    by_key = {"org": ORG, "namespace": ns, "served_key": "plan"}
+    runs = wait_until(
+        lambda: call("run.list", by_key, viewer)["runs"],
+        max_wait=30,
+        description="the run the key was served to",
+    )
+    assert (got["actor"], got["person"], got["audience"]) == (reader, reader, [])
+    assert (got["user_id"], got["run_id"]) == (identity["user_id"], run)
+    assert (subject, user, ledger_run) == (got["actor"], got["user_id"], got["run_id"])
+    assert [(r["run_id"], r["user_id"]) for r in runs] == [(got["run_id"], got["user_id"])]
