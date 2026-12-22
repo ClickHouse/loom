@@ -13,7 +13,7 @@ from collections.abc import Iterator, Mapping
 from functools import cache
 from typing import Any, get_args, get_origin
 
-from pydantic import BaseModel
+from pydantic import AliasChoices, AliasPath, BaseModel, RootModel
 
 # The schema key `server.operations.base.CREDENTIAL` sets on a field.
 _MARK = "x-loom-credential"
@@ -21,7 +21,11 @@ _MARK = "x-loom-credential"
 
 def _held(annotation: Any, maps: int = 0) -> Iterator[tuple[int, type[BaseModel]]]:
     """Each model `annotation` holds: itself, or inside a list, tuple, set, Optional or
-    union at any depth, with how many mappings it is a value of on the way."""
+    union at any depth, with how many mappings it is a value of on the way. A root model
+    is sent as its root, so it is read as what its root holds."""
+    if isinstance(annotation, type) and issubclass(annotation, RootModel):
+        yield from _held(annotation.model_fields["root"].annotation, maps)
+        return
     if isinstance(annotation, type) and issubclass(annotation, BaseModel):
         yield maps, annotation
         return
@@ -32,23 +36,39 @@ def _held(annotation: Any, maps: int = 0) -> Iterator[tuple[int, type[BaseModel]
         yield from _held(one, maps)
 
 
+def alias_keys(alias: Any) -> Iterator[str]:
+    """The top-level keys a field's alias reads: itself, each choice of several, or the
+    first step of a path."""
+    if isinstance(alias, str):
+        yield alias
+    elif isinstance(alias, AliasChoices):
+        for choice in alias.choices:
+            yield from alias_keys(choice)
+    elif isinstance(alias, AliasPath) and alias.path and isinstance(alias.path[0], str):
+        yield alias.path[0]
+
+
 @cache  # by the model class: its fields are fixed once it is defined
 def _fields(
     model: type[BaseModel],
-) -> tuple[frozenset[str], tuple[tuple[str, int, type[BaseModel]], ...]]:
-    """Of `model`: the keys of its fields marked as carrying a credential, and each model
-    another field holds, as (key, mappings on the way, model). A field is read under its
-    name and under its alias."""
+) -> tuple[frozenset[str], frozenset[str] | None, tuple[tuple[str, int, type[BaseModel]], ...]]:
+    """Of `model`: the keys of its fields marked as carrying a credential, the keys of its
+    other fields (None for a model that keeps the keys it does not declare), and each
+    model another field holds, as (key, mappings on the way, model). A field is read
+    under its name and under each key an alias of it reads."""
     marked: set[str] = set()
+    others: set[str] = set()
     held: list[tuple[str, int, type[BaseModel]]] = []
     for name, info in model.model_fields.items():
-        keys = {name, *(a for a in (info.alias, info.validation_alias) if isinstance(a, str))}
+        keys = {name, *alias_keys(info.alias), *alias_keys(info.validation_alias)}
         extra = info.json_schema_extra
         if isinstance(extra, dict) and extra.get(_MARK) is True:
             marked |= keys
             continue
+        others |= keys
         held += [(key, maps, sub) for maps, sub in _held(info.annotation) for key in keys]
-    return frozenset(marked), tuple(held)
+    keeps_any = model.model_config.get("extra") == "allow"
+    return frozenset(marked), None if keeps_any else frozenset(others - marked), tuple(held)
 
 
 @cache  # by the model class
@@ -62,18 +82,23 @@ def carries_credential(model: Any) -> bool:
         if one in seen or not (isinstance(one, type) and issubclass(one, BaseModel)):
             continue
         seen.add(one)
-        marked, held = _fields(one)
+        marked, _, held = _fields(one)
         if marked:
             return True
         todo += [sub for _, _, sub in held]
     return False
 
 
-def without_credentials(model: Any, value: Any, maps: int = 0) -> Any:
+def without_credentials(
+    model: Any, value: Any, maps: int = 0, *, keep: frozenset[str] = frozenset()
+) -> Any:
     """`value`, what a call sent for `model`, without the fields marked as carrying a
-    credential, at any depth. A list or tuple is read item by item and `maps` mappings
-    value by value; a value of another shape than the model's is returned as it is, and
-    so is any value when `model` carries no credential."""
+    credential, at any depth, and without the keys a model on the way does not declare:
+    a credential sent under another name than the field's is left out too. `keep` names
+    keys of `value` itself that stay though `model` declares none of them. A list or
+    tuple is read item by item and `maps` mappings value by value; a value of another
+    shape than the model's is returned as it is, and so is any value when `model`
+    carries no credential."""
     if not carries_credential(model):
         return value
     if isinstance(value, list | tuple):
@@ -82,12 +107,16 @@ def without_credentials(model: Any, value: Any, maps: int = 0) -> Any:
         return value
     if maps:
         return {key: without_credentials(model, item, maps - 1) for key, item in value.items()}
-    marked, held = _fields(model)
-    kept = {key: item for key, item in value.items() if key not in marked}
+    marked, others, held = _fields(model)
+    kept = {
+        key: item
+        for key, item in value.items()
+        if key not in marked and (others is None or key in others or key in keep)
+    }
     for key, below, sub in held:
         if key in kept:
             kept[key] = without_credentials(sub, kept[key], below)
     return kept
 
 
-__all__ = ["carries_credential", "without_credentials"]
+__all__ = ["alias_keys", "carries_credential", "without_credentials"]

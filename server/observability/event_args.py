@@ -24,8 +24,9 @@ keeps. Three classes, by field NAME, independent of operation:
 Every event also carries `_sha256`: a digest of the whole argument object
 with the identity fields removed, so an exact repeat of a call is one
 equality on the map. The fields the op marks as carrying a credential are
-left out first (`server.core.credential_fields`): neither the digest nor an
-entry says anything of a password, a token or a secret.
+left out first, and so is an argument that could be one under another name
+(`read_args`): the digest and the entries are the same whatever such an
+argument holds.
 
 Pure: no I/O, never raises on odd input (a projection failure must not drop
 the event). Bounded: at most `_MAX_ENTRIES` keys, each value bounded.
@@ -40,9 +41,13 @@ from collections.abc import Mapping
 from types import MappingProxyType
 from typing import Any
 
+from pydantic import BaseModel
+
 from server.auth.directory import DirectoryNotWired, directory
 from server.core.credential_fields import without_credentials
 from server.core.operation_privacy import PRIVATE_STATUSES
+from server.observability.audit import marks_credential
+from server.operations.arguments import TRANSPORT_KEYS, known_fields
 from server.operations.toolsets import ASSISTANT_FOUND_FIELD
 from server.settings.catalog import DOC_SETS_CEILING
 
@@ -686,23 +691,51 @@ def redact_args(raw_args: dict[str, Any] | None, org: str, namespace: str) -> di
     if not restricted:
         return raw_args
     out = {k: v for k, v in raw_args.items() if k not in TEXT_KEYS}
-    out["_restricted"] = 1
+    out[_RESTRICTED] = 1
     return out
 
 
-def project_args(raw: Any, model: type | None = None) -> dict[str, str]:
+# The mark `redact_args` adds to the arguments of a call addressed at a restricted
+# namespace.
+_RESTRICTED = "_restricted"
+# The keys a call carries whatever its op declares: its identity, the keys the transports
+# read, and the mark above.
+_ANY_OP_KEYS = IDENTITY_KEYS | TRANSPORT_KEYS | {_RESTRICTED}
+
+
+def read_args(raw: dict[Any, Any], model: type[BaseModel] | None) -> dict[Any, Any]:
+    """The arguments `raw` of a call that the map of its row is built from, `model` being
+    the input model of the op called. Left out: the fields `model` marks as carrying a
+    credential, at any depth; every argument `model` does not declare, when it carries a
+    credential; and, whatever `model` carries, an argument it does not declare whose name
+    marks a credential (`audit.marks_credential`). The last two are where a credential
+    sent under another name than its field's lands. With no `model`, `raw` as it is."""
+    sent: dict[Any, Any] = without_credentials(model, raw, keep=_ANY_OP_KEYS)
+    known = known_fields(model, include_forbidden=True) if model is not None else None
+    if known is None:
+        return sent
+    return {
+        key: value
+        for key, value in sent.items()
+        if key in known
+        or key in _ANY_OP_KEYS
+        or not (isinstance(key, str) and marks_credential(key))
+    }
+
+
+def project_args(raw: Any, model: type[BaseModel] | None = None) -> dict[str, str]:
     """Return the bounded `args` map for one request's arguments.
 
     Accepts anything (a dict body, a pydantic model already dumped, or
     garbage) and always returns a plain `dict[str, str]`. `model` is the input
-    model of the op called: the fields it marks as carrying a credential are
-    left out, at any depth, before anything is digested or rendered.
+    model of the op called: what `read_args` leaves out of its arguments is
+    left out before anything is digested or rendered.
     """
     if not isinstance(raw, dict) or not raw:
         return {}
     out: dict[str, str] = {}
     try:
-        sent = without_credentials(model, raw)
+        sent = read_args(raw, model)
         stripped = {k: v for k, v in sent.items() if k not in IDENTITY_KEYS}
         if stripped:
             out["_sha256"] = _digest(_canonical(stripped))
@@ -1305,6 +1338,7 @@ __all__ = [
     "marked_request_args",
     "project_args",
     "project_result",
+    "read_args",
     "request_work_columns",
     "request_work_stage_columns",
 ]

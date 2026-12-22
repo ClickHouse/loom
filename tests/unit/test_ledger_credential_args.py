@@ -3,8 +3,9 @@
 `loom.agent_events.args` holds a digest of a call's arguments (`_sha256`) and some of them
 by name. A digest of a body that holds a weak password lets a reader of the ledger test
 guesses against it, so the map is built without every input field the op marks
-`CREDENTIAL` (`server.core.credential_fields`): it is the same whatever the credential,
-and no entry holds the credential, its digest or its length. A history rule compares that
+`CREDENTIAL` (`server.core.credential_fields`) and without an argument that could be one
+under another name (`event_args.read_args`): it is the same whatever the credential, and
+no entry holds the credential, its digest or its length. A history rule compares that
 digest with the one of the call it judges, so the policy gate and its dry run read a call
 the same way."""
 
@@ -12,15 +13,16 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from types import SimpleNamespace
-from typing import Any
+from typing import Annotated, Any, TypedDict
 
 import pytest
-from pydantic import BaseModel, Field
+from pydantic import AliasChoices, AliasPath, BaseModel, Field, RootModel
 
 from server.core import ch as ch_core
+from server.core.credential_fields import carries_credential
 from server.identity.api.models_policy import PolicyCheckInput
 from server.identity.app import history_policy_ops, policy_gate
-from server.observability import events, ledger
+from server.observability import event_args, events, ledger
 from server.observability.event_args import project_args, text_digest
 from server.observability.events import AgentEvent
 from server.operations.base import CREDENTIAL
@@ -108,6 +110,49 @@ def test_the_row_of_a_call_is_the_same_whatever_its_credential(
     assert _says_of(longer, field, LONG) == []
 
 
+# A credential sent under a name the op's input does not declare: to an op that takes one
+# under another name, and to an op that takes none under a name that marks a credential.
+_OTHER_NAMES: list[tuple[str, str, dict[str, Any]]] = [
+    ("live.source.add", "password", {"org": "acme", "namespace": "team", "name": "db"}),
+    ("knowledge.source.add", "bot_token", {"org": "acme", "namespace": "team", "name": "eng"}),
+    ("tracker.source.rotate", "pasword", {"org": "acme", "name": "ci", "user": "reader"}),
+    ("tracker.source.inspect", "pass", {"org": "acme", "name": "ci"}),
+    ("knowledge.source.update", "credential", {"org": "acme", "namespace": "team", "name": "eng"}),
+    ("knowledge.source.update", "apiKey", {"org": "acme", "namespace": "team", "name": "eng"}),
+]
+
+
+@pytest.mark.parametrize(
+    ("op_name", "key", "rest"), _OTHER_NAMES, ids=[f"{op}:{key}" for op, key, _ in _OTHER_NAMES]
+)
+def test_a_credential_under_a_name_the_op_does_not_declare_is_left_out(
+    stored: Callable[[str, dict[str, Any]], dict[str, str]],
+    op_name: str,
+    key: str,
+    rest: dict[str, Any],
+) -> None:
+    """Fails when the map of the row changes with the value, the length or the presence
+    of an argument the op does not declare, on an op that takes a credential or under a
+    name that marks one."""
+    short, longer, none = (
+        stored(op_name, {**rest, **sent}) for sent in ({key: SHORT}, {key: LONG}, {})
+    )
+    assert short == longer == none and "_sha256" in none
+    assert _says_of(longer, key, LONG) == []
+
+
+def test_an_argument_that_is_no_credential_stays_in_the_map(
+    stored: Callable[[str, dict[str, Any]], dict[str, str]],
+) -> None:
+    """Fails when the row of an op that takes a credential loses a key the transports
+    read, or when the digest of an op that takes none stops covering an argument it does
+    not declare whose name marks no credential."""
+    rest = {"org": "acme", "namespace": "team", "name": "db"}
+    assert stored("live.source.add", {**rest, "consumer": "sdk"})["consumer"] == "sdk"
+    red, blue = (stored("knowledge.source.update", {**rest, "colour": c}) for c in ("red", "blue"))
+    assert red["_sha256"] != blue["_sha256"]
+
+
 def test_the_policy_gate_judges_a_call_by_the_map_without_its_credential() -> None:
     """Fails when the context a rule's leaves read (`$args._sha256`) changes with the
     credential of the call the gate judges."""
@@ -170,6 +215,16 @@ async def test_a_dry_run_compares_the_digest_the_gate_compares(
 class _Login(BaseModel):
     user: str = ""
     password: str = Field("", json_schema_extra=CREDENTIAL)
+    token: str = Field("", alias="apiToken", json_schema_extra=CREDENTIAL)
+    key: str = Field(
+        "",
+        validation_alias=AliasChoices("signingKey", AliasPath("keys", "signing")),
+        json_schema_extra=CREDENTIAL,
+    )
+
+
+class _Logins(RootModel[list[_Login]]):
+    pass
 
 
 class _Nested(BaseModel):
@@ -181,6 +236,7 @@ class _Nested(BaseModel):
     logins: list[_Login] = Field(default_factory=list)
     by_host: dict[str, _Login] = Field(default_factory=dict)
     inner: _Nested | None = None
+    rooted: _Logins | None = None
 
 
 _SHAPES: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {
@@ -188,18 +244,30 @@ _SHAPES: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {
     "a list of objects": lambda held: {"logins": [{"user": "first"}, held]},
     "the values of a mapping": lambda held: {"by_host": {"db-1": held}},
     "a model that holds itself": lambda held: {"inner": {"inner": {"login": held}}},
+    "a root model": lambda held: {"rooted": [held]},
+}
+# The keys a nested credential is sent under: the field's name, its alias, one of several
+# aliases, the first step of an alias path, and a name the model does not declare.
+_SENT_AS: dict[str, Callable[[str], dict[str, Any]]] = {
+    "its name": lambda secret: {"password": secret},
+    "its alias": lambda secret: {"apiToken": secret},
+    "one of its aliases": lambda secret: {"signingKey": secret},
+    "an alias path": lambda secret: {"keys": {"signing": secret}},
+    "another name": lambda secret: {"pass": secret},
 }
 
 
+@pytest.mark.parametrize("sent_as", _SENT_AS.values(), ids=list(_SENT_AS))
 @pytest.mark.parametrize("shape", _SHAPES.values(), ids=list(_SHAPES))
 def test_a_credential_in_a_model_the_input_holds_is_left_out(
     shape: Callable[[dict[str, Any]], dict[str, Any]],
+    sent_as: Callable[[str], dict[str, Any]],
 ) -> None:
-    """Fails when the map changes with a credential a nested model carries, or stays the
-    same though another field of that model changed."""
+    """Fails when the map changes with a credential a nested model carries, under any key
+    it can be sent as, or stays the same though another field of that model changed."""
 
     def projected(user: str, secret: str | None) -> dict[str, str]:
-        held = {"user": user} if secret is None else {"user": user, "password": secret}
+        held = {"user": user} if secret is None else {"user": user, **sent_as(secret)}
         return project_args({"org": "acme", "name": "x", **shape(held)}, _Nested)
 
     assert projected("reader", SHORT) == projected("reader", LONG) == projected("reader", None)
@@ -208,11 +276,28 @@ def test_a_credential_in_a_model_the_input_holds_is_left_out(
 
 def test_a_body_of_another_shape_than_the_model_is_projected() -> None:
     """The projection takes what a refused call sent: a value where the model holds an
-    object, a body that is no object, and no model."""
-    odd = {"name": "x", "login": "no-object", "logins": [1, None, "x"], "by_host": ["x"]}
-    assert set(project_args(odd, _Nested)) == {"_sha256", "name"}
+    object, a body that is no object, and no model. Fails when a credential beside such
+    values stays in the map."""
+
+    def odd(secret: str) -> dict[str, Any]:
+        logins = [1, None, "x", {"password": secret}]
+        return {"name": "x", "login": "no-object", "logins": logins, "by_host": ["x"]}
+
+    assert project_args(odd(SHORT), _Nested) == project_args(odd(LONG), _Nested)
+    assert set(project_args(odd(SHORT), _Nested)) == {"_sha256", "name"}
     assert project_args("no-object", _Nested) == {}
     assert project_args({"name": "x"}, None) == project_args({"name": "x"})
+
+
+def _fails(*_args: Any, **_kwargs: Any) -> Any:
+    raise RuntimeError("no walk")
+
+
+def test_a_removal_that_fails_stores_no_digest(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when a failure to leave the credentials out stores a digest of what the call
+    sent."""
+    monkeypatch.setattr(event_args, "without_credentials", _fails)
+    assert project_args({"user": "x", "password": SHORT}, _Login) == {}
 
 
 def _calls(path: str, secret: str) -> list[dict[str, Any]]:
@@ -241,6 +326,36 @@ def test_every_field_an_op_marks_as_a_credential_is_left_out_of_its_map(
     built with."""
     model = OPERATIONS_BY_NAME[op_name].input_model
     for short, longer in zip(_calls(path, SHORT), _calls(path, LONG), strict=True):
-        maps = [project_args({"sent": 1, **call}, model) for call in (short, longer)]
+        maps = [project_args({"consumer": "sdk", **call}, model) for call in (short, longer)]
         assert maps[0] == maps[1] and "_sha256" in maps[0]
         assert _says_of(maps[1], path.rsplit(".", 1)[-1], LONG) == []
+
+
+class _Key(TypedDict):
+    secret: Annotated[str, Field(json_schema_extra=CREDENTIAL)]
+
+
+class _HeldByNoModel(BaseModel):
+    key: _Key | None = None
+
+
+def _marks(model: type[BaseModel]) -> tuple[int, int]:
+    """How many fields the JSON schema of `model` marks as carrying a credential, in
+    every type it holds, and how many of them the census above walks."""
+    schema = model.model_json_schema()
+    declared = sum(
+        prop.get("x-loom-credential") is True
+        for holder in (schema, *schema.get("$defs", {}).values())
+        for prop in holder.get("properties", {}).values()
+    )
+    return declared, len({id(info) for _, info in input_fields(model) if marked(info)})
+
+
+def test_every_mark_of_an_input_sits_where_the_census_walks() -> None:
+    """Fails when an op's input marks a field under a holder that is no model (a typed
+    dict, a dataclass, a named type alias): the census has no case for it, and neither
+    the map of a call nor the key of a stored answer's hash reads its mark."""
+    unwalked = sorted(op.name for op in ALL_OPERATIONS if len(set(_marks(op.input_model))) != 1)
+    assert unwalked == []
+    assert _marks(_Nested) == (3, 3)
+    assert _marks(_HeldByNoModel) == (1, 0) and not carries_credential(_HeldByNoModel)

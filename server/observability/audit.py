@@ -12,6 +12,7 @@ import asyncio
 import hashlib
 import json
 import logging
+import re
 from datetime import UTC, date, datetime
 from enum import Enum
 from types import UnionType
@@ -306,6 +307,26 @@ def is_credential(name: str) -> bool:
     if name.endswith("_ref") or parts & {"budget", "budgets"}:
         return False
     return bool(_CREDENTIAL_WORDS & parts) or any(key in name for key in _CREDENTIAL_KEYS)
+
+
+# `is_credential` reads a field name in lower snake case; a key a caller wrote holds the
+# caller's own spelling. Each pattern is one reading of where the words of a name break.
+# All three break at a character that is no ASCII letter or digit (`client-secret`,
+# `X-Api-Key`). The first also breaks at a capital after a lower-case letter or a digit
+# and at the last capital of a run before a lower-case letter (`apiKey`, `DBPassword`);
+# the second keeps a run of capitals whole before a lower-case word (`APIkey`,
+# `DBpassword`); the third breaks at no capital (`passWord`, `PASSword`).
+_WORD_BREAKS = (
+    re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])|[^A-Za-z0-9]+"),
+    re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z][A-Z])(?=[a-z])|[^A-Za-z0-9]+"),
+    re.compile(r"[^A-Za-z0-9]+"),
+)
+
+
+def marks_credential(key: str) -> bool:
+    """True for a key, as a caller spelled it, that marks a credential on any reading of
+    where its words break."""
+    return any(is_credential(breaks.sub("_", key).lower()) for breaks in _WORD_BREAKS)
 
 
 def is_vocabulary(annotation: Any) -> bool:
