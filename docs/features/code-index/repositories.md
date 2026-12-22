@@ -995,15 +995,21 @@ branch that takes its readers, in one `code.repo.set_access` call. Of the branch
 that keep their own readers in `left_unchanged`. A branch that stops taking the trunk's
 readers while the call runs keeps its own access too. A narrowing change writes the
 branches before the trunk, so a call that stops part way leaves no branch wider than its
-trunk; repeat it. A call that finds the trunk's access changed while it ran answers 503
-`GRANT_BUSY`; send it again.
+trunk; repeat it. A widening change writes the trunk first, so a call that stops part way
+leaves each branch it had not reached with its own, narrower access: repeated, the call
+names those branches in `left_unchanged` and leaves them, and each is opened or loosened
+on its own. A call that finds the trunk's access changed while it ran answers 503
+`GRANT_BUSY`; send it again. The audit row names every branch the call changed, and
+`audit.list` names to each reader only the branches `code.repos` lists to that reader,
+counting the others in `hidden_branches`.
 
 `code.repos` names each row's trunk in `trunk_namespace`: the row's own namespace on the
 trunk, and empty where the repository has no trunk. In the card's Settings, the trunk's
 controls say they reach the inheriting branches, and opening a restricted trunk lists the
 branches that keep their own readers and stay as they are. Each branch that keeps its own
 readers has its own controls. Opening one of them asks for that branch's own namespace,
-typed.
+typed. When opening or loosening the trunk fails on the server's side, the page says that
+a branch the change had not reached keeps its own readers, to be changed on its own row.
 
 A change on a branch that sets it apart from its trunk, classified differently or with a
 stricter join rule, also turns its `inherits_trunk_access` off, and the answer says so in
@@ -1016,10 +1022,10 @@ alone:
 - On, on a standard repository: the branch's maintainer turns it on in one call.
 - On, on a restricted repository: only an org admin with a direct admin grant on the
   branch turns it on (`code.repos` sets `may_turn_on_inheritance` for them). A dry run
-  (`dry_run: true`) answers how many people with a direct grant on the trunk would read the
-  branch and a `preview_sha256`, and the confirm sends that hash back. If the trunk's
-  grants changed in between, the confirm answers 409 with reason `preview_changed`, and the
-  page previews again.
+  (`dry_run: true`) answers how many people and accounts with a direct grant on the trunk
+  would read the branch and a `preview_sha256`, and the confirm sends that hash back. If
+  the trunk's grants changed in between, the confirm answers 409 with reason
+  `preview_changed`, and the page previews again.
 
 The switch is off and disabled while the branch's classification or join rule keeps it
 apart from its trunk: its line says why. Turning it on there answers 422

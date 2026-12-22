@@ -1,12 +1,13 @@
 """Repository groups: named sets of 2 to 16 code namespaces of one org, which the
 cross-repository code ops take as `repo_group`. Pure: the record, member lists, versions,
-the refusal wording and an edit's audit row as a reader gets it. The table is written in
+the refusal wording, and the audit row of an edit, or of another code op that names
+repositories, as a reader gets it. The table is written in
 server/code/store/repo_groups.py."""
 
 from __future__ import annotations
 
 import json
-from collections.abc import Collection, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -26,9 +27,16 @@ _GROUP_ONLY = frozenset({"code.diagram"})
 # The edits, each audited under its op name.
 SET_OP = "code.repo_group.set"
 DELETE_OP = "code.repo_group.delete"
-EDIT_OPS = frozenset({SET_OP, DELETE_OP})
-# The fields of an edit's audit subject that name members.
-_MEMBER_FIELDS = ("members", "added", "removed")
+# The audited ops whose subject names code namespaces, which a reader is shown only as
+# `code.repos` lists them to it (`scoped_audit_subject`): each op's fields that name them,
+# and the field that counts the ones left out. An edit names the group's members; an
+# access change on a trunk, the branches it wrote with it.
+_EDIT_NAMES = (("members", "added", "removed"), "hidden_members")
+NAMING_OPS: Mapping[str, tuple[tuple[str, ...], str]] = {
+    SET_OP: _EDIT_NAMES,
+    DELETE_OP: _EDIT_NAMES,
+    "code.repo.set_access": (("applied_to",), "hidden_branches"),
+}
 
 
 @dataclass(frozen=True)
@@ -124,28 +132,30 @@ def _names(subject: dict[str, Any], field: str) -> list[str]:
     return [m for m in value if isinstance(m, str)] if isinstance(value, list) else []
 
 
-def _members(subject: dict[str, Any]) -> set[str]:
-    return {m for field in _MEMBER_FIELDS for m in _names(subject, field)}
+def _named(subject: dict[str, Any], fields: Sequence[str]) -> set[str]:
+    return {m for field in fields for m in _names(subject, field)}
 
 
-def audit_members(subject: str) -> set[str]:
-    """Every member an edit's audit subject names: its members, added and removed."""
-    return _members(_audit_object(subject) or {})
+def audit_members(event: str, subject: str) -> set[str]:
+    """Every code namespace the audit subject of `event` names (`NAMING_OPS`): an edit's
+    members, added and removed, or the branches a trunk's access change wrote; none for
+    another event."""
+    naming = NAMING_OPS.get(event)
+    return _named(_audit_object(subject) or {}, naming[0]) if naming else set()
 
 
-def scoped_audit_subject(subject: str, listed: Collection[str]) -> str:
-    """An edit's audit subject for a reader to whom `code.repos` lists `listed`: as
-    stored, byte for byte, when it names no other member; otherwise each member list
-    keeps only `listed` and `hidden_members` counts the members left out, as
-    `code.repo_group.list` counts them. A subject that is not a JSON object is
-    withheld whole."""
+def scoped_audit_subject(event: str, subject: str, listed: Collection[str]) -> str:
+    """The audit subject of `event`, one of `NAMING_OPS`, for a reader to whom
+    `code.repos` lists `listed`: as stored, byte for byte, when it names no other
+    namespace; otherwise each field that names them keeps only `listed` and the op's count
+    field counts the ones left out, as `code.repo_group.list` counts a group's hidden
+    members. A subject that is not a JSON object is withheld whole."""
+    fields, count = NAMING_OPS[event]
     parsed = _audit_object(subject)
     if parsed is None:
         return "{}"
-    hidden = _members(parsed).difference(listed)
+    hidden = _named(parsed, fields).difference(listed)
     if not hidden:
         return subject
-    cut = {
-        f: [m for m in _names(parsed, f) if m not in hidden] for f in _MEMBER_FIELDS if f in parsed
-    }
-    return json.dumps(parsed | cut | {"hidden_members": len(hidden)}, sort_keys=True)
+    cut = {f: [m for m in _names(parsed, f) if m not in hidden] for f in fields if f in parsed}
+    return json.dumps(parsed | cut | {count: len(hidden)}, sort_keys=True)

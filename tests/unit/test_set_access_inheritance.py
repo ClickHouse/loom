@@ -6,6 +6,7 @@ the branch through its trunk, and confirmed through a preview on a restricted re
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
@@ -19,6 +20,7 @@ from server.auth import authz
 from server.code.api.models_repos import CodeRepoSetAccessInput
 from server.code.app import repo_admin as h
 from server.code.app import repos as repos_app
+from server.code.app.groups import listed_members
 from server.code.app.index import maintainers
 from server.code.app.index import repo_registry as reg
 from server.code.domain import inheritance
@@ -32,6 +34,7 @@ from server.core.errors import (
     PreconditionFailedError,
     ValidationError,
 )
+from server.erasure.domain.failure_reason import caller_audit_subject
 from server.identity.app import direct_roles
 from server.identity.app import directory as identity_directory
 from server.identity.app import namespace_classification as nc
@@ -284,6 +287,26 @@ async def test_a_narrowing_cut_short_leaves_the_branch_narrower(world: World) ->
 
 
 @pytest.mark.asyncio
+async def test_a_widening_cut_short_leaves_the_branches_it_did_not_reach_apart(
+    world: World,
+) -> None:
+    """Fails when a widening sent again after a failed branch write claims to open that
+    branch, or when the branch, opened by a call of its own, does not take the trunk's
+    readers again."""
+    world.fail_on = B3
+    with pytest.raises(BackendUnavailableError):
+        await _call(TRUNK, join_policy="open")
+    assert world.writes == [(TRUNK, "standard", "open", None)]
+    world.fail_on = ""
+    out = await _call(TRUNK, join_policy="open")
+    assert (out.applied_to, out.left_unchanged) == ([], [B1, B3])
+    assert world.policies[B3] == "approval" and world.fields[B3] == inheritance.YES
+    out = await _call(B3, join_policy="open")
+    assert out.inherits_trunk_access is True
+    assert inheritance.inherits(world.access(world.cfg(B3)), world.access(world.cfg(TRUNK)))
+
+
+@pytest.mark.asyncio
 async def test_a_restriction_that_loosens_the_join_policy_writes_the_branches_first(
     world: World,
 ) -> None:
@@ -363,24 +386,41 @@ async def test_a_trunk_call_reads_the_registry_once_after_every_write(world: Wor
 
 
 @pytest.mark.asyncio
-async def test_the_answer_names_only_the_branches_the_listing_shows(world: World) -> None:
+async def test_the_answer_and_the_audit_name_only_the_branches_the_listing_shows(
+    world: World,
+) -> None:
     """Fails when the answer names a branch `code.repos` hides from the caller, whether
-    the call left it or wrote it, or when the audit row leaves out a branch it wrote."""
+    the call left it or wrote it, when the audit row leaves out a branch it wrote, or when
+    a reader of the row is named a branch the listing hides from that reader."""
     world.hidden = {B1}
     out = await _call(TRUNK, join_policy="closed")
     assert (out.applied_to, out.left_unchanged) == ([B3], [])
     world.hidden = {B1, B3}
     with request_work.bind(request_work.RequestWork()):
         out = await _call(TRUNK, join_policy="approval")
-        audited = h.repo_set_access_audit_subject(
-            CodeRepoSetAccessInput.model_validate(
-                {"org": ORG, "namespace": TRUNK, "join_policy": "approval"}
+        stored = json.dumps(
+            h.repo_set_access_audit_subject(
+                CodeRepoSetAccessInput.model_validate(
+                    {"org": ORG, "namespace": TRUNK, "join_policy": "approval"}
+                ),
+                out.model_dump(mode="json"),
             ),
-            out.model_dump(mode="json"),
+            sort_keys=True,
         )
     assert (out.applied_to, out.left_unchanged) == ([], [])
     assert world.writes[-1] == (B3, "standard", "approval", None)
-    assert audited["applied_to"] == [B3]
+    assert json.loads(stored)["applied_to"] == [B3]
+
+    async def read_back() -> str:
+        """The row as `audit.list` answers it to the reader `world.hidden` stands for."""
+        rows = [("code.repo.set_access", stored)]
+        return caller_audit_subject(*rows[0], listed_members=await listed_members(ORG, rows))
+
+    unlisted = json.loads(await read_back())
+    assert (unlisted["applied_to"], unlisted["hidden_branches"]) == ([], 1)
+    assert B3 not in json.dumps(unlisted)
+    world.hidden = set()
+    assert await read_back() == stored
 
 
 @pytest.mark.asyncio

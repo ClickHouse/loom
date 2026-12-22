@@ -177,19 +177,19 @@ its trunk's readers.
 - On a restricted repository only an org admin who holds a direct admin grant of their own
   on the branch turns it on. The restricted gate decides first, so a caller it refuses gets
   the answer a missing namespace gets. A first call with `dry_run: true` answers `preview`:
-  the trunk, `direct_grant_holders` (the people with a direct grant on the trunk and none
-  on the branch; groups and everyone grants are not counted) and `preview_sha256`. The
-  hash covers the change and every live grant on the trunk (`widening.decision_hash`).
-  The confirm sends it back, as 64 lowercase hex characters. The server computes it again
-  under the account claim and writes only when it matches, else it answers 409
-  `PRECONDITION_FAILED` with reason `preview_changed`. A trunk or branch with more than
-  10,000 live grants is refused (`preview_too_large`), since the preview could not count
-  them in one request.
+  the trunk, `direct_grant_holders` (the people and accounts with a direct grant on the
+  trunk and none on the branch; groups and everyone grants are not counted) and
+  `preview_sha256`. The hash covers the change and every live grant on the trunk
+  (`widening.decision_hash`). The confirm sends it back, as 64 lowercase hex characters.
+  The server computes it again under the account claim and writes only when it matches,
+  else it answers 409 `PRECONDITION_FAILED` with reason `preview_changed`. A trunk or
+  branch with more than 10,000 live grants is refused (`preview_too_large`), since the
+  preview could not count them in one request.
 
 Each write goes through the governance journal, as the refresher's do: turning it off is a
 restrictive record written before the change, and turning it on is a widening record
-written after it. The audit row of each call names the branches it changed, whether it
-turned inheritance off, and the preview's count.
+written after it. The audit row of each call names whether it turned inheritance off
+and the preview's count.
 
 `code.repos` sets `may_turn_on_inheritance` on a restricted branch that is off only by its
 value, for a caller who may turn it on, so the page can tell a switch a grant would unlock
@@ -203,11 +203,15 @@ every branch that takes its readers, in the same call. The branches are the ones
 branch the gate does not let inherit, by its value, classification or join rule, keeps its
 own access. The answer names the changed branches in `applied_to` and those left as they
 are in `left_unchanged`, each holding only the branches `code.repos` lists to the caller,
-so it never names a restricted branch the listing hides; the call's audit row names every
-branch it changed (`request_work.note_audit`). The set does not wait for the fleet gate,
-since the trunk's readers are what the branches would take. The trunk is the one `branch_trunk` names, grouped by repository as the gate groups
-entries; `code.repos` lists it on each row as `trunk_namespace` (`access_trunk`), which is
-how the card knows which row's controls reach the others.
+so it never names a restricted branch the listing hides. The call's audit row stores
+every branch it changed in `applied_to` (`request_work.note_audit`), and each reader is
+named only those `code.repos` lists to that reader: `audit.list` and `erasure.export`
+count the others in `hidden_branches` (`caller_audit_subject`), and the audit tail of
+`namespace.snapshot` names none. The set does not wait for the fleet gate, since the
+trunk's readers are what the branches would take. The trunk is the one `branch_trunk`
+names, grouped by repository as the gate groups entries; `code.repos` lists it on each
+row as `trunk_namespace` (`access_trunk`), which is how the card knows which row's
+controls reach the others.
 
 The trunk's access, read once before any claim, fills a classification or join rule the
 call leaves out and decides the order. Each write checks it again under its own claims
@@ -227,7 +231,12 @@ never leaves a branch wider than its trunk:
   way leaves some branches narrower than the trunk, and the gate then reads them as not
   inheriting until the call is repeated.
 - A widening change writes the trunk first and the branches after it. Opening a restricted
-  trunk with `confirm` equal to its namespace opens the inheriting branches with it.
+  trunk with `confirm` equal to its namespace opens the inheriting branches with it. A
+  call that stops after the trunk's write leaves each branch it had not reached narrower
+  than the trunk, which the gate then reads as keeping its own readers. Sent again, the
+  call names those branches in `left_unchanged` and leaves them: each is opened or
+  loosened by a call on its own namespace, after which its value, still on, gives it the
+  trunk's readers again.
 - The classification decides which a change is: making the trunk restricted narrows even
   when the same call loosens its join rule. A change that keeps the classification widens
   only when it loosens the join rule.

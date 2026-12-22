@@ -10,7 +10,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { CodeRepoSummary } from "../api";
 import { invalidateShared } from "../lib/sharedReads";
 import { useStore } from "../lib/state";
-import { INHERIT_NEEDS_GRANT } from "../lib/repositoryCard";
+import { INHERIT_NEEDS_GRANT, WIDENING_CUT_SHORT } from "../lib/repositoryCard";
 import { codeRepoFixture, stubCodeFetch } from "../test/codeRepos";
 import { CodeView } from "./Code";
 
@@ -19,9 +19,11 @@ vi.mock("../components/ConfirmDialog", () => ({
   confirmAction: (opts: { title: string; message: string }) => confirmAction(opts),
 }));
 const toast = vi.fn();
+const toastError = vi.fn();
 vi.mock("../components/Toast", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../components/Toast")>()),
   toast: (...a: unknown[]) => toast(...a),
+  toastError: (...a: unknown[]) => toastError(...a),
 }));
 
 const row = (branch: string, over: Partial<CodeRepoSummary> = {}): CodeRepoSummary => ({
@@ -108,6 +110,7 @@ afterEach(() => {
   vi.restoreAllMocks();
   confirmAction.mockClear();
   toast.mockClear();
+  toastError.mockClear();
 });
 
 it("changes the trunk in one call, which reaches every branch that takes its readers", async () => {
@@ -155,6 +158,36 @@ it("opening a restricted trunk names the branches that keep their own readers an
   expect(prompt.mock.calls[0][0]).toContain("These branches keep their own readers and stay as they are: 2.0.");
   expect(prompt.mock.calls[0][0]).toContain("Type the namespace (code-app) to confirm.");
   expect(sent[0]).toMatchObject({ namespace: "code-app", classification: "standard", confirm: "code-app" });
+});
+
+it("opening a trunk that the server cuts short says a branch it had not reached is listed apart", async () => {
+  const restricted = ROWS.map((r) => ({
+    ...r,
+    classification: "restricted" as const,
+    join_policy: "approval" as const,
+  }));
+  serve(restricted, () => ({
+    status: 503,
+    body: { detail: { code: "GRANT_BUSY", message: "the access of 'code-app' changed while this call ran" } },
+  }));
+  vi.spyOn(window, "prompt").mockReturnValue("code-app");
+  const { user, panel } = await openAccess();
+  await choose(user, panel, "Access", "standard — org readers may join");
+  await user.click(within(panel).getByRole("button", { name: "Open acme/app" }));
+  await waitFor(() => expect(toastError).toHaveBeenCalled());
+  expect(toastError.mock.calls[0][0]).toBe("Couldn't change access on code-app");
+  expect(toast).toHaveBeenCalledWith(WIDENING_CUT_SHORT, "info");
+  expect(sent).toHaveLength(1);
+});
+
+it("a narrowing the server cuts short adds nothing: sent again, it finishes", async () => {
+  serve(ROWS, () => ({ status: 503, body: { detail: { code: "GRANT_BUSY", message: "busy" } } }));
+  const { user, panel } = await openAccess();
+  await choose(user, panel, "Join policy", "approval — a maintainer approves");
+  await user.click(within(panel).getAllByRole("button", { name: "Save access" })[0]);
+  await waitFor(() => expect(toastError).toHaveBeenCalled());
+  expect(sent).toHaveLength(1);
+  expect(toast).not.toHaveBeenCalledWith(WIDENING_CUT_SHORT, "info");
 });
 
 it("a branch that keeps its own readers opens on its own namespace, typed, and the trunk's does not match", async () => {
@@ -223,8 +256,8 @@ it("a restricted branch takes its trunk's readers after a previewed confirm, pre
   ]);
   for (const body of sent) expect(body).toMatchObject({ namespace: "code-app-2-0", inherits_trunk_access: true });
   expect(confirmAction.mock.calls.map(([o]) => o.message)).toEqual([
-    "2 people with a direct grant on the trunk code-app would read 2.0.",
-    "The trunk's readers changed since the last preview. 3 people with a direct grant on the trunk code-app would read 2.0.",
+    "2 people and accounts with a direct grant on the trunk code-app would read 2.0.",
+    "The trunk's readers changed since the last preview. 3 people and accounts with a direct grant on the trunk code-app would read 2.0.",
   ]);
   await waitFor(() =>
     expect(toast).toHaveBeenCalledWith("2.0 takes its trunk's readers; every process follows within a minute", "ok"),

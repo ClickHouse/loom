@@ -741,6 +741,16 @@ async def listing_gates(
         return {c.namespace: await _listing_gate(auth, c, state) for c in entries}
 
 
+async def listed(auth: Any, org: str, namespaces: Collection[str]) -> frozenset[str]:
+    """Those of `namespaces` that `code.repos` lists to this caller, readable or
+    request-only (`listing_gates`): one it hides, or one with no configured entry, is not.
+    No namespace, no read."""
+    if not namespaces:
+        return frozenset()
+    gates = await listing_gates(auth, org, namespaces)
+    return frozenset(ns for ns, gate in gates.items() if gate is not None)
+
+
 async def readable_namespaces(auth: Any, org: str) -> list[str]:
     """The code namespaces of `org` this caller reads, sorted: the entries `code.repos`
     lists to it as readable (`listing_gates`). An entry it lists request-only, or hides,

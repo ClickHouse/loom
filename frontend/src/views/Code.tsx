@@ -139,6 +139,8 @@ import {
   keepsOwnReaders,
   previewChanged,
   trunkOf,
+  wideningCutShort,
+  WIDENING_CUT_SHORT,
   retireAllSummary,
   retireAllTargets,
   retiredBy,
@@ -745,6 +747,7 @@ function RepositoriesHome({
       toast(accessChangeSummary(b, out, trunk), "ok");
     } catch (e) {
       toastError(`Couldn't change access on ${b.namespace}`, e);
+      if (trunk && wideningCutShort(b, classification, join_policy, e)) toast(WIDENING_CUT_SHORT, "info");
     }
     onChanged();
   };

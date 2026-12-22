@@ -1733,12 +1733,17 @@ async def _set_trunk_access(
     every replica applies inheritance yet: once the trunk is classified anew none would
     match, and one left out would be wider than its trunk. A widening writes the trunk
     first and a narrowing the branches first, so a call cut short leaves a branch
-    narrower than its trunk, never wider; the same call again finishes it. The trunk's
-    access as read here fills what the call omits and decides the order, so each write
-    refuses the call (`GrantBusyError`) where the trunk changed since, and leaves alone a
-    branch that stopped taking the trunk's readers. The answer names the branches written
-    and those left as they are that `code.repos` lists to the caller; the audit row names
-    every branch written."""
+    narrower than its trunk, never wider. A narrowing sent again finishes it: each branch
+    it wrote takes the trunk's readers again once the trunk is written. A widening cut
+    short after the trunk's write leaves each branch it had not reached set apart, which
+    the call sent again names in `left_unchanged` and leaves: each is opened or loosened
+    by a call of its own. The trunk's access as read here fills what the call omits and
+    decides the order, so each write refuses the call (`GrantBusyError`) where the trunk
+    changed since, and leaves alone a branch that stopped taking the trunk's readers. The
+    answer names the branches written and those left as they are that `code.repos` lists
+    to the caller. The audit row names every branch written, and each of its readers
+    only those `code.repos` lists to that reader (`caller_audit_subject`)."""
+    from server.code.app.repos import listed
     from server.code.domain.index.repos import repo_for_namespace
     from server.core.ch import get_client
     from server.identity.app.directory import trunk_branches
@@ -1768,11 +1773,11 @@ async def _set_trunk_access(
     applied = [b.namespace for b in (*first, *last)]
     request_work.note_audit(applied_to=applied)
     kept = [*keeping, *(ns for ns in taking if ns not in applied)]
-    listed = set(await _listed(cfg.org, [*applied, *kept]))
+    shown = await listed(current_auth(), cfg.org, [*applied, *kept])
     return out.model_copy(
         update={
-            "applied_to": [ns for ns in applied if ns in listed],
-            "left_unchanged": [ns for ns in kept if ns in listed],
+            "applied_to": [ns for ns in applied if ns in shown],
+            "left_unchanged": [ns for ns in kept if ns in shown],
         }
     )
 
@@ -1789,17 +1794,6 @@ async def _write_branches(
             continue
         written.append(branch)
     return written
-
-
-async def _listed(org: str, namespaces: Sequence[str]) -> list[str]:
-    """Those of `namespaces` that `code.repos` lists to the caller, readable or request-only:
-    a restricted branch it hides is not named here either."""
-    if not namespaces:
-        return []
-    from server.code.app.repos import listing_gates
-
-    gates = await listing_gates(current_auth(), org, namespaces)
-    return [ns for ns in namespaces if gates.get(ns) is not None]
 
 
 def _row_access(row: dict[str, Any] | None) -> tuple[str, str] | None:
@@ -2214,8 +2208,9 @@ def _inheritance_answer(
 def repo_set_access_audit_subject(input: CodeRepoSetAccessInput, response: Any) -> dict[str, Any]:
     """What an access change records: the request, the branches a trunk call changed too
     (every one, as the handler noted them, where the answer names only those `code.repos`
-    lists to the caller), whether a branch stopped taking its trunk's readers, and a
-    preview's count."""
+    lists to the caller; each reader of the row is named only those it lists to that
+    reader, `caller_audit_subject`), whether a branch stopped taking its trunk's readers,
+    and a preview's count."""
     subject = input.model_dump(mode="json")
     subject["applied_to"] = list(
         request_work.audit_notes().get("applied_to", response["applied_to"])

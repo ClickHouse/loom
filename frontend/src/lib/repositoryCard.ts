@@ -437,11 +437,39 @@ export function inheritSwitch(
   return { on, enabled: false, note: INHERIT_NEEDS_GRANT };
 }
 
-/** The dialog sentence before a restricted branch takes its trunk's readers. */
+/** The dialog sentence before a restricted branch takes its trunk's readers. The count is
+ *  of every subject with a direct grant on the trunk, service accounts included. */
 export function inheritancePreviewMessage(branch: string, preview: InheritancePreview, changed: boolean): string {
   const n = preview.direct_grant_holders;
-  const who = `${n} ${n === 1 ? "person" : "people"} with a direct grant on the trunk ${preview.trunk} would read ${branch}.`;
+  const holders = n === 1 ? "person or account" : "people and accounts";
+  const who = `${n} ${holders} with a direct grant on the trunk ${preview.trunk} would read ${branch}.`;
   return changed ? `The trunk's readers changed since the last preview. ${who}` : who;
+}
+
+/** A join rule's strictness, least first, as the server ranks it. */
+const JOIN_RANK: Readonly<Record<string, number>> = { open: 0, approval: 1, closed: 2 };
+
+/** What a failed trunk change that opens or loosens access adds to its error: the server
+ *  writes the trunk first, so one it cut short can leave a branch it had not reached
+ *  narrower than the trunk, which then keeps its own readers, and sending the change again
+ *  leaves that branch as it is. */
+export const WIDENING_CUT_SHORT =
+  "Where the trunk changed, a branch the change had not reached now keeps its own readers and is listed apart: change it on its own row.";
+
+/** Whether a trunk change to `classification` and `join_policy` that failed with `e` opened
+ *  or loosened the trunk `trunk` (by its access as listed) and failed on the server's side,
+ *  which may have written the trunk alone. */
+export function wideningCutShort(
+  trunk: Pick<CodeRepoSummary, "classification" | "join_policy">,
+  classification: string,
+  join_policy: string,
+  e: unknown,
+): boolean {
+  if (!(e instanceof ApiError) || e.status < 500) return false;
+  const was = trunk.classification === "restricted" ? "restricted" : "standard";
+  if (was === "restricted" && classification === "standard") return true;
+  const now = JOIN_RANK[String(trunk.join_policy ?? "")];
+  return classification === was && now !== undefined && JOIN_RANK[join_policy] < now;
 }
 
 /** Whether a confirm was refused because the trunk's grants changed since its preview. */

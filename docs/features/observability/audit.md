@@ -221,7 +221,10 @@ source namespace are answered only to a caller who reads that namespace; `erasur
 answers the same way, and the audit tail of `namespace.snapshot` withholds them for every
 caller. A `code.repo_group.set` or `code.repo_group.delete` row names only the members
 `code.repos` lists to the caller and counts the others in `hidden_members`
-([repository groups](../../architecture/repository-groups.md#audit)).
+([repository groups](../../architecture/repository-groups.md#audit)). A
+`code.repo.set_access` row on a trunk names in `applied_to` only the branches it changed
+that `code.repos` lists to the caller and counts the others in `hidden_branches`
+([branch inheritance](../../architecture/branch-inheritance.md#a-trunks-access-change)).
 
 | Field        | Meaning                                                              |
 | ------------ | -------------------------------------------------------------------- |

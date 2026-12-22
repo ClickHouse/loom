@@ -24,6 +24,7 @@ import {
   trunkOf,
   verbForState,
   waiting,
+  wideningCutShort,
 } from "./repositoryCard";
 import type { TrackerSource, TrackerSourceNamespace } from "./trackerSources";
 import { must } from "../test/must";
@@ -612,10 +613,10 @@ describe("the inheritance preview", () => {
   it("counts who would read the branch, and says when the trunk's readers changed", () => {
     const preview = { trunk: "code-widgets", direct_grant_holders: 1, preview_sha256: "h" };
     expect(inheritancePreviewMessage("1.0", preview, false)).toBe(
-      "1 person with a direct grant on the trunk code-widgets would read 1.0.",
+      "1 person or account with a direct grant on the trunk code-widgets would read 1.0.",
     );
     expect(inheritancePreviewMessage("1.0", { ...preview, direct_grant_holders: 4 }, true)).toBe(
-      "The trunk's readers changed since the last preview. 4 people with a direct grant on the trunk code-widgets would read 1.0.",
+      "The trunk's readers changed since the last preview. 4 people and accounts with a direct grant on the trunk code-widgets would read 1.0.",
     );
   });
 
@@ -626,5 +627,25 @@ describe("the inheritance preview", () => {
     expect(previewChanged(refusal(409, "other"))).toBe(false);
     expect(previewChanged(refusal(422, "preview_changed"))).toBe(false);
     expect(previewChanged(new Error("x"))).toBe(false);
+  });
+});
+
+describe("a trunk change the server cut short", () => {
+  const failed = (status: number) => new ApiError({ status, code: "GRANT_BUSY" });
+  const restricted = { classification: "restricted" as const, join_policy: "approval" as const };
+  const standard = { classification: "standard" as const, join_policy: "approval" as const };
+
+  it("may have left branches apart only when it opened or loosened the trunk", () => {
+    expect(wideningCutShort(restricted, "standard", "closed", failed(503))).toBe(true);
+    expect(wideningCutShort(standard, "standard", "open", failed(503))).toBe(true);
+    expect(wideningCutShort(restricted, "restricted", "closed", failed(503))).toBe(false);
+    // A restriction narrows whatever its join rule: the branches go first.
+    expect(wideningCutShort(standard, "restricted", "approval", failed(503))).toBe(false);
+    expect(wideningCutShort({ ...standard, join_policy: undefined }, "standard", "open", failed(503))).toBe(false);
+  });
+
+  it("is not told for a refusal, which writes nothing", () => {
+    expect(wideningCutShort(restricted, "standard", "approval", failed(422))).toBe(false);
+    expect(wideningCutShort(restricted, "standard", "approval", new Error("x"))).toBe(false);
   });
 });
