@@ -472,6 +472,34 @@ async def test_a_failed_retire_in_any_table_keeps_the_row(
 
 
 @pytest.mark.asyncio
+async def test_a_refused_file_whose_guards_cannot_be_read_keeps_the_row(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """a's x.py is binary, so the settle retires what b wrote of it."""
+    work = tmp_path / "work"
+    a = _commit(work, {**A, "x.py": "\0"})
+    b = _commit(work, {"x.py": B["x.py"]})
+    git(work, "reset", "-q", "--hard", a)
+    store = _Store()
+    await _index(store, work, a, *sorted(A))
+    await _round_of(store, work, a, b)
+    await _abandon(store, a, f"{a}..{b}:1")
+    row = await _row(store)
+
+    async def unread(*_a: Any, **_k: Any) -> Any:
+        raise ConnectionError("the store did not answer")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(_Store, "live_call_guards_for_paths", unread)
+        patch.setattr(_Store, "live_call_guards_for_path", unread)
+        await _settle(store, work, a)
+    assert await _row(store) == row
+    await _settle(store, work, a)
+    assert _live(store) == await _fresh(work, a, A)
+    assert await _row(store) == ""
+
+
+@pytest.mark.asyncio
 async def test_a_settle_reads_only_the_paths_that_have_rows(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -30,7 +30,7 @@ class FileIngestStats:
     edges_only: bool = False  # dependents re-extraction: chunks/symbols untouched
     facets_read: bool = False  # its test facets were key-diffed or retired
     contracts_read: bool = False  # and its contract facts
-    guards_failed: bool = False  # its caller guards were not written, only logged
+    guards_failed: bool = False  # a failure on its caller guards was only logged
     misses_failed: bool = False  # and its declined calls
     # A generated file indexed for its declarations only (no chunks)
     declared_only: bool = False

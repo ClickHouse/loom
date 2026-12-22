@@ -366,7 +366,8 @@ async def _refused(
     if reason and not declared_only:
         stats.skipped = True
         stats.excluded = reason
-        await tombstone_file(repo, org, ns, path=path, embedding_model=embedding_model)
+        gone = await tombstone_file(repo, org, ns, path=path, embedding_model=embedding_model)
+        stats.guards_failed, stats.misses_failed = gone.guards_failed, gone.misses_failed
         return True, declared_only
 
     cap = int(_settings.code_ingest_max_file_bytes)
@@ -924,6 +925,7 @@ async def tombstone_file(
     except Exception as guard_exc:  # a disclosure table must never fail a plain delete
         if strict:
             raise
+        stats.guards_failed = True
         logger.warning("code ingest: call-guard tombstones failed for %s: %s", path, guard_exc)
     try:
         misses = await repo.live_call_misses_for_path(org, ns, path)
@@ -935,6 +937,7 @@ async def tombstone_file(
     except Exception as miss_exc:  # a disclosure table must never fail a plain delete
         if strict:
             raise
+        stats.misses_failed = True
         logger.warning("code ingest: declined-call tombstones failed for %s: %s", path, miss_exc)
     # Contract rows go with the file: one left live names a cross-repository caller at a
     # path that no longer exists. Not best effort like the two steps above: a failed read
