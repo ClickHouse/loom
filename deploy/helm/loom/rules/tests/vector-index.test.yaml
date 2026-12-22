@@ -148,7 +148,7 @@ tests:
               reason: recall_check_failed
             exp_annotations:
               summary: "A chunk_vectors build failed: recall_check_failed"
-              description: "A vector index or clustered copy build failed: below its recall floor against the exact scan on its namespace's own chunks (recall_check_failed), or with the deletes of the rows its rewrite moved left unapplied by ClickHouse for an hour (deletes_unapplied). The namespace's searches scan its chunks instead (an ivf namespace's whole coded copy); its status names the namespace and why its build failed."
+              description: "A vector index or clustered copy build failed: below its recall floor against the exact scan on its namespace's own chunks (recall_check_failed), or with the deletes of the rows its rewrite moved left unapplied by ClickHouse for an hour (deletes_unapplied). An hnsw namespace's searches scan its chunks instead; an ivf namespace's read the clusters of the generation it served, or its whole coded copy as one cluster when it served none. Its status names the namespace and why its build failed."
               runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomvectorbuildfailed
       - eval_time: 80m
         alertname: LoomVectorBuildFailed
@@ -174,5 +174,5 @@ tests:
               reason: deletes_unapplied
             exp_annotations:
               summary: "A chunk_vectors build failed: deletes_unapplied"
-              description: "A vector index or clustered copy build failed: below its recall floor against the exact scan on its namespace's own chunks (recall_check_failed), or with the deletes of the rows its rewrite moved left unapplied by ClickHouse for an hour (deletes_unapplied). The namespace's searches scan its chunks instead (an ivf namespace's whole coded copy); its status names the namespace and why its build failed."
+              description: "A vector index or clustered copy build failed: below its recall floor against the exact scan on its namespace's own chunks (recall_check_failed), or with the deletes of the rows its rewrite moved left unapplied by ClickHouse for an hour (deletes_unapplied). An hnsw namespace's searches scan its chunks instead; an ivf namespace's read the clusters of the generation it served, or its whole coded copy as one cluster when it served none. Its status names the namespace and why its build failed."
               runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomvectorbuildfailed

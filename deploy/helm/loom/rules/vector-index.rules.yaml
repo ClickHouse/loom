@@ -39,9 +39,10 @@ groups:
           description: "Builds past vector_index_builds_in_flight, or vector_index_builds_in_flight_per_org for their org, wait as queued, and their namespaces' searches scan until they are built."
           runbook_url: __RUNBOOK_URL__#loomvectorbuildsqueued
       # A build wrote `failed` in the last hour, for its recall check or, an `ivf` build,
-      # for the deletes of its rewrite left unapplied: its namespace's searches scan its
-      # chunks (an `ivf` namespace's whole coded copy, codes first) until it is built
-      # again. Each process exports its own count from 0, so a restart reads as no
+      # for the deletes of its rewrite left unapplied. Until it is built again, an `hnsw`
+      # namespace's searches scan its chunks, and an `ivf` namespace's read the clusters
+      # of the generation it served, or its whole coded copy as one cluster when it
+      # served none. Each process exports its own count from 0, so a restart reads as no
       # failure.
       - alert: LoomVectorBuildFailed
         expr: |
@@ -51,7 +52,7 @@ groups:
           job: __JOB__
         annotations:
           summary: "A {{ $labels.index }} build failed: {{ $labels.reason }}"
-          description: "A vector index or clustered copy build failed: below its recall floor against the exact scan on its namespace's own chunks (recall_check_failed), or with the deletes of the rows its rewrite moved left unapplied by ClickHouse for an hour (deletes_unapplied). The namespace's searches scan its chunks instead (an ivf namespace's whole coded copy); its status names the namespace and why its build failed."
+          description: "A vector index or clustered copy build failed: below its recall floor against the exact scan on its namespace's own chunks (recall_check_failed), or with the deletes of the rows its rewrite moved left unapplied by ClickHouse for an hour (deletes_unapplied). An hnsw namespace's searches scan its chunks instead; an ivf namespace's read the clusters of the generation it served, or its whole coded copy as one cluster when it served none. Its status names the namespace and why its build failed."
           runbook_url: __RUNBOOK_URL__#loomvectorbuildfailed
       # Once a replica holds a namespace's graphs, a read misses only on a part a merge or
       # an insert made since; a replica that cannot hold them misses on every part a read

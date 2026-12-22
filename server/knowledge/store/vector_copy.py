@@ -451,13 +451,13 @@ async def rewritten_keys(
     another replica."""
     if not keys:
         return set()
-    moved = list(dict.fromkeys((s, u, i, v) for s, _c, u, i, v in keys))
+    lookup = list(dict.fromkeys((s, u, i, v) for s, _c, u, i, v in keys))
     uri_term, uri_params = ch_params.one_of(
-        "source_uri", list(dict.fromkeys(m[1] for m in moved)), "uris"
+        "source_uri", list(dict.fromkeys(k[1] for k in lookup)), "uris"
     )
     key_term, key_params = ch_params.one_of(
         "(set_id, source_uri, chunk_idx, doc_version)",
-        moved,
+        lookup,
         "keys",
         of="Tuple(UInt64, String, UInt32, UInt64)",
     )

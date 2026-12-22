@@ -189,12 +189,12 @@ class _Turn:
         )
         return value
 
-    async def batch_begins(self, value: str = vi.CLUSTERING) -> bool:
-        """Stamp a batch's start on the build row, left as `value`, where an erasure
-        waits it out, then read the state now: False when a newer reset, or another
-        method, asks for no more of this build. A write of another of the namespace's
-        rows, or one that settles the build, begins so too: an erasure deletes the
-        state rows once every start inside the fill limit is waited out."""
+    async def stamp_start(self, value: str = vi.CLUSTERING) -> bool:
+        """Stamp a start on the build row, left as `value`, where an erasure waits it
+        out, then read the state now: False when a newer reset, or another method, asks
+        for no more of this build. Every batch, write of another of the namespace's rows
+        and write that settles the build begins so: an erasure deletes the state rows
+        once every start inside the fill limit is waited out."""
         await self.write(value, vi.FILL_STARTED_AT)
         with own_write_reads():
             now = await index_state.build_state(DOCUMENT_INDEX, self.org, self.namespace)
@@ -302,14 +302,14 @@ async def _train(t: _Turn) -> str | None:
     sample is drawn under its number, so a build begun again after a failure trains on
     a new sample.
 
-    It stamps its start and reads the state before its sample (`batch_begins`), and
+    It stamps its start and reads the state before its sample (`stamp_start`), and
     again before its first write: the sample and the training end inside the fill limit
     of the first stamp, the writes inside the limit of the second, and a reset since
     the first drops what it trained. An erasure that resets the namespace waits both
     out, so no centroid, band or state row of the namespace outlives it."""
     env, d = t.env, t.detail
     org, namespace, model = t.org, t.namespace, env.model
-    if not await t.batch_begins():
+    if not await t.stamp_start():
         return "waiting"
     # Short of the fill limit by the store's margin, which the first step, the exact
     # step and the second stamp take.
@@ -367,7 +367,7 @@ async def _train(t: _Turn) -> str | None:
             ids = np.arange(first, first + k, dtype=np.uint32)
             taken = max(1, int(trained.counts.sum()))
             rows = [round(int(c) * total / taken) for c in trained.counts]
-    if not await t.batch_begins():
+    if not await t.stamp_start():
         return "waiting"
     if not len(sample):
         if held is not None:
@@ -466,7 +466,7 @@ async def _fill(t: _Turn) -> str | None:
         model=env.model,
         cents=cents,
         spent=env.spent,
-        before=t.batch_begins,
+        before=t.stamp_start,
         actor=DOCUMENT_INDEX.actor,
     )
     if value != vi.READY:
@@ -511,7 +511,7 @@ async def _rewrite(t: _Turn) -> str | None:
             await _delete_moved(t, moved)
             return await _waits(t, unapplied, vi.CLUSTERING)
         d.pop(WAITING, None)
-        if not await t.batch_begins():
+        if not await t.stamp_start():
             await _delete_moved(t, moved)
             return "waiting"
         began = time.monotonic()
@@ -744,7 +744,7 @@ async def _serve(t: _Turn, sizes: dict[int, int]) -> str:
     `ready`, or `waiting` when a reset since the check began asks for no more of it;
     the generations below it are deleted once no read routes by them."""
     d = t.detail
-    if not await t.batch_begins(vi.VERIFYING):
+    if not await t.stamp_start(vi.VERIFYING):
         return "waiting"
     g = int(d["generation"])
     record = {
@@ -786,7 +786,7 @@ async def _fail(t: _Turn, reason: str, value: str) -> str:
     one cluster. Every other generation it holds is deleted once no read routes by
     one."""
     d = t.detail
-    if not await t.batch_begins(value):
+    if not await t.stamp_start(value):
         return "waiting"
     d[_PRUNE] = int(d["generation"]) + 1
     d.pop("phase", None)

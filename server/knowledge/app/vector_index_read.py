@@ -38,13 +38,13 @@ index. The class default enters no namespace: one with no row is scanned, as no 
 clusters it. One candidate statement per namespace reads the copy, codes first,
 NAMESPACES_AT_ONCE of them at once: the clusters nearest the query, the clusters the
 build emptied and the fresh tier, or the whole copy as one cluster while the namespace
-has no serving centroids. A probe set
-whose rows would pass the scan threshold is clamped (`ivf.clamp`), and the answer's
-`applied` names it. The keyed read of the hits is the index read's. A failed statement,
-or a page short of rows the probed clusters still held, is answered by the scan. An
-`ivf` namespace the scan ranks is named with its reason, as an `hnsw` one is: its copy
-is not complete (`building`), it holds a withheld copy (`filtered`), its clustered read
-failed in the last `INDEX_SKIP_SECONDS` (`failed`), or the request reads no index.
+has no serving centroids. A probe set whose rows would pass the scan threshold is
+clamped (`ivf.clamp`), and the answer's `applied` names it. The keyed read of the hits
+is the index read's. A failed statement, or a page short of rows the probed clusters
+still held, is answered by the scan. An `ivf` namespace the scan ranks is named with its
+reason, as an `hnsw` one is: its copy is not complete (`building`), it holds a withheld
+copy (`filtered`), its clustered read failed in the last `INDEX_SKIP_SECONDS`
+(`failed`), or the request reads no index.
 
 A process keeps the namespaces it skips in memory and can lose them: the next read of
 a broken index fails again and is answered by the scan.
