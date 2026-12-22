@@ -319,8 +319,8 @@ class Member(NamedTuple):
     as a vocabulary ref compares it: `signature`, but for a Go type the tokens before the
     fields or methods it lists, which its `signature` covers (a Go type has no body), and
     `docless_own` its own print as a vocabulary ref compares it: `own` with a Python class's
-    string statements (its docstring, an attribute docstring, a string after a method) left
-    out, quotes and all."""
+    string statements (such as its docstring, an attribute docstring or a string after a
+    method) left out, quotes and all."""
 
     hashed: str
     shape: Shape
@@ -1068,8 +1068,8 @@ def _signature(named: Any, body: Any, tokens: _Tokens) -> str:
 
 
 def _doc_blind(tokens: _Tokens) -> list[str]:
-    """`tokens`' texts with each docstring's text empty: a docstring-only edit leaves
-    what they hash."""
+    """`tokens`' texts with each first-statement docstring's text (`_DocGap`) empty: an
+    edit of only that text leaves what they hash."""
     return [
         "" if isinstance(x, _DocGap) else t
         for x, t in zip(tokens.leaves, tokens.texts, strict=True)
@@ -1435,10 +1435,10 @@ def _docstring(node: Any, source: bytes) -> list[Any] | None:
 
 
 def _string_statements(body: Any) -> list[tuple[int, int]]:
-    """(start, end) bytes of each string statement directly in a Python class's `body`:
-    its docstring, an attribute docstring after a field, a string after a method. Such a
-    statement does nothing, so it documents the class; an f-string that interpolates
-    runs code."""
+    """(start, end) bytes of each string statement directly in a Python class's `body`,
+    such as its docstring, an attribute docstring after a field or a string after a
+    method. Such a statement does nothing, so it documents the class; an f-string that
+    interpolates runs code."""
     return [
         (s.start_byte, s.end_byte)
         for s in body.named_children

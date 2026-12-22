@@ -2303,19 +2303,19 @@ TypeScript enum member, a Go embedded field or type set) has every token as its 
 
 Memory links and document anchors store and compare `body_hash`, `sig_hash`,
 `doc_blind_hash`, `own_hash` and `member_prints`, under the rules `fingerprint_version`
-names. They do not read `members_sig`, `member_lines`, `head_hash` or
-`docless_own_hash`, so those change no stored link or anchor. A Go struct or interface
-has no body, so its `sig_hash` covers the fields, methods and type sets its type lists;
-`head_hash` stops before them, so a follower that compares it with `members_sig` reads a
-field renamed as a change of the members, not of the head. An edit of a class docstring's
-text moves `own_hash` and leaves `doc_blind_hash`, and a member's body edit does the
-reverse, so a follower that reads a container as changed when both moved compares
-`docless_own_hash`, which neither moves. It leaves out each string statement of a Python
-class, quotes and all: its docstring, an attribute docstring after a field, a string
-after a method. Such a statement does nothing, so one added or removed, which moves both
-of the others, leaves it too, as does an edit of a string after the first statement,
-whose text `doc_blind_hash` keeps. An f-string that interpolates runs code and stays in
-it. `members_sig` tells a container whose member was renamed, retyped or given other
+names. They do not read `members_sig`, `member_lines`, `head_hash` or `docless_own_hash`,
+so those change no stored link or anchor. A Go struct or interface has no body, so its
+`sig_hash` covers the fields, methods and type sets its type lists; `head_hash` stops
+before them, so a follower that compares it with `members_sig` reads a field renamed as a
+change of the members, not of the head. An edit of a class docstring's text moves
+`own_hash` and leaves `doc_blind_hash`, and a member's body edit does the reverse, so a
+follower that reads a container as changed when both moved compares `docless_own_hash`,
+which neither moves. It leaves out each string statement of a Python class, quotes and
+all, such as its docstring, an attribute docstring after a field or a string after a
+method. Such a statement does nothing, so one added or removed, which moves both of the
+others, leaves it too, as does an edit of a string after the first statement, whose text
+`doc_blind_hash` keeps. An f-string that interpolates runs code and stays in it.
+`members_sig` tells a container whose member was renamed, retyped or given other
 parameters from one whose member bodies changed, which the own print cannot: it writes
 every member as the same placeholder.
 

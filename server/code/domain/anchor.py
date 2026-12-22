@@ -91,8 +91,8 @@ class Definition:
     # but for a Go type, whose `sig_hash` covers the fields or methods it lists
     head_hash: str = ""
     # the print of its own statements as a vocabulary ref compares them
-    # (`Prints.docless_own`): `own_hash` with a Python class's string statements (its
-    # docstring, an attribute docstring, a string after a method) left out
+    # (`Prints.docless_own`): `own_hash` with a Python class's string statements (such as
+    # its docstring, an attribute docstring or a string after a method) left out
     docless_own_hash: str = ""
 
 
