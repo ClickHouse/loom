@@ -863,8 +863,8 @@ class CodeRepoAddOutput(BaseModel):
     # The branch the new index follows.
     branch: str
     # The join policy as registered (`approval` for a restricted repository and for a
-    # path `code.repo.add` registers, `closed` for a branch of a closed one or a name
-    # taken back from a closed restricted one).
+    # path `code.repo.add` registers, `closed` for a branch `code.repo.add_branch` adds to
+    # a closed one or a name taken back from a closed restricted one).
     join_policy: str
     # The classification as registered: `standard` or `restricted`.
     classification: str
