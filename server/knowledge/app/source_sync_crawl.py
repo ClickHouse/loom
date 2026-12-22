@@ -138,7 +138,7 @@ async def turn(
     """Publish only a complete observation under the exact retained registration. A
     rolling source's due copies are derived again as the listing reaches them
     (`sync.rolling_turn`), and the versions below each address the turn wrote are purged
-    however it ends (`sync.purge_replaced`)."""
+    (`sync.purging`)."""
     set_query_tag("knowledge.crawl.sync")
     # The pass stops new work at its budget; the authority lasts a little longer, so the
     # checks that close a cut turn and its listing guard still run.
@@ -194,7 +194,7 @@ async def turn(
         async with private_sync.mirror_costs(
             source.org, mirror, sync.WORKER, source_id=source.source_id
         ):
-            try:
+            async with sync.purging(source, result):
                 await _publish(
                     source,
                     authority,
@@ -205,8 +205,6 @@ async def turn(
                     run,
                     result,
                 )
-            finally:
-                await sync.purge_replaced(source, result)
     return result
 
 

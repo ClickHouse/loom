@@ -117,22 +117,25 @@ vector reused, and written as a new version, even when its text is unchanged; ev
 write of a rolling source embeds again, since a stored vector is a copy derived earlier.
 The turn that writes a new version purges the versions below it with their chunks and
 vectors (the vector index's purge window closes within 22 hours); what a cut or a
-failure leaves waits in the source's `rolling_purge_below` for the next turn, at most
-200 addresses a turn. A legal hold on an address keeps its older versions, and the
-address leaves the queue. Since a purge takes every version below the head, an address
-where another writer's text lies below (a copy another source retired, an upload) keeps
-all its versions, this source's among them. A full listing reaches every due copy. A
-turn that lists only changed files reads every copy four times between a copy's due time
-and its expire age, counted from the last whole full listing or sweep, and looks up at
-most 200 due files it did not list; a sweep that a rate limit, a refused credential or
-the pass bound cuts short runs again at the next turn. A file that is gone, trashed or
-out of the source's reach is not derived again, and the next full listing retires its
-copy. Each re-derivation counts in `sync.rederived_total` and
-`loom.knowledge.rolling.documents`, and its embeddings are charged to the org like any
-sync write. With `kind_options.rolling_rederive: false` (strict mode) nothing is derived
-again. Nothing removes a copy at the end of its window: one that is not derived again,
-in strict mode or because its fetch failed or was held, stays until its file changes or
-leaves the source.
+failure the turn records leaves waits in the source's `rolling_purge_below` for the next
+turn, at most 200 addresses a turn. A turn that raises still purges but records none of
+its state, and a cancelled turn (the pass's deadline, a shutdown) stops without purging:
+an address either one wrote and did not purge keeps its older versions until it is next
+written. A legal hold on an address keeps its older versions, and the address leaves
+the queue. Since a purge takes every version below the head, an address where another
+writer's text lies below (a copy another source retired, an upload) keeps all its
+versions, this source's among them. A full listing that walks every folder reaches
+every due copy. A turn that lists only changed files reads every copy four times
+between a copy's due time and its expire age, counted from the last whole full listing
+or sweep, and looks up at most 200 due files it did not list; a sweep that a rate
+limit, a refused credential or the pass bound cuts short runs again at the next turn.
+A file that is gone, trashed or out of the source's reach is not derived again, and the
+next full listing retires its copy. Each re-derivation counts in
+`sync.rederived_total` and `loom.knowledge.rolling.documents`, and its embeddings are
+charged to the org like any sync write. With `kind_options.rolling_rederive: false`
+(strict mode) nothing is derived again. Nothing removes a copy at the end of its window:
+one that is not derived again, in strict mode or because its fetch failed or was held,
+stays until its file changes or leaves the source.
 
 **What a rolling copy feeds.** A decision outlives the copy it was mined from, so a
 rolling source is never mined: `mine_decisions: true` is refused for one (reason

@@ -52,7 +52,10 @@ ROLLING_DAYS = OptionSpec(
     key=rolling.DAYS_KEY,
     default=rolling.DEFAULT_DAYS,
     parse=_days,
-    expects=f"a whole number of days, {rolling.MIN_DAYS} to {rolling.MAX_ATTESTED_DAYS}",
+    expects=(
+        f"a whole number of days, {rolling.MIN_DAYS} to {rolling.CEILING_DAYS}, or to "
+        f"{rolling.MAX_ATTESTED_DAYS} with a terms attestation"
+    ),
     gate=GDRIVE_ROLLING_MIGRATION,
 )
 # Whether a copy is derived again before its window ends (off: strict mode).

@@ -1298,9 +1298,10 @@ class KnowledgeSourceKindOptions(ClosedModel):
         default=None,
         ge=2,
         le=365,
-        description="gdrive only: the rolling window in days, 2 to 30 (a longer one is "
-        "refused, BAD_CONFIG): each copy derived from a file is fetched and derived again "
-        "before it is this old. Default 28; null keeps the stored value on update.",
+        description="gdrive only: the rolling window in days, 2 to 30: each copy derived from "
+        "a file is fetched and derived again before it is this old. The maximum of 365 applies "
+        "only to a source holding a terms attestation; without one, a window past 30 is refused "
+        "(BAD_CONFIG). Default 28; null keeps the stored value on update.",
     )
     rolling_rederive: bool | None = Field(
         default=None,

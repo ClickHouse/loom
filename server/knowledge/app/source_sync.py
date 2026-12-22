@@ -1510,16 +1510,14 @@ async def _turn(src: KnowledgeSource, state: dict[str, str], run: Pass) -> TurnR
     complete full listing no longer has. A rolling source's turn also derives again the
     copies due before their window ends (`rolling_turn`), those an incremental listing
     left out among them (`rederive_unlisted`), and purges the versions below each address
-    it wrote however it ends (`purge_replaced`)."""
+    it wrote (`purging`)."""
     detail = json_object(state.get("detail", ""))
     turn = TurnResult()
     turn.full = full_listing_due(state)
     start_waits(turn, detail)
     await rolling_turn(src, detail, run, turn)
-    try:
+    async with purging(src, turn):
         await _folder_turn(src, detail, state.get("state_value", ""), run, turn)
-    finally:
-        await purge_replaced(src, turn)
     return turn
 
 
@@ -1572,8 +1570,9 @@ async def _folder_turn(
             break
     if sweep and not stopped:
         await rederive_unlisted(src, token, stored, listed_at_revision, listing, run, turn)
-    elif turn.rolling is not None and turn.full and turn.complete and not stopped:
-        # A whole full listing reached every due copy: the next sweep counts from it.
+    elif turn.rolling is not None and trusted and turn.complete and not stopped:
+        # A whole full listing, every folder walked, reached every due copy: the next
+        # sweep counts from it.
         turn.kind_state[rolling.SWEPT_KEY] = turn.rolling.now.isoformat()
     if turn.full and turn.complete:
         # A file listed without an address it can be stored at counts as absent, so
@@ -1679,14 +1678,14 @@ async def rederive_unlisted(
     clock = turn.rolling
     if clock is None:
         return
-    due = sorted(
-        (
-            (clock.due_at(when, d["source_uri"]), file_id)
-            for file_id, d in stored.items()
-            if file_id not in listed
-            and clock.due(when := parse_iso_aware(d.get("derived_at")), d["source_uri"]) != "keep"
-        ),
-    )
+    due: list[tuple[datetime, str]] = []
+    for file_id, d in stored.items():
+        if file_id in listed:
+            continue
+        derived_at, uri = parse_iso_aware(d.get("derived_at")), d["source_uri"]
+        if clock.due(derived_at, uri) != "keep":
+            due.append((clock.due_at(derived_at, uri), file_id))
+    due.sort()
     gone = 0
     try:
         for _, file_id in due[:ROLLING_LOOKUPS_PER_TURN]:
@@ -1696,9 +1695,10 @@ async def rederive_unlisted(
             found = await look_up(token, file_id, listing, turn, fields=_ROLLING_LOOKUP)
             if found is None:
                 return
-            if isinstance(found, bool):
-                if found:
-                    gone += 1
+            if found is Lookup.GONE:
+                gone += 1
+                continue
+            if found is Lookup.FAILED:
                 continue
             uri = source_uri_of(found)
             if not await sync_file(src, token, found, uri, dict(stored[file_id]), run, turn):
@@ -1708,13 +1708,34 @@ async def rederive_unlisted(
         metrics.record_rolling(gone=gone)
 
 
+@contextlib.asynccontextmanager
+async def purging(src: KnowledgeSource, turn: TurnResult) -> AsyncIterator[None]:
+    """Around a turn's writes: `purge_replaced` once they end or raise. A purge that fails
+    after a raise is logged, so the turn's own error is the one it records. A cancelled
+    turn (the pass's deadline, a shutdown) purges nothing: the stored queue waits for the
+    next turn, and an address the turn wrote is purged when it is next written."""
+    try:
+        yield
+    except Exception:
+        try:
+            await purge_replaced(src, turn)
+        except Exception as e:  # noqa: BLE001 — the turn's own error must stay the one it records
+            log.warning(
+                "source %s: replaced versions not purged: %s", src.source_id, type(e).__name__
+            )
+        raise
+    await purge_replaced(src, turn)
+
+
 async def purge_replaced(src: KnowledgeSource, turn: TurnResult) -> None:
     """For a rolling turn, the versions below each head it wrote, purged with their vectors
     in the same turn (the vector index's purge window closes within `PURGE_DUE_BY`), so
     no copy derived earlier outlives the window. The heads go to the purge queue
-    (`rolling.QUEUE_KEY`, `_queue_heads`), which keeps what a cut or a failure left for
-    the next turn. A held address leaves the queue, since a hold keeps it, and holds that
-    cannot be read purge nothing. The oldest `ROLLING_PURGE_PER_TURN` are purged a turn."""
+    (`rolling.QUEUE_KEY`, `_queue_heads`), which keeps what a cut or a failure the turn
+    records left for the next turn; a turn that raises records none of its state, so an
+    address it wrote and did not purge waits for its next write. A held address leaves
+    the queue, since a hold keeps it, and holds that cannot be read purge nothing. The
+    oldest `ROLLING_PURGE_PER_TURN` are purged a turn."""
     clock = turn.rolling
     if clock is None:
         return
@@ -2209,6 +2230,13 @@ async def _held_now(
         return {uri: ()}
 
 
+class Lookup(Enum):
+    """What `look_up` answers when it has no state of the source's file to give."""
+
+    GONE = "gone"  # not found, trashed, or reached by none of the source's items
+    FAILED = "failed"  # the lookup failed: nothing is decided about the file
+
+
 async def look_up(
     token: Credential,
     file_id: str,
@@ -2216,19 +2244,18 @@ async def look_up(
     turn: TurnResult,
     *,
     fields: str = "",
-) -> dict[str, Any] | bool | None:
+) -> dict[str, Any] | Lookup | None:
     """One file read on its own, out of a listing (`gdrive.file_meta` with `fields`, else
-    `gdrive.file_state`): its state while it is still the source's, else True for a file
-    that is gone: not found, trashed, or reached by none of the source's items
-    (`Listing.reaches`; after a cut walk, only one of a kind `include` no longer names).
-    False for a lookup that failed; a rate limit or a 401 is the turn's, and None."""
+    `gdrive.file_state`): its state while it is still the source's, else `Lookup.GONE`
+    (`Listing.reaches`; after a cut walk, only a kind `include` no longer names is gone)
+    or `Lookup.FAILED`. A rate limit or a 401 is the turn's, and None."""
     try:
         if fields:
             state = await gdrive.file_meta(token, file_id, fields=fields)
         else:
             state = await gdrive.file_state(token, file_id)
     except gdrive.NotFound:
-        return True
+        return Lookup.GONE
     except gdrive.RateLimited:
         turn.fail("rate_limited", "rate_limited")
         return None
@@ -2236,12 +2263,12 @@ async def look_up(
         if e.status == 401:
             turn.fail("credential_invalid", client_error(e))
             return None
-        return False
+        return Lookup.FAILED
     if state.get("trashed"):
-        return True
+        return Lookup.GONE
     # Below the cut a file may still be the source's; a kind it no longer reads is not.
     reached = listing.reads_kind(state) if listing.walk_cut else listing.reaches(file_id, state)
-    return state if reached else True
+    return state if reached else Lookup.GONE
 
 
 async def file_gone(
@@ -2250,7 +2277,7 @@ async def file_gone(
     """Whether the store says the file is gone (`look_up`). A lookup that fails retires
     nothing; a rate limit or a 401 is the turn's, and None stops the retiring."""
     found = await look_up(token, file_id, listing, turn)
-    return found if found is None or isinstance(found, bool) else False
+    return None if found is None else found is Lookup.GONE
 
 
 def client_error(e: BaseException) -> str:

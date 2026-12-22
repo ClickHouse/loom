@@ -261,6 +261,37 @@ async def test_a_copy_reads_back_when_it_was_derived() -> None:
         assert {r["file_id"]: r["derived_at"] for r in rows} == {"rolled": derived, "angle": ""}
 
 
+def _chunk_tagged(name: str, version: int, tags: list[str], *, namespace: str = "ns") -> str:
+    """A chunk of `name`'s address, written at `version` with `tags`."""
+    listed = ", ".join(f"'{t}'" for t in tags)
+    return (
+        "INSERT INTO loom.chunks (org, namespace, source_uri, chunk_idx, content, doc_version,"
+        f" embedding_model, embedding_dim, embedding, tags) VALUES ('o', '{namespace}',"
+        f" '{_uri(name)}', 0, 'x', {version}, 'm', 3072,"
+        f" arrayWithConstant(3072, toBFloat16(0)), [{listed}])"
+    )
+
+
+@pytest.mark.asyncio
+async def test_an_address_another_writer_wrote_to_is_found() -> None:
+    """Fails when a rolling source purges what it did not write, or never purges: an
+    address whose chunks all carry the source's tag, at every version, is its own alone,
+    and one holding a chunk without the tag, at any version, is another writer's too."""
+    tag = source_tag("drive")
+    ch = LocalCH(
+        "SET enable_quantized_codec = 1",
+        ddl("chunks"),
+        _chunk_tagged("own", 1, [tag]),
+        _chunk_tagged("own", 2, ["source-kind:design_doc", tag]),
+        _chunk_tagged("shared", 1, ["source-kind:upload"]),
+        _chunk_tagged("shared", 2, [tag]),
+        # Another namespace's text at the same address is not this one's.
+        _chunk_tagged("own", 1, [], namespace="other"),
+    )
+    asked = [_uri("own"), _uri("shared"), _uri("unwritten")]
+    assert await store.written_by_others("o", "ns", tag, asked, ch=ch) == {_uri("shared")}
+
+
 def _uri(name: str) -> str:
     return f"https://docs.example.com/document/d/{name}/edit"
 

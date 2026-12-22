@@ -6061,6 +6061,76 @@ def test_a_sweep_cut_short_is_not_recorded(world: _World, monkeypatch: pytest.Mo
     assert _detail(world)["rolling_swept_at"] == r.now.isoformat()
 
 
+def test_a_full_listing_whose_walk_was_cut_records_no_sweep(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a full listing that did not walk every folder counts as a sweep, so the
+    due copies below the cut wait a whole sweep period more."""
+    folder = {"type": "folder", "id": FOLDER, "recursive": True}
+    r = _Rolling(world, monkeypatch, _source(items=[folder]))
+    world.files = [_file("doc1", DOCS, REV1)]
+    asyncio.run(source_sync.run_sync())
+    assert _detail(world)["rolling_swept_at"] == T0.isoformat()
+
+    async def _cut(token: str, roots: list[str], out: Any, **_: Any) -> None:
+        out.folders.update(roots)
+        out.walk_cut = "more subfolders than a walk reads"
+
+    monkeypatch.setattr(source_gdrive_items, "walk", _cut)
+    r.at(1)
+    asyncio.run(source_sync.run_sync(full=True))
+    detail = _detail(world)
+    assert "more subfolders than a walk reads" in detail["error"]
+    assert detail["rolling_swept_at"] == T0.isoformat()
+
+
+def test_a_cancelled_turn_stops_without_purging(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a turn that the pass's deadline or a shutdown cancelled goes on to read
+    heads and purge after it was told to stop."""
+    r = _Rolling(world, monkeypatch)
+    world.files = [_file("doc1", DOCS, REV1)]
+    asyncio.run(source_sync.run_sync())
+
+    async def _cancelled(*_: Any, **__: Any) -> None:
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(source_sync, "retire_absent", _cancelled)
+    r.at(26)
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(source_sync.run_sync(full=True))
+    assert r.revisions == {DOC1: 2} and r.purges == []
+
+
+def test_a_turn_that_raises_still_purges_and_records_its_own_error(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a turn that raised after a write leaves the versions below it, or when a
+    purge that fails then replaces the turn's own error in its state."""
+    r = _Rolling(world, monkeypatch)
+    world.files = [_file("doc1", DOCS, REV1)]
+    asyncio.run(source_sync.run_sync())
+
+    async def _raises(*_: Any, **__: Any) -> None:
+        raise RuntimeError("listing store")
+
+    monkeypatch.setattr(source_sync, "retire_absent", _raises)
+    r.at(26)
+    asyncio.run(source_sync.run_sync(full=True))
+    assert r.purges == [{"uris": [DOC1], "below": {DOC1: 2}, "vectors": "window"}]
+    assert _detail(world)["error"] == "RuntimeError"
+
+    async def _holds_fail(*_: Any) -> None:
+        raise ValueError("holds")
+
+    monkeypatch.setattr(source_sync, "_turn_holds", _holds_fail)
+    r.at(52)  # derived again at day 26: due again
+    asyncio.run(source_sync.run_sync(full=True))
+    assert r.revisions == {DOC1: 3} and len(r.purges) == 1
+    assert _detail(world)["error"] == "RuntimeError"
+
+
 def test_a_head_left_unread_is_read_again_by_the_next_turn(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:

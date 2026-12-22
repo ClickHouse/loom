@@ -92,7 +92,7 @@ async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> s
     namespace row, which holds only the source's sync request; the turn's own state is
     under the mirror (`sync.mirror_state`). A rolling source's due copies are derived
     again as the listing reaches them (`sync.rolling_turn`), and the versions below each
-    address the turn wrote are purged however it ends (`sync.purge_replaced`)."""
+    address the turn wrote are purged (`sync.purging`)."""
     asked = json_object(state.get("detail", ""))
     known = await mirrors.live_mirror(src.org, src.namespace)
     detail = await own_state(src, known, asked)
@@ -116,10 +116,8 @@ async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> s
     await sync.rolling_turn(src, detail, run, result)
     async with private_sync.mirror_costs(src.org, mirror, sync.WORKER, source_id=src.source_id):
         set_worker_identity(sync.WORKER, org=src.org, namespace=mirror)
-        try:
+        async with sync.purging(src, result):
             await _in_mirror(src, opened, detail, started, run, result)
-        finally:
-            await sync.purge_replaced(src, result)
     return result
 
 

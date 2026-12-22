@@ -145,7 +145,12 @@ def test_a_copy_may_be_rolling_by_its_stamp_or_its_kind() -> None:
 @pytest.mark.parametrize(
     ("sent", "prior", "refused"),
     [
-        ({"rolling_days": 1}, {}, "kind_options.rolling_days: a whole number of days, 2 to 365"),
+        (
+            {"rolling_days": 1},
+            {},
+            "kind_options.rolling_days: a whole number of days, 2 to 30, or to 365 with a terms"
+            " attestation",
+        ),
         (
             {"rolling_days": 31},
             {},
