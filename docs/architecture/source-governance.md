@@ -92,7 +92,9 @@ A rolling source derives each copy of one of its items again before it is N days
 its window, whatever its retention says. It is a mode, not a retention: retention
 deletes what is older than a time counted from the item, while a window bounds the age
 of a derived copy (its text, chunks and vectors), counted from when it was derived.
-Every Drive source the sync worker writes is rolling: shared, mirrored, connected and
+Every source of a kind whose terms bound how long a copy may be kept (the kind's
+`bounded` ceiling, whose rung is `rolling`) is rolling. Drive is the one such kind, and
+every Drive source the sync worker writes is rolling: shared, mirrored, connected and
 crawl sources, but not one assigned to a worker subject. N is the source's
 `kind_options.rolling_days`, 28 by default and 2 to 30 days; a longer window is refused
 (`BAD_CONFIG`, reason `kind_options`, naming the limit). A connected or crawl source
@@ -106,11 +108,14 @@ latest a purge of it could start and still be done by the window's end. Before t
 is derived again at its re-derive age, `LOOM_KNOWLEDGE_SOURCE_ROLLING_MARGIN_HOURS` (48
 by default, 25 to 168) before the window ends, and never below half the expire age. The
 window starts applying to a source at its first sync turn once every replica runs a
-build that keeps it (`sync.rolling_since`). A copy derived before then, or one with no
-`derived_at`, is due at a point of the first re-derive age after `rolling_since` that a
-hash of its address picks, so a source's copies are derived again spread over that span
-and not in one turn. A shorter window starts a new spread: for up to the new N days,
-copies may be older than it. A longer one keeps the start.
+build that keeps it (`sync.rolling_since`), and that start stays while the source is
+rolling. A copy derived before then, or one with no `derived_at`, is due at a point of
+the first re-derive age after `rolling_since` that a hash of its address picks, so a
+source's copies are derived again spread over that span and not in one turn. A change of
+window applies to every copy at once, counted from its own derivation (from
+`rolling_since` for a copy derived before it): a shorter one never makes a copy due or
+expire later than the longer one did, and the copies already past its re-derive age are
+due at the next turn that reaches them. A longer one makes each copy due later.
 
 **Re-derivation.** A due copy is fetched, converted and embedded again with no stored
 vector reused, and written as a new version, even when its text is unchanged; every
@@ -127,8 +132,10 @@ writer's text lies below (a copy another source retired, an upload) keeps all it
 versions, this source's among them. A full listing that walks every folder reaches
 every due copy. A turn that lists only changed files reads every copy four times
 between a copy's due time and its expire age, counted from the last whole full listing
-or sweep, and looks up at most 200 due files it did not list; a sweep that a rate
-limit, a refused credential or the pass bound cuts short runs again at the next turn.
+or sweep, and looks up at most 200 due files it did not list, none of them a file given
+up on at its stored revision (one over the size limit, say), which waits for its retry
+as any file given up does; a sweep that a rate limit, a refused credential or the pass
+bound cuts short runs again at the next turn.
 A file that is gone, trashed or out of the source's reach is not derived again, and the
 next full listing retires its copy. Each re-derivation counts in
 `sync.rederived_total` and `loom.knowledge.rolling.documents`, and its embeddings are

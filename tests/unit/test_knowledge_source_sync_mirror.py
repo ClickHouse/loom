@@ -217,9 +217,10 @@ def test_a_mirrored_rolling_copy_is_derived_again_when_it_is_due(
 ) -> None:
     """Fails when a mirrored rolling source keeps a copy past its window: its every-file
     listing finds the copy at the same revision, which is derived again once due, and the
-    versions below the new head are purged in the mirror."""
+    versions below the new head are purged in the mirror, judged by its `source-id` tag."""
     src = _mirrored(kind_options={})
     r = _Rolling(world, monkeypatch, source=src)
+    r.own_tag = f"source-id:{src.source_id}"
     world.files = [_file("doc1", DOCS, REV1, permissions=READERS)]
     _turn(world, src)
     uri = mirror_uri(DOC1, src.source_id)

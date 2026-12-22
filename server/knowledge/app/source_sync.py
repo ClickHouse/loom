@@ -1601,7 +1601,7 @@ async def rolling_turn(
     nothing); `rolling.cleared` for a source that is no longer rolling."""
     window = rolling.rolling_of(src)
     if window is None:
-        if detail.get(rolling.SINCE_KEY) or detail.get(rolling.APPLIED_KEY):
+        if detail.get(rolling.SINCE_KEY):
             turn.kind_state.update(rolling.cleared())
         return
     if run.rolling_at is None:
@@ -1669,18 +1669,19 @@ async def rederive_unlisted(
 ) -> None:
     """The due copies an incremental listing left out (`listed`, by file id), earliest due
     first, `ROLLING_LOOKUPS_PER_TURN` at most: each file read on its own (`look_up`) and
-    handled by `sync_file`. A file that is gone, trashed or reached by none of the
-    source's items is not derived again, and is counted: the next full listing retires
-    its copy. A failed lookup leaves the file to the next sweep. The sweep is recorded
-    (`rolling.SWEPT_KEY`) once every due copy it took was looked up: a rate limit, a
-    refused credential, the pass bound or a write that stops the turn leave it
+    handled by `sync_file`. A file given up on at its stored revision takes no lookup,
+    since `sync_file` would not fetch it. A file that is gone, trashed or reached by none
+    of the source's items is not derived again, and is counted: the next full listing
+    retires its copy. A failed lookup leaves the file to the next sweep. The sweep is
+    recorded (`rolling.SWEPT_KEY`) once every due copy it took was looked up: a rate
+    limit, a refused credential, the pass bound or a write that stops the turn leave it
     unrecorded, so the next turn sweeps again."""
     clock = turn.rolling
     if clock is None:
         return
     due: list[tuple[datetime, str]] = []
     for file_id, d in stored.items():
-        if file_id in listed:
+        if file_id in listed or _given_up(turn, file_id, d["source_revision"]):
             continue
         derived_at, uri = parse_iso_aware(d.get("derived_at")), d["source_uri"]
         if clock.due(derived_at, uri) != "keep":
@@ -1741,8 +1742,8 @@ async def purge_replaced(src: KnowledgeSource, turn: TurnResult) -> None:
         return
     metrics.record_rolling(rederived=turn.rederived)
     queue: dict[str, list[Any]] = turn.kind_state.setdefault(rolling.QUEUE_KEY, {})
-    namespace = home(src)[0]
-    await _queue_heads(src, namespace, queue, turn.rolling_written)
+    namespace, tag = home(src)
+    await _queue_heads(src, namespace, tag, queue, turn.rolling_written)
     ready = [u for u, (revision, _) in queue.items() if revision != _HEAD_UNREAD]
     if not ready:
         return
@@ -1773,13 +1774,18 @@ async def purge_replaced(src: KnowledgeSource, turn: TurnResult) -> None:
 
 
 async def _queue_heads(
-    src: KnowledgeSource, namespace: str, queue: dict[str, list[Any]], written: list[str]
+    src: KnowledgeSource,
+    namespace: str,
+    tag: str,
+    queue: dict[str, list[Any]],
+    written: list[str],
 ) -> None:
     """Queue the live head of each address `written`, and of each queued one whose head
     was not read (`_HEAD_UNREAD`), when versions below it are this source's alone: an
-    address with none, or holding another writer's text (`store.written_by_others`),
-    leaves the queue, since the purge takes every version below the head. A failed read
-    queues each written address to be read again by the next turn."""
+    address with none, or holding text without the source's own `tag` (`home`), another
+    writer's (`store.written_by_others`), leaves the queue, since the purge takes every
+    version below the head. A failed read queues each written address to be read again
+    by the next turn."""
     asked = [*written, *(u for u, (revision, _) in queue.items() if revision == _HEAD_UNREAD)]
     if not asked:
         return
@@ -1787,7 +1793,7 @@ async def _queue_heads(
     try:
         heads = await document_state.head_facts(src.org, namespace, asked)
         below = {u: h.revision for u, h in heads.items() if not h.deleted and h.revision > 1}
-        others = await store.written_by_others(src.org, namespace, source_tag(src.name), below)
+        others = await store.written_by_others(src.org, namespace, tag, below)
     except Exception as e:  # noqa: BLE001 — an unread head is read again next turn; the turn's state stays
         log.warning("source %s: written heads unread: %s", src.source_id, type(e).__name__)
         for uri in written:
@@ -2540,7 +2546,7 @@ async def sync_file(
         and turn.kind_state[_PICTURES_CHECKED].get(str(f["id"])) != revision
     )
     rederive = rederive_due(turn, prior, uri, revision)
-    if (reconvert or rederive) and _given_up(turn, f):
+    if (reconvert or rederive) and _given_up(turn, str(f["id"]), revision):
         # Its older copy is still served: not counted unconverted; the waits say when it
         # is tried again.
         return True
@@ -2582,10 +2588,10 @@ async def sync_file(
     )
 
 
-def _given_up(turn: TurnResult, f: dict[str, Any]) -> bool:
-    """Whether the file waited its passes on its listed revision and was given up on."""
-    entry = turn.waits.get(str(f["id"]))
-    return _spent(entry) and entry[0] == str(f.get("modifiedTime") or "")
+def _given_up(turn: TurnResult, file_id: str, revision: str) -> bool:
+    """Whether the file waited its passes on `revision` and was given up on."""
+    entry = turn.waits.get(file_id)
+    return _spent(entry) and entry[0] == revision
 
 
 async def _fetchable(f: dict[str, Any], run: Pass, turn: TurnResult) -> bool:

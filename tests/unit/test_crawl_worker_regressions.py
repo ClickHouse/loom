@@ -956,12 +956,7 @@ async def test_a_crawl_turn_derives_a_due_copy_again_and_skips_one_that_is_not(
             "namespace": _MIRROR,
             "state_key": sync.store.state_key(world.source.source_id),
             "state_value": "",
-            "detail": json.dumps(
-                {
-                    "rolling_since": start.isoformat(),
-                    "rolling_applied": {"days": 28, "rederive": True},
-                }
-            ),
+            "detail": json.dumps({"rolling_since": start.isoformat()}),
         }
     )
     first, _ = await _work(world)

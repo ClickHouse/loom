@@ -922,10 +922,10 @@ class KnowledgeSourceSync(BaseModel):
     )
     rolling_since: str = Field(
         default="",
-        description="Drive only: when the source's current rolling window began to apply, "
-        "ISO UTC; a copy derived before it is derived again within the window's first "
-        "days. Empty for a source that is not rolling, and before every replica runs a "
-        "build that keeps the window.",
+        description="Drive only: when the source began rolling, ISO UTC, kept whatever its "
+        "window becomes; a copy derived before it is derived again within the window's "
+        "first days. Empty for a source that is not rolling, and before every replica runs "
+        "a build that keeps the window.",
     )
     rederived_total: int = Field(
         default=0,

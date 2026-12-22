@@ -3,7 +3,9 @@
 
 from __future__ import annotations
 
+import re
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -82,6 +84,12 @@ def test_spread_is_stable_and_inside_its_span() -> None:
     assert all(timedelta(0) <= p < span for p in points)
     assert len(points) > 150
     assert rolling.spread(URI, span) == rolling.spread(URI, span)
+    # The same fraction of every span: a shorter one never moves an address later.
+    shorter = timedelta(days=23)
+    assert all(
+        rolling.spread(f"{URI}-{i}", shorter) <= rolling.spread(f"{URI}-{i}", span)
+        for i in range(200)
+    )
 
 
 def test_the_sweep_runs_four_times_between_due_and_removal() -> None:
@@ -92,22 +100,39 @@ def test_the_sweep_runs_four_times_between_due_and_removal() -> None:
     assert c.sweep_due(NOW - timedelta(hours=6))
 
 
-def test_the_clock_starts_on_a_first_turn_and_on_a_shorter_window() -> None:
-    window = rolling.Rolling(28, True)
-    first, keys = rolling.clock({}, window, margin_h=48, now=NOW)
-    assert first.since == NOW
-    assert keys == {
-        "rolling_since": NOW.isoformat(),
-        "rolling_applied": {"days": 28, "rederive": True},
-    }
-    stored = {**keys}
+def test_the_clock_starts_once_whatever_the_window_becomes() -> None:
+    first, keys = rolling.clock({}, rolling.Rolling(28, True), margin_h=48, now=NOW)
+    assert (first.since, keys) == (NOW, {"rolling_since": NOW.isoformat()})
     later = NOW + timedelta(days=3)
-    same, unchanged = rolling.clock(stored, window, margin_h=48, now=later)
-    assert (same.since, unchanged) == (NOW, {})
-    longer, keys = rolling.clock(stored, rolling.Rolling(30, True), margin_h=48, now=later)
-    assert longer.since == NOW and "rolling_since" not in keys
-    shorter, keys = rolling.clock(stored, rolling.Rolling(14, True), margin_h=48, now=later)
-    assert shorter.since == later and keys["rolling_since"] == later.isoformat()
+    for days, rederive in ((28, True), (30, True), (14, True), (14, False)):
+        c, unchanged = rolling.clock(keys, rolling.Rolling(days, rederive), margin_h=48, now=later)
+        assert (c.since, unchanged) == (NOW, {}), days
+
+
+def test_a_shorter_window_never_makes_a_copy_due_or_expire_later() -> None:
+    """Fails when tightening a window lets a copy outlive the window it had: a copy derived
+    26 days into a 28-day window is due at once under 25 days, and no copy, derived under
+    the window or before it began, is due or removed later than under the longer one."""
+
+    def window(days: int, since: datetime, now: datetime = NOW) -> rolling.Clock:
+        return rolling.Clock(rolling.Rolling(days, True), since, timedelta(hours=48), now)
+
+    derived = NOW - timedelta(days=26)
+    began = NOW - timedelta(days=40)
+    assert (window(28, began).due(derived, URI), window(25, began).due(derived, URI)) == (
+        "rederive",
+        "purge",
+    )
+    assert window(25, began).due_at(derived, URI) <= NOW
+    order = {"keep": 0, "rederive": 1, "purge": 2}
+    for since in (began, NOW - timedelta(days=5)):
+        for age in (None, 41, 26, 20, 10, 6, 4, 1):
+            copy = None if age is None else NOW - timedelta(days=age)
+            for uri in (f"{URI}-{i}" for i in range(20)):
+                assert window(25, since).due_at(copy, uri) <= window(28, since).due_at(copy, uri)
+                for now in (NOW + timedelta(hours=h) for h in range(0, 30 * 24, 7)):
+                    longer = window(28, since, now).due(copy, uri)
+                    assert order[window(25, since, now).due(copy, uri)] >= order[longer]
 
 
 def test_every_drive_source_but_a_workers_is_rolling() -> None:
@@ -125,10 +150,23 @@ def test_every_drive_source_but_a_workers_is_rolling() -> None:
     assert rolling.rolling_of(assigned) is None
 
 
+def test_a_kind_is_rolling_when_its_terms_bound_a_copy() -> None:
+    """Fails when the kinds whose spec bounds how long a copy may be kept and the dashboard's
+    `ROLLING_KINDS` differ: it would offer mining, or hide the window, on a rolling kind."""
+    bounded = {k for k, spec in kinds.SPECS.items() if spec.ceiling.storage == "bounded"}
+    assert {k for k in kinds.SPECS if rolling.rolling_kind(k)} == bounded == {"gdrive"}
+    ts = Path(__file__).resolve().parents[2] / "frontend" / "src" / "lib" / "knowledgeSources.ts"
+    body = re.search(
+        r"export const ROLLING_KINDS: readonly string\[\] = \[(.*?)\];", ts.read_text(), re.S
+    )
+    assert body and set(re.findall(r'"([^"]+)"', body.group(1))) == bounded
+
+
 def test_a_copy_may_be_rolling_by_its_stamp_or_its_kind() -> None:
     assert rolling.may_be_rolling({"source_terms": "rolling"})
     assert rolling.may_be_rolling({"source_kind": "gdrive"})
     assert not rolling.may_be_rolling({"source_kind": "notion"})
+    assert not rolling.may_be_rolling({"source_kind": ["gdrive"]})
     assert rolling.document_rolling({"source_kind": "gdrive"}, None) == rolling.Rolling(28, True)
     assert (
         rolling.document_rolling({"source_kind": "gdrive"}, _source(kind_options=ATTESTED)) is None

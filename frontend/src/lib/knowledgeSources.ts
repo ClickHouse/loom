@@ -651,10 +651,14 @@ export const ROLLING_NOT_MINED = "Off: rolling sources are not mined";
 /** A connected or crawl Drive source's window: the defaults, which it cannot change. */
 export const ROLLING_DEFAULT_LINE = `Copies re-derived before they are ${ROLLING_DEFAULT_DAYS} days old: the default for this source type`;
 
-/** Whether a source derives each copy again within a rolling window: every Drive source the
- *  sync writes, not one assigned to a worker subject. */
+/** The kinds whose sources are rolling, as the server's `rolling.rolling_kind` reads each
+ *  kind's spec (tests/unit/test_rolling_domain.py keeps the two equal). */
+export const ROLLING_KINDS: readonly string[] = ["gdrive"];
+
+/** Whether a source derives each copy again within a rolling window: every source of a
+ *  rolling kind the sync writes, not one assigned to a worker subject. */
 export function isRolling(s: Pick<KnowledgeSource, "kind" | "worker_subject">): boolean {
-  return s.kind === "gdrive" && !s.worker_subject;
+  return ROLLING_KINDS.includes(s.kind) && !s.worker_subject;
 }
 
 /** A shared Drive source's window as stored; null for any other source, and from a server

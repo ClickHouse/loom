@@ -5812,8 +5812,10 @@ class _Rolling:
         self.revisions: dict[str, int] = {}
         self.reuse: list[bool] = []
         self.held: set[str] = set()
-        # The addresses where another writer's text lies below this source's versions.
+        # The addresses where another writer's text lies below this source's versions, and
+        # the tag that marks the source's own (`home`).
         self.foreign: set[str] = set()
+        self.own_tag = "source:decks"
         self.purges: list[dict[str, Any]] = []
         self.purge_error: Exception | None = None
         self.heads_error: Exception | None = None
@@ -5848,7 +5850,7 @@ class _Rolling:
             return HeldSet({}, {u: (1,) for u in self.held})
 
         async def _others(org: str, ns: str, tag: str, uris: Any) -> set[str]:
-            assert tag == "source:decks"
+            assert tag == self.own_tag
             return self.foreign & set(uris)
 
         def _count(*, rederived: int = 0, gone: int = 0) -> None:
@@ -5890,9 +5892,7 @@ def test_a_rolling_copy_is_derived_again_before_its_window_ends(
     stamped = world.docs[DOC1]["metadata"]
     assert (stamped["source_terms"], stamped["derived_at"]) == ("rolling", T0.isoformat())
     assert r.reuse == [False] and r.purges == []  # the first version has none below it
-    detail = _detail(world)
-    assert detail["rolling_since"] == T0.isoformat()
-    assert detail["rolling_applied"] == {"days": 28, "rederive": True}
+    assert _detail(world)["rolling_since"] == T0.isoformat()
     assert world.fleet_reads == [source_sync.GDRIVE_ROLLING_MIGRATION]
 
     r.at(25)
@@ -5946,6 +5946,27 @@ def test_an_incremental_turn_looks_up_the_due_copies_its_listing_left_out(
     assert _looked_up(world) == []
 
 
+def test_a_file_given_up_on_takes_none_of_the_lookups(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when due copies whose files are given up on at their stored revision (over a
+    lowered size limit, say), which `sync_file` would not fetch, spend the turn's lookups
+    and keep the later due copies from ever being looked up."""
+    r = _Rolling(world, monkeypatch)
+    world.files = [_file("doc1", DOCS, REV1), _file("doc2", DOCS, REV1)]
+    asyncio.run(source_sync.run_sync())
+    detail = _detail(world)
+    detail["file_waits"] = {"doc1": [REV1, 3, "too_large"]}  # due first: its id sorts first
+    world.states["decks"]["detail"] = json.dumps(detail)
+    monkeypatch.setattr(source_sync, "ROLLING_LOOKUPS_PER_TURN", 1)
+    world.file_answers["doc2"] = httpx.Response(404)
+    world.requests.clear()
+    r.at(26.5)
+    asyncio.run(source_sync.run_sync())
+    assert _looked_up(world) == ["doc2"] and r.counted["gone"] == 1
+    assert _detail(world)["rolling_swept_at"] == r.now.isoformat()
+
+
 def test_a_held_address_is_not_purged_and_leaves_the_queue(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -5990,7 +6011,7 @@ def test_a_strict_window_never_derives_a_copy_again(
     r = _Rolling(world, monkeypatch, rolling_rederive=False)
     world.files = [_file("doc1", DOCS, REV1)]
     asyncio.run(source_sync.run_sync())
-    assert _detail(world)["rolling_applied"] == {"days": 28, "rederive": False}
+    assert _detail(world)["rolling_since"] == T0.isoformat()
     r.at(26.5)
     world.requests.clear()
     asyncio.run(source_sync.run_sync())
@@ -6026,7 +6047,7 @@ def test_a_source_kept_as_any_source_stamps_nothing_and_clears_its_clock(
     r = _Rolling(world, monkeypatch, **ATTESTED)
     rolled = {
         "rolling_since": T0.isoformat(),
-        "rolling_applied": {"days": 9},
+        "rolling_swept_at": T0.isoformat(),
         "rolling_purge_below": {DOC2: [3, T0.isoformat()]},
         "rederived_total": 4,
     }
@@ -6037,7 +6058,7 @@ def test_a_source_kept_as_any_source_stamps_nothing_and_clears_its_clock(
     assert "source_terms" not in stamped and "derived_at" not in stamped
     assert r.reuse == [True] and world.fleet_reads == [] and r.purges == []
     detail = _detail(world)
-    assert (detail["rolling_since"], detail["rolling_applied"]) == ("", {})
+    assert (detail["rolling_since"], detail["rolling_swept_at"]) == ("", "")
     assert (detail["rolling_purge_below"], detail["rederived_total"]) == ({}, 0)
 
 
