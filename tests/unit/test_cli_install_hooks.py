@@ -352,7 +352,7 @@ def test_a_second_run_is_byte_identical_and_remove_restores_the_users_files(
     (home / name).parent.mkdir(parents=True)
     (home / name).write_text(json.dumps(doc, indent=2) + "\n")
     (home / ".loom").mkdir()
-    (home / ".loom" / "config.json").write_text(json.dumps({"url": "u", "token": "t"}))
+    (home / ".loom" / "config.json").write_text("{}")
     pristine = _snapshot(home)
 
     assert _install("--client", client, "--no-record-sessions") == 0
@@ -364,8 +364,8 @@ def test_a_second_run_is_byte_identical_and_remove_restores_the_users_files(
 
     assert _remove(client) == 0
     after = _snapshot(home)
-    # ~/.loom/config.json keeps the url and token other clients read.
-    assert after.pop(".loom/config.json") == first[".loom/config.json"]
+    # Removing the last client removes ~/.loom/config.json.
+    assert ".loom/config.json" not in after
     pristine.pop(".loom/config.json")
     assert after == pristine
     assert not (home / ".loom" / "code-hook").exists() or not any(
@@ -390,11 +390,10 @@ def test_remove_prints_one_line_per_thing_it_removes(
         "✓ cursor: removed MCP entry 'loom' from ~/.cursor/mcp.json",
         f"✓ cursor: removed the capture wrapper ~/.loom/code-hook/{VERSION}/cursor/"
         "loom-session-hook.sh",
-        "✓ removed code-hook bundle 1.2.250 (no client names it)",
-        f"✓ removed code-hook bundle {VERSION} (no client names it)",
+        "✓ config: removed ~/.loom/config.json",
     ]
     assert not (home / ".cursor" / "hooks.json").exists()
-    assert (home / ".loom" / "config.json").is_file()
+    assert not (home / ".loom" / "config.json").exists()
 
 
 def test_remove_leaves_an_mcp_entry_install_did_not_write(
@@ -407,8 +406,7 @@ def test_remove_leaves_an_mcp_entry_install_did_not_write(
     assert _remove("gemini") == 0
     assert mcp.read_text() == text + "\n"
     out = capsys.readouterr().out
-    assert "left 'loom' in ~/.gemini/settings.json" in out
-    assert "delete it by hand" in out
+    assert "gemini: nothing to remove" in out
 
 
 def test_a_newer_bundle_moves_the_entries_and_prunes_the_old_version(
@@ -472,16 +470,36 @@ def test_an_unreadable_hook_config_keeps_every_bundle(
 def test_a_bundle_that_cannot_be_removed_is_named_and_the_run_goes_on(
     home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    _bundle(home, "1.2.250").mkdir(parents=True)
+    refused = _bundle(home, "1.2.250")
+    removed = _bundle(home, "1.2.251")
+    refused.mkdir(parents=True)
+    removed.mkdir()
+    original_rmtree = hooks.shutil.rmtree
 
-    def refuse(path: Path) -> None:
-        raise PermissionError(13, "Permission denied", str(path))
+    def refuse(path: Path, **kwargs) -> None:
+        if path == refused:
+            raise PermissionError(13, "Permission denied", str(path))
+        original_rmtree(path, **kwargs)
 
     monkeypatch.setattr(hooks.shutil, "rmtree", refuse)
+    hooks.prune_bundles()
+    out = capsys.readouterr()
+    assert "could not remove code-hook bundle 1.2.250 ([Errno 13] Permission denied" in out.err
+    assert "removed code-hook bundle 1.2.251" in out.out
+    assert refused.is_dir()
+    assert not removed.exists()
+
+
+def test_remove_preserves_a_legacy_bundle_without_a_receipt(
+    home: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    legacy = _bundle(home, "1.2.250")
+    legacy.mkdir(parents=True)
     assert _remove("gemini") == 0
     out = capsys.readouterr()
     assert out.out == "gemini: nothing to remove\n"
-    assert "could not remove code-hook bundle 1.2.250 ([Errno 13] Permission denied" in out.err
+    assert out.err == ""
+    assert legacy.is_dir()
 
 
 # ---- output and choices --------------------------------------------------------------
@@ -708,31 +726,33 @@ def test_a_dry_run_prints_no_credential_the_hook_configuration_holds(
 ) -> None:
     """Gemini CLI's settings.json also holds MCP entries: the token of an earlier install
     and other servers' credentials."""
+    assert _install("--client", "gemini", "--no-hook", token="OLD-SECRET") == 0
     settings = home / ".gemini" / "settings.json"
-    settings.parent.mkdir()
-    doc = {
-        "mcpServers": {
-            "loom": {
-                "httpUrl": "https://loom.test/mcp",
-                "headers": {"Authorization": "Bearer OLD-SECRET"},
-            },
-            "other": {"httpUrl": "https://o/mcp", "headers": {"X-Api-Key": "OTHER-SECRET"}},
-        }
+    doc = json.loads(settings.read_text())
+    doc["mcpServers"]["other"] = {
+        "httpUrl": "https://o/mcp",
+        "headers": {"X-Api-Key": "OTHER-SECRET"},
     }
     settings.write_text(json.dumps(doc, indent=2) + "\n")
+    before = _snapshot(home)
+    capsys.readouterr()
     assert _install("--client", "gemini", "--dry-run") == 0
-    out = capsys.readouterr().out
+    captured = capsys.readouterr()
+    out = captured.out
     assert 'would set under "hooks" in ~/.gemini/settings.json:' in out
     for secret in (TOKEN, "OLD-SECRET", "OTHER-SECRET"):
-        assert secret not in out
+        assert secret not in out + captured.err
     assert json.loads(settings.read_text()) == doc
+    assert _snapshot(home) == before
 
 
 def test_no_hook_writes_the_mcp_entry_only(home: Path) -> None:
     assert _install("--client", "gemini", "--no-hook") == 0
     written = json.loads((home / ".gemini" / "settings.json").read_text())
     assert "hooks" not in written and "loom" in written["mcpServers"]
-    assert not (home / ".loom").exists()
+    assert not (home / ".loom" / "config.json").exists()
+    assert not (home / ".loom" / "code-hook").exists()
+    assert (home / ".loom" / "install-receipt.json").is_file()
 
 
 @pytest.mark.parametrize(
@@ -802,7 +822,8 @@ def test_a_config_json_that_cannot_be_read_is_named_once_a_run(
     hooked = [c for c in clients if c != "codex"]
     for client in hooked:
         assert f"ERROR ({client}): the hook reads its server and token from that file" in err
-    assert f"failed: {', '.join(hooked)}" in err
+    # A failed capture setup also makes Codex's installation incomplete.
+    assert f"installed: none; failed: {', '.join(clients)}" in err
 
 
 def test_a_dry_run_with_codex_and_a_hook_client_previews_config_json_once(
@@ -1457,18 +1478,19 @@ def test_a_missing_bundle_fails_the_client(
     )
 
 
-def test_remove_refuses_other_clients_with_their_own_command(
+def test_remove_accepts_every_client_and_requires_a_target(
     home: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    assert _remove("claude-code", "cursor") == 2
-    err = capsys.readouterr().err
-    assert "claude plugin uninstall clickhouse-loom@loom" in err
-    assert _remove("codex") == 2
-    assert "codex plugin remove loom@loom" in capsys.readouterr().err
+    assert _remove("claude-code", "cursor") == 0
+    out = capsys.readouterr().out
+    assert "claude-code: nothing to remove" in out
+    assert "cursor: nothing to remove" in out
+    assert _remove("codex") == 0
+    assert "codex: nothing to remove" in capsys.readouterr().out
     parser = argparse.ArgumentParser()
     cli._add_install_flags(parser)
     assert cli._cmd_install(parser.parse_args(["--remove"])) == 2
-    assert "--remove needs --client" in capsys.readouterr().err
+    assert "--remove needs --client or --all" in capsys.readouterr().err
 
 
 def test_remove_goes_on_after_a_client_whose_mcp_file_cannot_be_read(
@@ -1504,10 +1526,15 @@ def test_a_filesystem_error_fails_one_client_and_the_run_goes_on(
 ) -> None:
     assert _install("--client", "opencode", "gemini") == 0
 
-    def refuse(path: Path) -> None:
-        raise PermissionError(13, "Permission denied", str(path))
+    original_unlink = Path.unlink
+    plugin = hooks.hook_config("opencode")
 
-    monkeypatch.setattr(hooks.shutil, "rmtree", refuse)
+    def refuse(path: Path, **kwargs) -> None:
+        if path == plugin:
+            raise PermissionError(13, "Permission denied", str(path))
+        original_unlink(path, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", refuse)
     capsys.readouterr()
     assert _remove("opencode", "gemini") == 1
     captured = capsys.readouterr()

@@ -62,6 +62,7 @@ from server.cli.tracker import (
     register_tracker_probe,
 )
 from server.cli.tracker_feed import register_tracker_feed
+from server.cli.uninstall import add_parser as _add_uninstall_parser
 
 
 def _cmd_version(_args: argparse.Namespace) -> int:
@@ -303,6 +304,7 @@ def _add_version_install_demo_init_parsers(sub: Any) -> None:
     p_install = sub.add_parser("install", help=_INSTALL_HELP)
     _add_install_flags(p_install)
     p_install.set_defaults(func=_cmd_install)
+    _add_uninstall_parser(sub)
 
     from server.cli.demo import register_demo_cli
     from server.cli.init import register_init_cli

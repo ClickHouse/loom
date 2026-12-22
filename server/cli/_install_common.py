@@ -16,6 +16,7 @@ from typing import Any
 
 from server.cli._client import server_shown
 from server.cli._paths import write_private
+from server.cli.install_diff import InstallPreview
 from server.code.domain.clients import HOOK_CLIENTS
 from server.identity.app.token_clients import CONFIG_PATHS
 
@@ -73,6 +74,31 @@ CURSOR_RECORD_SESSIONS_COPY = (
 # The capture `loom install` sets up itself, in the order a run reaches it, with the copy of
 # its record-sessions question.
 _CAPTURE_COPY = {"codex": RECORD_SESSIONS_COPY, "cursor": CURSOR_RECORD_SESSIONS_COPY}
+
+
+def codex_config_path() -> Path:
+    """The config.toml `codex mcp add` writes: under $CODEX_HOME, else ~/.codex."""
+    return Path(os.environ.get("CODEX_HOME") or "~/.codex").expanduser() / "config.toml"
+
+
+def claude_settings_path() -> Path:
+    """Claude Code's settings.json, following CLAUDE_CONFIG_DIR."""
+    from server.cli.doctor_client import claude_dir
+
+    return claude_dir(Path(os.path.expanduser("~")), os.environ) / "settings.json"
+
+
+def claude_config_path() -> Path:
+    """Claude Code's user MCP config (`claude mcp add -s user` writes this)."""
+    spec = CONFIG_PATHS["claude-code"]
+    osname = sys.platform
+    key = "darwin" if osname == "darwin" else "win32" if osname == "win32" else "linux"
+    raw = os.path.expandvars(os.path.expanduser(spec[key]))
+    return Path(raw)
+
+
+def loom_config_path() -> Path:
+    return Path(os.path.expanduser("~/.loom/config.json"))
 
 
 def resolve_install_path(client: str) -> Path:
@@ -177,6 +203,7 @@ def write_loom_config(
     label: str,
     dry_run: bool,
     record_sessions: RecordSessions | None = None,
+    preview: InstallPreview | None = None,
 ) -> bool:
     """Write url + token into ~/.loom/config.json, the file the hooks of both coding-agent
     plugins and the code hook read when LOOM_BASE_URL / LOOM_API_KEY are not exported (0600,
@@ -184,10 +211,11 @@ def write_loom_config(
     one. The file is written, and the line printed, only when its bytes change; a file that
     already holds them is made owner-only when it is not. False, with an `ERROR (<label>)`
     line, when the file cannot be read as a JSON object."""
-    path = Path(os.path.expanduser("~/.loom/config.json"))
+    path = loom_config_path()
     existing: dict[str, Any] = {}
     before = ""
-    if path.exists():
+    existed = path.exists()
+    if existed:
         try:
             before = path.read_text(encoding="utf-8")
             existing = json.loads(before)
@@ -216,6 +244,8 @@ def write_loom_config(
     if answer is not None:
         existing["record_sessions"] = changes["record_sessions"] = answer
     rendered = json.dumps(existing, indent=2) + "\n"
+    if preview is not None:
+        preview.add(path, before if existed else None, rendered, label=label)
     if dry_run:
         print_dry_run(path, changes)
     elif rendered != before:

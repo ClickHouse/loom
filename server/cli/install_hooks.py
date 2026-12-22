@@ -40,6 +40,7 @@ from server.cli._install_common import (
     write_loom_config,
 )
 from server.cli._paths import write_private
+from server.cli.install_diff import InstallPreview
 from server.cli.jsonc_edit import JsoncEditError, load_object, remove_nested_key
 from server.code.domain.clients import (
     ALLOW_UNVERIFIED,
@@ -473,12 +474,14 @@ def _render(
     path: Path,
     ours: dict[str, list[dict[str, Any]]],
     pattern: re.Pattern[str] = _OURS,
+    *,
+    before_text: str | None = None,
 ) -> tuple[str, str]:
     """(the hook configuration's text now, its text with `ours` in place of Loom's entries,
     those `pattern` finds: every one, or Cursor's capture alone with `_CAPTURE`); "" for no
     file. Copilot CLI's file is Loom's whole: it holds `ours` or goes. A file that names no
     path `pattern` finds and gets none is not parsed."""
-    before = _read(path)
+    before = _read(path) if before_text is None else before_text
     if client == "copilot":
         return before, _dump({"version": 1, "hooks": ours}) if ours else ""
     if not ours and not pattern.search(before):
@@ -578,12 +581,14 @@ class _Install:
         record_sessions: RecordSessions,
         config: bool | None,
         name: str = "loom",
+        preview: InstallPreview | None = None,
     ) -> None:
         self.server_url = server_url
         self.token = token
         self.name = name  # the MCP entry's, which the printed removal names
         self.dry_run = dry_run
         self.record_sessions = record_sessions
+        self.preview = preview
         self._node = ""
         self._bundle: tuple[Path, bool] | None = None
         self._bundle_error: HookInstallError | None = None
@@ -612,6 +617,17 @@ class _Install:
                 self._bundle_error = e
                 raise
             self._bundle = bundle
+            if self.preview is not None and bundle[1]:
+                for source in sorted(BUNDLE.rglob("*")):
+                    if source.is_file():
+                        target = bundle[0] / source.relative_to(BUNDLE)
+                        self.preview.add(
+                            target,
+                            self.preview.read(target),
+                            source.read_text(encoding="utf-8"),
+                            label,
+                        )
+
         return self._bundle
 
     def config(self, *, label: str) -> None:
@@ -620,7 +636,11 @@ class _Install:
         the file this run."""
         if self._config is None:
             self._config = write_loom_config(
-                self.server_url, self.token, label=label, dry_run=self.dry_run
+                self.server_url,
+                self.token,
+                label=label,
+                dry_run=self.dry_run,
+                preview=self.preview,
             )
         if not self._config:
             raise HookInstallError("the hook reads its server and token from that file")
@@ -648,17 +668,30 @@ class _Install:
             ours.setdefault(_EVENTS["cursor"][1], []).append(
                 {"command": _sq(str(capture[0])), "timeout": CAPTURE_TIMEOUT_S}
             )
+        existed = path.exists()
         if client == "opencode":
             before = _read(path)
             after = _opencode_plugin(bundle) if bundle else before
+            if self.preview is not None:
+                self.preview.add(path, before if existed else None, after or None, client)
         else:
-            before, after = _render(client, path, ours)
+            before, after = _render(
+                client,
+                path,
+                ours,
+                before_text=(self.preview.read(path) or "") if self.preview is not None else None,
+            )
+            if self.preview is not None:
+                self.preview.add(path, before if existed else None, after or None, client)
         said: list[str] = []
         if capture:
             # The wrapper is written once hooks.json can take its entry, and before it
             # does; the lines print when hooks.json gains the entry or the wrapper changes.
             wrapper, text, lines = capture
-            rewrite = _read(wrapper) != text
+            old_wrapper = _read(wrapper)
+            rewrite = old_wrapper != text
+            if self.preview is not None:
+                self.preview.add(wrapper, old_wrapper or None, text, client)
             if rewrite and not self.dry_run:
                 _put(wrapper, text, dry_run=False)
                 wrapper.chmod(0o700)
@@ -695,7 +728,16 @@ class _Install:
             print("cursor: transcript capture was not installed: it installs with the code hook")
             return
         try:
-            before, after = _render("cursor", path, {}, _CAPTURE)
+            existed = path.exists()
+            before, after = _render(
+                "cursor",
+                path,
+                {},
+                _CAPTURE,
+                before_text=(self.preview.read(path) or "") if self.preview is not None else None,
+            )
+            if self.preview is not None:
+                self.preview.add(path, before if existed else None, after or None, "cursor")
             self._write("cursor", path, before, after, {}, _CAPTURE)
         except HookInstallError as e:
             print(f"cursor: transcript capture was not taken out: {e}", file=sys.stderr)
@@ -954,6 +996,7 @@ def install_hooks(
     record_sessions: RecordSessions,
     config: bool | None = None,
     name: str = "loom",
+    preview: InstallPreview | None = None,
 ) -> list[str]:
     """Install the code hook of each `chosen` client, printing what each got; the clients
     that failed. One failing client does not stop the others. Another of `clients` whose
@@ -969,6 +1012,7 @@ def install_hooks(
         record_sessions=record_sessions,
         config=config,
         name=name,
+        preview=preview,
     )
     failed = []
     kept = [c for c in clients if c in HOOK_INSTALL_CLIENTS and c not in chosen and _installed(c)]
