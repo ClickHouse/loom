@@ -8947,6 +8947,7 @@ export interface DraftOut {
   namespace: string;
   source_uri: string;
   title: string;
+  source_class?: string;
   author: string;
   author_kind: "person" | "agent";
   session_id: string;

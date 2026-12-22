@@ -126,11 +126,11 @@ if TYPE_CHECKING:
 _LIST_ALWAYS = frozenset({"namespace", "source_uri"})
 # The source class (which the MCP fence reads), a topic, a link, a date, anchor and
 # decision warnings, the properties, the living fields, a replacer and the protection
-# come with a list row whatever `fields` names: a
-# reader that asked for one by name would get a 422 from a replica still on a build
-# without it. A projected row carries no key for one that holds null or the value of a
-# document without it, given here (`[]` for `open_drafts`: no draft waits); `properties`
-# is `{}`, not None, for a document parsed with no property.
+# come with a list row whatever `fields` names: a reader that asked for one by name
+# would get a 422 from a replica still on a build without it. A projected row carries no
+# key for one that holds null or the value of a document without it, given here (`[]`
+# for `open_drafts`: no draft waits); `properties` is `{}`, not None, for a document
+# parsed with no property.
 _LIST_WHEN_SET: Mapping[str, object] = {
     "source_class": "",
     "topic": "",
@@ -717,7 +717,7 @@ def list_entries(
             namespace=r["namespace"],
             source_uri=r["source_uri"],
             title=r["title"] or "",
-            source_class=r.get("source_class") or "",
+            source_class=r["source_class"],
             topic=facts.topics.get((r["namespace"], r["source_uri"]), ""),
             description=r.get("description") or "",
             tags=list(r["tags"]),

@@ -21083,6 +21083,7 @@ class DraftOut(TypedDict, total=False):
     namespace: Required[str]
     source_uri: Required[str]
     title: Required[str]
+    source_class: NotRequired[str]
     author: Required[str]
     author_kind: Required[Literal["person", "agent"]]
     session_id: Required[str]

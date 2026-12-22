@@ -428,6 +428,7 @@ def _list_row(uri: str) -> DocumentListRow:
         "namespace": "docs",
         "source_uri": uri,
         "title": "T",
+        "source_class": "",
         "tags": [],
         "ingested_at": T0,
         "superseded_at": None,

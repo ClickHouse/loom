@@ -132,6 +132,7 @@ NEWEST = [
     {
         "source_uri": "docs/b.md",
         "title": "B",
+        "source_class": "",
         "version": 9,
         "revision": 3,
         "ingestion_id": "",
@@ -143,6 +144,7 @@ NEWEST = [
     {
         "source_uri": "docs/b.md#v2",
         "title": "B2",
+        "source_class": "",
         "version": 4,
         "revision": 1,
         "ingestion_id": "job-1",
@@ -691,6 +693,7 @@ async def test_an_agents_report_of_a_protected_document_words_its_marks_as_its_h
                 "source_uri": uri,
                 "superseded_at": None,
                 "tags": [],
+                "source_class": "",
                 "protected_by": by,
             }
         ]
@@ -1419,6 +1422,18 @@ async def test_too_many_lost_capabilities_are_cut_and_say_so(stubs: Stubs) -> No
     out = await ki.handle_knowledge_inspect(_inp())
     assert len(out.extraction.lost) == store.MAX_GROUPS
     assert any(s.startswith("extraction: more than") for s in out.skipped)
+
+
+@pytest.mark.asyncio
+async def test_a_listed_document_names_its_class(stubs: Stubs) -> None:
+    """Fails when a document of a namespace's listing, copied from outside Loom, names no
+    class, so the MCP fence cannot reach its title."""
+    stubs.answers["newest_documents"] = [{**NEWEST[0], "source_class": "imported"}, NEWEST[1]]
+    listed = (await ki.handle_knowledge_inspect(_inp())).listed
+    assert [(d.source_uri, d.source_class) for d in listed] == [
+        ("docs/b.md", "imported"),
+        ("docs/b.md#v2", ""),
+    ]
 
 
 @pytest.mark.asyncio

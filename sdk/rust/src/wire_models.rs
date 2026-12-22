@@ -6785,6 +6785,8 @@ pub struct DraftOut {
     pub namespace: String,
     pub source_uri: String,
     pub title: String,
+    #[serde(default = "default_draft_out_source_class")]
+    pub source_class: String,
     pub author: String,
     pub author_kind: DraftOutAuthorKind,
     pub session_id: String,
@@ -133161,6 +133163,9 @@ fn default_knowledge_get_output_change_note() -> Option<String> {
 }
 fn default_knowledge_get_output_published_by() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_draft_out_source_class() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_draft_out_change_note() -> String {
     serde_json::from_str("\"\"").expect("schema default")

@@ -1180,7 +1180,7 @@ class _Inspect:
             doc = InspectDocument(
                 source_uri=uri,
                 title=str(r["title"]),
-                source_class=str(r.get("source_class") or ""),
+                source_class=str(r["source_class"]),
                 format=str(r["doc_format"]),
                 source_scheme=str(r["source_scheme"]),
                 version=int(r["version"]),
@@ -1323,7 +1323,7 @@ class _Inspect:
         doc = InspectDocument(
             source_uri=str(r["source_uri"]),
             title=str(r["title"]),
-            source_class=str(r.get("source_class") or ""),
+            source_class=str(r["source_class"]),
             format=str(r["doc_format"]),
             source_scheme=str(r["source_scheme"]),
             version=int(r["version"]),

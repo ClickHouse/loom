@@ -140,7 +140,7 @@ async def grep_rows(
             bool(r["hit"]),
             str(r["hidden_json"]),
             tuple(r["hidden_visible"]),
-            str(r.get("source_class") or ""),
+            str(r["source_class"]),
         )
         for r in rows
     ]

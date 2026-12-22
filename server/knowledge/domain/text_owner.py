@@ -8,6 +8,7 @@ a mirrored document, read it from here. Pure: no I/O.
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from typing import Annotated, Any, Final, Literal
 
 from pydantic import BaseModel
@@ -71,21 +72,67 @@ def as_noted(owner: TextOwner, source_class: str, *, fenced: bool) -> TextOwner:
     return owner.model_copy(update={"repo_path": FIELD_NAMED_PATH})
 
 
-def noted_title(title: str, source_class: str, *, fenced: bool) -> str:
-    """`title` as a line names its document (`mark_notes.location`): '' in a reply that
-    fences copied text (`fenced`) for a document copied from outside Loom
-    (`UNTRUSTED_CLASSES`), whose answer serves its title fenced beside the line."""
-    return "" if fenced and source_class in UNTRUSTED_CLASSES else title
+@dataclass(frozen=True)
+class Noted:
+    """A document as the lines Loom words about it name it, and how a block of those lines
+    printed for a reader served no row beside them (`memory.for_file`'s `rendered`) holds
+    them (`line`, `text`). Built by `noted`, the one place that decides whether a reply
+    fences a document's copied text."""
+
+    # The owner and the title the lines name: in a reply that fences copied text, a copied
+    # document's repository path by its field (`as_noted`) and no title.
+    owner: TextOwner
+    title: str
+    # Whether a printed block fences what it prints of the document.
+    fences: bool
+    # What a printed block follows a line with, fenced: the title the lines leave out
+    # where they would name one (`mark_notes.location` names a repository's file by its
+    # path alone), and the repository path. '' for none.
+    left_out_title: str
+    repo_path: str
+
+    def line(self, line: str, nonce: str, *, titled: bool = False) -> str:
+        """`line`, which names the document, as a printed block holds it: when the block
+        fences the document, followed by the title it leaves out (`titled`, the row's own
+        line) and by the repository path it names by its field (`named_path`), each
+        fenced on the line under `nonce`."""
+        if not self.fences:
+            return line
+        title = ""
+        if titled and self.left_out_title:
+            fenced = prompt_fence.fence_data("title", self.left_out_title, nonce)
+            title = " (title: " + fenced.replace("\n", " ") + ")"
+        return line + title + named_path(line, self.repo_path, nonce)
+
+    def text(self, text: str, nonce: str) -> str:
+        """The document's `text` as a printed block holds it: fenced as data under `nonce`
+        when the block fences the document."""
+        return prompt_fence.fence_data("content", text, nonce) if self.fences and text else text
 
 
-def named_path(note: str, repo_path: str) -> str:
+def noted(owner: TextOwner, source_class: str, title: str, *, fenced: bool) -> Noted:
+    """The document of `owner`, `source_class` and `title` as lines name it in a reply that
+    fences copied text (`fenced`: MCP, `ReplyBudget.fences_copied_text`) or does not."""
+    fences = fenced and source_class in UNTRUSTED_CLASSES
+    return Noted(
+        owner=as_noted(owner, source_class, fenced=fenced),
+        title="" if fences else title,
+        fences=fences,
+        left_out_title=title if fences and owner.kind != "repository" else "",
+        repo_path=owner.repo_path,
+    )
+
+
+def named_path(note: str, repo_path: str, nonce: str | None = None) -> str:
     """What follows a note that names a copied file by its field (`FIELD_NAMED_PATH`) where
-    the reader is served no `text_owner`: that field and `repo_path`, fenced on one line,
-    as the field is, exactly as written (`prompt_fence.UNTRUSTED_EXACT_FIELDS`); '' when
-    the note names no field or there is no path."""
+    the reader is served no `text_owner`: that field and `repo_path`, fenced on one line
+    under `nonce` (one drawn for it when None), as the field is, exactly as written
+    (`prompt_fence.UNTRUSTED_EXACT_FIELDS`); '' when the note names no field or there is
+    no path."""
     if not repo_path or FIELD_NAMED_PATH not in note:
         return ""
-    fenced = prompt_fence.fence_block("data", "repo_path", repo_path, prompt_fence.new_nonce())
+    fence = nonce or prompt_fence.new_nonce()
+    fenced = prompt_fence.fence_block("data", "repo_path", repo_path, fence)
     return " (text_owner.repo_path: " + fenced.replace("\n", " ") + ")"
 
 

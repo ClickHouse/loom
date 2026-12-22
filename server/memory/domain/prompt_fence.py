@@ -183,12 +183,12 @@ def fence_untrusted(value: Any, nonce: str) -> tuple[Any, int]:
     """`value` with the text fields (`UNTRUSTED_TEXT_FIELDS`, and on a record under a key
     of `UNTRUSTED_FIELDS_UNDER` its fields there, but not its headings under a key of
     `HEADING_FIELDS_UNDER`) of every untrusted mapping, at any depth, fenced
-    (`_fenced_text`); and how many strings were fenced. A mapping is
-    untrusted when its `source_class` is (`UNTRUSTED_CLASSES`): a document, a passage, a
-    live result or a memory, a memory `memory.copy_to` copied included, since a read
-    cannot tell it from an import; or when it names no class inside an untrusted one (a
-    chat document's `discussion`). Pure: a part that fences nothing is the same object,
-    and only the containers above a fenced field are copied."""
+    (`_fenced_text`); and how many strings were fenced. A mapping is untrusted when its
+    `source_class` is (`UNTRUSTED_CLASSES`): a document, a passage, a live result or a
+    memory, a memory `memory.copy_to` copied included, since a read cannot tell it from
+    an import; or when it names no class inside an untrusted one (a chat document's
+    `discussion`). Pure: a part that fences nothing is the same object, and only the
+    containers above a fenced field are copied."""
     return _fence(value, nonce, False, "")
 
 

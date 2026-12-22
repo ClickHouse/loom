@@ -7833,6 +7833,7 @@ type DraftOut struct {
 	Namespace         string                   `json:"namespace"`
 	SourceURI         string                   `json:"source_uri"`
 	Title             string                   `json:"title"`
+	SourceClass       *string                  `json:"source_class,omitempty"`
 	Author            string                   `json:"author"`
 	AuthorKind        string                   `json:"author_kind"`
 	SessionID         string                   `json:"session_id"`

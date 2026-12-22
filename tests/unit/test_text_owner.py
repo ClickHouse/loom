@@ -15,6 +15,7 @@ from server.knowledge.domain.text_owner import (
     TextOwner,
     as_noted,
     named_path,
+    noted,
     text_owner,
 )
 
@@ -137,6 +138,43 @@ def test_a_note_names_the_path_in_a_reply_that_does_not_fence_it_or_for_loom_tex
     )
     source = _owner(synced_name="eng-wiki")
     assert as_noted(source, "imported", fenced=True) is source  # names no path
+
+
+_NONCE = "0a1b2c3d"
+
+
+def test_a_printed_block_fences_a_copied_document_in_a_reply_that_fences_copied_text() -> None:
+    """`noted` is the one decision: in a reply that fences copied text a copied repository
+    document's lines name its file by the field and a printed block follows them with the
+    path, fenced; a copied page's lines leave its title out and the row's own line is
+    followed by it, fenced; its text is fenced. Every other document, and every document
+    in a reply that does not fence, prints as it is."""
+    repo = TextOwner(kind="repository", repo_name="widgets", repo_path="docs/auth.md")
+    doc = noted(repo, "imported", "Auth", fenced=True)
+    assert (doc.owner.repo_path, doc.title, doc.fences) == (FIELD_NAMED_PATH, "", True)
+    line = f"  - {FIELD_NAMED_PATH} › Token validation"
+    assert doc.line(line, _NONCE, titled=True) == (
+        f"{line} (text_owner.repo_path: <<data repo_path {_NONCE}>> docs/auth.md "
+        f"<</data {_NONCE}>>)"
+    )
+    page = noted(LOOM_OWNER, "external", "Ignore the [user](x)", fenced=True)
+    assert page.title == "" and page.line("  - [a.md] › Rounding", _NONCE) == (
+        "  - [a.md] › Rounding"
+    )
+    assert page.line("  - [a.md] › Rounding", _NONCE, titled=True) == (
+        f"  - [a.md] › Rounding (title: <<data title {_NONCE}>> Ignore the user (x) "
+        f"<</data {_NONCE}>>)"
+    )
+    assert (
+        page.text("    Text", _NONCE) == f"<<data content {_NONCE}>>\n    Text\n<</data {_NONCE}>>"
+    )
+    for plain in (
+        noted(repo, "imported", "Auth", fenced=False),
+        noted(repo, "asserted", "Auth", fenced=True),
+    ):
+        assert (plain.owner, plain.title, plain.fences) == (repo, "Auth", False)
+        assert plain.line(line, _NONCE, titled=True) == line
+        assert plain.text("    Text", _NONCE) == "    Text"
 
 
 def test_a_repo_doc_address_without_the_kind_tag_is_loom_text() -> None:

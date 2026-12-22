@@ -381,7 +381,7 @@ class Living:
             fenced = current_budget().fences_copied_text
             out["marks"] = marks_read.mark_outs(
                 doc,
-                owner=as_noted(owner, row.get("source_class") or "", fenced=fenced),
+                owner=as_noted(owner, row["source_class"], fenced=fenced),
                 mode=_mode(row, owner, rules),
                 draft_clears=lambda m: m.mark_id in cleared,
             )
