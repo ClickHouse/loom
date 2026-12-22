@@ -4,6 +4,7 @@ models the reads answer, and the manifest's key history holds public keys only."
 
 from __future__ import annotations
 
+import asyncio
 import io
 import json
 import re
@@ -128,6 +129,38 @@ async def test_the_erasure_reader_keeps_the_window_and_allowlisted_fields(monkey
     assert [r["erasure_id"] for p in pages for r in p] == ["e2"]
     assert set(pages[0][0]) <= sections.ALLOWLIST["erasures"]
     assert pages_read == [None]
+
+
+async def test_the_erasure_reader_reads_statuses_side_by_side_in_order(monkeypatch) -> None:
+    """Up to STATUS_READS statuses are read at once, the page keeps the list's order, and
+    one that fails fails the page."""
+    requested = [(f"e{i}", datetime(2026, 1, 20 - i, tzinfo=UTC)) for i in range(10)]
+    in_flight, most = 0, 0
+
+    async def requested_page(org: str, *, cursor: str | None, limit: int):
+        return requested, None
+
+    async def status(erasure_id: str) -> dict[str, Any] | None:
+        nonlocal in_flight, most
+        in_flight += 1
+        most = max(most, in_flight)
+        # Later ids answer first.
+        await asyncio.sleep(0.001 * (10 - int(erasure_id[1:])))
+        in_flight -= 1
+        if erasure_id == "e9" and failing:
+            raise RuntimeError("store down")
+        return None if erasure_id == "e3" else {"erasure_id": erasure_id}
+
+    monkeypatch.setattr(sections.erasures, "requested_page", requested_page)
+    monkeypatch.setattr(sections.erasures, "status", status)
+    failing = False
+    pages = [page async for page in sections.READERS["erasures"].pages("acme", WINDOW)]
+    assert [r["erasure_id"] for p in pages for r in p] == [f"e{i}" for i in range(10) if i != 3]
+    assert most == sections.STATUS_READS
+    failing = True
+    with pytest.raises(ExceptionGroup) as failed:
+        [page async for page in sections.READERS["erasures"].pages("acme", WINDOW)]
+    assert failed.group_contains(RuntimeError, match="store down")
 
 
 async def test_the_key_history_holds_public_keys_only(monkeypatch) -> None:

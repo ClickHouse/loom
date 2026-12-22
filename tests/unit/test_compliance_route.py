@@ -1,0 +1,240 @@
+"""`POST /v1/compliance/pack` around the pack itself: the org's lease (409 while another
+export holds it, given back on every refusal), the probe of every section before the
+first byte, the lease renewed once the steps before the stream are done, a client that
+leaves mid-stream recorded as `client_gone`, and the org's exports left `running` by a
+stopped process written `failed` with a version above their own."""
+
+from __future__ import annotations
+
+import contextlib
+import time
+from collections.abc import AsyncIterator, Sequence
+from typing import Any
+
+import pytest
+from starlette.requests import ClientDisconnect
+
+from server.core import leases
+from server.core.errors import BackendUnavailableError, PreconditionFailedError
+from server.insights.api.models_compliance import ComplianceExportInput
+from server.insights.app import compliance_routes as routes
+from server.insights.store import compliance as store
+from tests.unit._audit_key_fake import fake_audit_key
+from tests.unit._evidence_pack import SINCE, UNTIL, capture, plan_of
+
+AUDIT = [{"ts": "2026-01-02T00:00:00.000Z", "event_type": "memory.set", "org": "acme"}]
+
+
+class FakeLease:
+    """A lease that records its renewals and its release."""
+
+    name = "compliance.export:acme"
+
+    def __init__(self, ours: bool = True) -> None:
+        self.ours = ours
+        self.renewals = 0
+        self.released = False
+
+    async def renew(self) -> bool:
+        self.renewals += 1
+        return self.ours
+
+    async def release(self) -> None:
+        self.released = True
+
+    @contextlib.asynccontextmanager
+    async def renewed(self) -> AsyncIterator[FakeLease]:
+        try:
+            yield self
+        finally:
+            self.released = True
+
+
+class Reader:
+    """A section reader over fixed pages; `fails` raises at the probe."""
+
+    def __init__(self, pages: Sequence[list[dict[str, Any]]], fails: bool = False) -> None:
+        self.page_list, self.fails = list(pages), fails
+
+    async def pages(self, org: str, window: Any) -> AsyncIterator[list[dict[str, Any]]]:
+        if self.fails:
+            raise RuntimeError("store down")
+        for page in self.page_list or [[]]:
+            yield page
+
+
+class Request:
+    headers = {"X-Request-Id": "r-1"}
+
+
+class World:
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, sections: Sequence[str]) -> None:
+        self.lease: FakeLease | None = FakeLease()
+        self.metrics: list[str] = []
+        self.abandoned: list[str] = []
+        self.got = capture(monkeypatch)
+        self.readers: dict[str, Reader] = {s: Reader([AUDIT]) for s in sections}
+        plan = plan_of(sections)
+
+        async def admit_org(info: Any, org: str, doing: str) -> None:
+            return None
+
+        async def prepare(info: Any, input: Any, *, now: Any) -> Any:
+            return plan
+
+        async def take(name: str, *, ttl_s: float, raise_busy: bool) -> Any:
+            assert name == "compliance.export:acme" and raise_busy
+            if self.lease is None:
+                raise leases.LeaseBusy(name, "another-process")
+            return self.lease
+
+        async def fail_running(org: str, *, reason: str) -> int:
+            self.abandoned.append(reason)
+            return 0
+
+        monkeypatch.setattr(routes, "admit_org", admit_org)
+        monkeypatch.setattr(routes.pack, "prepare", prepare)
+        monkeypatch.setattr(routes.leases, "take", take)
+        monkeypatch.setattr(routes.store, "fail_running", fail_running)
+        monkeypatch.setattr(routes.pack, "READERS", self.readers)
+        monkeypatch.setattr(routes, "writer_actor", lambda: "human:ana@example.com")
+        monkeypatch.setattr(
+            routes, "record_compliance_export", lambda result, *_: self.metrics.append(result)
+        )
+        fake_audit_key(monkeypatch)
+
+    async def post(self) -> Any:
+        body = ComplianceExportInput(org="acme", since=SINCE, until=UNTIL)
+        return await routes.compliance_pack(Request(), body, None)  # type: ignore[arg-type]
+
+
+async def test_a_second_export_of_the_org_is_refused_while_one_runs(monkeypatch) -> None:
+    world = World(monkeypatch, ["audit"])
+    world.lease = None
+    with pytest.raises(PreconditionFailedError) as running:
+        await world.post()
+    assert running.value.to_detail()["reason"] == "export_running"
+    assert world.got.rows == [] and world.got.audit == []
+    assert world.metrics == ["refused"]
+
+
+async def test_a_section_the_probe_cannot_read_gives_the_lease_back(monkeypatch) -> None:
+    world = World(monkeypatch, ["audit", "erasures"])
+    world.readers["erasures"].fails = True
+    with pytest.raises(BackendUnavailableError) as down:
+        await world.post()
+    detail = down.value.to_detail()
+    assert (detail["reason"], detail["section"]) == ("evidence_unavailable", "erasures")
+    assert world.lease is not None and world.lease.released
+    # Refused before anything was written: no export row, no audit row.
+    assert world.got.rows == [] and world.got.audit == []
+    assert world.abandoned == ["abandoned"] and world.metrics == ["failed"]
+
+
+async def test_the_lease_is_renewed_once_the_steps_before_the_stream_are_done(
+    monkeypatch,
+) -> None:
+    world = World(monkeypatch, ["audit"])
+    response = await world.post()
+    assert world.lease is not None and world.lease.renewals == 1
+    assert not world.lease.released
+    assert [e for e, _ in world.got.audit] == ["compliance.export"]
+    assert [r["state"] for r in world.got.rows] == ["running"]
+    await response.hold.close_reads()
+
+
+async def test_a_lease_lost_before_the_stream_refuses_and_records_why(monkeypatch) -> None:
+    world = World(monkeypatch, ["audit"])
+    world.lease = FakeLease(ours=False)
+    with pytest.raises(BackendUnavailableError) as lost:
+        await world.post()
+    assert lost.value.to_detail()["reason"] == "evidence_unavailable"
+    assert world.lease.released
+    assert [(r["state"], r["error"]) for r in world.got.rows] == [
+        ("running", ""),
+        ("failed", "lease_lost"),
+    ]
+    assert [e for e, _ in world.got.audit] == ["compliance.export", "compliance.export_failed"]
+    assert world.got.audit[1][1]["reason"] == "lease_lost"
+    assert world.metrics == ["failed"]
+
+
+async def test_a_lease_taken_long_before_the_stream_starts_it_with_a_whole_half_ttl(
+    monkeypatch,
+) -> None:
+    """A probe that takes most of the lease's first half-TTL: the stream's renewal then
+    starts from a renewal at the end of the steps, not from the take."""
+
+    class Lease(leases.Lease):
+        async def _try_take(self) -> bool:
+            return True
+
+        async def _try_renew(self) -> bool:
+            return True
+
+    world = World(monkeypatch, ["audit"])
+    lease = Lease("compliance.export:acme", ttl_s=routes.EXPORT_LEASE_TTL_S, ch=object())
+    assert await lease.attempt()
+    lease._renewed -= 45.0  # taken 45 s ago: the probes took that long
+    world.lease = lease  # type: ignore[assignment]
+    response = await world.post()
+    left = lease.renewed_at + lease.ttl_s / 2 - time.monotonic()
+    assert left > lease.ttl_s / 2 - 5
+    await response.hold.close_reads()
+
+
+async def test_a_client_that_leaves_mid_stream_leaves_the_export_failed(monkeypatch) -> None:
+    world = World(monkeypatch, ["audit"])
+    response = await world.post()
+    sent: list[str] = []
+
+    async def send(message: dict[str, Any]) -> None:
+        sent.append(message["type"])
+        if message["type"] == "http.response.body":
+            raise OSError("connection reset by peer")
+
+    async def receive() -> dict[str, Any]:
+        return {"type": "http.request", "body": b"", "more_body": False}
+
+    scope = {"type": "http", "asgi": {"spec_version": "2.4"}}
+    with pytest.raises(ClientDisconnect):
+        await response(scope, receive, send)
+    assert sent[0] == "http.response.start"
+    assert world.lease is not None and world.lease.released
+    assert [(r["state"], r["error"]) for r in world.got.rows] == [
+        ("running", ""),
+        ("failed", "client_gone"),
+    ]
+    assert [e for e, _ in world.got.audit] == ["compliance.export", "compliance.export_failed"]
+    assert world.got.audit[1][1]["reason"] == "client_gone"
+    assert world.metrics == ["failed"]
+    # The body stopped inside a file was closed first, so the zip closed whole.
+    assert response.hold.sink._zip.fp is None
+
+
+async def test_an_abandoned_running_export_is_written_failed_above_its_version() -> None:
+    """A `running` row another replica wrote with a clock ahead of this one's still gets a
+    newer version, so FINAL reads it failed."""
+    ahead = time.time_ns() + 10**12
+    rows = [
+        {"org": "acme", "export_id": "e-1", "state": "running", "error": "", "version": 7},
+        {"org": "acme", "export_id": "e-2", "state": "running", "error": "", "version": ahead},
+    ]
+    inserted: list[dict[str, Any]] = []
+
+    class CH:
+        async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+            assert "state = 'running'" in sql and "FINAL" in sql and params == {"org": "acme"}
+            return rows
+
+        async def insert(self, table: str, new: list[dict[str, Any]]) -> None:
+            assert table == store.TABLE
+            inserted.extend(new)
+
+    assert await store.fail_running("acme", reason="abandoned", ch=CH()) == 2  # type: ignore[arg-type]
+    assert [(r["export_id"], r["state"], r["error"]) for r in inserted] == [
+        ("e-1", "failed", "abandoned"),
+        ("e-2", "failed", "abandoned"),
+    ]
+    assert inserted[0]["version"] > 7
+    assert inserted[1]["version"] == ahead + 1

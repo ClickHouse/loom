@@ -92,9 +92,11 @@ The plan and the stream refuse the same way:
   `evidence_unavailable` naming it, as does an audit key that does not open.
 
 Each export writes a `compliance.export` audit row when it starts and a
-`compliance.exported` row naming the manifest's SHA-256 before the zip's central
-directory is sent. A pack whose stream stopped, for a failed read, the size limit, a lost
-lease or a client that left, has no central directory and never verifies; its export
+`compliance.exported` row naming the manifest's SHA-256 and the pack's size before
+`manifest.json`, `manifest.sig` and the zip's central directory are sent. A pack whose
+stream stopped before that row, for a failed read, the size limit, a lost lease, a client
+that left or an audit row that could not be written, holds no signature and never
+verifies, even with its central directory rebuilt from the entries it holds; its export
 row is `failed` and a `compliance.export_failed` audit row names the reason.
 
 ## Verifying
@@ -105,22 +107,24 @@ loom compliance verify evidence-acme-20260101-20260201.zip --trusted-key 'loom.a
 ```
 
 `verify` reads the signature against the pack's own key history, checks the manifest's
-SHA-256 against the signed note, then each listed file's SHA-256 and size, and refuses a
-file the manifest does not list. It needs the `cryptography` package
-(`pip install 'clickhouse-loom[compliance]'`).
+SHA-256 against the signed note, then each listed file's SHA-256 and size, read a chunk at
+a time, and refuses a file the manifest does not list or a name the zip holds twice. It
+needs the `cryptography` package (`pip install 'clickhouse-loom[compliance]'`).
 
-| Exit | Meaning                                                                                                                   |
-| ---- | ------------------------------------------------------------------------------------------------------------------------- |
-| 0    | verified                                                                                                                  |
-| 1    | a file or the manifest was changed, a file is missing or unlisted, or the signature is by no key of the history or pinned |
-| 2    | incomplete or unreadable: no central directory (an export cut short), no manifest or signature, or no `cryptography`      |
+| Exit | Meaning                                                                                                                                     |
+| ---- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| 0    | verified                                                                                                                                    |
+| 1    | a file or the manifest was changed, a file is missing, unlisted or in the zip twice, or the signature is by no key of the history or pinned |
+| 2    | incomplete or unreadable: no central directory (an export cut short), no manifest or signature, or no `cryptography`                        |
 
 A pack signed before a key rotation verifies after it: the manifest carries every key's
 public half. The key history travels with the pack, so whoever rewrites the history and
 signs again makes a pack that checks against itself. Pin the deployment's keys with
-`--trusted-key` (repeatable) to refuse any other: the operator's `loom secrets rotate
---audit-key` prints every key's verifier key, the form the manifest's `key_history`
-holds ([audit key](../../architecture/security.md#audit-key)).
+`--trusted-key` (repeatable) to refuse any other. A verifier key is a `vkey` of the
+`key_history` in `manifest.json`: read them from a pack you exported yourself from the
+deployment, and pin those when you check a pack someone hands you. Each key's history
+entry stays in every later pack, so a key pinned once still verifies the packs it signed
+([audit key](../../architecture/security.md#audit-key)).
 
 ## Metrics
 

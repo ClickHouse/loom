@@ -26,6 +26,9 @@ if TYPE_CHECKING:
 PLAN_OP: Final = "/v1/compliance.export"
 # Each read of the stream waits this long: a section's first rows can take that long.
 STREAM_READ_TIMEOUT_S: Final = 300.0
+# A pack ends in a zip's end-of-central-directory record: 22 bytes, no archive comment.
+_END_RECORD: Final = 22
+_END_SIGNATURE: Final = b"PK\x05\x06"
 
 
 class PackIncomplete(LoomError):
@@ -41,6 +44,16 @@ def _private_file(path: str) -> BinaryIO:
 
 def _iso(at: datetime) -> str:
     return at.isoformat()
+
+
+def _ends_whole(tail: bytes) -> bool:
+    """Whether a pack's last bytes are its end-of-central-directory record, which only a
+    stream that reached its end carries."""
+    return (
+        len(tail) == _END_RECORD
+        and tail.startswith(_END_SIGNATURE)
+        and tail[-2:] == b"\x00\x00"  # no archive comment follows
+    )
 
 
 class ComplianceClient:
@@ -106,25 +119,31 @@ class ComplianceClient:
 
     async def write(self, plan: dict[str, Any], partial: str) -> int:
         """The pack `plan` names, streamed into `partial`; the bytes written. The file is
-        deleted when the stream fails or ends early."""
+        deleted when the stream fails or ends before the pack's last byte; a local write
+        that fails raises as itself."""
         stream = plan["stream"]
-        written = 0
+        written, tail = 0, b""
         try:
             with await asyncio.to_thread(_private_file, partial) as out:
                 async with self._agent.transport.stream(
                     stream["path"], json=stream["body"], read_timeout_s=STREAM_READ_TIMEOUT_S
                 ) as resp:
-                    try:
-                        async for chunk in resp.aiter_bytes():
-                            out.write(chunk)
-                            written += len(chunk)
-                    except LoomError:
-                        raise
-                    except Exception as e:
-                        raise PackIncomplete(
-                            f"{stream['path']}: the stream ended before the pack was whole"
-                            f" ({written} bytes); the partial file was deleted"
-                        ) from e
+                    chunks = resp.aiter_bytes()
+                    while True:
+                        try:
+                            chunk = await anext(chunks)
+                        except StopAsyncIteration:
+                            break
+                        except LoomError:
+                            raise
+                        except Exception as e:
+                            raise _incomplete(stream["path"], written) from e
+                        out.write(chunk)
+                        written += len(chunk)
+                        tail = (tail + chunk[-_END_RECORD:])[-_END_RECORD:]
+            if not _ends_whole(tail):
+                # A body that ended cleanly but short, as a proxy may end a cut stream.
+                raise _incomplete(stream["path"], written)
         except BaseException:
             try:
                 os.remove(partial)
@@ -132,3 +151,10 @@ class ComplianceClient:
                 pass
             raise
         return written
+
+
+def _incomplete(path: str, written: int) -> PackIncomplete:
+    return PackIncomplete(
+        f"{path}: the stream ended before the pack was whole ({written} bytes);"
+        " the partial file was deleted"
+    )

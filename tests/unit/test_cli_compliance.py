@@ -1,12 +1,15 @@
 """`loom compliance export` and the `loom compliance` family: the window the dates name,
 the org the session holds, the plan printed before any download, `--check` writing
-nothing, the file written whole or not at all, refusals and an unreachable server exiting
-1, and the SDK's and the server's `compliance` parsers building side by side."""
+nothing, the file written whole or not at all, refusals, an unreachable server and a file
+that cannot be written exiting 1, and the SDK's and the server's `compliance` parsers
+building side by side."""
 
 from __future__ import annotations
 
 import argparse
 import base64
+import errno
+import io
 import json
 from datetime import UTC, datetime
 from pathlib import Path
@@ -22,6 +25,9 @@ from server.insights.domain.compliance import MANIFEST_SENTENCES
 from tests.unit.cli_notes import sdk_answers
 
 SERVER = "https://loom.example"
+# A pack's bytes as far as the CLI reads them: a local entry's header, then the 22-byte
+# end-of-central-directory record a whole pack ends in.
+PACK = b"PK\x03\x04" + b"\x00" * 100 + b"PK\x05\x06" + b"\x00" * 18
 
 
 def _jwt(org: str) -> str:
@@ -94,7 +100,7 @@ def test_dates_name_whole_days_and_a_time_is_taken_as_given() -> None:
 
 
 def test_export_sends_the_sessions_org_and_writes_the_pack(env, monkeypatch, capsys) -> None:
-    seen = _serve(monkeypatch, b"PK" + b"\x00" * 100)
+    seen = _serve(monkeypatch, PACK)
     code = sdk_cli.main(["compliance", "export", "--from", "2026-01-01", "--to", "2026-01-31"])
     out = capsys.readouterr().out
     assert code == 0
@@ -109,7 +115,7 @@ def test_export_sends_the_sessions_org_and_writes_the_pack(env, monkeypatch, cap
     # The window is printed before the download, and the file holds what was streamed.
     assert out.index("Window: 2026-01-01T00:00:00Z to 2026-02-01T00:00:00Z") < out.index("Wrote")
     written = env / "evidence-acme-20260101-20260201.zip"
-    assert written.read_bytes() == b"PK" + b"\x00" * 100
+    assert written.read_bytes() == PACK
     assert written.stat().st_mode & 0o777 == 0o600
     assert not (env / "evidence-acme-20260101-20260201.zip.partial").exists()
     assert "loom compliance verify" in out
@@ -171,6 +177,33 @@ def test_a_stream_cut_short_exits_2_and_leaves_no_file(env, monkeypatch, capsys)
     assert sdk_cli.main([*argv, "--out", "pack.zip"]) == 2
     assert "the partial file was deleted" in capsys.readouterr().err
     assert list(env.glob("pack.zip*")) == []
+
+
+def test_a_stream_that_ends_cleanly_but_short_exits_2_and_leaves_no_file(
+    env, monkeypatch, capsys
+) -> None:
+    """A body that ends with no error but before the pack's end record, as a proxy may
+    end a cut stream, is not a pack."""
+    _serve(monkeypatch, PACK[:-1])
+    argv = ["compliance", "export", "--from", "2026-01-01", "--to", "2026-01-31"]
+    assert sdk_cli.main([*argv, "--out", "pack.zip"]) == 2
+    assert "the partial file was deleted" in capsys.readouterr().err
+    assert list(env.glob("pack.zip*")) == []
+
+
+def test_a_file_that_cannot_be_written_exits_1_saying_so(env, monkeypatch, capsys) -> None:
+    """A full disk is the local file's failure, not a cut stream."""
+
+    class Full(io.BytesIO):
+        def write(self, data: Any) -> int:
+            raise OSError(errno.ENOSPC, "No space left on device")
+
+    _serve(monkeypatch, PACK)
+    monkeypatch.setattr("loom.compliance._private_file", lambda path: Full())
+    argv = ["compliance", "export", "--from", "2026-01-01", "--to", "2026-01-31"]
+    assert sdk_cli.main([*argv, "--out", "pack.zip"]) == 1
+    err = capsys.readouterr().err
+    assert "No space left on device" in err and "partial file" not in err
 
 
 def _help(parser: argparse.ArgumentParser, *words: str) -> str:

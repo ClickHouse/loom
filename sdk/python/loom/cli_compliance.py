@@ -9,8 +9,9 @@ file's size estimate), prints it, then streams the pack from POST /v1/compliance
 the file through `<file>.partial`, renamed once the stream ended. A date --from starts at
 that day's 00:00 UTC and a date --to covers its whole day; a time is taken as given, UTC
 when it names no zone. --check stops after the plan. Org admin of the org, or platform
-admin for any org (--org). Exit 0 when written, 1 on a refusal or a server out of reach,
-2 when the stream was cut short (the partial file is deleted).
+admin for any org (--org). Exit 0 when written, 1 on a refusal, a server out of reach or
+a file that could not be written, 2 when the stream was cut short (the partial file is
+deleted).
 
 `verify` needs no login, no configuration and no network: it checks the manifest's
 signature under the pack's key history (or the keys --trusted-key pins), the manifest's
@@ -215,6 +216,9 @@ async def _export(args: argparse.Namespace, base_url: str | None) -> int:
         return EXIT_CUT
     except LoomError as e:
         cli_output.report("compliance export", e)
+        return EXIT_REFUSED
+    except OSError as e:  # the local file: a full disk, a directory not writable
+        print(f"loom compliance export: {e}", file=sys.stderr)
         return EXIT_REFUSED
     if args.json:
         print(json.dumps({**plan, "path": out, "bytes": written}, indent=2))

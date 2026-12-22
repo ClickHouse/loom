@@ -30,6 +30,7 @@ MANIFEST: Final = "manifest.json"
 SIGNATURE: Final = "manifest.sig"
 _SIG_PREFIX: Final = "\u2014 "  # an em dash and a space open each signature line
 _ED25519: Final = b"\x01"
+_CHUNK: Final = 1 << 20  # a member is hashed a MiB at a time, never read whole
 NEEDS_CRYPTOGRAPHY: Final = (
     "loom compliance verify needs the cryptography package: install clickhouse-loom[compliance]"
 )
@@ -129,6 +130,20 @@ def _read(pack: zipfile.ZipFile, name: str) -> bytes:
         raise _Altered(name) from e
 
 
+def _digest(pack: zipfile.ZipFile, name: str) -> tuple[str, int]:
+    """The member's sha256 and size, read in chunks: a section file can be larger than
+    memory."""
+    digest, size = hashlib.sha256(), 0
+    try:
+        with pack.open(name) as member:
+            while chunk := member.read(_CHUNK):
+                digest.update(chunk)
+                size += len(chunk)
+    except (zipfile.BadZipFile, zlib.error, EOFError) as e:
+        raise _Altered(name) from e
+    return digest.hexdigest(), size
+
+
 def _history(manifest: dict[str, Any]) -> list[tuple[str, str]]:
     out: list[tuple[str, str]] = []
     for entry in manifest.get("key_history") or []:
@@ -156,6 +171,12 @@ def verify_pack(path: str, *, trusted_keys: Sequence[str] = ()) -> Result:
 
 def _verify(pack: zipfile.ZipFile, trusted_keys: Sequence[str]) -> Result:
     names = pack.namelist()
+    seen: set[str] = set()
+    for name in names:
+        if name in seen:
+            # A reader takes one of the copies, a zip viewer may show another.
+            return Result(EXIT_INVALID, f"{name} is in the pack more than once", name)
+        seen.add(name)
     if MANIFEST not in names or SIGNATURE not in names:
         return Result(EXIT_UNREADABLE, "incomplete pack: it has no manifest")
     manifest_bytes = _read(pack, MANIFEST)
@@ -200,10 +221,8 @@ def _verify(pack: zipfile.ZipFile, trusted_keys: Sequence[str]) -> Result:
         listed.add(name)
         if name not in names:
             return Result(EXIT_INVALID, f"{name} is listed in the manifest but missing", name)
-        data = _read(pack, name)
-        if len(data) != entry.get("bytes") or hashlib.sha256(data).hexdigest() != entry.get(
-            "sha256"
-        ):
+        sha256, size = _digest(pack, name)
+        if size != entry.get("bytes") or sha256 != entry.get("sha256"):
             return Result(EXIT_INVALID, f"{name} was changed: its digest or size differs", name)
     for name in names:
         if name not in listed and name not in (MANIFEST, SIGNATURE):

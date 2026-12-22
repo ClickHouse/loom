@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Final, Literal
 
+from server.core.datetimes import iso_utc_ms, to_whole_ms
 from server.core.errors import ValidationError
 
 # The table of the export rows; tests/unit/test_compliance_window.py ties it to the file.
@@ -99,17 +100,13 @@ def _utc(at: datetime) -> datetime:
     return at.astimezone(UTC) if at.tzinfo is not None else at.replace(tzinfo=UTC)
 
 
-def _ms(at: datetime) -> datetime:
-    return at.replace(microsecond=at.microsecond // 1000 * 1000)
-
-
 def check_window(since: datetime, until: datetime, *, now: datetime, max_days: int) -> Window:
     """[since, until) in UTC with `until` clamped to `now`, both cut to the millisecond the
     manifest and the reads carry. ValidationError reason window_invalid when the clamped
     window is empty; reason window_too_wide, naming both sizes, when it spans more than
     `max_days` days."""
-    since, now = _ms(_utc(since)), _ms(_utc(now))
-    until = min(_ms(_utc(until)), now)
+    since, now = to_whole_ms(_utc(since)), to_whole_ms(_utc(now))
+    until = min(to_whole_ms(_utc(until)), now)
     if until <= since:
         raise ValidationError(WINDOW_INVALID, reason="window_invalid")
     span = until - since
@@ -145,18 +142,13 @@ class Manifest:
     created_at: datetime
 
 
-def iso(at: datetime) -> str:
-    """ISO 8601 in UTC with milliseconds and a Z."""
-    return _utc(at).isoformat(timespec="milliseconds").replace("+00:00", "Z")
-
-
 def manifest_bytes(m: Manifest) -> bytes:
     """The manifest as canonical JSON: sorted keys, no spaces, UTF-8 and one trailing
     newline, so its digest is the same wherever it is computed."""
     doc = {
         "format": FORMAT,
         "org": m.org,
-        "window": {"since": iso(m.window.since), "until": iso(m.window.until)},
+        "window": {"since": iso_utc_ms(m.window.since), "until": iso_utc_ms(m.window.until)},
         "role": m.role,
         "scope": SCOPE,
         "scope_statement": MANIFEST_SENTENCES[m.role],
@@ -166,7 +158,7 @@ def manifest_bytes(m: Manifest) -> bytes:
         "files": [{"name": f.name, "sha256": f.sha256, "bytes": f.bytes} for f in m.files],
         "key_id": m.key_id,
         "key_history": [{"kid": kid, "vkey": vkey} for kid, vkey in m.key_history],
-        "created_at": iso(m.created_at),
+        "created_at": iso_utc_ms(m.created_at),
     }
     text = json.dumps(doc, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
     return (text + "\n").encode()

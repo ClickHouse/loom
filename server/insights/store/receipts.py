@@ -12,13 +12,13 @@ returns.
 
 from __future__ import annotations
 
-import json
 from collections.abc import AsyncIterator, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any, Literal
 
 from server.core.ch import CHClient
+from server.core.ch_stream import stream_rows
 from server.core.naming import mirror_name_sql, reserved_name_sql
 from server.core.repo_base import _CHClient
 
@@ -319,14 +319,13 @@ def _summary_rows(scope: ReadsScope) -> str:
 
 
 def summary_sql(scope: ReadsScope) -> str:
-    """One month's groups of receipts, oldest day first, as JSON lines: each receipt counted
-    once, with the distinct requests that read it."""
+    """One month's groups of receipts, oldest day first: each receipt counted once, with
+    the distinct requests that read it."""
     return (
         "SELECT toDate(ts, 'UTC') AS day, namespace, operation, bot, leg, person,"
         " count() AS receipts, uniqExact(request_id) AS requests"
         f" FROM ({_summary_rows(scope)})"
         f" GROUP BY {SUMMARY_GROUP} ORDER BY {SUMMARY_GROUP}"
-        " FORMAT JSONEachRow"
     )
 
 
@@ -341,18 +340,6 @@ def months(since: datetime, until: datetime) -> list[tuple[datetime, datetime]]:
     return out
 
 
-async def _json_lines(body: AsyncIterator[bytes]) -> AsyncIterator[dict[str, Any]]:
-    pending = b""
-    async for block in body:
-        lines = (pending + block).split(b"\n")
-        pending = lines.pop()
-        for line in lines:
-            if line:
-                yield json.loads(line)
-    if pending.strip():
-        yield json.loads(pending)
-
-
 async def summary_page(
     org: str,
     scope: ReadsScope,
@@ -364,16 +351,16 @@ async def summary_page(
 ) -> AsyncIterator[list[dict[str, Any]]]:
     """The summary of [since, until), one calendar month at a time, oldest first, in pages
     of at most `limit` groups. A month is a partition, so one statement per month reads
-    each receipt once; its groups are streamed, so the process holds one page."""
+    each receipt once; its groups are streamed with no time limit, as the pack's reader
+    takes them, so the process holds one page."""
     for lo, hi in months(since, until):
         params = {**scope.params, "org": org, "lo": lo, "hi": hi}
         page: list[dict[str, Any]] = []
-        async with ch.raw_stream(summary_sql(scope), params) as body:
-            async for group in _json_lines(body):
-                page.append(group)
-                if len(page) >= limit:
-                    yield page
-                    page = []
+        async for group in stream_rows(ch, summary_sql(scope), params):
+            page.append(group)
+            if len(page) >= limit:
+                yield page
+                page = []
         if page:
             yield page
 

@@ -1,7 +1,7 @@
 """The evidence pack as the stream route writes it: one JSON-lines file per section in the
 plan's order, each file's digest and size in the manifest, the manifest signed by the key
-read at signing, the audit row before the central directory, and no central directory for
-a pack that stopped."""
+read at signing, the audit row before the manifest, its signature and the central
+directory leave the server, and no central directory for a pack that stopped."""
 
 from __future__ import annotations
 
@@ -26,7 +26,14 @@ from server.insights.domain.compliance import (
     note_body,
 )
 from tests.unit._audit_key_fake import fake_audit_key
-from tests.unit._evidence_pack import capture, hold_of, pack_bytes, plan_of, stream
+from tests.unit._evidence_pack import (
+    capture,
+    hold_of,
+    local_entries,
+    pack_bytes,
+    plan_of,
+    stream,
+)
 
 AUDIT = [
     {"ts": "2026-01-02T00:00:00.000Z", "event_type": "memory.set", "org": "acme", "actor": "a"},
@@ -95,11 +102,12 @@ async def test_a_pack_holds_each_section_in_order_with_its_digest(monkeypatch, t
     assert {i.date_time for i in infos} == {ZIP_TIME}
     assert {i.external_attr >> 16 for i in infos} == {0o100600}
     assert verify_pack(_write(tmp_path, data)).code == 0
-    # The audit row, before the central directory, names the manifest it signed.
+    # The audit row, written before the manifest left the server, names it and the size.
     assert [e for e, _ in got.audit] == ["compliance.exported"]
     subject = got.audit[0][1]
     assert subject["manifest_sha256"] == hashlib.sha256(manifest_raw).hexdigest()
     assert subject["key_id"] == keys.kids[0] and subject["export_id"] == "e-1"
+    assert subject["bytes"] == len(data)
     assert [r["state"] for r in got.rows] == ["done"]
     assert got.rows[0]["manifest_sha256"] == subject["manifest_sha256"]
 
@@ -146,13 +154,55 @@ async def test_a_pack_that_grows_past_max_bytes_stops(monkeypatch, tmp_path):
     assert verify_pack(_write(tmp_path, data)).code == 2
 
 
-async def test_an_unaudited_pack_gets_no_central_directory(monkeypatch, tmp_path):
+async def test_an_unaudited_pack_holds_no_signature_to_rebuild(monkeypatch, tmp_path):
+    """The audit insert fails: the client has every section file but no manifest and no
+    signature, so a central directory rebuilt from the local entries still never
+    verifies."""
     fake_audit_key(monkeypatch)
     got = capture(monkeypatch, audit_fails=True)
     data, error = await stream(hold_of(plan_of(["audit"]), {"audit": [AUDIT]}))
     assert isinstance(error, pack.PackAborted) and error.reason == "audit_failed"
     assert verify_pack(_write(tmp_path, data)).code == 2
+    entries = local_entries(data)
+    assert list(entries) == ["audit.jsonl"]
+    assert entries["audit.jsonl"] == b"".join(pack.json_line(r) for r in AUDIT)
+    rebuilt = io.BytesIO()
+    with zipfile.ZipFile(rebuilt, "w") as z:
+        for name, body in entries.items():
+            z.writestr(name, body)
+    result = verify_pack(_write(tmp_path, rebuilt.getvalue(), "rebuilt.zip"))
+    assert result.code == 2 and "no manifest" in result.message
     assert got.rows == []
+
+
+async def test_the_signature_leaves_only_after_the_audit_row(monkeypatch):
+    """A client that stops reading at any byte before the audit row holds no manifest
+    and no signature: they leave the server with the central directory, after it."""
+    fake_audit_key(monkeypatch)
+    got = capture(monkeypatch)
+    plan = plan_of(["audit", "erasures"])
+    hold = hold_of(plan, {"audit": [AUDIT[:1], AUDIT[1:]], "erasures": []})
+    out = bytearray()
+    sent_at_audit: list[bytes] = []
+    emit_strict = routes.audit.emit_strict
+
+    async def audited(event_type: str, **kw):
+        sent_at_audit.append(bytes(out))
+        return await emit_strict(event_type, **kw)
+
+    monkeypatch.setattr(routes.audit, "emit_strict", audited)
+    async for chunk in routes._body(hold):
+        out += chunk
+    [before] = sent_at_audit
+    assert set(local_entries(before)) == {"audit.jsonl", "erasures.jsonl"}
+    assert b"manifest" not in before
+    assert set(local_entries(bytes(out))) == {
+        "audit.jsonl",
+        "erasures.jsonl",
+        "manifest.json",
+        "manifest.sig",
+    }
+    assert [e for e, _ in got.audit] == ["compliance.exported"]
 
 
 async def test_the_scope_statement_is_the_roles_whatever_the_org(monkeypatch):

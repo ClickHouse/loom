@@ -1,13 +1,18 @@
 """The evidence pack's section readers. Each calls the read its section copies in-process,
 as the current caller, so every row is scoped and masked as that read answers it; a reader
-adds no filter of its own but the window. Each row is projected through `ALLOWLIST`, so a
-field a read gains reaches no pack until it is listed here.
+adds no filter of its own but the window. Each row is projected through `ALLOWLIST`: the
+audit rows' keys are listed by hand, so a field `audit.list` gains reaches no pack until it
+is listed here; the receipts and erasure receipts keep their models' fields less the
+dropped hash fields, so a field those models gain reaches every pack, and
+`tests/unit/test_compliance_allowlist.py` refuses any name that reads as a hash, secret or
+content.
 """
 
 from __future__ import annotations
 
+import asyncio
 import re
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncGenerator, Mapping
 from datetime import datetime, timedelta
 from typing import Any, Final, Protocol
 
@@ -25,6 +30,7 @@ from server.insights.store import receipts
 from server.insights.store.receipts import ReadsScope
 
 PAGE = 500  # not a setting: rows per read, the most audit.list and erasure.list page
+STATUS_READS = 4  # not a setting: erasure.status reads of one page in flight at once
 
 # The receipt fields a pack leaves out: a content hash and the digest of the op's input.
 READS_DROPPED: Final = frozenset({"content_sha256", "op_digest"})
@@ -92,9 +98,11 @@ class SectionReader(Protocol):
         """Bytes the section's file is expected to hold."""
         ...
 
-    def pages(self, org: str, window: Window) -> AsyncIterator[list[dict[str, Any]]]:
+    def pages(self, org: str, window: Window) -> AsyncGenerator[list[dict[str, Any]], None]:
         """Pages of projected rows in the read's own order, at least one (empty when the
-        window holds none); raises on any read failure."""
+        window holds none); raises on any read failure. The first page is read before the
+        stream starts, while the files before it are still to be written: a reader holds
+        no statement open across it."""
         ...
 
 
@@ -117,7 +125,7 @@ class _Audit:
         where, params = scope
         return await store.audit_estimate(org, where, params, window, row_bytes=ROW_BYTES["audit"])
 
-    async def pages(self, org: str, window: Window) -> AsyncIterator[list[dict[str, Any]]]:
+    async def pages(self, org: str, window: Window) -> AsyncGenerator[list[dict[str, Any]], None]:
         cursor: str | None = None
         while True:
             sent = {
@@ -141,7 +149,10 @@ async def _reads_scope(org: str) -> ReadsScope | None:
 
 class _ReadsSummary:
     """The receipts `audit.reads` answers the caller over the window, counted by day,
-    namespace, operation, bot, leg and person, oldest day first."""
+    namespace, operation, bot, leg and person, oldest day first. Each month is one streamed
+    statement, so the first page is empty once the scope resolves: a month's statement
+    opens only when its file is written, never held open while the files before it stream.
+    The plan's estimate has read the same scope over the same window."""
 
     name = "reads_summary"
 
@@ -158,12 +169,11 @@ class _ReadsSummary:
         )
         return groups * ROW_BYTES["reads_summary"]
 
-    async def pages(self, org: str, window: Window) -> AsyncIterator[list[dict[str, Any]]]:
+    async def pages(self, org: str, window: Window) -> AsyncGenerator[list[dict[str, Any]], None]:
         scope = await _reads_scope(org)
+        yield []
         if scope is None:
-            yield []
             return
-        any_page = False
         async for page in receipts.summary_page(
             org,
             scope,
@@ -171,10 +181,7 @@ class _ReadsSummary:
             until=_second_up(window.until),
             ch=get_client(),
         ):
-            any_page = True
             yield [project("reads_summary", g) for g in page]
-        if not any_page:
-            yield []
 
 
 class _Reads:
@@ -196,7 +203,7 @@ class _Reads:
         )
         return n * ROW_BYTES["reads"]
 
-    async def pages(self, org: str, window: Window) -> AsyncIterator[list[dict[str, Any]]]:
+    async def pages(self, org: str, window: Window) -> AsyncGenerator[list[dict[str, Any]], None]:
         scope = await _reads_scope(org)
         if scope is None:
             yield []
@@ -225,7 +232,7 @@ class _Erasures:
 
     name = "erasures"
 
-    async def _ids(self, org: str, window: Window) -> AsyncIterator[list[str]]:
+    async def _ids(self, org: str, window: Window) -> AsyncGenerator[list[str], None]:
         cursor: str | None = None
         while True:
             rows, cursor = await erasures.requested_page(org, cursor=cursor, limit=PAGE)
@@ -241,14 +248,18 @@ class _Erasures:
             n += len(ids)
         return n * ROW_BYTES["erasures"]
 
-    async def pages(self, org: str, window: Window) -> AsyncIterator[list[dict[str, Any]]]:
+    async def pages(self, org: str, window: Window) -> AsyncGenerator[list[dict[str, Any]], None]:
+        gate = asyncio.Semaphore(STATUS_READS)
+
+        async def status(erasure_id: str) -> dict[str, Any] | None:
+            async with gate:
+                return await erasures.status(erasure_id)
+
         async for ids in self._ids(org, window):
-            page: list[dict[str, Any]] = []
-            for erasure_id in ids:
-                status = await erasures.status(erasure_id)
-                if status is not None:
-                    page.append(project("erasures", status))
-            yield page
+            # Read side by side, kept in the list's order; one failure cancels the rest.
+            async with asyncio.TaskGroup() as reads:
+                found = [reads.create_task(status(i)) for i in ids]
+            yield [project("erasures", s) for t in found if (s := t.result()) is not None]
 
 
 READERS: Final[dict[str, SectionReader]] = {

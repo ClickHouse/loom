@@ -163,6 +163,7 @@ export function AuditEvidencePack({ org }: { org: string }) {
         label="Window"
         value={days}
         error={span ? null : BAD_WINDOW}
+        disabled={busy}
         onChange={(next) => {
           setDays(next);
           changed();

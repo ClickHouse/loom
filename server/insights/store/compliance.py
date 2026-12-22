@@ -10,6 +10,7 @@ from datetime import datetime
 from typing import Any, Final
 
 from server.core.ch import own_write_reads
+from server.core.datetimes import to_naive_utc_second
 from server.core.repo_base import _CHClient, _default_client
 from server.insights.domain.compliance import Window
 
@@ -28,11 +29,6 @@ def _version() -> int:
     global _last_version
     _last_version = max(time.time_ns(), _last_version + 1)
     return _last_version
-
-
-def _second(at: datetime) -> datetime:
-    """`at` as the `DateTime` column holds it: whole seconds."""
-    return at.replace(microsecond=0)
 
 
 def row(
@@ -55,8 +51,8 @@ def row(
         "org": org,
         "export_id": export_id,
         "actor": actor,
-        "window_start": _second(window.since),
-        "window_end": _second(window.until),
+        "window_start": to_naive_utc_second(window.since),
+        "window_end": to_naive_utc_second(window.until),
         "sections": list(sections),
         "state": state,
         "bytes": int(bytes_),
@@ -87,12 +83,22 @@ async def running(org: str, *, ch: _CHClient | None = None) -> list[dict[str, An
 
 
 async def fail_running(org: str, *, reason: str, ch: _CHClient | None = None) -> int:
-    """Write each `running` export of the org `failed` with `reason`; returns how many."""
+    """Write each `running` export of the org `failed` with `reason`; returns how many.
+    Each new version is above the row's own, which another replica's clock may have put
+    ahead of this one's."""
     ch = ch or _default_client()
     rows = await running(org, ch=ch)
     if rows:
         await insert(
-            [{**r, "state": "failed", "error": reason, "version": _version()} for r in rows],
+            [
+                {
+                    **r,
+                    "state": "failed",
+                    "error": reason,
+                    "version": max(_version(), int(r["version"]) + 1),
+                }
+                for r in rows
+            ],
             ch=ch,
         )
     return len(rows)

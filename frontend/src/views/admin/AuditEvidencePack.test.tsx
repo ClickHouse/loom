@@ -231,6 +231,29 @@ describe("Evidence pack: Export", () => {
     expect(closed()).toBe(false);
   });
 
+  it("keeps the window fixed while a download runs", async () => {
+    const { sink } = recordingSink();
+    vi.mocked(openFileSink).mockResolvedValueOnce(sink);
+    vi.mocked(compliancePack).mockImplementationOnce(
+      (_, s) =>
+        new Promise((_, reject) => {
+          s.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")));
+        }),
+    );
+    render(<AuditEvidencePack org="acme" />);
+    await check();
+    await screen.findByRole("region", { name: "Estimate" });
+    await userEvent.click(exportButton());
+    const cancel = await screen.findByRole("button", { name: "Cancel" });
+    const range = within(screen.getByRole("group", { name: "Window" }));
+    expect(range.getByLabelText("From")).toBeDisabled();
+    expect(range.getByLabelText("To")).toBeDisabled();
+    // The estimate and Cancel stay: the form still names the window being written.
+    expect(screen.getByRole("region", { name: "Estimate" })).toBeInTheDocument();
+    await userEvent.click(cancel);
+    await waitFor(() => expect(range.getByLabelText("From")).toBeEnabled());
+  });
+
   it("Cancel aborts the download", async () => {
     const { sink, aborted } = recordingSink();
     vi.mocked(openFileSink).mockResolvedValueOnce(sink);

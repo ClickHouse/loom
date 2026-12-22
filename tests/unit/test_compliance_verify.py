@@ -30,7 +30,7 @@ def c2sp_verify(note: str, vkey: str) -> bool:
     """A signed note verified against one verifier key, from the note format alone: the
     key's name, hash and Ed25519 public key; the body up to the last blank line; one
     signature line by that key whose signature holds over the body."""
-    name, hash_hex, encoded = vkey.split("+")
+    name, hash_hex, encoded = vkey.split("+", 2)  # base64 holds "+" too
     raw = base64.b64decode(encoded)
     assert raw[0] == 1 and len(raw) == 33
     key_hash = hashlib.sha256(name.encode() + b"\n" + raw).digest()[:4]
@@ -109,6 +109,32 @@ async def test_a_byte_changed_inside_the_archive_exits_1(monkeypatch, tmp_path):
     data[start] ^= 0xFF
     code, message = _check(tmp_path, bytes(data))
     assert code == 1 and "audit.jsonl" in message
+
+
+async def test_a_member_named_twice_exits_1_naming_it(monkeypatch, tmp_path):
+    """An altered copy beside the original: a reader takes one, a zip viewer may show the
+    other, so the pack is refused whichever copy matches the manifest."""
+    members = _members(await _pack(monkeypatch))
+    altered = members["audit.jsonl"].replace(b"memory.set", b"memory.get")
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w") as z, pytest.warns(UserWarning, match="Duplicate name"):
+        z.writestr("audit.jsonl", altered)
+        for name, data in members.items():
+            z.writestr(name, data)
+    code, message = _check(tmp_path, out.getvalue())
+    assert code == 1 and message == "audit.jsonl is in the pack more than once"
+
+
+async def test_a_section_file_is_hashed_in_chunks_never_read_whole(monkeypatch, tmp_path):
+    data = await _pack(monkeypatch)
+    read = zipfile.ZipFile.read
+
+    def manifest_only(self: zipfile.ZipFile, name: str, pwd: bytes | None = None) -> bytes:
+        assert name in ("manifest.json", "manifest.sig"), name
+        return read(self, name, pwd)
+
+    monkeypatch.setattr(zipfile.ZipFile, "read", manifest_only)
+    assert _check(tmp_path, data)[0] == 0
 
 
 async def test_an_altered_manifest_exits_1(monkeypatch, tmp_path):

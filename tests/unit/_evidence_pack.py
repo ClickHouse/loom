@@ -4,6 +4,8 @@ export row captured instead of written."""
 
 from __future__ import annotations
 
+import struct
+import zlib
 from collections.abc import AsyncIterator, Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Any
@@ -113,3 +115,23 @@ async def pack_bytes(plan: pack.Plan, pages: Pages) -> bytes:
     if error is not None:
         raise error
     return data
+
+
+def local_entries(data: bytes) -> dict[str, bytes]:
+    """Each whole entry a pack's local headers hold, read in order with no central
+    directory, as a zip repair tool rebuilds one: its name and its bytes. Every entry is
+    deflated with a ZIP64 data descriptor after it."""
+    entries: dict[str, bytes] = {}
+    at = 0
+    while data.startswith(b"PK\x03\x04", at):
+        name_len, extra_len = struct.unpack_from("<HH", data, at + 26)
+        name = data[at + 30 : at + 30 + name_len].decode()
+        at += 30 + name_len + extra_len
+        inflate = zlib.decompressobj(-zlib.MAX_WBITS)
+        body = inflate.decompress(data[at:])
+        if not inflate.eof:
+            break  # cut inside the entry
+        entries[name] = body
+        # The data descriptor: its signature, the CRC-32 and both sizes in 8 bytes each.
+        at = len(data) - len(inflate.unused_data) + 24
+    return entries

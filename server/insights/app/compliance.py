@@ -4,18 +4,20 @@ route (`compliance_routes`) runs.
 The plan and the route run the same `prepare`: the fleet gate, the window, the audit key,
 each file's size estimate against `compliance_export_max_bytes`. The writer streams a zip
 of one JSON-lines file per section, each line a row as the caller's own read answers it,
-then the manifest and its signed note; the central directory comes last, after the export's
-audit row, so a pack cut short or left unaudited has none and never verifies.
+then the manifest, its signed note and the central directory, held back until the export's
+audit row is written: a pack cut short or left unaudited has no signature and no central
+directory, and never verifies.
 """
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import io
 import json
 import zipfile
-from collections.abc import AsyncIterator, Mapping
-from dataclasses import dataclass, field
+from collections.abc import AsyncGenerator, AsyncIterator, Mapping
+from dataclasses import dataclass
 from datetime import datetime
 from typing import IO, Any, Final, Literal
 
@@ -24,7 +26,7 @@ from server.auth.context import current_auth
 from server.auth.jwt import AuthInfo
 from server.core import audit_keys, leases
 from server.core.ch import get_client, set_query_tag
-from server.core.datetimes import utc_now
+from server.core.datetimes import iso_utc_ms, utc_now
 from server.core.errors import (
     BackendUnavailableError,
     LoomServerError,
@@ -48,7 +50,6 @@ from server.insights.domain.compliance import (
     Window,
     check_window,
     files_of,
-    iso,
     readable_bytes,
 )
 from server.observability.metrics import record_compliance_export
@@ -129,12 +130,17 @@ async def prepare(auth: AuthInfo | None, input: ComplianceExportInput, *, now: d
             KEY_TEXT, reason="evidence_unavailable", retry_after_s=5
         ) from e
     sections = files_of(input.sections, input.read_rows)
+    # Each estimate is its own count over the window: run side by side, judged in file order.
+    sizes = await asyncio.gather(
+        *(READERS[s].estimate(input.org, window) for s in sections), return_exceptions=True
+    )
     estimates: dict[str, int] = {}
-    for section in sections:
-        try:
-            estimates[section] = await READERS[section].estimate(input.org, window)
-        except Exception as e:  # any section that cannot be read refuses the pack
-            raise section_unavailable(section) from e
+    for section, size in zip(sections, sizes, strict=True):
+        if isinstance(size, BaseException):
+            if isinstance(size, Exception):  # any section that cannot be read refuses the pack
+                raise section_unavailable(section) from size
+            raise size
+        estimates[section] = size
     total, limit = sum(estimates.values()), settings.compliance_export_max_bytes
     if total > limit:
         raise ValidationError(
@@ -169,7 +175,9 @@ async def handle_compliance_export(input: ComplianceExportInput) -> ComplianceEx
         estimated_bytes=sum(plan.estimates.values()),
         max_bytes=plan.max_bytes,
         key_id=plan.key_id,
-        stream=StreamPlan(body={**input.model_dump(mode="json"), "until": iso(plan.window.until)}),
+        stream=StreamPlan(
+            body={**input.model_dump(mode="json"), "until": iso_utc_ms(plan.window.until)}
+        ),
     )
 
 
@@ -234,18 +242,33 @@ class PackSink:
         info.external_attr = _ENTRY_MODE << 16
         return self._zip.open(info, "w", force_zip64=True)
 
-    def drain(self) -> bytes:
-        """The bytes written since the last drain; PackAborted past `max_bytes`."""
+    def _take(self) -> bytes:
+        """The bytes written since the last take; PackAborted when sending them would
+        pass `max_bytes`."""
         out = self._pipe.take()
         if self.sent + len(out) > self.max_bytes:
             raise PackAborted("pack_too_large")
-        self.sent += len(out)
         return out
 
-    def close(self) -> bytes:
-        """The central directory: the last bytes of the pack."""
+    def drain(self) -> bytes:
+        """The bytes written since the last drain, counted as sent."""
+        return self.count(self._take())
+
+    def count(self, data: bytes) -> bytes:
+        """`data`, taken earlier, counted as sent now."""
+        self.sent += len(data)
+        return data
+
+    def finish(self, manifest: bytes, note: str) -> bytes:
+        """`manifest.json`, `manifest.sig` and the central directory: the pack's last
+        bytes, checked against `max_bytes` and held back, not yet counted, until the
+        export's audit row names the manifest."""
+        with self.open_file("manifest.json") as out:
+            out.write(manifest)
+        with self.open_file("manifest.sig") as out:
+            out.write(note.encode())
         self._zip.close()
-        return self.drain()
+        return self._take()
 
     def discard(self) -> None:
         """Close a pack that stopped without its central directory ever being sent (a
@@ -264,8 +287,8 @@ class Opened:
     """A section's read as the probe left it: its first page, and the rest to come."""
 
     first: list[dict[str, Any]]
-    rest: AsyncIterator[list[dict[str, Any]]] | None = None
-    closed: bool = field(default=False)
+    rest: AsyncGenerator[list[dict[str, Any]], None] | None = None
+    closed: bool = False
 
     async def pages(self) -> AsyncIterator[list[dict[str, Any]]]:
         yield self.first
@@ -274,12 +297,10 @@ class Opened:
                 yield page
 
     async def aclose(self) -> None:
-        """Give back what the read still holds (a stream from the store)."""
+        """Give back what the read still holds."""
         if self.rest is not None and not self.closed:
             self.closed = True
-            aclose = getattr(self.rest, "aclose", None)
-            if aclose is not None:
-                await aclose()
+            await self.rest.aclose()
 
 
 async def open_section(section: str, plan: Plan) -> Opened:
@@ -295,7 +316,7 @@ async def open_section(section: str, plan: Plan) -> Opened:
 
 def _iso_default(value: Any) -> str:
     if isinstance(value, datetime):
-        return iso(value)
+        return iso_utc_ms(value)
     raise TypeError(f"{type(value).__name__} is not JSON")
 
 
@@ -316,7 +337,7 @@ async def write_pack(
     files: list[PackFile],
     *,
     request_id: str = "",
-) -> AsyncIterator[bytes]:
+) -> AsyncGenerator[bytes, None]:
     """Each section's file in the plan's order, yielded as the sink drains; each file's
     name, sha256 and size appended to `files` once it is whole. A read that fails raises
     PackAborted("section_failed") and stops the pack."""
@@ -342,12 +363,3 @@ async def write_pack(
         if chunk := sink.drain():
             yield chunk
         files.append(PackFile(f"{section}.jsonl", digest.hexdigest(), size))
-
-
-def write_manifest(sink: PackSink, manifest: bytes, note: str) -> bytes:
-    """`manifest.json` and `manifest.sig` into the pack; the bytes they drained."""
-    with sink.open_file("manifest.json") as out:
-        out.write(manifest)
-    with sink.open_file("manifest.sig") as out:
-        out.write(note.encode())
-    return sink.drain()

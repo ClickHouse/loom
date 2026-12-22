@@ -1,7 +1,7 @@
 """The evidence pack's read summary over a fake ClickHouse: the scope `audit.reads` reads,
-one statement per calendar month of the window, its streamed groups handed on in pages,
-the private store only for a scope that reads it, and an estimate that counts each person's
-groups apart."""
+one statement per calendar month of the window, its streamed groups handed on in pages
+with numeric counts, no statement open at the probe, the private store only for a scope
+that reads it, and an estimate that counts each person's groups apart."""
 
 from __future__ import annotations
 
@@ -37,19 +37,32 @@ def _group(day: str, person: str) -> dict[str, Any]:
     }
 
 
+_COUNTS = ("receipts", "requests")  # UInt64 columns
+
+
 class FakeCH:
-    """Each month's groups by the month's first day, streamed back in uneven chunks."""
+    """Each month's groups by the month's first day, streamed back in uneven chunks, with
+    UInt64 values quoted as ClickHouse quotes them unless the statement says not to."""
 
     def __init__(self, groups: dict[datetime, list[dict[str, Any]]]) -> None:
         self.groups = groups
         self.statements: list[tuple[str, dict[str, Any]]] = []
+        self.settings: list[dict[str, Any]] = []
 
     @asynccontextmanager
-    async def raw_stream(self, sql: str, params: dict[str, Any], **_: Any):
+    async def raw_stream(
+        self, sql: str, params: dict[str, Any], *, settings: dict[str, Any] | None = None
+    ):
         self.statements.append((sql, params))
+        self.settings.append(settings or {})
+        quoted = (settings or {}).get("output_format_json_quote_64bit_integers", 1)
         lo = params["lo"]
         month = datetime(lo.year, lo.month, 1, tzinfo=UTC)
-        body = b"".join(json.dumps(g).encode() + b"\n" for g in self.groups.get(month, []))
+        rows = [
+            {k: str(v) if quoted and k in _COUNTS else v for k, v in g.items()}
+            for g in self.groups.get(month, [])
+        ]
+        body = b"".join(json.dumps(g).encode() + b"\n" for g in rows)
 
         async def chunks():
             for i in range(0, len(body), 37):
@@ -84,6 +97,11 @@ async def test_one_statement_a_month_each_paged_as_it_streams() -> None:
         assert SCOPE.where in sql and params["ns_list"] == ["team"] and params["org"] == "acme"
         assert sql.endswith("FORMAT JSONEachRow")
         assert "GROUP BY day, namespace, operation, bot, leg, person" in sql
+    # Counts are numbers, as in the rows file, and a month streams with no time limit.
+    assert all(isinstance(g["receipts"], int) for p in pages for g in p)
+    for settings in ch.settings:
+        assert settings["max_execution_time"] == 0
+        assert settings["output_format_json_quote_64bit_integers"] == 0
 
 
 async def test_the_private_store_joins_only_a_scope_that_reads_it() -> None:
@@ -126,10 +144,14 @@ async def test_the_section_reads_the_scope_audit_reads_reads(monkeypatch) -> Non
     monkeypatch.setattr(sections, "get_client", lambda: ch)
     window = Window(JAN_20.replace(microsecond=250000), FEB_10)
     reader = sections.READERS["reads_summary"]
-    pages = [page async for page in reader.pages("acme", window)]
+    pages = reader.pages("acme", window)
+    # The probe's page resolves the scope and opens no statement, so none is held open
+    # while the files before this one stream.
+    assert await anext(pages) == [] and ch.statements == []
+    rest = [page async for page in pages]
     assert asked == [("acme", None)]
     # Projected: a key the allowlist does not name is dropped.
-    assert pages == [[_group("2026-01-21", "ana")]]
+    assert rest == [[_group("2026-01-21", "ana")]]
     # A receipt holds whole seconds: the bound is rounded up, keeping the same rows.
     assert ch.statements[0][1]["lo"] == datetime(2026, 1, 20, 0, 0, 1, tzinfo=UTC)
     assert await reader.estimate("acme", window) == 4 * sections.ROW_BYTES["reads_summary"]

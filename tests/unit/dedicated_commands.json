@@ -2,7 +2,7 @@
   {
     "cli": "sdk",
     "words": ["compliance", "export"],
-    "ops": ["compliance.export", "/v1/compliance/pack"],
+    "ops": ["compliance.export"],
     "json": true,
     "refusal_exit": 1,
     "example": [
@@ -14,8 +14,7 @@
       "2026-01-01",
       "--to",
       "2026-01-31",
-      "--out",
-      "{tmp}/pack.zip",
+      "--check",
       "--json"
     ],
     "answers": {
@@ -42,8 +41,7 @@
             "until": "2026-02-01T00:00:00Z"
           }
         }
-      },
-      "/v1/compliance/pack": {}
+      }
     }
   },
   {
