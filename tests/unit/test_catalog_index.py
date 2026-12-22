@@ -327,7 +327,8 @@ async def test_a_line_past_the_embedders_limit_is_embedded_cut_and_stored_whole(
     assert rows["handbook"]["line_sha256"] == sha256_text(long.line)
     assert rows["handbook"]["embedding"] == unit_vector(sent_long, 3)
     assert counted == {"cut": [{"path": "catalog"}], "refused": []}
-    assert world.ch.markers()[-1]["name"] != INDEX_INCOMPLETE
+    [marker] = world.ch.markers()
+    assert marker["name"] == ""
 
 
 async def test_a_failed_embed_writes_no_line_and_the_marker(world: _World) -> None:
