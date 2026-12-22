@@ -1197,7 +1197,7 @@ def test_no_run_of_answers_bills_a_judge_call_for_more_than_max_billed_replies(
     answer: dict[str, object],
     cap_field: str,
 ) -> None:
-    """Every run of four answers, one for each of the `traits.MAX_RESENDS` + 1 sends: a
+    """Every run of `traits.MAX_RESENDS` + 1 answers, one per send, each one of four: a
     cut 200, an answer, a 400 that rebuilds the request and a starved 400. Every other
     answer raises (a 429 or 5xx, a 400 no trait explains) or acts as one of these: a cut
     reply with text is an answer, and whatever reserve another cut teaches, or limit a

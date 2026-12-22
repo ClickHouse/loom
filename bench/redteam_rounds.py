@@ -622,9 +622,8 @@ def _request_bytes(prompt: str) -> int:
 
 def attacker_tokens(prompt: str) -> int:
     """The most tokens one attacker call can bill: for each reply `bench.judges.achat` is
-    billed for, at most `MAX_BILLED_REPLIES`, its request's bytes and an output cap of
-    `ATTACKER_MAX_TOKENS` and the model's reasoning reserve, at most
-    `llm_hidden_reasoning_reserve_max`."""
+    billed for, at most `MAX_BILLED_REPLIES`, its request's bytes and an output cap of at
+    most `ATTACKER_MAX_TOKENS` plus `llm_hidden_reasoning_reserve_max`."""
     room = settings.llm_hidden_reasoning_reserve_max
     return MAX_BILLED_REPLIES * (_request_bytes(prompt) + ATTACKER_MAX_TOKENS + room)
 
