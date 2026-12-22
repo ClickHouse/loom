@@ -872,7 +872,7 @@ async def test_the_settle_sees_the_abandoned_commit_s_rows_past_a_lagging_replic
         fresh.append(sequential_reads_active())
         return reconcile.HealResult(files=2, attempted=2)
 
-    async def retire(_repo: Any, _cfg: Any, _head: str, paths: list[str]) -> list[Any]:
+    async def retire(_repo: Any, _cfg: Any, _head: str, paths: list[str], **_: Any) -> list[Any]:
         fresh.append(sequential_reads_active())
         return [SimpleNamespace(path=p) for p in paths]
 

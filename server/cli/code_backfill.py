@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import contextlib
+import functools
 import itertools
 import logging
 import math
@@ -238,13 +239,15 @@ class _Run:
         return path, source
 
     async def one(self, reads: Any, path: str, source: bytes) -> None:
-        from server.code.app.index.ingest import ingest_file
+        from server.code.app.index.ingest import ingest_file, replace_file
         from server.settings import settings
 
         counters, args = self.counters, self.args
+        # a run that settles a commit leaves no earlier row of a file it reads
+        ingest = replace_file if self.abandoned else ingest_file
         async with self.sem:
             try:
-                stats = await ingest_file(
+                stats = await ingest(
                     reads,
                     self.org,
                     self.ns,
@@ -733,18 +736,21 @@ async def _retire_gone(run: _Run, tree: list[str], counters: dict[str, int]) -> 
     retires every one, the run keeps `abandoned_slice` (`_clear_abandoned`). The listing and
     each file's rows are read sequentially: a lagging replica would hide a file an ingest
     pass wrote a moment ago, and the run would leave it live."""
-    from server.code.app.index.ingest import tombstone_file
+    from server.code.app.index.ingest import retire_file, tombstone_file
     from server.core.ch import own_write_reads
 
     with own_write_reads():
-        live = await run.repo.file_identities(run.org, run.ns)
-    gone = sorted({path for path, _commit, _blob in live}.difference(tree))
+        live = {path for path, _commit, _blob in await run.repo.file_identities(run.org, run.ns)}
+        if run.abandoned:  # a round writes a file's row after its other rows
+            live |= await run.repo.paths_without_file_row(run.org, run.ns, run.model_name)
+    gone = sorted(live.difference(tree))
+    retire = (
+        functools.partial(retire_file, commit_sha=run.head) if run.abandoned else tombstone_file
+    )
     for path in gone:
         try:
             with own_write_reads():
-                await tombstone_file(
-                    run.repo, run.org, run.ns, path=path, embedding_model=run.model_name
-                )
+                await retire(run.repo, run.org, run.ns, path=path, embedding_model=run.model_name)
         except Exception as e:  # noqa: BLE001 — per-file, keep going
             counters["errors"] += 1
             print(f"  ! retire {path}: {type(e).__name__}: {e}", file=sys.stderr)

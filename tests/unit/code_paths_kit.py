@@ -523,6 +523,13 @@ class MemoryStore:
     async def live_path_set(self, org: str, ns: str) -> set[str]:
         return {str(r["path"]) for r in self._read("code_files", org, ns)}
 
+    async def paths_without_file_row(self, org: str, ns: str, embedding_model: str) -> set[str]:
+        rows = self.live("code_chunks", org, ns, embedding_model=embedding_model)
+        rows += self.live("code_symbols", org, ns, tier="treesitter")
+        return {str(r["path"]) for r in rows} - {
+            str(r["path"]) for r in self.live("code_files", org, ns)
+        }
+
     async def refresh_table_counts(self, org: str, ns: str, *, fingerprint: str) -> dict[str, int]:
         self.refreshed.append("table_counts")
         self.refreshed_sequentially.append(sequential_reads_active())

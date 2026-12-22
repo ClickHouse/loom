@@ -669,6 +669,29 @@ def test_a_full_backfill_retires_a_file_a_lagging_replica_hides(
     assert store.state["abandoned_slice"] == ""
 
 
+def test_a_full_backfill_retires_a_path_with_rows_and_no_file_row(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The abandoned commit's round wrote new.py's chunk and ended before its file row, so
+    no listing of the file rows names it. The run retires it before it clears
+    `abandoned_slice`."""
+    from server.code.app.index import ingest
+
+    store, _plan = _harness(monkeypatch, tmp_path, ["a.py"])
+    store.unlisted = {"new.py"}
+    retired: list[str] = []
+
+    async def retire(*_a: Any, path: str, **_k: Any) -> None:
+        retired.append(path)
+
+    monkeypatch.setattr(ingest, "retire_file", retire)
+    store.state.update({"git_head": "e" * 40, "abandoned_slice": _ABANDONED})
+    _coverage(store, embeddable=0, embedded=0)
+    assert _backfill() == 0
+    assert retired == ["new.py"]
+    assert store.state["abandoned_slice"] == ""
+
+
 @pytest.mark.parametrize("abandoned", [_ABANDONED, ""], ids=["abandoned-commit", "none"])
 def test_a_backfill_s_batches_read_sequentially_while_a_commit_waits_to_be_settled(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, abandoned: str

@@ -542,6 +542,33 @@ class FilesMixin(CodeRepoBase):
                 out.setdefault(str(r["path"]), []).append(r)
         return out
 
+    async def paths_without_file_row(self, org: str, ns: str, embedding_model: str) -> set[str]:
+        """The paths with a live chunk or parser-tier symbol and no live `code_files` row:
+        what a round that ended between its inserts left of a file it added."""
+        rows = await self._ch.query_all(
+            """
+            SELECT path FROM loom.code_chunks FINAL
+            WHERE org = {org:String} AND namespace = {ns:String}
+              AND embedding_model = {model:String} AND tombstoned_at IS NULL
+              AND path NOT IN (
+                  SELECT path FROM loom.code_files FINAL
+                  WHERE org = {org:String} AND namespace = {ns:String} AND tombstoned_at IS NULL
+              )
+            GROUP BY path
+            UNION ALL
+            SELECT path FROM loom.code_symbols FINAL
+            WHERE org = {org:String} AND namespace = {ns:String}
+              AND tier = 'treesitter' AND tombstoned_at IS NULL
+              AND path NOT IN (
+                  SELECT path FROM loom.code_files FINAL
+                  WHERE org = {org:String} AND namespace = {ns:String} AND tombstoned_at IS NULL
+              )
+            GROUP BY path
+            """,
+            {"org": org, "ns": ns, "model": embedding_model},
+        )
+        return {str(r["path"]) for r in rows}
+
     async def live_paths_page(self, org: str, ns: str, after: str, limit: int) -> list[str]:
         """The next `limit` live indexed paths past `after`, in order of `path` ('' reads from
         the first): one bounded page of the namespace, for a scan that keeps its place."""

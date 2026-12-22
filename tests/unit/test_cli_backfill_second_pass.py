@@ -66,6 +66,7 @@ class _Store:
     def __init__(self) -> None:
         self.state: dict[str, str] = {}
         self.live: list[str] = []  # the paths of the namespace's live files
+        self.unlisted: set[str] = set()  # paths with live rows and no file row
         self.repair_evidence: set[RetiredRow] = set()
 
     def __call__(self) -> _Store:
@@ -84,6 +85,12 @@ class _Store:
 
     async def file_identities(self, org: str, ns: str) -> list[tuple[str, str, str]]:
         return [(path, "", "") for path in self.live]
+
+    async def paths_without_file_row(self, org: str, ns: str, embedding_model: str) -> set[str]:
+        return set(self.unlisted)
+
+    async def live_facets_for_path(self, org: str, ns: str, path: str) -> list[dict[str, Any]]:
+        return []
 
 
 @pytest.mark.parametrize("held", ["", "model calls are held"])

@@ -15,9 +15,10 @@ from typing import Any
 import pytest
 
 from server.cli import code_backfill
-from server.code.app.index import gitrepo, ingest_pass, pass_commit, pass_stream
+from server.code.app.index import gitrepo, ingest, ingest_pass, pass_commit, pass_stream
 from server.code.app.index.ingest import ingest_file, read_capped, tombstone_file
 from server.code.app.index.pass_budget import CodeIngestResult
+from server.code.app.index.round_reads import RoundReads
 from server.settings import settings
 from tests.unit import code_paths_kit as kit
 from tests.unit.claims_fake import memory_claims
@@ -96,6 +97,9 @@ class _Store(kit.MemoryStore):
                 found.setdefault(str(r["name"]), []).append(cand)
         found = {name: sorted(c) for name, c in found.items()}
         return found, found
+
+    async def file_identities(self, org: str, ns: str) -> list[tuple[str, str, str]]:
+        return [(str(r["path"]), "", "") for r in self.live("code_files", org, ns)]
 
     async def set_repair_done(self, org: str, ns: str, head: str, evidence: Any) -> None:
         return None
@@ -391,8 +395,8 @@ _LONG = {"x.py": _long(A["x.py"]), SQL_TEST: _long(A[SQL_TEST], "--")}
 _SHORT = {"x.py": B["x.py"], SQL_TEST: B[SQL_TEST]}
 
 
-async def _backfill_read(store: _Store, work: Path, head: str, *paths: str) -> dict[str, int]:
-    run = code_backfill._Run(
+def _backfill_run(store: _Store, work: Path, head: str, **kw: Any) -> Any:
+    return code_backfill._Run(
         repo=store,
         cfg=_entry(work),
         args=argparse.Namespace(),
@@ -403,7 +407,12 @@ async def _backfill_read(store: _Store, work: Path, head: str, *paths: str) -> d
         embedder=_Embedder(),
         denylist=None,
         sem=asyncio.Semaphore(1),
+        **kw,
     )
+
+
+async def _backfill_read(store: _Store, work: Path, head: str, *paths: str) -> dict[str, int]:
+    run = _backfill_run(store, work, head)
     for path in paths:
         await run.source(path)
     return run.counters
@@ -490,3 +499,64 @@ async def test_a_failed_retire_of_an_oversize_file_keeps_its_file_row(
     store.fail_inserts_into = "code_chunks"
     counters = await _backfill_read(store, work, b, "x.py")
     assert (counters["errors"], store.live("code_files", ORG, NS)) == (1, before)
+
+
+# What `a` holds and `b` holds of a path the head reads less of than the commit wrote
+_READS_LESS = {
+    "no-parser": ({"tool": "not a script\n"}, {"tool": "#!/usr/bin/env python3\n" + B["x.py"]}),
+    "chunker-raises": ({"x.py": A["x.py"]}, {"x.py": B["x.py"]}),
+    "facets-only-b-had": (
+        {"x.py": A["x.py"]},
+        {
+            "x.py": 'import os\n\nURL = os.environ["SERVICE_URL"]\n',
+            "tests/queries/0_stateless/02_new.sql": "-- Tags: no-parallel\nSELECT 3;\n",
+        },
+    ),
+}
+
+
+def _chunker_that_raises(monkeypatch: pytest.MonkeyPatch, marker: bytes) -> None:
+    chunks = ingest.chunks_and_facets
+
+    def raising(pf: Any, path: str, source: bytes, *args: Any) -> Any:
+        if marker in source:
+            raise RecursionError("too deep")
+        return chunks(pf, path, source, *args)
+
+    monkeypatch.setattr(ingest, "chunks_and_facets", raising)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("settler", ["settle", "backfill"])
+@pytest.mark.parametrize("case", list(_READS_LESS))
+async def test_a_file_the_head_reads_less_of_keeps_no_row_of_the_commit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str, settler: str
+) -> None:
+    """`ingest_file` leaves the earlier rows of a file no parser takes, of one whose chunking
+    failed, and the test facets of one that carries none now. A settler does not."""
+    if case == "chunker-raises":
+        _chunker_that_raises(monkeypatch, b"v1/sum")
+    before, after = _READS_LESS[case]
+    work = tmp_path / "work"
+    a = _commit(work, {**_LIBS, **before})
+    b = _commit(work, after)
+    git(work, "reset", "-q", "--hard", a)
+    store = _Store()
+    await _index(store, work, a, *sorted({**_LIBS, **before}))
+    await _round_of(store, work, a, b)
+    assert _live(store) != await _fresh(work, a, {**_LIBS, **before})
+    if settler == "settle":
+        await _abandon(store, a, f"{a}..{b}:1")
+        assert (await _settle(store, work, a)).errors == []
+    else:
+        run = _backfill_run(store, work, a, abandoned=f"{a}..{b}:1")
+        async with RoundReads(store, ORG, NS) as reads:
+            for path in sorted(before):
+                _, source = await run.source(path)
+                assert source is not None
+                await run.one(reads, path, source)
+        if case == "facets-only-b-had":  # the new file is the retire phase's
+            await code_backfill._retire_gone(run, set(before) | set(_LIBS), {"errors": 0})
+    assert _live(store) == await _fresh(work, a, {**_LIBS, **before})
+    if settler == "settle":
+        assert await _row(store) == ""

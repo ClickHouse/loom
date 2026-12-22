@@ -1522,6 +1522,27 @@ async def test_a_complete_snapshot_settles_the_commits_abandoned_before_the_entr
     assert (state[ABANDONED_KEY][0], state["git_head"][0]) == ("", C)
 
 
+async def _left_without_a_file_row(env: Any, path: str) -> None:
+    """A chunk and a symbol of `path` with no file row: what a round that ended between
+    its inserts left of a file it added."""
+    for table in ("code_chunks", "code_symbols"):
+        row = env.store.live(table, ORG, NS)[0]
+        await env.store.insert_rows(table, [{**row, "path": path}])
+
+
+async def test_a_complete_snapshot_retires_a_path_with_rows_and_no_file_row(env: Any) -> None:
+    first = _ship(env, 1, [_file("src/a.py", "f", commit=A)], commit_sha=A)
+    assert await _apply(env, first) == "applied"
+    await _left_without_a_file_row(env, "src/new.py")
+    await env.store.set_state(ORG, NS, ABANDONED_KEY, f"{A}..{B}:1")
+
+    whole = _ship(env, 2, [_file("src/a.py", "h", commit=C)], commit_sha=C)
+    assert await _apply(env, whole) == "applied"
+    for table in ("code_chunks", "code_symbols"):
+        assert {r["path"] for r in env.store.live(table, ORG, NS)} == {"src/a.py"}, table
+    assert env.store.state_of(ORG, NS)[ABANDONED_KEY][0] == ""
+
+
 @pytest.mark.parametrize("wrote", [index_state.SHIPMENT_UNFINISHED_KEY, "git_head"])
 async def test_a_commit_abandoned_while_a_complete_snapshot_applies_stays_unsettled(
     env: Any, monkeypatch: pytest.MonkeyPatch, wrote: str

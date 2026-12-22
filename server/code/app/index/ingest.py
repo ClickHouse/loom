@@ -314,7 +314,7 @@ async def ingest_file(
     )
     if run_symbol:
         wrote_symbols |= await _facet_stage(
-            repo, org, ns, pf, path, commit_sha, facets, contracts, is_sql=is_sql
+            repo, org, ns, pf, path, commit_sha, facets, contracts, is_sql=is_sql, stats=stats
         )
 
     # ---- file row ----------------------------------------------------------
@@ -678,6 +678,7 @@ async def _facet_stage(
     contracts: list[Facet],
     *,
     is_sql: bool,
+    stats: FileIngestStats,
 ) -> bool:
     """Key-diff the file's test facets and contract facts; whether a row was written.
 
@@ -690,6 +691,7 @@ async def _facet_stage(
         wrote = await _reconcile_facets(
             repo, org, ns, path, facets, commit_sha, table="code_test_facets"
         )
+        stats.facets_read = True
     if is_contract_path(path, pf.lang):
         wrote |= await _reconcile_facets(
             repo, org, ns, path, contracts, commit_sha, table="code_contract_facets"
@@ -960,6 +962,7 @@ _RETIRED_STATS = (
 def _count_retired(stats: FileIngestStats, retired: FileIngestStats) -> None:
     for name in _RETIRED_STATS:
         setattr(stats, name, getattr(retired, name))
+    stats.facets_read = True
 
 
 async def retire_file(
@@ -979,4 +982,28 @@ async def retire_file(
     await _reconcile_facets(
         repo, org, ns, path, [], commit_sha, table="code_test_facets", snapshot=True
     )
+    return stats
+
+
+async def replace_file(repo: CodeRepo, org: str, ns: str, **read: Any) -> FileIngestStats:
+    """`ingest_file` for a settler, which vouches that no earlier row of the path is live:
+    also retires the rows of a file no parser takes, those of one whose chunking failed but
+    for its file row, and the test facets of a file that carries none now."""
+    stats = await ingest_file(repo, org, ns, **read)
+    path, model, commit = stats.path, read["embedding_model"], read["commit_sha"]
+    unparsed = stats.skipped and not stats.excluded
+    if unparsed or stats.error.startswith("chunk: "):
+        await retire_file(
+            repo,
+            org,
+            ns,
+            path=path,
+            embedding_model=model,
+            commit_sha=commit,
+            keep_file_row=not unparsed,
+        )
+    elif not stats.facets_read:
+        await _reconcile_facets(
+            repo, org, ns, path, [], commit, table="code_test_facets", snapshot=stats.skipped
+        )
     return stats

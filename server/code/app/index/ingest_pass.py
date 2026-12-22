@@ -18,6 +18,7 @@ from __future__ import annotations
 import asyncio
 import bisect
 import contextlib
+import functools
 import json
 import logging
 import time
@@ -787,6 +788,7 @@ async def _settle_paths(
     holds `own_write_reads` around it."""
     from server.code.app.index import gitrepo
     from server.code.app.index.dependents import read_owed
+    from server.code.app.index.ingest import replace_file
     from server.code.app.index.reconcile import heal, owe_dependents
     from server.code.app.index.round_reads import round_size, rounds
     from server.embedding.embedder import get_embedder
@@ -808,6 +810,7 @@ async def _settle_paths(
             head,
             present,
             embedder=get_embedder(),
+            ingest_file=replace_file,
             stop_after=budget.stop_after if budget is not None else None,
         )
         result.files_done += int(getattr(healed, "attempted", healed.files) or 0)
@@ -831,7 +834,7 @@ async def _settle_paths(
     for batch in rounds(gone, round_size() or 25):
         if budget is not None and budget.exhausted():
             break
-        done.update(s.path for s in await _tombstone_gone(repo, cfg, head, batch))
+        done.update(s.path for s in await _tombstone_gone(repo, cfg, head, batch, whole=True))
     return sorted(left.union(p for p in gone if p not in done))
 
 
@@ -854,21 +857,23 @@ async def _scope_of(cfg: Any, head: str, *, strict: bool = False) -> Any:
 
 
 async def _tombstone_gone(
-    repo: Any, cfg: Any, head: str, paths: list[str]
+    repo: Any, cfg: Any, head: str, paths: list[str], *, whole: bool = False
 ) -> list[FileIngestStats]:
-    """Tombstone paths the head no longer indexes and record each successful write."""
+    """Tombstone paths the head no longer indexes and record each successful write. With
+    `whole` their test facets go too (`retire_file`)."""
     if not paths:
         return []
-    from server.code.app.index.ingest import tombstone_file
+    from server.code.app.index.ingest import retire_file, tombstone_file
     from server.embedding.embedder import get_embedder
 
+    retire = functools.partial(retire_file, commit_sha=head) if whole else tombstone_file
     done: list[FileIngestStats] = []
     evidence: set[RetiredRow] = set()
     for path in paths:
         try:
             with capture_repair(cfg.org, cfg.namespace) as retired:
                 done.append(
-                    await tombstone_file(
+                    await retire(
                         repo,
                         cfg.org,
                         cfg.namespace,

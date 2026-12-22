@@ -203,7 +203,9 @@ async def test_retirement_tombstones_each_live_file_the_listing_lacks(
         tombstoned.append((path, embedding_model))
 
     monkeypatch.setattr(ingest, "tombstone_file", tombstone_file)
-    run: Any = SimpleNamespace(repo=Repo(), org="o", ns="n", head="c" * 40, model_name="m")
+    run: Any = SimpleNamespace(
+        repo=Repo(), org="o", ns="n", head="c" * 40, model_name="m", abandoned=""
+    )
     counters = index_counters()
     await _retire_gone(run, ["src/a.py", "docs/guide.md", "src/new.py"], counters)
     assert tombstoned == [("src/z_gone.py", "m")]

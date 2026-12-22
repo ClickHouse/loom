@@ -161,3 +161,47 @@ async def test_a_full_backfill_at_another_commit_retires_the_files_it_lacks(
     assert await repo.live_paths_page(ORG, ns, "src/keep.py", 1) == ["tools/tool.py"]
     assert await repo.live_paths_page(ORG, ns, "tools/tool.py", 1) == []
     assert await repo.live_paths_page(ORG, ns, "", 10) == ["src/keep.py", "tools/tool.py"]
+
+
+async def test_a_full_backfill_retires_a_path_with_rows_and_no_file_row(
+    ch_client, tmp_path, monkeypatch
+) -> None:
+    """A commit that left the branch wrote a file's chunks and symbols and not its file row,
+    so only the read of the paths without one finds them."""
+    from server.code.app.index.pass_stream import ABANDONED_KEY
+    from server.code.domain.index.repos import RepoConfig
+    from server.code.store.index import CodeRepo
+    from server.core.ch import get_client
+    from server.embedding.embedder import get_embedder
+
+    await get_client().connect()
+    root = tmp_path / "widgets"
+    root.mkdir()
+    _git(root, "init", "-q", "-b", "main")
+    _git(root, "config", "user.email", "it@example.com")
+    _git(root, "config", "user.name", "it")
+    first = _commit(root, {"src/keep.py": _KEEP, "src/gone.py": _GONE})
+    second = _commit(root, {"src/gone.py": None})
+    ns = f"code-gone-{os.urandom(3).hex()}"
+    cfg = RepoConfig(
+        org=ORG,
+        namespace=ns,
+        repo="acme/widgets",
+        git_dir=str(root / ".git"),
+        git_remote="https://github.com/acme/widgets.git",
+        git_branch="main",
+        path_prefixes=("",),
+        github_token="",
+    )
+    repo = CodeRepo()
+    model = get_embedder().model_name
+    assert await _backfill(monkeypatch, cfg, first) == 0
+    [file_row] = await repo.live_files_for_path(ORG, ns, "src/gone.py")
+    await repo.insert_rows("code_files", [CodeRepo.tombstone_of("code_files", file_row)])
+    assert await repo.paths_without_file_row(ORG, ns, model) == {"src/gone.py"}
+    await repo.set_state(ORG, ns, ABANDONED_KEY, f"{second}..{first}:1")
+
+    assert await _backfill(monkeypatch, cfg, second) == 0
+    assert await repo.live_chunks_for_path(ORG, ns, "src/gone.py", model) == []
+    assert await repo.live_symbols_for_path(ORG, ns, "src/gone.py", "treesitter") == []
+    assert await repo.get_state(ORG, ns, ABANDONED_KEY) == ""

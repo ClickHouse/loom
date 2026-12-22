@@ -659,11 +659,14 @@ async def _retire_unlisted(run: _Run) -> Outcome | None:
         )
     if _digest(listed) != run.digest:
         raise ValidationError("the batch's live paths are not the paths of its records")
-    # What is left to retire is read from the live file rows. They hold every path that
-    # has a live row in any of the eight tables: the file row is the first row of a path
-    # the apply writes (`_write_file_rows`) and the last one it retires (`_retire_files`).
+    # What is left to retire is read from the live file rows. They hold every path the apply
+    # left a live row of: the file row is the first row of a path it writes
+    # (`_write_file_rows`) and the last one it retires (`_retire_files`). A commit of this
+    # deployment writes it after the others, so those paths are read too when one waits.
     with sequential_reads():
         live = await run.repo.live_path_set(run.org, run.ns)
+        if run.abandoned:
+            live |= await run.repo.paths_without_file_row(run.org, run.ns, run.model)
     for paths in rounds(sorted(live - listed), round_size() or _DEFAULT_ROUND):
         if why := await run.pass_ends():
             return why
