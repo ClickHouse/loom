@@ -1043,7 +1043,8 @@ def test_a_redaction_run_again_on_a_restored_head_records_then_scrubs_inside_mem
         return []
 
     def writing_principal(*_: Any) -> str:
-        return "ci"
+        # A value neither the target's user nor the entry's redactor holds.
+        return "process:reconcile"
 
     async def redact_versions(*_: Any, **__: Any) -> list[int]:
         events.append(("scrub", inside()))
@@ -1067,7 +1068,7 @@ def test_a_redaction_run_again_on_a_restored_head_records_then_scrubs_inside_mem
     read, change, scrub, item = events
     assert read == ("read", (frozenset(), False))
     assert (change.kind, change.effect) == ("memory.redact", "restrictive")
-    assert change.actor == "ci"
+    assert change.actor == "process:reconcile"
     assert change.body == {"ids": ["m1"], "version": 7}
     identity = (change.org, change.namespace, change.agent, change.user_id, change.session_id)
     assert identity == ("org-a", "team", "a1", "ci", "s1")
