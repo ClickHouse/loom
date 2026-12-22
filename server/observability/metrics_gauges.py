@@ -107,6 +107,13 @@ ERASURE_SAGA_STATES = ("failed", "in_progress")
 _compaction_due = 0.0
 _compaction_due_until = 0.0
 
+# The approved live operations of ready registrations whose last golden-parameter probe
+# failed, from the probe phase of the live_registration_check pass
+# (`server/live/workers/checks.py`), and the monotonic time that reading stops being
+# reported.
+_live_probe_failing = 0
+_live_probe_failing_until = 0.0
+
 # (table, rows queued, seconds the oldest queued row has waited or None) of each table a
 # process batches after a read's answer; `read_batch` registers its reader, which this
 # module may not import.
@@ -1349,6 +1356,17 @@ def _register_worker_gauges(meter: Any) -> None:
         unit="s",
     )
 
+    # Set by the live_registration_check pass in the lease holder; an annotation unit, so
+    # the series keeps its name.
+    meter.create_observable_gauge(
+        name="loom.live.probe_failing_operations",
+        callbacks=[_live_probe_failing_reading],
+        description="Approved live operations of ready live sources whose last "
+        "golden-parameter probe failed, as the live_registration_check pass last counted "
+        "them. Reported for ten minutes after that pass, by the workers-lease holder.",
+        unit="{operation}",
+    )
+
     # Breaker state needs no CH round-trip, so it gets its own callback.
     def _breaker(_options: Any) -> Any:
         from opentelemetry.metrics import Observation
@@ -1995,6 +2013,18 @@ def set_compaction_due(due: float, *, fresh_for: float) -> None:
         pass
 
 
+def set_live_probe_failing_operations(count: int, *, fresh_for: float) -> None:
+    """Record how many approved live operations failed their last probe, reported for
+    `fresh_for` seconds. Never raises."""
+    global _live_probe_failing, _live_probe_failing_until
+    try:
+        with _worker_failure_lock:
+            _live_probe_failing = int(count)
+            _live_probe_failing_until = time.monotonic() + float(fresh_for)
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
 def _purge_lag_age(_options: Any) -> Any:
     from opentelemetry.metrics import Observation
 
@@ -2170,6 +2200,22 @@ def _compaction_overdue(_options: Any) -> Any:
             return []
         due = _compaction_due
     return [Observation(max(0.0, time.time() - due))]
+
+
+def _live_probe_failing_reading(_options: Any) -> Any:
+    from opentelemetry.metrics import Observation
+
+    from server.workers import leader
+
+    # A process that lost the workers' lease no longer runs the pass.
+    lease = leader.current()
+    if lease is not None and not lease.held:
+        return []
+    with _worker_failure_lock:
+        if time.monotonic() >= _live_probe_failing_until:
+            return []
+        failing = _live_probe_failing
+    return [Observation(failing)]
 
 
 def _repair_walk_ages(_options: Any) -> Any:

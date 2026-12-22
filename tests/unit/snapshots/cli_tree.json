@@ -22206,7 +22206,7 @@
             "remove": {
              "prog": "loom live source remove",
              "usage": null,
-             "description": "Remove a live source and its stored credential (live.source.remove). Without --confirm it\nprints what would be removed and the command that removes it, and changes nothing; with\n--confirm and the source's name again it removes it. Needs a namespace admin.\n\nExit 0 when the server answered; 1 when it refused, did not answer, or did not apply a\nfield the command sent; 2, before any request, for flags that do not go together or a\nfield token the command cannot send. A source that is not there also exits 1, and a --confirm that is not the name\nexits 2.\n",
+             "description": "Remove a live source, its stored credential and its schema cards (live.source.remove):\nevery document under live-card:<name>:, whoever wrote it, except one a legal hold keeps.\nFor a name no source holds, it retires the cards left under the name. Without --confirm\nit prints what would be removed and the command that removes it, and changes nothing;\nwith --confirm and the name again it removes it. Needs a namespace admin.\n\nExit 0 when the server answered; 1 when it refused, did not answer, or did not apply a\nfield the command sent; 2, before any request, for flags that do not go together or a\nfield token the command cannot send. A name no source holds also exits 1 unless a card left under it would be, or\nwas, retired; a --confirm that is not the name exits 2.\n",
              "epilog": null,
              "formatter_class": "argparse:RawDescriptionHelpFormatter",
              "add_help": true,

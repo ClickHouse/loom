@@ -32,8 +32,10 @@ credential, for `base_url`, else `LOOM_BASE_URL`, else localhost. Otherwise its
 and `api_key` win, and the SDK reads `LOOM_BASE_URL`
 (default `http://localhost:7777`), then `LOOM_API_KEY`, then a bot's
 `LOOM_CLIENT_ID` with its key or workload token (`loom.machine`, tokens of an
-hour, or the bot's shorter maximum, that it renews itself; with `LOOM_DPOP=1` bound to a
-key the process holds, `loom.dpop`, where the server binds bot tokens), then the session
+hour, or the bot's shorter maximum, that it renews itself 300 seconds before they end,
+or `MachineLogin(..., renew_before_s=)` seconds, at most half the token's life; with
+`LOOM_DPOP=1` bound to a key the process holds, `loom.dpop`, where the server binds bot
+tokens), then the session
 `loom.login()` / `loom login` stored in `~/.loom/credentials` for that server
 (profile `LOOM_PROFILE`, default `default`; it refreshes itself), and finally
 the first line of `~/.loom/token`, the file `loom mint-token --save` writes. A
@@ -372,13 +374,14 @@ print(OPS["memory.search"].idempotent, OPS["memory.search"].role)
 
 ### The assistant
 
-`agent.assistant.stream(question, history=..., namespace=..., answer_chars=..., turn_key=...)`
-asks the Loom assistant through `POST /v1/assistant/chat/completions` as the Agent's
-token, about the Agent's namespace unless `namespace` names another. It yields an
-`AssistantText` for each piece of the answer, then one `AssistantAnswer` (`text`,
-`run_id`, `model`, token usage, and the `citations` the server checked, each an
-`AssistantCitation` with `verified`, `reason` and `ref`, and for a verified one the
-display fields of the item it matched, such as `title`, `link`, `date` and `snippet`
+`agent.assistant.stream(question, history=..., namespace=..., answer_chars=..., turn_key=..., request_id=..., on_behalf_of=..., extra_headers=..., progress=...)`
+asks the
+Loom assistant through `POST /v1/assistant/chat/completions` as the Agent's token, about
+the Agent's namespace unless `namespace` names another. It yields an `AssistantText` for
+each piece of the answer, then one `AssistantAnswer` (`text`, `run_id`, `model`, token
+usage, and the `citations` the server checked, each an `AssistantCitation` with
+`verified`, `reason` and `ref`, and for a verified one the display fields of the item it
+matched, such as `title`, `link`, `date` and `snippet`
 ([citation fields](../architecture/assistant.md#citation-fields); empty from an older
 server); `.verified` holds the verified ones), and its `support`
 ([support](../architecture/assistant.md#support): `supported`, `unsupported`, `unchecked`
@@ -404,18 +407,30 @@ repeat with the same key while that answer runs, or after it completed, raises
 `AnswerAlreadyStarted` with `.reason` (`running` or `completed`) and the first answer's
 `.run_id`, so a client that may send a question twice uses the first answer
 ([turn keys](../architecture/assistant.md#turn-keys)). A server that predates options
-sends no completion, so with `completion` None they may not have been read. The live
-`loom.step` events, `loom.text_done` and any other `loom.*` event, such as one a newer
-server sends, are skipped, and `loom.done` is read into `completion`. `ask` returns the
-`AssistantAnswer` whole. The generated `client.assistant_ask` op method returns the
-server's output as it is. A refusal raises its typed error before any text, and an `error`
-event after the answer began raises the same way. A stream that ends before the answer
-began, or before its end, raises a `LoomError` whose `.category` is `dependency`, not
-retryable, as a response that was cut off does: the answer may have run. An answer that
-began is never resent, nor one refused with a 429; a stored login's 401, which comes
-before the answer starts, is sent once more with a fresh token. `read_timeout_s` (300 s)
-bounds each read, as an answer is silent while a tool call runs. `SyncAgent` iterates
-`stream` blocking.
+sends no completion, so with `completion` None they may not have been read. `request_id`
+is sent as `X-Request-Id`, so the answer's ledger row is found by the caller's own id;
+one the server would not keep is replaced by a generated id, with a warning.
+`on_behalf_of` sends `X-Loom-On-Behalf-Of`, which a trusted caller's token uses to ask
+acting for that person, and `extra_headers` adds headers of the caller's own: one named
+like a header the SDK sets, the transport's defaults and `X-Loom-Session-Protection`
+among them, in any letter case, is left out, so none replaces or doubles one, and a
+header value a request cannot carry, or an `Authorization`, raises the `input`
+`LoomError` before anything is sent. A `loom.text_retry` event voids the text streamed
+so far: the pieces already yielded stay yielded, and `AssistantAnswer.text` holds only
+the text written after it. With `progress=True` the stream also yields an
+`AssistantProgress` (`steps`) at each `loom.step` and an `AssistantTextRetry` at each
+`loom.text_retry`, in stream order. Otherwise those events, `loom.text_done` and any
+other `loom.*` event, such as one a newer server sends, are skipped, and `loom.done` is
+read into `completion`. `ask` takes the same `request_id`, `on_behalf_of` and
+`extra_headers` and returns the `AssistantAnswer` whole. The generated
+`client.assistant_ask` op method returns the server's output as it is. A refusal raises
+its typed error before any text, and an `error` event after the answer began raises the
+same way. A stream that ends before the answer began, or before its end, raises a
+`LoomError` whose `.category` is `dependency`, not retryable, as a response that was cut
+off does: the answer may have run. An answer that began is never resent, nor one refused
+with a 429; a stored login's 401, which comes before the answer starts, is sent once
+more with a fresh token. `read_timeout_s` (300 s) bounds each read, as an answer is
+silent while a tool call runs. `SyncAgent` iterates `stream` blocking.
 
 ## Sessions and tools
 

@@ -852,6 +852,9 @@ NOTE_SITES: dict[str, Callable[[AuthInfo], Any]] = {
     "gate, a namespace": lambda a: authz.check_authorized(a, Role.WRITER, HOME, "team"),
     "gate, a repository": lambda a: authz.check_authorized(a, Role.VIEWER, HOME, CLOSED),
     "restricted gate": lambda a: authz._check_restricted(a, Role.ADMIN, HOME, "personal"),
+    "trunk readers of a restricted branch": lambda a: repo_admin._require_inheritance_widening(
+        HOME, "personal"
+    ),
     "restricted namespace update": lambda a: namespace_app.require_admin_of_existing(
         {"classification": "restricted"}, HOME, "personal", a.subject, visibility=None
     ),
@@ -922,6 +925,9 @@ NOTE_DECIDERS: dict[str, tuple[str, ...]] = {
         "coverage watch, the owner",
     ),
     "server/code/app/groups.py:authorize": ("repository group read",),
+    "server/code/app/repo_admin.py:_inheritance_widening_refusal": (
+        "trunk readers of a restricted branch",
+    ),
     "server/code/app/repo_admin.py:_require_git_proxy_admin": ("git proxy identity",),
     "server/code/app/repo_admin.py:_require_platform_admin": ("self-service repository rule",),
     "server/code/app/repo_groups.py:_require_admin": ("repository group edit",),

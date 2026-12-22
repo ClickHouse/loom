@@ -38,7 +38,7 @@ def test_a_rendered_payload_needs_the_seal(seal: dict[str, object], refusal: str
 
 
 def test_a_sealed_payload_is_not_copied_with_other_text() -> None:
-    rendered = inventory.render(MemoryPlatform(), "answer", {"answer": "Deploys freeze."})
+    rendered = inventory.render(MemoryPlatform(), "answer", inventory.load()["answer"].example)
     # Python 3.12 raises ValueError, later versions TypeError.
     with pytest.raises((TypeError, ValueError), match="InitVar '_sealed' must be specified"):
         dataclasses.replace(rendered, text="posted around the inventory")
@@ -46,7 +46,7 @@ def test_a_sealed_payload_is_not_copied_with_other_text() -> None:
 
 async def test_an_adapter_renders_a_payload_and_posts_only_a_sealed_one() -> None:
     platform = MemoryPlatform()
-    doc = inventory.document("answer", {"answer": "Deploys freeze on Fridays."})
+    doc = inventory.document("answer", inventory.load()["answer"].example)
     payload = platform.render(doc)
     assert isinstance(payload, ir.Payload)
     with pytest.raises(TypeError, match="post only inventory payloads"):

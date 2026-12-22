@@ -52,6 +52,7 @@ QUERY_OP: Final = "live.query"
 NAME_FIELD, ENGINE_FIELD, CREDENTIAL_FIELD = "name", "engine", "credential"
 SPEC_FIELD, DIGEST_FIELD, CALLS_FIELD, ROWS_FIELD = "spec", "digest", "calls", "sources"
 APPLY_FIELD, REMOVED_FIELD, DRY_RUN_FIELD, SUMMARY_FIELD = "apply", "removed", "dry_run", "summary"
+CARDS_RETIRED_FIELD = "cards_retired"
 STATE_FIELD, SERVING_FIELD, CHECKS_FIELD, SENTENCE_FIELD = (
     "check_state",
     "serving",
@@ -144,12 +145,14 @@ admin.
 no option and no field, or no credential, also exits 2.
 """
 _REMOVE_HELP: Final = f"""\
-Remove a live source and its stored credential (live.source.remove). Without --confirm it
-prints what would be removed and the command that removes it, and changes nothing; with
---confirm and the source's name again it removes it. Needs a namespace admin.
+Remove a live source, its stored credential and its schema cards (live.source.remove):
+every document under live-card:<name>:, whoever wrote it, except one a legal hold keeps.
+For a name no source holds, it retires the cards left under the name. Without --confirm
+it prints what would be removed and the command that removes it, and changes nothing;
+with --confirm and the name again it removes it. Needs a namespace admin.
 
-{_EXITS} A source that is not there also exits 1, and a --confirm that is not the name
-exits 2.
+{_EXITS} A name no source holds also exits 1 unless a card left under it would be, or
+was, retired; a --confirm that is not the name exits 2.
 """
 _QUERY_HELP: Final = """\
 Run one named operation of a live source (live.query) and print its estimate and rows.
@@ -471,17 +474,19 @@ def remove_lines(
     args: argparse.Namespace, namespace: str, answer: Mapping[str, Any]
 ) -> tuple[list[str], int]:
     """The server's sentence of what a remove would remove or removed, with the command
-    that confirms a dry run; exit 1 for a source that is not there."""
-    summary = _line(answer.get(SUMMARY_FIELD) or "")
-    if not answer.get(REMOVED_FIELD):
-        return [summary or f"{_line(args.name)}: not found, nothing removed"], EXIT_REFUSED
+    that confirms a dry run. A name no source holds may still have schema cards left
+    under it: exit 1 when there is no source and no card under the name would be, or was,
+    retired, such as when a legal hold keeps each one."""
+    name, summary = _line(args.name), _line(answer.get(SUMMARY_FIELD) or "")
+    if not (answer.get(REMOVED_FIELD) or answer.get(CARDS_RETIRED_FIELD)):
+        return [summary or f"{name}: not found, nothing removed"], EXIT_REFUSED
     if answer.get(DRY_RUN_FIELD) is False:
-        return [summary or f"{_line(args.name)}: removed"], EXIT_OK
+        return [summary or f"{name}: removed"], EXIT_OK
     words = ["loom", "live", "source", "remove", "--namespace", namespace, "--name", args.name]
     confirm = cli_output.printed_command(
         [*words, "--confirm", args.name], cli_output.session_words(args)
     )
-    would = summary or f"{_line(args.name)}: would be removed, with its stored credential"
+    would = summary or f"{name}: would be removed, with its stored credential"
     return [would, f"confirm with `{confirm}`"], EXIT_OK
 
 

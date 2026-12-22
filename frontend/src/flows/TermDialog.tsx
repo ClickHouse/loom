@@ -247,18 +247,11 @@ function takenWords(name: string, other: OntologyEntry): string {
 const hasRelationFields = (f: Partial<RelationFields>) =>
   RELATION_FIELDS.some((k) => !same(f[k] ?? RELATION_DEFAULTS[k], RELATION_DEFAULTS[k]));
 
-/** A relation's fields without the values the wire refuses while they are typed, an
- *  attribute with no name yet and an endpoint type shorter than any: the line is asked of the
- *  rest, so typing them does not replace it with the wire's refusal. */
-const typedSoFar = (f: RelationFields): RelationFields => {
-  const typed = (types: string[]) => types.filter((v) => v.length >= ENDPOINT_MIN);
-  return {
-    ...f,
-    from_types: typed(f.from_types),
-    to_types: typed(f.to_types),
-    attributes: f.attributes.filter((a) => a.name),
-  };
-};
+/** Whether a relation's fields hold a value still being typed that the wire refuses with no
+ *  reason, an endpoint type shorter than any or an attribute with no name yet: a save of the
+ *  form is refused for it, so no line is asked until it is written out. */
+const beingTyped = (f: RelationFields) =>
+  [...f.from_types, ...f.to_types].some((v) => v.length < ENDPOINT_MIN) || f.attributes.some((a) => !a.name);
 
 /** The form relation spellings are compared in (server/identity/domain/relations.py::fold). */
 const foldSpelling = (s: string) =>
@@ -489,17 +482,19 @@ export function TermDialog({
 
   /** The fields of a save that the line is asked of: the description and status always; the
    *  usage notes, code refs, aliases and transitive, which make the line an agent reads, only
-   *  when the person changed them; and a relation's other fields the person changed, from
-   *  `fields`, which decide the aliases it serves (with every one at its default, a seed
-   *  relation's). So the line shows what a save stores, and refuses what a save would. */
-  const checkedChanges = (fields = relationFields()): Omit<TryTerm, "kind" | "name"> => {
+   *  when the person changed them; and a relation's other fields the person changed, which
+   *  decide the aliases it serves (with every one at its default, a seed relation's). So the
+   *  line shows what a save stores, and refuses what a save would. */
+  const checkedChanges = (): Omit<TryTerm, "kind" | "name"> => {
     const out: Omit<TryTerm, "kind" | "name"> = { description: form.description, status: form.status };
     if (form.usage_notes !== loaded.usage_notes) out.usage_notes = form.usage_notes;
     const sentRefs = written.map(sentRef);
     if (!same(sentRefs, entry?.code_refs_declared ?? [])) out.code_refs = sentRefs;
-    if (kind !== "attribute" && !same(list(aliases), loaded.aliases)) out.aliases = list(aliases);
+    // A relation's aliases are one of its relation fields, sent with the others below.
+    if (kind === "entity_type" && !same(list(aliases), loaded.aliases)) out.aliases = list(aliases);
     if (kind !== "relation_verb") return out;
     if (form.transitive !== loaded.transitive) out.transitive = form.transitive;
+    const fields = relationFields();
     for (const k of RELATION_FIELDS) if (!same(fields[k], loaded[k])) Object.assign(out, { [k]: fields[k] });
     return out;
   };
@@ -571,12 +566,17 @@ export function TermDialog({
   // The line an agent reads, asked of the fields of a save its checks read. Its refusal of a
   // field is placed as a save's would be; one that names no field is the line's own failure.
   // A taken name is not asked of: the server would render the term that holds it.
-  const ask: PreviewAsk | null =
-    name && !taken ? { entry: { kind, name, ...checkedChanges(typedSoFar(relationFields())) }, refKeys } : null;
-  const preview = useLinePreview(scope, ask, (e, a) => {
-    const r = refusalOf(e, a.entry, a.refKeys);
-    return r.line === undefined ? r : null;
-  });
+  const ask: PreviewAsk | null = name && !taken ? { entry: { kind, name, ...checkedChanges() }, refKeys } : null;
+  const typing = kind === "relation_verb" && beingTyped(relationFields());
+  const preview = useLinePreview(
+    scope,
+    ask,
+    (e, a) => {
+      const r = refusalOf(e, a.entry, a.refKeys);
+      return r.line === undefined ? r : null;
+    },
+    typing,
+  );
   const checked: Refused = preview.refused ?? {};
   const checkedField = preview.refused && fieldOf(preview.refused);
   const fixField = taken ? t("ui.structure.name") : checkedField?.label;

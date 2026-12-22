@@ -2290,6 +2290,97 @@ def test_an_entity_type_s_aliases_are_checked_as_the_base_build_declares_them(
     assert aliases == ([(route, "N-1")] if route else [])
 
 
+_SET_ACCESS = "class CodeRepoSetAccessInput(BaseModel):\n    org: str\n"
+_INHERITS = "    inherits_trunk_access: bool | None = None\n"
+_NAMED = {"ignored_args": ["inherits_trunk_access"]}
+
+
+@pytest.mark.parametrize(
+    ("declared", "alone", "wrote", "applied", "failures"),
+    [
+        # A base build without the field refuses it alone and names it beside the access.
+        pytest.param(_SET_ACCESS, 422, _NAMED, False, 0, id="base-without-the-field"),
+        pytest.param(None, 422, _NAMED, False, 0, id="no-models"),
+        # The field is declared by another model of the base build, not by set_access.
+        pytest.param(
+            _SET_ACCESS + "\n\nclass CodeRepoAddBranchInput(BaseModel):\n" + _INHERITS,
+            422,
+            _NAMED,
+            False,
+            0,
+            id="another-model-declares-it",
+        ),
+        pytest.param(_SET_ACCESS, 200, _NAMED, False, 1, id="base-serves-it-alone"),
+        pytest.param(_SET_ACCESS, 422, {}, False, 1, id="base-silent"),
+        pytest.param(_SET_ACCESS, 422, _NAMED, True, 1, id="base-writes-the-value"),
+        pytest.param(_SET_ACCESS + _INHERITS, 0, {}, False, 0, id="base-declares-it"),
+    ],
+)
+def test_a_branch_s_trunk_readers_are_checked_as_the_base_build_declares_them(
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+    declared: str | None,
+    alone: int,
+    wrote: dict[str, object],
+    applied: bool,
+    failures: int,
+) -> None:
+    """Fails when a base build without the field serves it alone, names it nowhere or
+    writes it beside an access change, or when anything is sent or written beside a base
+    build whose set_access declares it."""
+    models = tmp_path / "server" / "code" / "api" / "models_repos.py"
+    if declared is not None:
+        models.parent.mkdir(parents=True)
+        models.write_text(declared)
+    scenario = object.__new__(mixed_version.Scenario)
+    scenario.builds = {"N-1": SimpleNamespace(tree=tmp_path), "N": None}  # type: ignore[dict-item]
+    scenario.failures, scenario.ch_port = [], 1
+    held = {"value": "0"}
+    sent: list[tuple[str, str, frozenset[str]]] = []
+    inserted: list[str] = []
+
+    def answer(
+        build: str, op: str, body: dict[str, object], token: str | None = None
+    ) -> tuple[int, dict[str, object]]:
+        assert (build, op, token is not None) == ("N-1", "code.repo.set_access", True)
+        sent.append(("answer", build, frozenset(body) - {"org", "namespace"}))
+        return alone, {}
+
+    def call(
+        build: str, op: str, body: dict[str, object], token: str | None = None
+    ) -> dict[str, object]:
+        assert (op, token is not None) == ("code.repo.set_access", True)
+        sent.append(("call", build, frozenset(body) - {"org", "namespace"}))
+        if build == "N" or applied:
+            held["value"] = "1"
+        return {"inherits_trunk_access": True} if build == "N" else wrote
+
+    def sql(_port: int, query: str, params: dict[str, str] | None = None) -> str:
+        if query.startswith("INSERT"):
+            inserted.append(query)
+            return ""
+        assert params is not None and params["ns"].endswith("-1-0")
+        return held["value"]
+
+    scenario.answer = answer  # type: ignore[method-assign]
+    scenario.call = call  # type: ignore[method-assign]
+    monkeypatch.setattr(mixed_version, "sql", sql)
+    monkeypatch.setattr(mixed_version, "mint", lambda _org, namespace: f"token:{namespace}")
+    scenario.branch_access_across()
+    assert len(scenario.failures) == failures, scenario.failures
+    if declared is not None and _INHERITS in declared.partition("\nclass CodeRepoAdd")[0]:
+        assert (sent, inserted) == ([], [])
+        return
+    field, access = {"inherits_trunk_access"}, {"classification", "join_policy"}
+    assert sent == [
+        ("answer", "N-1", frozenset(field)),
+        ("call", "N-1", frozenset(field | access)),
+        ("call", "N", frozenset(field)),
+    ]
+    # A directory row and a registry row for each of the trunk and the branch.
+    assert [q.split()[2] for q in inserted] == ["loom.namespaces", "loom.code_repos"] * 2
+
+
 _CARD_TABLE = "284_knowledge_source_cards.sql"
 _ARCHIVE_NAMED = {"ignored_args": ["archived_on", "preferred_sources"]}
 _NOTHING_TO_CHANGE = (422, {"code": "BAD_CONFIG"})
