@@ -10,7 +10,7 @@ from __future__ import annotations
 import os
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Annotated, Any, Literal, cast, get_args
+from typing import Annotated, Any, Final, Literal, cast, get_args
 from urllib.parse import urlsplit
 
 import yaml
@@ -48,6 +48,13 @@ ConfigCode = Literal[
 ]
 
 DEFAULT_PATH = Path("/etc/loom-chat-app/config.yaml")
+# A bot's token lives an hour, or less under the bot's own maximum, and the SDK's login
+# renews a token halfway through its life at the latest.
+BOT_TOKEN_S: Final = 3600
+# Seconds before readiness's least time left (`readiness.token_min_left_s`) that a bot's
+# token is renewed. Loom refuses an answer whose token ends sooner than an answer may
+# run, so the token is renewed before readiness would call it expiring.
+RENEW_AHEAD_S: Final = 60
 
 # pydantic's error types, by the code a refusal names; any other type is invalid_value.
 _CODES: dict[str, ConfigCode] = {
@@ -247,7 +254,8 @@ class ReadinessConfig(_Strict):
     # Days before a token file's token ends that a warning is logged, once a day.
     token_warn_days: int = Field(default=14, ge=1, le=90)
     # The least time the app's token may have left: Loom refuses an answer whose token
-    # ends before the answer could, so a shorter one answers no question.
+    # ends before the answer could, so a shorter one answers no question. With a bot key,
+    # at most what renewing halfway through the bot's hour keeps (`ChatAppConfig`).
     token_min_left_s: int = Field(default=900, ge=360, le=3900)
     # Written after each pass, for the probes to read.
     status_file: Path = Path("/run/chat-app/ready.json")
@@ -279,6 +287,19 @@ class ChatAppConfig(_Strict):
     ui: UiConfig = UiConfig()
     readiness: ReadinessConfig = ReadinessConfig()
     telemetry: TelemetryConfig = TelemetryConfig()
+
+    @model_validator(mode="after")
+    def _renewed_in_time(self) -> ChatAppConfig:
+        # A bot's token is renewed at its halfway point at the latest: a least time left
+        # past that would hold the app not ready for part of each token's life.
+        most = BOT_TOKEN_S // 2 - RENEW_AHEAD_S
+        if self.loom.key_file is not None and self.readiness.token_min_left_s > most:
+            raise PydanticCustomError(
+                "out_of_bounds",
+                "at most {most} with a bot key, whose hour-long token is renewed halfway",
+                {"config_key": "readiness.token_min_left_s", "most": most},
+            )
+        return self
 
 
 def _repeated(node: yaml.Node, path: tuple[str, ...]) -> str | None:

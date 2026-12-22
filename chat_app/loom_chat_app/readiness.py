@@ -5,8 +5,9 @@ A pass reads three answers once and shares them: the app's own `/v1/whoami`, ask
 its ceiling's access; a `/v1/whoami` acting for `identity.canary_subject`, which shows
 whether Loom trusts the app and how it acts for a person; and `ops.capabilities`. Then
 every check runs at once, each bounded at `CHECK_TIMEOUT_S`. A check that raises, runs
-out of time or reads an answer that could not be read fails under its own name, so a
-check never passes unread.
+out of time or reads an answer that could not be read fails under its own name with the
+detail `unread`, so a check never passes unread, and the log tells a failed read from a
+failed check.
 
 While any check fails, or the last pass is older than two intervals, every question
 gets the unavailable note and none reaches Loom (`Runner._checks`); events are still
@@ -32,7 +33,7 @@ from typing import Any, Final, Literal, get_args
 from loom_chat_app import config, logs, metrics
 from loom_chat_app.adapters.base import Adapter
 from loom_chat_app.config import ChatAppConfig
-from loom_chat_app.loom_client import LoomClient
+from loom_chat_app.loom_client import LoomClient, LoomFailure
 from loom_chat_app.store.base import Store
 
 CheckName = Literal[
@@ -68,17 +69,22 @@ ASK_FIELDS: Final = ("turn_key",)
 _ASK_CURSOR: Final = "assistant.as"
 _CAPABILITIES_REPLY_CHARS: Final = 16_000
 _DAY_S: Final = 86_400
+# The detail of a check whose answer could not be read: Loom or the platform failed,
+# or the check ran out of time.
+UNREAD: Final = "unread"
 
 
 @dataclass(frozen=True)
 class Failure:
     check: CheckName
-    detail: str = ""  # a scope, a namespace, a field or a reason; never a token or an email
+    # A scope, a namespace, a field, a reason or `UNREAD`; never a token or an email.
+    detail: str = ""
 
     @property
     def name(self) -> str:
         """The check, with the scope for `missing_scope`: one name per scope to grant."""
-        return f"{self.check}:{self.detail}" if self.check == "missing_scope" else self.check
+        scoped = self.check == "missing_scope" and self.detail not in ("", UNREAD)
+        return self.described if scoped else self.check
 
     @property
     def described(self) -> str:
@@ -260,7 +266,7 @@ class Readiness:
         try:
             details = await asyncio.wait_for(check(p), CHECK_TIMEOUT_S)
         except Exception:  # noqa: BLE001 — a check that cannot be read fails, never passes
-            return [Failure(name)]
+            return [Failure(name, UNREAD)]
         return [Failure(name, detail) for detail in details]
 
     def _report(self, state: State, p: _Pass) -> None:
@@ -340,8 +346,9 @@ class Readiness:
         return ()
 
     async def _token_invalid(self, p: _Pass) -> Sequence[str]:
-        # A refused token reads 401, or `authenticated: false`.
-        return _failing(p.own.get().get("authenticated") is not True)
+        # A refused token reads 401, or `authenticated: false`: an answer, not a failed read.
+        refused = isinstance(p.own.answer, LoomFailure) and p.own.answer.status == 401
+        return _failing(refused or p.own.get().get("authenticated") is not True)
 
     async def _token_not_viewer(self, p: _Pass) -> Sequence[str]:
         # A bot's roles are per namespace (`ns_roles`); a flat token's in `wielded_roles`.
@@ -401,8 +408,10 @@ class Readiness:
         gaps = [field for field in ASK_FIELDS if field not in served]
         if _trusted(p):
             own, canary = p.own.get(), p.canary.get()
-            gaps += [field for field in ("acting_for_mode",) if field not in canary]
-            gaps += [field for field in ("ceiling_access",) if field not in own]
+            if "acting_for_mode" not in canary:
+                gaps.append("acting_for_mode")
+            if "ceiling_access" not in own:
+                gaps.append("ceiling_access")
             if self._cfg.identity.required_grant and "holds_own_grant" not in canary:
                 gaps.append("holds_own_grant")
         return gaps[:1]

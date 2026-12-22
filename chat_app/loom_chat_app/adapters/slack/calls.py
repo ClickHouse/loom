@@ -72,9 +72,11 @@ class WebApi:
 
     async def granted_scopes(self) -> frozenset[str]:
         """The bot token's scopes, as `auth.test` names them in its `x-oauth-scopes`
-        header."""
+        header; `invalid_response` when the header is absent."""
         _, headers = await self._answer("auth.test", {})
-        listed = headers.get("x-oauth-scopes", "")
+        listed = headers.get("x-oauth-scopes")
+        if listed is None:
+            raise PlatformError("invalid_response")
         return frozenset(s.strip() for s in listed.split(",") if s.strip())
 
     async def _answer(

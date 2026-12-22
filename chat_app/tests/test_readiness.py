@@ -17,6 +17,7 @@ import pytest
 from conftest import Backend, ask, eventually
 from fake_loom import ABSENT, FakeLoom
 from loom_chat_app import adapters, app, metrics, readiness
+from loom_chat_app.adapters.base import PlatformError
 from loom_chat_app.adapters.testing import MemoryPlatform
 from loom_chat_app.config import ChatAppConfig
 from loom_chat_app.loom_client import LoomClient
@@ -324,9 +325,37 @@ async def test_a_refused_token_fails_token_invalid(
     check = make_readiness()
     world.loom.who_error = (401, {"code": "UNAUTHENTICATED", "message": "token refused"})
     failed = await check.check_once()
-    assert "token_invalid" in [f.name for f in failed.failures]
+    # A 401 answers token_invalid; the checks that read the whoami's fields go unread.
+    described = [f.described for f in failed.failures]
+    assert described[:2] == ["token_invalid", "token_not_viewer:unread"]
     world.loom.who_error = None
     assert (await check.check_once()).ready
+
+
+async def test_a_read_that_failed_fails_its_checks_as_unread(
+    make_readiness: Callable[..., Readiness],
+    world: World,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    # Loom failed the app's whoami and the platform its scopes: the log tells a failed
+    # read from a refused token or a missing scope.
+    check = make_readiness()
+    world.loom.who_error = (503, {"code": "BACKEND_UNAVAILABLE", "message": "try again"})
+
+    async def unanswered() -> frozenset[str]:
+        raise PlatformError("ratelimited", retryable=True)
+
+    world.platform.granted_scopes = unanswered  # type: ignore[method-assign]
+    failed = await check.check_once()
+    assert {("token_invalid", "unread"), ("missing_scope", "unread")} <= {
+        (f.check, f.detail) for f in failed.failures
+    }
+    [changed] = [line for line in logged(capsys) if line["event"] == "readiness_changed"]
+    assert {"token_invalid:unread", "missing_scope:unread"} <= set(changed["failures"])
+    status = json.loads((tmp_path / "ready.json").read_text())
+    assert {"token_invalid", "missing_scope"} <= set(status["failures"])
+    assert all(":" not in name for name in status["failures"])
 
 
 async def test_attribution_is_ready_where_every_answer_namespace_is_open(
@@ -449,6 +478,33 @@ async def test_an_unwritable_status_file_is_logged_once(
     assert unwritable == [
         {"level": "warning", "event": "status_file_unwritable", "error": "FileNotFoundError"}
     ]
+
+
+async def test_a_previous_process_s_status_file_is_removed_at_start(
+    make_config: Callable[..., ChatAppConfig],
+    backend: Backend,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A restarted container keeps its status file: it must not pass the probes while
+    # the new process runs its start checks.
+    status = tmp_path / "ready.json"
+    passed = {"ready": True, "checked_at": time.time(), "interval_s": 60, "failures": []}
+    status.write_text(json.dumps(passed))
+    checking = asyncio.Event()
+
+    async def live_checks(cfg: ChatAppConfig, loom: LoomClient) -> None:
+        checking.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(app, "live_checks", live_checks)
+    serving = asyncio.create_task(app.main(make_config()))
+    try:
+        await asyncio.wait_for(checking.wait(), 5)
+        assert not status.exists()
+    finally:
+        serving.cancel()
+        await asyncio.gather(serving, return_exceptions=True)
 
 
 async def test_a_second_replica_on_the_embedded_file_waits_without_events(

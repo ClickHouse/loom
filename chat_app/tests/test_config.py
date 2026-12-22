@@ -257,6 +257,23 @@ def test_a_bot_key_loads(tmp_path: Path, files: dict[str, str]) -> None:
     assert load(write(tmp_path, data)).loom.client_id == "bot-1"
 
 
+def test_a_bot_key_takes_the_least_time_left_its_renewal_keeps(
+    tmp_path: Path, files: dict[str, str]
+) -> None:
+    # A bot's hour-long token is renewed halfway at the latest, 60 s before the least
+    # time left: 1740 s is the most a key keeps. A token file's renewer is another process.
+    data = {**valid(files), "readiness": {"token_min_left_s": 3900}}
+    assert load(write(tmp_path, data)).readiness.token_min_left_s == 3900
+    del data["loom"]["token_file"]
+    data["loom"].update({"client_id": "bot-1", "key_file": files["key"]})
+    data["readiness"] = {"token_min_left_s": 1740}
+    assert load(write(tmp_path, data)).readiness.token_min_left_s == 1740
+    data["readiness"] = {"token_min_left_s": 1741}
+    error = refused(tmp_path, data)
+    assert (error.code, error.path) == ("out_of_bounds", "readiness.token_min_left_s")
+    assert "at most 1740 with a bot key" in str(error)
+
+
 @pytest.mark.parametrize("as_json", [False, True])
 def test_the_command_exits_2_and_never_prints_the_value(
     tmp_path: Path, files: dict[str, str], capsys: pytest.CaptureFixture[str], as_json: bool

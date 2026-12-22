@@ -247,9 +247,15 @@ file (`readiness.status_file`) holds the check names for the probes, and
 | `embedded_store_taken`         | another process holds the embedded store's file                                                               | stop the other replica: the embedded store serves one                                    |
 | `unmapped_service_refused`     | under `identity.unmapped: service`, Loom's answers say the app cannot serve it safely; the log line names why | as for the same refusal at start ([whom it answers](#whom-it-answers))                   |
 | `readiness_stale`              | no pass completed within two intervals                                                                        | the replica's `readiness_error` log lines                                                |
+| `<check>:unread`               | Loom or the platform failed the check's read, or gave no answer in 5 s; the status file names the check       | what stopped the read, often the cause of `loom_not_ready` at the same pass              |
 
-With a bot key the app renews its token before `token_min_left_s`, so `token_expiring`
-fails only while renewal keeps failing. With `loom.token_file`, the app also logs a
+With a bot key the app renews its token 60 seconds before `token_min_left_s`, so
+`token_expiring` fails only while renewal keeps failing. The SDK renews a token halfway
+through its life at the latest and a bot's token lives an hour, so with a key
+`token_min_left_s` is at most 1740; a higher one is refused at load. A bot whose
+`max_access_token_s` is under twice `token_min_left_s` plus 60 seconds (1920 at the
+defaults) has its token renewed later than that, and `token_expiring` fails for part of
+each token's life: raise the bot's maximum. With `loom.token_file`, the app also logs a
 `token_expires_in_days` warning once a day while the token ends within
 `readiness.token_warn_days` (14 by default): the process that renews the file may have
 stopped. The checks read Loom acting for `identity.canary_subject`, by default

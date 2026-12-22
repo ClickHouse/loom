@@ -51,14 +51,18 @@ The chart sets these config keys from the values and the mounts, and refuses a `
 that sets one: `loom.key_file` or `loom.token_file`, `platform.credential_files`,
 `store.dsn_file` or `store.embedded_file`, `readiness.status_file`,
 `telemetry.service_name`, the release's full name, and `telemetry.otlp_endpoint`, from
-`telemetry.otlpEndpoint`. Each refusal, as in `values.schema.json`, is also made by the
-templates, so `--skip-schema-validation` does not skip it.
+`telemetry.otlpEndpoint`. The templates make these refusals, and those of one replica
+on the embedded store, at least one nameserver and HTTPS egress, a store egress under
+postgres, one Loom credential, an image digest and alerts with an endpoint, so
+`--skip-schema-validation` skips none of them. The bounds and patterns of the other
+values, such as `replicas` at most 64, are in `values.schema.json` alone.
 
 ## Probes
 
 The app writes `/run/chat-app/ready.json` after each readiness pass, every
-`readiness.check_interval_s` (60 s by default). The probes read it with the standard
-library alone, without loading the app:
+`readiness.check_interval_s` (60 s by default), and removes it at start, so a container
+restarted in its Pod fails the probes until its own first pass. The probes read it with
+the standard library alone, without loading the app:
 
 - readiness: the last pass passed and is at most two intervals old;
 - liveness: a pass ran within five intervals;

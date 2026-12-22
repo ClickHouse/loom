@@ -54,18 +54,21 @@ async def live_checks(cfg: ChatAppConfig, loom: LoomClient) -> None:
 async def main(cfg: ChatAppConfig) -> None:
     """Serve until a stop signal, then drain. In order:
 
-    1. the checks only Loom can answer (`live_checks`), raising `ConfigError` before
+    1. the status file is removed: one a previous process left, as after a container
+       restart, must not pass the probes before this process's first pass;
+    2. the checks only Loom can answer (`live_checks`), raising `ConfigError` before
        anything opens, and the adapter, which must name itself as the config does;
-    2. the store opens;
-    3. on the embedded store the replica waits until it holds the file's owner lock,
+    3. the store opens;
+    4. on the embedded store the replica waits until it holds the file's owner lock,
        reporting `embedded_store_taken` at each readiness interval;
-    4. a readiness pass, then one every `readiness.check_interval_s`;
-    5. the platform's event connection and the scheduler.
+    5. a readiness pass, then one every `readiness.check_interval_s`;
+    6. the platform's event connection and the scheduler.
 
     The drain takes no new event or turn, gives the turns in flight `shutdown_grace_s`
     to end, and returns the rest to the store. An error that ends intake, the end of the
     adapter's events included (`intake.IntakeEnded`), drains the same way and is then
     raised, so a crash is not taken for a stop."""
+    cfg.readiness.status_file.unlink(missing_ok=True)
     provider = metrics.install(cfg.telemetry)
     loom = LoomClient(cfg)
     turns = store.for_config(cfg)

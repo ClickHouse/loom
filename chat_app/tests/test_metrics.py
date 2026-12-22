@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+import subprocess
+import sys
 import threading
 from collections.abc import Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -72,6 +74,35 @@ def test_install_exports_under_the_job_the_alert_rules_select(
     assert [m.name for scope in exported.scope_metrics for m in scope.metrics] == [
         "loom.chat_app.ready"
     ]
+
+
+# The module's instruments, made at import through the API's proxy meter before any
+# provider exists, set once `install` set the process's provider.
+_EXPORT_AT_EXIT = """
+import sys
+from loom_chat_app import metrics
+from loom_chat_app.config import TelemetryConfig
+
+provider = metrics.install(TelemetryConfig(otlp_endpoint=sys.argv[1]))
+metrics.READY.set(1)
+metrics.DEAD_TURNS.set(2)
+provider.shutdown()
+"""
+
+
+def test_install_exports_the_instruments_made_at_import(collector: Collector) -> None:
+    # The API sets a process's provider once, so the install runs in a process of its own.
+    subprocess.run([sys.executable, "-c", _EXPORT_AT_EXIT, collector.url], check=True, timeout=60)
+    exported = {
+        m.name: m
+        for _, body in collector.received
+        for resource in ExportMetricsServiceRequest.FromString(body).resource_metrics
+        for scope in resource.scope_metrics
+        for m in scope.metrics
+    }
+    ready, dead = exported["loom.chat_app.ready"], exported["loom.chat_app.dead_turns"]
+    assert [p.as_int for p in ready.gauge.data_points] == [1]
+    assert (dead.unit, [p.as_int for p in dead.gauge.data_points]) == ("{turn}", [2])
 
 
 def test_install_without_an_endpoint_exports_nothing() -> None:

@@ -30,7 +30,7 @@ from loom.errors import LoomError
 from loom.machine import MachineLogin
 
 from loom_chat_app import inventory, logs
-from loom_chat_app.config import ChatAppConfig
+from loom_chat_app.config import RENEW_AHEAD_S, ChatAppConfig
 
 AGENT_NAME = "chat-app"
 # The header naming a person Loom has no account for, which a trusted caller asking as
@@ -38,10 +38,6 @@ AGENT_NAME = "chat-app"
 UNMAPPED_HEADER = "X-Loom-Unmapped-Person"
 # Seconds an OVERLOADED answer waits when Loom names no wait.
 OVERLOADED_WAIT_S = 5.0
-# Seconds before readiness's least time left (`readiness.token_min_left_s`) that the
-# app's token is renewed. Loom refuses an answer whose token ends sooner than an answer
-# may run, so the token is renewed before readiness would call it expiring.
-RENEW_AHEAD_S = 60
 
 
 @dataclass(frozen=True)

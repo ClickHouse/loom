@@ -55,7 +55,7 @@ reason (`audit_reads_required`, `restricted_namespace`, `not_trusted_caller` or
 | `limits.per_person.window_s`  | 60 (10–3600)                 | the window of `limits.per_person.questions`, in seconds                                                                |
 | `readiness.check_interval_s`  | 60 (10–600)                  | seconds between readiness passes                                                                                       |
 | `readiness.token_warn_days`   | 14 (1–90)                    | with `loom.token_file`, warn once a day while the token ends within this many days                                     |
-| `readiness.token_min_left_s`  | 900 (360–3900)               | not ready while the token ends within this many seconds; a bot renews its token a minute earlier                       |
+| `readiness.token_min_left_s`  | 900 (360–3900)               | not ready while the token ends within this many seconds; at most 1740 with a key, renewed a minute earlier             |
 | `readiness.status_file`       | `/run/chat-app/ready.json`   | the file each pass replaces with the readiness state, for the probes                                                   |
 | `telemetry.otlp_endpoint`     | `""`                         | an OTLP/HTTP collector's base URL; empty exports no metrics                                                            |
 | `telemetry.service_name`      | `loom-chat-app`              | the exported `service.name`: Prometheus's job is `loom/<service_name>`                                                 |
@@ -69,9 +69,10 @@ credential is picked up; the platform's credential files are read once at start,
 rotated platform token takes a restart. While the token file is empty, not UTF-8,
 missing, or holds a token the SDK refuses (such as one with a line break inside, logged
 as `token_refused`), the app keeps the token it last read, and asks nothing before the
-first usable one. A `ui.help_pointer` that holds a line break or
-ends in `.`, `?` or `!` is refused with `help_pointer_form`: the app ends a note with
-"For help: <pointer>.".
+first usable one. A bot's token lives an hour and the SDK renews it halfway through at
+the latest, so with `loom.key_file` a `readiness.token_min_left_s` above 1740 is refused
+with `out_of_bounds`. A `ui.help_pointer` that holds a line break or ends in `.`, `?` or
+`!` is refused with `help_pointer_form`: the app ends a note with "For help: <pointer>.".
 
 ```yaml
 loom:

@@ -325,7 +325,8 @@ while a namespace the app answers from is open neither to everyone nor to the pu
 The app's own token is renewed `readiness.token_min_left_s` plus 60 seconds before it
 ends (960 seconds at the defaults). Loom refuses an answer whose token ends sooner than
 an answer may run, so renewing later would leave the token's last minutes refusing every
-question.
+question. The SDK renews a token halfway through its life at the latest, so with a key the
+config refuses a `token_min_left_s` above 1740, the most a bot's hour-long token keeps.
 
 ## Limits
 
@@ -584,7 +585,9 @@ not cover it: `chat-app forget` and the retention sweep remove its rows.
 own `/v1/whoami` with `?ceiling_access=true`, a `/v1/whoami` acting for
 `identity.canary_subject`, and `ops.capabilities`. Then every check runs at once, each
 within 5 seconds, and a check that raises, runs out of time or reads an answer that could
-not be read fails under its own name. The checks and their fixes are listed in
+not be read fails under its own name with the detail `unread`, which the log shows as
+`token_invalid:unread` and the status file leaves out; a 401 is an answer, and fails
+`token_invalid` with none. The checks and their fixes are listed in
 [chat app operations](../operations/chat-app.md#readiness). They cover what an answer
 relies on and a static config cannot show: the event connection, Loom's health, the
 store, the token's validity, roles, namespaces and remaining life, Loom's trust in the
@@ -611,7 +614,9 @@ The chart's probes read that file with the standard library alone. The file hold
 names; the log adds what each points at, a scope, a namespace, a field or a reason. None
 holds a token, an email or a person's id.
 
-`serve` first runs `app.live_checks`, then opens the store. On the embedded store a
+`serve` first removes the status file, so a file a previous process left in the Pod,
+as after a container restart, does not pass the probes before this process's first pass.
+It then runs `app.live_checks` and opens the store. On the embedded store a
 replica takes an exclusive lock on `<store file>.owner`, held for the process's life; a
 second process on the same file reports `embedded_store_taken`, tries again each
 interval and opens no event connection. Then it runs a pass, starts the readiness loop,

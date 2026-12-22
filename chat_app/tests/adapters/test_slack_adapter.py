@@ -586,8 +586,13 @@ async def test_the_connection_is_down_from_the_start_and_from_each_close_until_h
 async def test_the_granted_scopes_are_the_bot_token_s_listed_by_auth_test() -> None:
     scopes = "chat:write, reactions:write,users:read"
     listed = httpx.Response(200, json={"ok": True}, headers={"x-oauth-scopes": scopes})
-    api = Api(**{"auth.test": [listed, ok()]})
+    none = httpx.Response(200, json={"ok": True}, headers={"x-oauth-scopes": ""})
+    api = Api(**{"auth.test": [listed, none, ok()]})
     platform = adapter(api)
     assert await platform.granted_scopes() == {"chat:write", "reactions:write", "users:read"}
-    assert await platform.granted_scopes() == frozenset()  # no header: nothing granted
+    assert await platform.granted_scopes() == frozenset()
+    # No header: the platform did not say, which is no answer rather than no scope.
+    with pytest.raises(PlatformError) as unread:
+        await platform.granted_scopes()
+    assert unread.value.code == "invalid_response"
     assert api.requests[0].headers["Authorization"] == "Bearer bot-token"
