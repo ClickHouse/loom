@@ -1242,15 +1242,24 @@ async def _first_index_commit(
     while the branch contains it, and the index starts over at the tip after a
     force-push (`bootstrap.first_index_head`). A cursor that counted another tree (one
     an N-1 build left with no pin, or another pin's on a commit the run was given)
-    starts it over at `head`. A pin with no cursor beside it counts no file, and one
-    beside a watermark is one a finished index left: neither is read."""
+    starts it over at `head`. A pin with no cursor beside it counts no file. A pin beside
+    a watermark is one a finished index left, stopped before it cleared them: unless
+    `head` is that commit, the pin and its cursor, which counted the pinned tree's files,
+    are dropped, so that the run indexes every file of `head` and a cursor it leaves
+    resumes as any rerun's. The watermark is read with the pin and the cursor."""
     from server.code.app.index.bootstrap import CURSOR_KEY, HEAD_KEY, first_index_head
 
-    if await repo.get_state(org, ns, "git_head"):
-        return head
     with sequential_reads():
+        indexed = await repo.get_state(org, ns, "git_head")
         pinned = str(await repo.get_state(org, ns, HEAD_KEY) or "")
         cursor = await repo.get_state(org, ns, CURSOR_KEY)
+    if indexed:
+        if pinned and pinned != head:
+            # the cursor counted the pinned tree; a run stopped from here resumes on `head`
+            if cursor:
+                await repo.set_state(org, ns, CURSOR_KEY, "")
+            await repo.set_state(org, ns, HEAD_KEY, "")
+        return head
     if pinned != head and cursor:
         if pinned and not chosen:
             # the run's own namespace, which a fallback entry's config does not name

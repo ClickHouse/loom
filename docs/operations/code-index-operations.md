@@ -611,7 +611,9 @@ docker exec loom-workers loom code backfill-prs --namespace code-myrepo --org ac
   force-push it starts the first index over at the tip. A run with `--commit` starts it
   over at that commit when its cursor counted another pinned commit. A run that starts a first
   index pins its commit the same way, so the worker resumes its cursor there. Once the watermark is
-  written the worker does not run an owed pass; `loom code backfill` does. The worker tries
+  written the worker does not run an owed pass; `loom code backfill` does. A first index
+  stopped after its watermark but before it cleared its pin and cursor leaves both: a run
+  at another commit drops them and indexes every file of its own. The worker tries
   a file that fails in the pass once more, then reports it in the errors of the
   `code_ingest` pass.
   `--dialect-folder-pass` lets SQL files of undecided dialect take the dialect their

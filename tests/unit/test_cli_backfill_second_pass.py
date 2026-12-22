@@ -366,7 +366,7 @@ _ALL = ["f0.py", "f113.py", "f226.py", "f339.py"]
     [
         (True, "", "450", "", "a", []),  # resumed at the worker's commit
         (False, "", "450", "", "f", _ALL),  # a force-push: over at the tip
-        (True, "c" * 40, "450", "", "f", []),  # a finished index left the pin
+        (True, "c" * 40, "450", "", "f", _ALL),  # a finished index left the pin and cursor
         (True, "", "", "", "f", _ALL),  # a sample run left the pin, with no cursor
         (True, "", "450", "f" * 40, "f", _ALL),  # `--commit` names another tree
     ],
@@ -385,7 +385,8 @@ def test_a_run_resumes_the_worker_s_first_index_at_its_pinned_commit(
     `--commit` indexes that commit while the branch contains it, so the commit walk
     later indexes what landed since. After a force-push, or on the commit a run was
     given, the index starts over; a pin that counts no file, or that a finished index
-    left beside its watermark, is not read."""
+    left beside its watermark, is not read, and the cursor a finished index left counted
+    the pinned tree's files, so the tip's files are all indexed again."""
     from server.code.app.index import gitrepo
 
     store, plan = _harness(monkeypatch, tmp_path, _PATHS)
@@ -409,6 +410,57 @@ def test_a_run_resumes_the_worker_s_first_index_at_its_pinned_commit(
     assert seen == [at * 40] and store.state["git_head"] == at * 40
     assert store.state["backfill_head:index"] == ""
     assert plan["batches"] == batches
+
+
+def test_a_run_indexes_the_tip_beside_a_first_index_stopped_after_its_watermark(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    """The worker wrote `git_head` at the pinned commit and stopped before it cleared the
+    pin and the cursor; the tip changed the first file since. A replica behind the
+    watermark would make the run resume the pinned commit, and the cursor, which counted
+    the pinned tree, would skip every file of the tip. The run indexes the tip's files,
+    the first one included, before it publishes the tip, and a run stopped on the way
+    resumes its own cursor."""
+    from server.code.app.index import gitrepo
+    from server.core.ch import sequential_reads_active
+
+    store, plan = _harness(monkeypatch, tmp_path, _PATHS)
+    pinned, tip = "a" * 40, "f" * 40
+    store.state |= {
+        "git_head": pinned,
+        "backfill_head:index": pinned,
+        "backfill_cursor:index": "450",
+    }
+    get_state = store.get_state
+
+    async def lagging(org: str, ns: str, key: str) -> str:
+        if key == "git_head" and not sequential_reads_active():
+            return ""
+        return await get_state(org, ns, key)
+
+    async def _contains(*_a: object) -> bool:
+        return True
+
+    indexed: list[tuple[str, str, str]] = []
+    batch = code_backfill._held_batch
+
+    async def _batch(repo: Any, org: str, ns: str, chunk: list[str], **k: Any) -> str:
+        indexed.append((chunk[0], k["head"], store.state["git_head"]))
+        return await batch(repo, org, ns, chunk, **k)
+
+    store.get_state = lagging  # type: ignore[method-assign]
+    monkeypatch.setattr(gitrepo, "is_ancestor", _contains)
+    monkeypatch.setattr(code_backfill, "_held_batch", _batch)
+    plan["fail_batch"] = "f113.py"
+    with pytest.raises(_Interrupted):
+        _backfill()
+    assert indexed[0] == ("f0.py", tip, pinned)  # read at the tip, before it is published
+    assert store.state["backfill_head:index"] == ""
+    assert store.state["backfill_cursor:index"] == "113"
+    plan["fail_batch"] = None
+    assert _backfill() == 0
+    assert plan["batches"] == _ALL  # resumed at its own cursor, not started over
+    assert store.state["git_head"] == tip
 
 
 def test_a_run_restarts_a_first_index_in_the_namespace_it_addresses(
