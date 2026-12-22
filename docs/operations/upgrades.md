@@ -848,7 +848,7 @@ holds live rows in ClickHouse, and names up to ten of them with their tables. Wi
 previous build, move what each holds to a namespace of another name, erase it
 (`erasure.request`), remove its code repository (`code.repo.remove`) and delete it
 (`namespace.delete`), then migrate again
-([rolling upgrades](../architecture/rolling-upgrades.md), rule 669).
+([rolling upgrades](../architecture/rolling-upgrades.md), rule 671).
 
 Migration 350 adds the label columns to the head and dependent tables and creates the
 label state tables, and Postgres migration 151 adds their Postgres twins and the

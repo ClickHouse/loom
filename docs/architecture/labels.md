@@ -162,7 +162,7 @@ that hold the user's person entry, in both stores.
 The migration that adds the columns refuses to run while a namespace whose name ends in
 `~derived` is registered or holds live rows (`prechecks.no_shadow_names`): once this build
 serves, no request reaches such a namespace, and an erasure of the name before `~derived`
-would erase it too ([rolling upgrades](rolling-upgrades.md), rule 669).
+would erase it too ([rolling upgrades](rolling-upgrades.md), rule 671).
 
 During an upgrade a build that does not know the columns writes version rows without
 them. No build writes a label yet, so those rows lose nothing. Before any build writes a

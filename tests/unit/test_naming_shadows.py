@@ -2,7 +2,7 @@
 names are: the gate admits no token to one, with auth on or off, the SQL terms that leave
 reserved names out of org-wide reads leave shadows out too, and the migration that reserves
 the form refuses to run while a namespace of it is in use (docs/architecture/labels.md,
-rolling upgrades rule 669)."""
+rolling upgrades rule 671)."""
 
 from __future__ import annotations
 
