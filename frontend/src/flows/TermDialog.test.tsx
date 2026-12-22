@@ -1200,6 +1200,48 @@ describe("TermDialog", () => {
       expect(sent()).toMatchObject(line);
     });
 
+    // Fails if the line is asked of the fields that make it alone: a relation with every field
+    // at its default follows the seed and serves the seed's aliases, which the line then
+    // never checked, and only the save was refused.
+    it("asks the line of a relation's changed fields, so a seed alias they make it serve shows on Aliases before a save", async () => {
+      vi.mocked(previewOntologyEntry).mockImplementation(async (_scope, entry) => {
+        if (entry.inverse !== "") return line();
+        throw refused({
+          reason: "alias_taken",
+          field: "aliases[0]",
+          alias: "related_to",
+          other: "RelatedTo",
+          other_kind: "entity_type",
+        });
+      });
+      const references = term("relation_verb", "references", {
+        ...RELATION_DEFAULTS,
+        inverse: "cites",
+        origin: "namespace",
+      });
+      open(references, [term("entity_type", "RelatedTo")]);
+      await waitFor(() => expect(previewOntologyEntry).toHaveBeenCalledTimes(1), PAST_WAIT);
+      expect(asked()).not.toHaveProperty("inverse");
+      fireEvent.change(screen.getByLabelText("Inverse"), { target: { value: "" } });
+      const aliases = screen.getByLabelText("Aliases");
+      await waitFor(
+        () =>
+          expect(aliases).toHaveAccessibleDescription(
+            expect.stringContaining("related_to matches the same words as entity type RelatedTo."),
+          ),
+        PAST_WAIT,
+      );
+      expect(asked()).toEqual({
+        kind: "relation_verb",
+        name: "references",
+        description: "",
+        status: "accepted",
+        inverse: "",
+      });
+      expect(screen.getByText("Fix aliases to update this.")).toBeInTheDocument();
+      expect(registerOntologyTerm).not.toHaveBeenCalled();
+    });
+
     it("leaves a ref field not written yet out of the line", async () => {
       open({ ...customer, code_refs: ["acme/app:src/f0.py"], code_refs_declared: ["0a1b2c3d4e:src/f0.py"] });
       await waitFor(() => expect(previewOntologyEntry).toHaveBeenCalledTimes(1), PAST_WAIT);

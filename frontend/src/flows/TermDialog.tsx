@@ -472,28 +472,26 @@ export function TermDialog({
   const written = refs.filter((r) => r.text.trim());
   const refKeys = written.map((r) => r.key);
 
-  /** The fields of a save that make the line an agent reads: the description and status
-   *  always, and the usage notes, code refs, aliases and transitive only when the person
-   *  changed them. The line is asked of these, so it shows what a save stores. */
-  const lineChanges = (): Omit<TryTerm, "kind" | "name"> => {
+  /** The fields of a save that the line is asked of: the description and status always; the
+   *  usage notes, code refs, aliases and transitive, which make the line an agent reads, only
+   *  when the person changed them; and a relation's other fields the person changed, which
+   *  decide the aliases it serves (with every one at its default, a seed relation's). So the
+   *  line shows what a save stores, and refuses what a save would. */
+  const checkedChanges = (): Omit<TryTerm, "kind" | "name"> => {
     const out: Omit<TryTerm, "kind" | "name"> = { description: form.description, status: form.status };
     if (form.usage_notes !== loaded.usage_notes) out.usage_notes = form.usage_notes;
     const sentRefs = written.map(sentRef);
     if (!same(sentRefs, entry?.code_refs_declared ?? [])) out.code_refs = sentRefs;
     if (kind !== "attribute" && !same(list(aliases), loaded.aliases)) out.aliases = list(aliases);
-    if (kind === "relation_verb" && form.transitive !== loaded.transitive) out.transitive = form.transitive;
-    return out;
-  };
-
-  /** Every field a save sends: the line's, the cardinality, and a relation's other fields
-   *  the person changed. */
-  const changes = (): TermChanges => {
-    const out: TermChanges = { ...lineChanges(), cardinality: form.cardinality };
     if (kind !== "relation_verb") return out;
+    if (form.transitive !== loaded.transitive) out.transitive = form.transitive;
     const fields = relationFields();
     for (const k of RELATION_FIELDS) if (!same(fields[k], loaded[k])) Object.assign(out, { [k]: fields[k] });
     return out;
   };
+
+  /** Every field a save sends: the checked ones and the cardinality. */
+  const changes = (): TermChanges => ({ ...checkedChanges(), cardinality: form.cardinality });
 
   /** Where a refusal of `sent` shows: its field, else the dialog's line. `sentKeys` are the
    *  form keys of the refs `sent` holds, in order. */
@@ -556,10 +554,10 @@ export function TermDialog({
     return null;
   };
 
-  // The line an agent reads, asked of the fields of a save that make it. Its refusal of a
+  // The line an agent reads, asked of the fields of a save its checks read. Its refusal of a
   // field is placed as a save's would be; one that names no field is the line's own failure.
   // A taken name is not asked of: the server would render the term that holds it.
-  const ask: PreviewAsk | null = name && !taken ? { entry: { kind, name, ...lineChanges() }, refKeys } : null;
+  const ask: PreviewAsk | null = name && !taken ? { entry: { kind, name, ...checkedChanges() }, refKeys } : null;
   const preview = useLinePreview(scope, ask, (e, a) => {
     const r = refusalOf(e, a.entry, a.refKeys);
     return r.line === undefined ? r : null;
