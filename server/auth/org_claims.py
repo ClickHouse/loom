@@ -609,7 +609,8 @@ async def _bind(found: org_admins.Claimable, claim: str, email: str, subject: st
     """Spend the claim and make `subject`, the SSO account the IdP-vouched email signs in
     to, an org admin. The account exists and is the person's, so nothing else is written,
     and nothing is revoked when the grant fails: a reissued claim binds it again. A grant
-    whose commit answer was lost may be in force, and the page says so."""
+    that may be in force (`outcome_unknown`: its commit's answer was lost, or with no router
+    its insert was sent and not answered inside the org's lease) says so on the page."""
     org = found.org
     refused = await _spend(found, claim, email)
     if refused is not None:
@@ -617,7 +618,7 @@ async def _bind(found: org_admins.Claimable, claim: str, email: str, subject: st
     try:
         await org_admins.grant(org, subject)
     except Exception as e:  # noqa: BLE001 — the claim is spent: say so, whatever failed
-        if pg.may_have_committed(e):
+        if isinstance(e, LoomServerError) and e.extra.get("outcome_unknown"):
             log.error("org claim of %r: spent, and %r may be an org admin: %s", org, subject, e)
             return _page(
                 "<h2>The claim is spent, and you may be the org's admin</h2>"

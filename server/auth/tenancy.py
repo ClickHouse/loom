@@ -107,7 +107,10 @@ _placement_reads: dict[str, asyncio.Task[str | None]] = {}
 
 _HOLDS = "SELECT 1 FROM loom.tenancy WHERE org = $1"
 # Records the org only while the mode is `recording`; the mode row is read FOR SHARE, so
-# attach's write of `enforced` waits for a running insert and a later insert reads it.
+# attach's write of `enforced` waits for a running insert and a later insert reads it. The
+# lock is held to the insert's commit, a round trip of the writer's own: a writer that stalls
+# before it holds attach's write back until Postgres ends its idle transaction
+# (`pg.idle_timeout_ms`).
 _RECORD = (
     "INSERT INTO loom.tenancy (org) SELECT $1::text FROM loom.tenancy_mode "
     "WHERE mode = 'recording' FOR SHARE ON CONFLICT (org) DO NOTHING RETURNING 1"

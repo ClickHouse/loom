@@ -915,14 +915,33 @@ async def test_an_idp_bind_whose_grant_fails_says_the_claim_is_spent_and_revokes
     assert revoked == [] and cell_writes.events == []
 
 
-async def test_an_idp_bind_whose_grants_commit_answer_was_lost_says_it_may_be_in_force(
+@pytest.mark.parametrize(
+    "unknown",
+    [
+        pg.PostgresUnavailableError("the commit's answer was lost", outcome_unknown=True),
+        # With no router, the grant's insert under the org's lease (`leases.holding`).
+        leases.LeaseUnavailable(
+            "a write under this claim was sent and not answered",
+            operation="org-directory:acme",
+            outcome_unknown=True,
+        ),
+        leases.ClaimExpired(
+            "the work under this claim was cut off at a write that may be in force",
+            operation="org-directory:acme",
+            outcome_unknown=True,
+        ),
+    ],
+    ids=["commit answer lost", "insert unanswered under the lease", "claim cut at the insert"],
+)
+async def test_an_idp_bind_whose_grant_may_be_in_force_says_so(
     directory: _Directory,
     cell_writes: _Cell,
     identities: _Accounts,
     monkeypatch: pytest.MonkeyPatch,
+    unknown: Exception,
 ) -> None:
     async def _grant(org: str, subject: str) -> None:
-        raise pg.PostgresUnavailableError("the commit's answer was lost", outcome_unknown=True)
+        raise unknown
 
     monkeypatch.setattr(org_admins, "grant", _grant)
     identities.add("acme", _base(), "owner@x.com")

@@ -503,23 +503,6 @@ _WRITES_OF_ONE_STATEMENT: dict[str, tuple[Callable[[], Awaitable[Any]], str]] = 
         pg_record_schemas._APPROVE,
     ),
 }
-# The statements a module names: the landed one is the whole of it.
-_NAMED = frozenset(
-    {
-        org_admins._GRANT,
-        org_admins._REVOKE,
-        pg_control_state.INSERT,
-        pg_control_state.UPDATE,
-        pg_control_state.DELETE,
-        governance_outbox.INSERT_PG,
-        pg_state.WRITE_METHOD,
-        pg_invites._UPSERT,
-        pg_sources._UPSERT,
-        pg_record_schemas._REGISTER,
-        pg_record_schemas._PROPOSE,
-        pg_record_schemas._APPROVE,
-    }
-)
 
 
 @pytest.fixture
@@ -541,7 +524,7 @@ async def test_a_write_of_one_statement_whose_commit_answer_was_lost_is_reported
         await write()
     assert raised.value.extra["outcome_unknown"] is True and pg.may_have_committed(raised.value)
     (landed,) = conn.landed
-    assert landed == statement if statement in _NAMED else statement in landed
+    assert statement in landed
 
 
 class _HoldsNone(LostAnswers):

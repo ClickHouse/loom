@@ -3330,11 +3330,15 @@ again: most of them write the same row in place, or find it and write nothing. T
   that names no token makes a second one.
 - `knowledge.source.add` answers 422 `SOURCE_EXISTS` once the source landed, and
   `knowledge.source.push_confirm` answers 422 once the setup it confirms is active.
-- `loom revoke-token` says that the revocation may be recorded; run again, it finds the
-  revocation or writes it.
 
-Four paths answer in their own form, so the flag is not on the wire:
+These answer in a form of their own, which carries no `outcome_unknown: true`:
 
+- `loom revoke-token` says that the revocation may be recorded. Run again, it finds the
+  revocation or writes it again in place.
+- The org claim page, for an owner claim redeemed through the identity provider, answers a
+  503 page saying that the claim is spent and that the person may be the org's admin. Signing
+  in shows whether the grant landed. Where it did not, a platform admin reissues the claim,
+  and its redeem binds the account again.
 - The OAuth token endpoint answers `temporarily_unavailable` for any failure and puts the
   spent code, device grant or refresh token back. The client's retry mints another token; a
   grant that landed names a token nobody was shown, and expires.
@@ -3345,6 +3349,15 @@ Four paths answer in their own form, so the flag is not on the wire:
 - A governance record written before its change answers 503 `BACKEND_UNAVAILABLE`
   (`reason: "governance_outbox_unavailable"`) with `outcome_unknown: false`: the change was
   not made. A record that landed for it restricts at a restore, and nothing else.
+
+A write in a transaction keeps its row locks until its commit, which is a round trip of the
+writer's own. Every revocation and owed revocation locks the one row of
+`loom.revocation_seq`, so a writer that stalls between its statement's answer and its commit
+holds the deployment's other revocation writes back until Postgres ends its idle transaction,
+at twice `LOOM_PG_STATEMENT_TIMEOUT_MS`. A write that waits past its statement timeout fails
+and writes nothing: a logout answers `temporarily_unavailable`, and any other revocation
+answers 503, to be sent again. A recording cell's record that it holds an org keeps its share
+lock on `loom.tenancy_mode` the same way, and `loom cell attach` waits for it.
 
 ## No impact between modes
 

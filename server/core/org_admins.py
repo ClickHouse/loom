@@ -191,7 +191,15 @@ async def revoke(org: str, subject: str, *, keep_one: bool = False) -> datetime 
                 held = await conn.fetch(f"{_ADMINS} FOR UPDATE", org)
                 if {str(r["subject"]) for r in held} == {subject}:
                     raise last_admin(org, subject)
-            return await _revoked(org, subject, conn)
+            # Both on `conn`: the governance record and the revocation commit together.
+            revoked_at: datetime | None = await governance_journal.governed_write(
+                TABLE,
+                [{"org": org, "subject": subject}],
+                lambda: conn.fetchval(_REVOKE, org, subject),
+                sets={"revoked_at": datetime.now(UTC).replace(tzinfo=None)},
+                pg_conn=conn,
+            )
+            return revoked_at
     async with _admin_lease(org):
         row = await _admin_row(org, subject)
         if row is None:
@@ -213,19 +221,6 @@ async def revoke(org: str, subject: str, *, keep_one: bool = False) -> datetime 
             stored=[stored],
         )
         return now
-
-
-async def _revoked(org: str, subject: str, conn: Any) -> datetime | None:
-    """The Postgres revocation of the subject's row, through the governance journal, in
-    `conn`'s transaction: the record and the revocation commit together."""
-    revoked_at: datetime | None = await governance_journal.governed_write(
-        TABLE,
-        [{"org": org, "subject": subject}],
-        lambda: conn.fetchval(_REVOKE, org, subject),
-        sets={"revoked_at": datetime.now(UTC).replace(tzinfo=None)},
-        pg_conn=conn,
-    )
-    return revoked_at
 
 
 @asynccontextmanager
