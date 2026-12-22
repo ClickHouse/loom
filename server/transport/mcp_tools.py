@@ -985,10 +985,11 @@ def _emit_mcp_event(
     connection's resolved defaults (`connection_identity`), never a caller's arguments.
     They are the row's identity and nothing else, so the row is built from no argument."""
 
-    # Shared with the HTTP transport. MCP passes no memory_key /
-    # impersonated_by; they default to "" — preserves the MCP event shape.
+    # Shared with the HTTP transport. MCP passes no memory_key, and acts for no one but
+    # the person a delegation token's bot reads as.
+    from server.auth.context import current_auth
     from server.auth.fail_closed import answered_unverified
-    from server.observability.ledger import emit_agent_event
+    from server.observability.ledger import acting_party, emit_agent_event
     from server.transport._common import (
         connection_identity,
         ledger_arguments,
@@ -1013,6 +1014,7 @@ def _emit_mcp_event(
         error=error,
         keep_error_message=ledger_keeps_error_message(op_name),
         keep_result_names=ledger_keeps_result_names(op_name),
+        impersonated_by=acting_party(current_auth()),
         server_fault=answered_unverified(),
         **sli_columns(op_name, "mcp"),
     )

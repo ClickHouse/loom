@@ -64,6 +64,7 @@ from server.core import admission, pg, shielded, write_deadline
 from server.core.errors import (
     BackendUnavailableError,
     GrantBusyError,
+    LoomServerError,
     OrgNotFoundError,
     OrgSuspendedError,
 )
@@ -188,20 +189,19 @@ async def form_body(request: Request) -> dict[str, str]:
 
 def authorization_server_metadata(issuer: str) -> dict[str, Any]:
     """Authorization-server metadata — what the client needs to drive the flow.
-    The authorize and registration endpoints exist only with MCP connect on."""
+    The authorize and registration endpoints exist only with MCP connect on; the
+    `authorization_code` grant also with delegation on, whose bots redeem a code."""
     from server.auth.device import DEVICE_GRANT
 
+    grants = [DEVICE_GRANT, "refresh_token", "client_credentials", machines.TOKEN_EXCHANGE]
+    if settings.oauth_enabled or settings.auth_delegation_enabled:
+        grants.insert(0, "authorization_code")
     meta: dict[str, Any] = {
         "issuer": issuer,
         "token_endpoint": f"{issuer}/oauth/token",
         "device_authorization_endpoint": f"{issuer}/oauth/device_authorization",
         "revocation_endpoint": f"{issuer}/oauth/revoke",
-        "grant_types_supported": [
-            DEVICE_GRANT,
-            "refresh_token",
-            "client_credentials",
-            machines.TOKEN_EXCHANGE,
-        ],
+        "grant_types_supported": grants,
         "response_types_supported": [],  # required by RFC 8414; "code" with MCP connect
         "token_endpoint_auth_methods_supported": ["none", "private_key_jwt"],
         "token_endpoint_auth_signing_alg_values_supported": sorted(machines.KEY_ALGORITHMS),
@@ -213,7 +213,6 @@ def authorization_server_metadata(issuer: str) -> dict[str, Any]:
             "authorization_endpoint": f"{issuer}/oauth/authorize",
             "registration_endpoint": f"{issuer}/oauth/register",
             "response_types_supported": ["code"],
-            "grant_types_supported": ["authorization_code", *meta["grant_types_supported"]],
             "code_challenge_methods_supported": ["S256"],
             "authorization_response_iss_parameter_supported": True,
         }
@@ -1871,7 +1870,7 @@ async def issue_tokens(
     return body
 
 
-def _setting_cap(field: str) -> int:
+def setting_cap(field: str) -> int:
     """A setting's upper bound (its `le=`), whatever a deployment sets it to."""
     metadata = Settings.model_fields[field].metadata
     return int(next(m.le for m in metadata if hasattr(m, "le")))
@@ -1891,8 +1890,8 @@ def _session_row_s() -> int:
     minted, at the setting caps so no setting changed during a roll shortens it."""
     from server.auth.revocation import CLOCK_SKEW_S
 
-    access_ttl = _setting_cap("oauth_access_token_ttl_seconds")
-    leeway = _setting_cap("jwt_leeway_seconds")
+    access_ttl = setting_cap("oauth_access_token_ttl_seconds")
+    leeway = setting_cap("jwt_leeway_seconds")
     # CLOCK_SKEW_S: between the replicas that mint and verify.
     return access_ttl + leeway + CLOCK_SKEW_S + _late_issue_s()
 
@@ -2441,17 +2440,23 @@ def _refused(e: machines.Refused) -> OAuthError:
     return OAuthError(e.error, status, description=e.description)
 
 
-async def _client_credentials_grant(f: dict[str, str], audiences: list[str]) -> dict[str, Any]:
-    """Exchange a bot's key proof for a token within its lifetime limit."""
+def _client_assertion(f: dict[str, str]) -> str:
+    """The form's `private_key_jwt` client assertion; invalid_client without one."""
     assertion = f.get("client_assertion", "")
     if f.get("client_assertion_type") != machines.ASSERTION_TYPE or not assertion:
         raise OAuthError(
             "invalid_client", 401, description="send a private_key_jwt client assertion"
         )
-    since = int(time.time())  # before the bot is read: see _machine_tokens
+    return assertion
+
+
+async def _verified_assertion(
+    assertion: str, client_id: str, audiences: list[str]
+) -> machines.Machine:
+    """The bot a key's client assertion proves, made for one of `audiences`, its `jti`
+    spent once; invalid_client otherwise."""
     try:
-        asked = machines.asked_lifetime(f.get("expires_in"))  # before its assertion is spent
-        m, proof = await machines.verify_assertion(assertion, f.get("client_id", ""), audiences)
+        m, proof = await machines.verify_assertion(assertion, client_id, audiences)
     except machines.Refused as e:
         raise _refused(e) from None
     if not await store.use_once(
@@ -2460,8 +2465,92 @@ async def _client_credentials_grant(f: dict[str, str], audiences: list[str]) -> 
         raise OAuthError(
             "invalid_client", 401, description="this client assertion was used already"
         )
+    return m
+
+
+async def _client_credentials_grant(f: dict[str, str], audiences: list[str]) -> dict[str, Any]:
+    """Exchange a bot's key proof for a token within its lifetime limit."""
+    assertion = _client_assertion(f)
+    since = int(time.time())  # before the bot is read: see _machine_tokens
+    try:
+        asked = machines.asked_lifetime(f.get("expires_in"))  # before its assertion is spent
+    except machines.Refused as e:
+        raise _refused(e) from None
+    m = await _verified_assertion(assertion, f.get("client_id", ""), audiences)
     ttl = machines.token_lifetime(m, asked)
     return await _machine_tokens(m, since, since + ttl, {"by": "key"})
+
+
+async def _delegation_admitted() -> None:
+    """Refuse a delegation grant before anything is read or spent: 503 with a 30-second
+    retry until every live process checks delegation tokens, and `unauthorized_client`
+    while delegation is turned off. Neither is counted in `loom.auth.delegation`: no key
+    is proved yet, so any caller could raise the count."""
+    from server.auth import consent
+
+    if not await machines.fleet_at_cached(consent.DELEGATION_MIGRATION):
+        raise OAuthError(
+            "temporarily_unavailable",
+            503,
+            description="delegation tokens wait until every replica can check them",
+            headers={"Retry-After": "30"},
+        )
+    if not settings.auth_delegation_enabled:
+        raise OAuthError(
+            "unauthorized_client", description="delegation is turned off in this deployment"
+        )
+
+
+async def _delegation_code_grant(f: dict[str, str], audiences: list[str]) -> dict[str, Any]:
+    """A consented bot redeems the code a person's approval sent it, proving its key, for
+    an access token that reads as the person and a refresh grant (`consent.redeem_code`)."""
+    from server.auth import consent
+
+    assertion = _client_assertion(f)
+    since = int(time.time())  # before the bot or the consent is read: see _machine_tokens
+    await _delegation_admitted()
+    m = await _verified_assertion(assertion, f.get("client_id", ""), audiences)
+    try:
+        return await consent.redeem_code(
+            m,
+            code=f.get("code", ""),
+            redirect_uri=f.get("redirect_uri", ""),
+            code_verifier=f.get("code_verifier", ""),
+            since=since,
+        )
+    except machines.Refused as e:
+        raise _refused(e) from None
+    except LoomServerError:  # any failed read, a 504 too: an OAuth client reads `error` only
+        raise _unavailable() from None
+
+
+async def _delegation_exchange_grant(f: dict[str, str], audiences: list[str]) -> dict[str, Any]:
+    """A consented bot exchanges its refresh grant (`subject_token`), with a proof of its
+    key as `actor_token`, for an access token that reads as the person
+    (`consent.exchange`)."""
+    from server.auth import consent
+
+    if (
+        f.get("actor_token_type") != machines.JWT_TOKEN_TYPE
+        or f.get("subject_token_type") != machines.REFRESH_TOKEN_TYPE
+        or not f.get("subject_token")
+    ):
+        raise OAuthError(
+            "invalid_request",
+            description="send the bot's client assertion as actor_token (a jwt) and its "
+            "refresh grant as subject_token (a refresh_token)",
+        )
+    since = int(time.time())  # before the bot or the consent is read: see _machine_tokens
+    await _delegation_admitted()
+    m = await _verified_assertion(f["actor_token"], f.get("client_id", ""), audiences)
+    # Counted against the bot's exchange limit once its key is proved, as a workload's is.
+    await _admit_exchange(m["name"], "")
+    try:
+        return await consent.exchange(m, f["subject_token"], since=since)
+    except machines.Refused as e:
+        raise _refused(e) from None
+    except LoomServerError:  # any failed read, a 504 too: an OAuth client reads `error` only
+        raise _unavailable() from None
 
 
 async def _token_exchange_grant(f: dict[str, str]) -> dict[str, Any]:
@@ -2495,7 +2584,7 @@ async def _token_exchange_grant(f: dict[str, str]) -> dict[str, Any]:
     issued = await _machine_tokens(
         m, since, ends, {"by": "workload", "workload_sub": str(proof["sub"])}, agent, own
     )
-    return {**issued, "issued_token_type": "urn:ietf:params:oauth:token-type:access_token"}
+    return {**issued, "issued_token_type": machines.ACCESS_TOKEN_TYPE}
 
 
 # Seconds both exchange limits count over (LOOM_WORKLOAD_EXCHANGES_PER_*).
@@ -2626,12 +2715,24 @@ async def token(request: Request) -> JSONResponse:
     f = await form_body(request)
     grant_type = f.get("grant_type", "")
     iss = issuer(request)
-    grants = {
-        "authorization_code": _authorization_code_grant,
+    # What a bot's key assertion is made for, so one made for another endpoint is refused.
+    audiences = [f"{iss}/oauth/token", iss]
+    grants: dict[str, Callable[[dict[str, str]], Coroutine[Any, Any, dict[str, Any]]]] = {
+        # A bot proving its key redeems a person's delegation code.
+        "authorization_code": lambda f: (
+            _delegation_code_grant(f, audiences)
+            if f.get("client_assertion") or f.get("client_assertion_type")
+            else _authorization_code_grant(f)
+        ),
         "refresh_token": _refresh_token_grant,
         device.DEVICE_GRANT: device.device_code_grant,
-        "client_credentials": lambda f: _client_credentials_grant(f, [f"{iss}/oauth/token", iss]),
-        machines.TOKEN_EXCHANGE: _token_exchange_grant,
+        "client_credentials": lambda f: _client_credentials_grant(f, audiences),
+        # With an actor token, a consented bot exchanges its refresh grant.
+        machines.TOKEN_EXCHANGE: lambda f: (
+            _delegation_exchange_grant(f, audiences)
+            if f.get("actor_token")
+            else _token_exchange_grant(f)
+        ),
     }
     if grant_type not in grants:
         raise OAuthError("unsupported_grant_type")

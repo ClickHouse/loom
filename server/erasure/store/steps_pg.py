@@ -227,9 +227,12 @@ WHERE org = $1 AND id = $2 AND completed_at IS NULL AND abandoned_at IS NULL
 # `memory_deliveries.targets`' audit-row bit: a copy of `pg_memory.AUDIT_ROW`, which this
 # layer cannot import (pinned equal in test_pg_authority).
 _AUDIT_ROW = 4
+# The key of a memory head after its org.
+_HEAD_KEY = ("namespace", "agent", "user_id", "session_id", "memory_key")
 # The order every locker of heads takes them in: a copy of `pg_memory._KEY_ORDER`,
-# unaliased (pinned equal in test_pg_authority).
-_KEY_ORDER = "ORDER BY org, namespace, agent, user_id, session_id, memory_key"
+# unaliased (pinned equal in test_pg_authority), so a keyset page bounded by `_HEAD_KEY`
+# takes its heads in the order its bound advances.
+_KEY_ORDER = "ORDER BY org, " + ", ".join(_HEAD_KEY)
 
 # The order every locker of knowledge heads takes them in: a copy of
 # `pg_documents._KEY_ORDER`, which this layer cannot import (pinned equal in
@@ -1889,11 +1892,6 @@ _PG_VERIFIER_ROWS: dict[str, tuple[str, tuple[str, ...]]] = {
 # Their rows of any writer that name a user as the verifier, counted in a user scope beside
 # the user's own rows (`pg_memory.delete`) and rewritten by `pg_verified_by.scrub`.
 PG_VERIFIER_CENSUS = {f"verified_by:pg:{t}": "pg_verified_by.scrub" for t in _PG_VERIFIER_ROWS}
-# A head (`c`) of those locked (`l`), by its key.
-_LOCKED_HEAD = (
-    "(c.org, c.namespace, c.agent, c.user_id, c.session_id, c.memory_key) "
-    "= (l.org, l.namespace, l.agent, l.user_id, l.session_id, l.memory_key)"
-)
 
 
 def _verifier_row(table: str) -> str:
@@ -1955,17 +1953,31 @@ def _erased_verifier(table: str) -> str:
     return f"{column} = jsonb_set({column}, '{{{keys}}}', to_jsonb({erased}))"
 
 
-class _Commits(NamedTuple):
-    """Commits by (namespace, seq), as `_of_commits` binds them after the org."""
+def _head_page(made: str, n: int, *, after: bool) -> str:
+    """The statement locking by key up to `$n` heads of org `$1` naming the user (`made` as
+    `_names_verifier`), with `after` only those past the key bound in the five parameters
+    after `$n`, and rewriting them: their keys, in key order."""
+    heads, key = _VERIFIER_HEADS, ", ".join(_HEAD_KEY)
+    where = _names_verifier(heads, made=made)
+    if after:
+        bound = ", ".join(f"${n + i}" for i in range(1, len(_HEAD_KEY) + 1))
+        where += f" AND ({key}) > ({bound})"
+    # A head (`c`) of those locked (`l`), matched by its key.
+    c_key, l_key = (", ".join(f"{alias}.{k}" for k in _HEAD_KEY) for alias in "cl")
+    return (
+        f"WITH locked AS (SELECT org, {key} FROM {heads} WHERE {where} {_KEY_ORDER} "
+        f"LIMIT ${n} FOR UPDATE), done AS (UPDATE {heads} c SET {_erased_verifier(heads)} "
+        f"FROM locked l WHERE (c.org, {c_key}) = (l.org, {l_key}) RETURNING {c_key}) "
+        f"SELECT {key} FROM done ORDER BY {key}"
+    )
 
-    namespaces: list[str]
-    seqs: list[int]
 
-
-def _commits(rows: Sequence[Mapping[str, Any]]) -> _Commits:
-    """The commits of `rows` (each with its `namespace` and `seq`), each once, in order."""
-    pairs = sorted({(str(r["namespace"]), int(r["seq"])) for r in rows})
-    return _Commits([ns for ns, _ in pairs], [seq for _, seq in pairs])
+def _commit_pairs(
+    rows: Sequence[Mapping[str, Any]], pending: Sequence[tuple[str, int]] = ()
+) -> list[tuple[str, int]]:
+    """The commits of `rows` (each with its `namespace` and `seq`) and `pending`, each once,
+    by (namespace, seq)."""
+    return sorted({*pending, *((str(r["namespace"]), int(r["seq"])) for r in rows)})
 
 
 # Each namespace's generation in org `$1`: a commit advances its namespace's generation in its
@@ -1996,80 +2008,140 @@ async def scrub_pg_verifier(
 ) -> int:
     """`<erased>` in place of the user wherever a memory head or journal row of any writer
     names them as its verifier (`spellings`, lower-cased), with `before` only in an
-    attestation made before that time (as `steps_memory.scrub_verifier_by_user`), the
-    step marked in the same transaction, then the wait for the publishers that may still
-    send such a row as it was, so the ClickHouse rewrite after this finds every copy. The
-    rows rewritten; nothing without the Postgres authority."""
+    attestation made before that time (as `steps_memory.scrub_verifier_by_user`), in pages
+    of at most `pg_erasure_page_rows` heads and as many commits' journal rows, each its own
+    transaction followed by the wait for the publishers that may still send a row it
+    rewrote as it was, so the ClickHouse rewrite after this finds every copy. A page holds
+    its heads' locks to its commit, so a commit of one of them waits for one page, not the
+    whole rewrite. Only the last page marks the step, so a Postgres restore to a point
+    between two pages leaves it unmarked and the replay runs it again. The rows rewritten;
+    nothing without the Postgres authority."""
     names = sorted({s for s in spellings if not pg.unstorable(s)})
     if not pg.enabled() or pg.unstorable(org) or not names:
         return 0
     args: list[Any] = [org, names] + ([] if before is None else [to_naive_utc(before)])
+    limit = settings.pg_erasure_page_rows
+    rewritten, last = 0, False
     # The rows of any writer across the org: its own connection, with no statement timeout.
-    async with pg.dedicated(session_class="long") as conn, conn.transaction():
-        earlier = await _earlier_rewrite(conn, org)
-        rewritten, leases = await _rewrite_verifier(conn, args, "" if before is None else "<")
-        await _mark_step(conn, org)
-    await pg.wait_out([*earlier, *leases])
+    async with pg.dedicated(session_class="long") as conn:
+        earlier = await _earlier_fences(conn, org)
+        rewrite = await _VerifierRewrite.scan(conn, args, "" if before is None else "<")
+        while not last:
+            n, leases, last = await rewrite.page(conn, limit)
+            rewritten += n
+            await pg.wait_out([*earlier, *leases])
+            earlier = []
     return rewritten
 
 
-async def _earlier_rewrite(conn: Any, org: str) -> list[float]:
-    """An earlier run of the running step that committed its rewrite (its mark in the saga's
-    ledger row, read before this run marks it) and stopped before its wait, as the leases
-    of the org's deliveries: a publisher that read a row before that commit holds one of
-    them, kept in `fenced_until` by that commit's fence, and this run finds that row
-    rewritten, so it has no commit to read the lease by. An empty list on a first run, or
-    outside a saga."""
-    from server.erasure.store import mutations, pg_ledger
-
-    saga, step = mutations.current_saga()
-    if not (saga and step) or not await pg_ledger.step_marked(conn, org, saga, step):
-        return []
+async def _earlier_fences(conn: Any, org: str) -> list[float]:
+    """What an earlier run of the step may have left in flight, as a lease: a run that
+    committed a page and stopped before its wait (the process died) leaves a publisher that
+    read a row before that commit still sending it, and this run finds the row rewritten,
+    so it has no commit to read the lease by. The page's fence kept that lease in the
+    delivery's `fenced_until` (`fence_deliveries_sql`), which stays until the insert bound
+    has passed after it (`pg_memory.sweep_settled`), so the latest of the org's covers it,
+    a redaction's or another erasure's fence included. The saga's ledger row cannot tell
+    such a run: only the last page marks the step. An empty list when no delivery of the
+    org is fenced."""
     left = await conn.fetchval(
-        f"SELECT max({pg.LEASE_LEFT_S}) FROM loom.memory_deliveries d WHERE d.org = $1", org
+        "SELECT extract(epoch FROM max(d.fenced_until) - now()) "
+        "FROM loom.memory_deliveries d WHERE d.org = $1",
+        org,
     )
     return [] if left is None else [float(left)]
 
 
-async def _rewrite_verifier(conn: Any, args: list[Any], made: str) -> tuple[int, list[float]]:
-    """`scrub_pg_verifier`'s rewrite in its transaction, of the rows naming the user (`args`,
-    `made` as `_names_verifier`). The journal is scanned first, under no lock: a journal
-    row the scan missed is numbered past its namespace's generation read before it
-    (`_ORG_GENERATIONS`). Then the locks, in a commit's order as a redaction takes them:
-    the heads by key, rewritten as they are locked; under them, the journal rows numbered
-    past those generations, read by seq, among them any that a commit carrying a head's
-    attestation forward wrote before the lock; then the deliveries of the commits whose
-    journal rows name the user, by seq, fenced (`fence_deliveries_sql`) with their leases
-    read, and those commits' markers and late-stamped journal rows. A drop's carry-forward
-    copies a journal row under its seq, so the rewrite of the commits' rows after the locks
-    reaches each copy. A user who verified nothing leaves no lock taken. The rows rewritten
+class _VerifierRewrite:
+    """`scrub_pg_verifier`'s rewrite of the rows naming the user (`args`, `made` as
+    `_names_verifier`), a page at a time, and what its pages have left: the heads past the
+    key of the last one a page locked (`after`) until a page finds the last of them, and the
+    commits whose journal rows name the user (`pending`, by (namespace, seq)), each found by
+    the scan before the first page or by a page's read under its heads' locks."""
+
+    def __init__(
+        self,
+        args: list[Any],
+        made: str,
+        seen: Sequence[Mapping[str, Any]],
+        found: Sequence[Mapping[str, Any]],
+    ) -> None:
+        self.args = args
+        self.made = made
+        # Each namespace's generation read before the journal's last read: a journal row
+        # that read missed is numbered past it (`_ORG_GENERATIONS`).
+        self.seen = seen
+        self.pending = _commit_pairs(found)
+        self.after: tuple[str, ...] | None = None
+        self.heads_left = True
+
+    @classmethod
+    async def scan(cls, conn: Any, args: list[Any], made: str) -> _VerifierRewrite:
+        """The journal's rows naming the user, scanned under no lock before the first page,
+        after the generations: a commit on a head between the scan and the head's lock is
+        numbered past them."""
+        journal = _VERIFIER_JOURNAL
+        seen = await conn.fetch(_ORG_GENERATIONS, args[0])
+        found = await conn.fetch(
+            f"SELECT namespace, seq FROM {journal} WHERE {_names_verifier(journal, made=made)}",
+            *args,
+        )
+        return cls(args, made, seen, found)
+
+    async def page(self, conn: Any, limit: int) -> tuple[int, list[float], bool]:
+        """The next page in its own transaction, committed on return, its locks taken in a
+        commit's order as a redaction takes them: up to `limit` heads by key, rewritten as
+        they are locked; under them, the journal rows numbered past the generations read
+        before the last read, by seq, among them any that a commit carrying a head's
+        attestation forward wrote before the lock; then up to `limit` of the commits found,
+        by (namespace, seq), with their deliveries, markers and journal rows
+        (`_rewrite_commits`). The rows rewritten, the leases read, and whether this was the
+        last page, which marks the step in its transaction."""
+        org, n = self.args[0], len(self.args) + 1
+        rewritten = 0
+        async with conn.transaction():
+            if self.heads_left:
+                bound = list(self.after or ())
+                locked = await conn.fetch(
+                    _head_page(self.made, n, after=bool(bound)), *self.args, limit, *bound
+                )
+                rewritten = len(locked)
+                self.heads_left = rewritten == limit
+                if locked:
+                    self.after = tuple(locked[-1][k] for k in _HEAD_KEY)
+            seen = await conn.fetch(_ORG_GENERATIONS, org)
+            since = await conn.fetch(
+                _journal_since(self.made, n),
+                *self.args,
+                [r["scope"] for r in self.seen],
+                [r["generation"] for r in self.seen],
+            )
+            self.seen = seen
+            if since:
+                self.pending = _commit_pairs(since, self.pending)
+            batch, self.pending = self.pending[:limit], self.pending[limit:]
+            journal_rows, leases = await _rewrite_commits(conn, org, batch)
+            last = not (self.heads_left or self.pending)
+            if last:
+                await _mark_step(conn, org)
+        return rewritten + journal_rows, leases, last
+
+
+async def _rewrite_commits(
+    conn: Any, org: str, commits: Sequence[tuple[str, int]]
+) -> tuple[int, list[float]]:
+    """The journal rows of `commits` (namespace, seq) rewritten in the caller's transaction,
+    after their deliveries are locked by seq and fenced (`fence_deliveries_sql`) with their
+    leases read, and their markers and late-stamped journal rows locked. A drop's
+    carry-forward copies a journal row under its seq, so the rewrite of the commits' rows
+    after the locks reaches each copy. With no commit, no lock is taken. The rows rewritten
     and the leases read."""
-    org = args[0]
-    heads, journal = _VERIFIER_HEADS, _VERIFIER_JOURNAL
-    seen = await conn.fetch(_ORG_GENERATIONS, org)
-    found = await conn.fetch(
-        f"SELECT namespace, seq FROM {journal} WHERE {_names_verifier(journal, made=made)}", *args
-    )
-    status = await conn.execute(
-        "WITH locked AS (SELECT org, namespace, agent, user_id, session_id, memory_key "
-        f"FROM {heads} WHERE {_names_verifier(heads, made=made)} {_KEY_ORDER} FOR UPDATE) "
-        f"UPDATE {heads} c SET {_erased_verifier(heads)} FROM locked l WHERE {_LOCKED_HEAD}",
-        *args,
-    )
-    rewritten = int(status.split()[-1])
-    since = await conn.fetch(
-        _journal_since(made, len(args) + 1),
-        *args,
-        [r["scope"] for r in seen],
-        [r["generation"] for r in seen],
-    )
-    commits = _commits([*found, *since])
-    if not commits.seqs:
-        return rewritten, []
+    if not commits:
+        return 0, []
     # Fenced as a redaction fences them: a lane that claimed one before this rewrite holds
     # the row as it was, and under its old token can no longer renew its lease past the
     # one read here, so the wait after the commit outlasts its send.
-    by_commit = (org, commits.namespaces, commits.seqs)
+    by_commit = (org, [ns for ns, _ in commits], [seq for _, seq in commits])
     owed = await conn.fetch(
         fence_deliveries_sql(_of_commits("d."), lease_left=pg.LEASE_LEFT_S), *by_commit
     )
@@ -2077,11 +2149,11 @@ async def _rewrite_verifier(conn: Any, args: list[Any], made: str) -> tuple[int,
     await conn.execute(lock_late_sql(_of_commits("r.")), *by_commit)
     # Matched by commit alone: a journal row's copies hold its row, so each names the user
     # as the row read did.
+    journal = _VERIFIER_JOURNAL
     status = await conn.execute(
         f"UPDATE {journal} SET {_erased_verifier(journal)} WHERE {_of_commits()}", *by_commit
     )
-    rewritten += int(status.split()[-1])
-    return rewritten, [float(r["left_s"]) for r in owed if r["left_s"] is not None]
+    return int(status.split()[-1]), [float(r["left_s"]) for r in owed if r["left_s"] is not None]
 
 
 async def _count_verifiers(

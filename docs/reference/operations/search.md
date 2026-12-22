@@ -25,7 +25,7 @@ Search every plane of the caller's Loom content in one call.
 | `contains_whole` | `bool` | `False` | With contains: match the literal only where no ASCII letter, digit, '_', '-', or '.' or ':' before a letter or digit continues it on either side; default false. |
 | `match` | `Literal['any', 'all']` | `'any'` | all: keep only knowledge chunks whose text or context holds every word of the query; the other sections are skipped. |
 | `uri_prefix` | `list[str]` | *(computed)* | Keep only documents whose address starts with one of these prefixes (at most 8); the other sections are skipped. |
-| `literal` | `Literal['auto', 'off']` | `'off'` | auto: identifier-shaped words of the query (ids, symbols, file names, quoted text) also run as whole-identifier passes over the documents, and their hits rank first; off: no such passes. |
+| `literal` | `Literal['auto', 'off']` | `'auto'` | auto: identifier-shaped words of the query (ids, symbols, file names, quoted text) also run as whole-identifier passes over the documents, and their hits rank first; off: no such passes. |
 | `min_similarity` | `float \| None` | `None` | Knowledge hits under this similarity are left out and counted in `coverage.trimmed.below_floor`; 0 turns the floor off. |
 | `top_k` | `int` | `5` | At most this many hits per section (1 to `search_top_k_max`, 100 by default); conversations cap it at 200, tracker search at 50, duplicate checks at 10. |
 | `tags` | `list[str]` | *(computed)* | Tag filter for the memory and knowledge legs, any one of these (every one under `tags_every`); profile, conversations and tracker search ignore it. |
@@ -108,7 +108,7 @@ Options both take that this op reads otherwise than [`knowledge.search`](knowled
 | `abstain_code` | `str \| None` | `page_expired` when the request's `page` is unknown, expired or parked for another caller, with no hits: run the search again. |
 | `set_changed` | `bool \| None` | On a later page of a search ordered by date: true when a document it lists was written, or its scope (namespaces, sources) changed, since the first page was read, so the pages may miss or repeat a document; false when neither. |
 | `memory` | `SearchSection` | The `memory.search` result plus the scoped repository's decisions, rendered as a reader block, without the hits the calibration flagged below its threshold (unless every hit is flagged). |
-| `knowledge` | `SearchSection` | The `knowledge.search` result plus the scoped repository's documents, hits below the knowledge similarity floor (`min_similarity`) dropped and counted in `below_floor_dropped` (absent when none was), a literal match never among them. |
+| `knowledge` | `SearchSection` | The `knowledge.search` result plus the scoped repository's documents, less the hits under the similarity floor (`min_similarity`), which keeps a literal match and, under the default `literal: "auto"`, a match by words or by key. |
 | `profile` | `dict[str, Any]` | Profile sections whose label or text matches the query words, then by meaning. |
 | `conversations` | `dict[str, Any]` | The `conversation.search` hits under `results`. |
 | `catalog` | `CatalogSearchSection \| None` | Catalogue cards the query names, then those whose line it means at the catalogue similarity floor (`mcp_loom_search_catalog_min_similarity`) or above, each as its reader is shown it. |

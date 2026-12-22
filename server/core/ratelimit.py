@@ -289,12 +289,17 @@ def caller_org(auth: Any) -> str | None:
 
 
 def caller_credential(auth: Any) -> str | None:
-    """The credential a call's subject bucket is keyed on: the end-user issuer
-    (`impersonated_by`) when there is one, else the bearer's subject. None with no token,
-    and for a trusted caller (`LOOM_TRUSTED_CALLERS`)."""
+    """The credential a call's subject bucket is keyed on: a delegation token's bot
+    (`act`), the end-user issuer (`impersonated_by`) when there is one, else the bearer's
+    subject. None with no token, and for a trusted caller (`LOOM_TRUSTED_CALLERS`)."""
     if auth is None:
         return None
-    credential = str(getattr(auth, "impersonated_by", "") or getattr(auth, "subject", "") or "")
+    credential = str(
+        getattr(auth, "act", "")
+        or getattr(auth, "impersonated_by", "")
+        or getattr(auth, "subject", "")
+        or ""
+    )
     if not credential or credential in settings.trusted_callers_set:
         return None
     return credential
