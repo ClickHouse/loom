@@ -1370,6 +1370,10 @@ SCIM provisioning for every person, a connection serves only while the org holds
 token of its own (below). The rules are in
 [security](../architecture/security.md#an-orgs-own-sign-in-connection).
 
+A call that answers 503 with `outcome_unknown: true` may have made its change: read the
+connection with `org.sso.get` before sending it again
+([a write sent alone](../architecture/storage-authority.md#a-write-sent-alone)).
+
 ### An org's own SCIM token
 
 The org's admin can also let the org's own provider deprovision the org's people:
@@ -1381,6 +1385,10 @@ The org's admin can also let the org's own provider deprovision the org's people
 3. To rotate, issue a second token, switch the provider to it, then call `org.scim.revoke`
    with the first one's `token_id`. With no `token_id` it revokes every token of the org. A
    revoked token is refused at its next request.
+
+An `org.scim.issue` that answers 503 with `outcome_unknown: true` may have left a live token
+nobody was shown: revoke every token of the org, then issue again
+([a write sent alone](../architecture/storage-authority.md#a-write-sent-alone)).
 
 The token reads and writes only the org's own SCIM users. A deactivation or delete through
 it revokes the person's subjects and stops their connected accounts in that org alone; the

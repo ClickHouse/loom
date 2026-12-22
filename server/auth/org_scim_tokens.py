@@ -75,14 +75,15 @@ async def org_of(presented: str) -> str | None:
 
 
 async def issue(org: str) -> tuple[str, str]:
-    """A new token of `org`, stored as its id: the token, shown once, and its id."""
+    """A new token of `org`, stored as its id: the token, shown once, and its id. A commit
+    whose answer was lost (`outcome_unknown`) may leave a live token nobody was shown."""
     from server.auth import authz
 
     token = PREFIX + secrets.token_hex(32)
     token_id = id_of(token)
     with authz.identity_write(org):  # the org's person decisions read its users from now on
         try:
-            await pg.execute(
+            await pg.execute_in_transaction(
                 "INSERT INTO loom.org_scim_tokens (org, token_hash) VALUES ($1, $2)", org, token_id
             )
         finally:
@@ -98,9 +99,9 @@ async def revoke(org: str, token_id: str) -> int:
     with authz.identity_write(org):  # its active users admit nobody once none is live
         try:
             if token_id:
-                done = await pg.execute(_REVOKE_ONE, org, token_id)
+                done = await pg.execute_in_transaction(_REVOKE_ONE, org, token_id)
             else:
-                done = await pg.execute(_REVOKE_ALL, org)
+                done = await pg.execute_in_transaction(_REVOKE_ALL, org)
         finally:
             _INDEX.note_change()
     return int(done.split()[-1])

@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 import uuid
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from typing import Any
 
 import asyncpg
@@ -74,6 +76,10 @@ class _Table:
         found = [r for r in self.rows.values() if r["org"] == args[0]]
         return [dict(r) for r in sorted(found, key=lambda r: r["connection_id"])]
 
+    @asynccontextmanager
+    async def transaction(self) -> AsyncIterator[_Table]:
+        yield self
+
     async def fetchrow(self, sql: str, *args: Any) -> dict[str, Any] | None:
         self.statements.append(sql)
         org, cid, issuer, client_id, sealed, domains, jit, group, enabled = args
@@ -122,8 +128,8 @@ def table(monkeypatch: pytest.MonkeyPatch) -> _Table:
     t = _Table()
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg, "fetch", t.fetch)
-    monkeypatch.setattr(pg, "fetchrow", t.fetchrow)
-    monkeypatch.setattr(pg, "execute", t.execute)
+    monkeypatch.setattr(pg, "transaction", t.transaction)
+    monkeypatch.setattr(pg, "execute_in_transaction", t.execute)
     monkeypatch.setattr(settings, "org_host_suffix", "loom.example")
     monkeypatch.setattr(settings, "oidc_issuer", "https://idp.deployment.example")
     monkeypatch.setattr(settings, "oauth_login_provider", "password")

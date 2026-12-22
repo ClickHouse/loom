@@ -10,7 +10,9 @@ boot): the statement timeout does not cover its standby wait, which ends at the
 standbys' flush or at the client's command timeout, a cancel that leaves the commit on
 the primary alone and raises. `transaction` reports it `outcome_unknown`; a single
 statement outside one reports it as not committed, so it writes only what a failover
-may lose: a lease, a claim, a counter.
+may lose: a lease, a claim, a counter. A setting, a credential, a grant or a record is
+written in a `transaction`, one statement alone through `execute_in_transaction`
+(`tests/unit/test_pg_durable_writes.py` lists every single-statement write).
 
 A failure to reach Postgres answers 503 POSTGRES_UNAVAILABLE: with the authority
 down, writes and authoritative reads fail closed, never fall back to ClickHouse.
@@ -1888,6 +1890,14 @@ async def execute(sql: str, *args: Any) -> str:
         except Exception as e:
             _raise_if_unavailable(e)
             raise
+
+
+async def execute_in_transaction(sql: str, *args: Any) -> str:
+    """`execute` in a `transaction` of its own, for one statement that writes what a
+    failover must not lose: a commit whose answer was lost is `outcome_unknown`, which
+    `execute` reports as not committed."""
+    async with transaction() as conn:
+        return str(await conn.execute(sql, *args))
 
 
 # Seconds a holder of a delivery `d` may still send: its lease, or the last moment one

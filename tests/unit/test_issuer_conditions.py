@@ -86,7 +86,7 @@ def op_endpoint(monkeypatch: pytest.MonkeyPatch) -> TestClient:
     async def no_statement(*_: Any, **__: Any) -> Any:
         raise AssertionError("a refused call sends no statement")
 
-    for name in ("fetch", "fetchrow", "execute"):
+    for name in ("fetch", "transaction", "execute_in_transaction"):
         monkeypatch.setattr(pg, name, no_statement)
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: False)

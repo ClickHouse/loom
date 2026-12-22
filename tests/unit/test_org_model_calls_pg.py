@@ -118,7 +118,7 @@ def db(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Postgres]:
 
     db = _Postgres()
     monkeypatch.setattr(pg, "enabled", lambda: True)
-    monkeypatch.setattr(pg, "execute", db.execute)
+    monkeypatch.setattr(pg, "execute_in_transaction", db.execute)
     monkeypatch.setattr(pg, "fetch", db.fetch)
     monkeypatch.setattr(grant_claims, "model_calls_change", held)
     monkeypatch.setattr("server.core.ch.get_client", lambda: _Refusing())
@@ -304,7 +304,10 @@ def test_clickhouse_only_reads_and_writes_clickhouse_and_no_postgres(
         raise AssertionError("a Postgres statement under ClickHouse-only")
 
     monkeypatch.setattr(pg, "enabled", lambda: False)
-    for name in ("fetch", "fetchval", "fetchrow", "execute", "transaction", "fetch_rows"):
+    for name in (
+        *("fetch", "fetchval", "fetchrow", "fetch_rows"),
+        *("execute", "execute_in_transaction", "transaction"),
+    ):
         monkeypatch.setattr(pg, name, refused)
     ch = _DropCH([])
     asyncio.run(q.drop_waiting(frozenset({"acme"}), older_than_days=7, ch=ch))

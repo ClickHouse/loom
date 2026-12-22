@@ -139,8 +139,7 @@ def table(monkeypatch: pytest.MonkeyPatch) -> Any:
     t = _Table()
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg, "fetch", t.fetch)
-    monkeypatch.setattr(pg, "fetchrow", t.fetchrow)
-    monkeypatch.setattr(pg, "execute", t.execute)
+    monkeypatch.setattr(pg, "execute_in_transaction", t.execute)
     monkeypatch.setattr(pg, "transaction", t.transaction)
     monkeypatch.setattr(settings, "jwt_end_user_issuers_json", "")
 
@@ -282,8 +281,8 @@ async def test_clickhouse_alone_has_no_issuer_rows_and_reads_no_store(
         raise AssertionError("ClickHouse alone reads no issuer row")
 
     monkeypatch.setattr(pg, "enabled", lambda: False)
-    monkeypatch.setattr(pg, "fetch", no_store)
-    monkeypatch.setattr(pg, "fetchrow", no_store)
+    for name in ("fetch", "transaction", "execute_in_transaction"):
+        monkeypatch.setattr(pg, name, no_store)
     monkeypatch.setattr(settings, "jwt_end_user_issuers_json", "")
     for call in (
         handlers.handle_set(_set()),
