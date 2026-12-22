@@ -2236,7 +2236,7 @@ lives whatever `auth_delegation_token_ttl_s` was when it was minted. With the se
 the newer build refuses every delegation token on each request and mints none, so once the
 last one has expired no older build sees one: it would serve such a token as the person's
 own, without the bot's checks ([rolling upgrades](../architecture/rolling-upgrades.md),
-rule 626). The consents and the bots' refresh grants keep: turn the setting on again once
+rule 627). The consents and the bots' refresh grants keep: turn the setting on again once
 the newer build serves alone.
 
 There are no down-migrations. To return to an earlier schema, restore a backup taken

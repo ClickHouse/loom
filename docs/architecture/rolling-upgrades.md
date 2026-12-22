@@ -14003,7 +14003,7 @@ in ClickHouse as before.
      N's default and the listing's cursor, `tests/unit/test_knowledge_gaps.py` the gap
      rule, and the mixed-version gate does not check this rule.
 
-626. **A bot exchanges a person's consent for tokens that read as them once every process
+627. **A bot exchanges a person's consent for tokens that read as them once every process
      checks them** (`336_delegation_gate.sql`, no statement; `consent.DELEGATION_MIGRATION`).
      N mints delegation tokens: `sub` and `creator` the person, `act` the bot,
      `delegation_id` and the token's parent the consent, and `ceiling_bound`. N-1 knows no
@@ -14141,7 +14141,7 @@ third process of this build with a changed dashboard bundle and one no-op migrat
 - while a base build without the delegation gate serves, this build answers a bot's
   delegation code redemption and token exchange with a 503 `temporarily_unavailable` and
   a 30-second retry, and once the base build stops answers both `unauthorized_client`, as
-  delegation is off (`delegation_waits_for_the_fleet`, rule 626; skipped where the base
+  delegation is off (`delegation_waits_for_the_fleet`, rule 627; skipped where the base
   build has the gate);
 - a report filed through this build that cites a schema check's result is served by
   this build with the reference, and this build takes more evidence on it; a base build

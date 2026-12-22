@@ -156,7 +156,7 @@ first turns the setting off and waits 15 minutes, the longest a delegation token
 (`consent.TOKEN_TTL_MAX_S`), since `auth_delegation_token_ttl_s` may have been lowered
 after a token was minted: every delegation token is then refused or expired, and the
 consents and refresh grants wait for the newer build
-([rolling upgrades](rolling-upgrades.md), rule 626).
+([rolling upgrades](rolling-upgrades.md), rule 627).
 
 ## Rejected alternatives
 
