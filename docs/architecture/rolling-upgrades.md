@@ -14475,8 +14475,11 @@ in ClickHouse as before.
      connection and carries a verified email as it refuses one that holds a token, and
      retires its refresh token the same way. On N a sign-in in flight whose record holds
      a token that does not open starts again at the account link, the org-host hand-off
-     and the org chooser, its connect approval mints no code, and its device approval is
-     saved as a denial, which every build answers `access_denied`. A call is answered by
+     and the org chooser, and its connect approval mints no code. A device approval in
+     flight when the root secret is replaced answers the expired page on both builds,
+     since the user code that finds its record is keyed with that secret, and its device
+     code lapses; N saves an approval whose record it finds with a token that does not
+     open as a denial, which every build answers `access_denied`. A call is answered by
      the build of the replica it reaches, so each holds for every call once every replica
      runs N. A refresh grant, a code, a device grant and a sign-in record are the same on
      both builds, and the mark of a token that does not open is computed at each read

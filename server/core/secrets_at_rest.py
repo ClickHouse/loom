@@ -57,7 +57,7 @@ def unseal(purpose: str, enc: str, *, warn: bool = True) -> str:
 
 def unseal_or_lost(purpose: str, enc: str) -> tuple[str, bool]:
     """`unseal`'s answer, and whether `enc` is a sealed value that does not open. For a
-    caller that must not take a credential a rotated secret lost for one never stored:
+    caller that must tell a credential a rotated secret lost from one never stored:
     `unseal` answers '' for both."""
     plain = unseal(purpose, enc)
     return plain, bool(enc) and not plain  # `seal` writes '' only for ''

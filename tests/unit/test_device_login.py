@@ -31,11 +31,15 @@ from server.auth import (
 )
 from server.auth.jwt import mint_token
 from server.auth.passwords import hash_password
-from server.core.secrets_at_rest import seal
 from server.identity.app import password_link
 from tests.unit import org_connection_fake
 from tests.unit.clock_fake import ManualClock
-from tests.unit.oauth_store_fake import MemoryOAuthStore, oauth_app
+from tests.unit.oauth_store_fake import (
+    ANOTHER_ROOT,
+    MemoryOAuthStore,
+    oauth_app,
+    sealed_under_another_root,
+)
 from tests.unit.security_headers import assert_security_headers
 
 pytestmark = pytest.mark.usefixtures("auth_attempts")
@@ -2813,20 +2817,11 @@ def rows(_world, monkeypatch) -> _RowStore:
     return store
 
 
-_ANOTHER_ROOT = "a-root-secret-this-deployment-did-not-seal-with"
-
-
 def _rotate_the_root_secret(monkeypatch, *, previous: str = "") -> None:
     """The deployment runs under another root secret. With no `previous` one, what the
     root before it sealed does not open."""
-    monkeypatch.setattr(oauth.settings, "jwt_secret", _ANOTHER_ROOT)
+    monkeypatch.setattr(oauth.settings, "jwt_secret", ANOTHER_ROOT)
     monkeypatch.setattr(oauth.settings, "jwt_secret_previous", previous)
-
-
-def _sealed_under_another_root(monkeypatch, token: str) -> str:
-    with monkeypatch.context() as m:
-        m.setattr(oauth.settings, "jwt_secret", _ANOTHER_ROOT)
-        return seal(oauth_store.UPSTREAM_PURPOSE, token)
 
 
 def _idp_asked(monkeypatch) -> list[str]:
@@ -3136,7 +3131,7 @@ def test_a_device_approval_whose_idp_token_does_not_open_is_a_denial(
     c = _client()
     grant = _start(c)
     page = _sso_round_trip(c, grant["user_code"])
-    store.change("device", upstream_refresh=_sealed_under_another_root(monkeypatch, "idp-r1"))
+    store.change("device", upstream_refresh=sealed_under_another_root(monkeypatch, "idp-r1"))
     r = _approve(c, grant["user_code"], page.text)
     assert r.status_code == 200 and "<h2>Denied</h2>" in r.text
     (denied,) = store.records("device").values()

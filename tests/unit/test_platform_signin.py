@@ -28,14 +28,14 @@ from server.auth import (
     sso_links,
 )
 from server.auth.jwt import verify_token
-from server.auth.oauth_store import UPSTREAM_PURPOSE, token_id
+from server.auth.oauth_store import token_id
 from server.core import cell, org_registry
 from server.core.errors import BackendUnavailableError
-from server.core.secrets_at_rest import open_sealed, seal
+from server.core.secrets_at_rest import open_sealed
 from server.main import attach_browser_middleware
 from server.observability import metrics
 from server.settings import settings
-from tests.unit.oauth_store_fake import MemoryOAuthStore, oauth_app
+from tests.unit.oauth_store_fake import MemoryOAuthStore, oauth_app, sealed_under_another_root
 
 pytestmark = pytest.mark.usefixtures("subjects_not_revoked", "auth_attempts")
 
@@ -265,9 +265,7 @@ def test_an_org_host_refuses_an_account_of_another_org(
 def _lose_the_idp_token(monkeypatch: pytest.MonkeyPatch, kind: str) -> None:
     """The pending `kind` record holds its IdP token sealed under a root secret this
     deployment does not hold."""
-    with monkeypatch.context() as m:
-        m.setattr(settings, "jwt_secret", "a-root-secret-this-deployment-did-not-seal-with")
-        sealed = seal(UPSTREAM_PURPOSE, "upstream")
+    sealed = sealed_under_another_root(monkeypatch, "upstream")
     keeper = oauth.store.keeper
     for key in [k for k in keeper if k.startswith("pending:")]:
         record = json.loads(keeper[key])
