@@ -3468,6 +3468,7 @@ def _owed_held_heads(
                 "source_uri": uri,
                 "artifact_sha256": "",
                 "mine": before is None or at < before,
+                "theirs": False,
             }
             for uri, at in committed.items()
         ]

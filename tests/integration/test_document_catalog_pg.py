@@ -574,7 +574,8 @@ async def test_a_users_read_of_the_held_heads_not_yet_published_answers_every_wr
     """The read of the held heads a delivery still owes answers, for a user, each such head
     of any writer with its original, and says which are the user's: those they wrote and
     those that name them. With no user every head is the scope's. A head whose delivery
-    settled is published, and is not among them."""
+    settled is published, and is not among them. It also says which are another writer's
+    that name nobody of the user's: the third head for the user, and none with no user."""
     org = unique_org("catalog-pg")
     heads = {
         "doc://written.md": ("ana", {}, False),
@@ -617,8 +618,14 @@ async def test_a_users_read_of_the_held_heads_not_yet_published_answers_every_wr
     assert {r["source_uri"]: r["blob_path"] for r in of_user} == {
         uri: hashlib.sha256(uri.encode()).hexdigest() for uri in owed
     }
+    assert {r["source_uri"]: r["theirs"] for r in of_user} == {
+        "doc://written.md": False,
+        "doc://named.md": False,
+        "doc://theirs.md": True,
+    }
     of_scope = await steps_pg.held_unpublished_heads(org, [NS], [], sorted(heads), [])
     assert {r["source_uri"]: r.get("mine") for r in of_scope} == dict.fromkeys(owed, True)
+    assert {r["source_uri"]: r["theirs"] for r in of_scope} == dict.fromkeys(owed, False)
 
 
 async def test_the_postgres_delete_of_rows_naming_a_deleted_object_deletes_only_those(

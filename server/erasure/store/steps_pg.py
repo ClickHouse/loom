@@ -1026,17 +1026,24 @@ async def held_unpublished_heads(
     namespace's, whose text was stored again from the bound on is not among them. The
     other heads are answered too, the other writers' and those the erasure did not
     cover: a hold keeps the originals they name whoever uploaded the same bytes,
-    whenever."""
+    whenever.
+
+    Each row also carries `theirs`: false with no `spellings`; with them, true of every
+    head those users did not write and that names none of them, whatever its times,
+    since `before` is no part of it. Such a head is a held document of a user's scope
+    where ClickHouse stores a row of the user's at its address
+    (`steps_held._unpublished`)."""
     if not pg.enabled() or pg.unstorable(org):
         return []
     names = [n for n in namespaces if not pg.unstorable(n)]
     if not names:
         return []
     args: list[Any] = [org, names, list(tags), list(uris), list(prefixes)]
-    mine, wrote = "true", "lower(h.user_id) = ANY($6::text[])"
+    mine, theirs, wrote = "true", "false", "lower(h.user_id) = ANY($6::text[])"
     if spellings:
         # A head that names nobody compares NULL, which is not the user's.
         mine = f"COALESCE({wrote} OR {pg_document_person('$6')}, false)"
+        theirs = f"NOT {mine}"  # before the bound joins `mine`: the bound is in no part of it
         args.append([s for s in spellings if not pg.unstorable(s)])
     if before is not None:
         # In the column, not a condition on the rows: a head the erasure did not cover is
@@ -1062,7 +1069,7 @@ async def held_unpublished_heads(
         "ARRAY(SELECT jsonb_array_elements_text(COALESCE(h.row->'tags', '[]'::jsonb))) AS tags, "
         "COALESCE(h.row->>'blob_path', '') AS blob_path, "
         "COALESCE(h.row->>'artifact_sha256', '') AS artifact_sha256, "
-        f"{mine} AS mine "
+        f"{theirs} AS theirs, {mine} AS mine "
         "FROM loom.knowledge_heads h WHERE h.org = $1 AND h.namespace = ANY($2::text[]) "
         "AND ((h.row->'tags') ?| $3::text[] OR h.source_uri = ANY($4::text[]) "
         "OR EXISTS (SELECT 1 FROM unnest($5::text[]) AS p WHERE starts_with(h.source_uri, p))) "
