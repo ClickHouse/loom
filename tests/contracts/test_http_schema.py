@@ -78,16 +78,12 @@ def transport(monkeypatch: pytest.MonkeyPatch):
     ]
     assert request["type"] == "object"
     request["additionalProperties"] = False
-    # The generated bodies leave out `ReplyResume.model_fields` (`reply_chars` and the three
-    # resume fields) and `audience`, whose answers these cases cannot assert. A budget below
-    # the synthetic reply refuses it (tests/unit/test_reply_budget_receipts.py). Only a cut's
-    # `next` sends the resume fields: a `reply_offset` past the one row serves an empty page,
-    # and a nonzero `reply_item_offset` or a `reply_set` without a `reply_offset` is refused
-    # (tests/unit/test_reply_resume.py). Every audience is refused here, since no group has
-    # members and no person, directory or grant can be read (tests/unit/test_reach_audience.py,
-    # tests/integration/test_audience_reads.py). The HTTP transport validates the body and
-    # resolves an audience in the token's org before authorization, so those 422s answer
-    # ahead of the cross-scope case's 403.
+    # Left out: `ReplyResume.model_fields`, which only a cut's `next` sends (a budget below the
+    # synthetic reply or a `reply_offset` past its one row answers otherwise, and the request
+    # schema does not state the validator's 422 for a nonzero `reply_item_offset` or a
+    # `reply_set` without `reply_offset`), and `audience`, which no group, person or grant here
+    # satisfies. Their answers: tests/unit/test_reply_resume.py,
+    # tests/unit/test_reply_budget_receipts.py, tests/unit/test_reach_audience.py.
     for name in [*ReplyResume.model_fields, *AudienceInput.model_fields]:
         del request["properties"][name]
     for field in request["properties"].values():

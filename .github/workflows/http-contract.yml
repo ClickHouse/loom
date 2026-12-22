@@ -9,6 +9,9 @@ on:
       - server/auth/**
       - server/memory/api/models_blacklist.py
       - server/memory/app/blacklist.py
+      - server/core/read_envelope.py
+      - server/operations/arguments.py
+      - server/operations/reply_shape.py
       - tests/contracts/**
       - tests/__init__.py
       - tests/_loop_state.py
@@ -33,6 +36,9 @@ on:
       - server/auth/**
       - server/memory/api/models_blacklist.py
       - server/memory/app/blacklist.py
+      - server/core/read_envelope.py
+      - server/operations/arguments.py
+      - server/operations/reply_shape.py
       - tests/contracts/**
       - tests/__init__.py
       - tests/_loop_state.py
