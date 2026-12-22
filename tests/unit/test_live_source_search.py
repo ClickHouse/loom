@@ -370,8 +370,8 @@ def indexed(monkeypatch):
         return dict.fromkeys(namespaces, 1)
 
     monkeypatch.setattr(auth_fanout, "namespaces_to_search", namespaces)
-    # The catalogue section resolves the knowledge scope itself: `_prepare_knowledge`
-    # above hands it no resolved request.
+    # The catalogue section resolves the knowledge scope itself: the `_prepare_knowledge`
+    # stub (`knowledge_scope`) hands it no resolved request.
     monkeypatch.setattr(knowledge_search, "namespaces_to_search", namespaces)
     monkeypatch.setattr(catalog_section.catalog_store, "live_lines", catalog_lines)
     monkeypatch.setattr(catalog_section, "search", no_cards)
