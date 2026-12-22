@@ -200,7 +200,8 @@ def whole_response(answer: runtime.Answer, request_id: str = "<request_id>") -> 
         for chunk in ():
             yield chunk
 
-    held = SimpleNamespace(
-        answer=answer, close=lambda _error: None, row=SimpleNamespace(request_id=request_id)
-    )
+    async def close(_error: BaseException | None) -> None:
+        return None
+
+    held = SimpleNamespace(answer=answer, close=close, row=SimpleNamespace(request_id=request_id))
     return asyncio.run(routes._whole(ended(), held))  # type: ignore[arg-type]

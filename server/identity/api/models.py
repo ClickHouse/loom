@@ -33,7 +33,7 @@ from server.memory.domain.proposal_policy import ProposalPolicy
 from server.memory.domain.rerank_names import RerankName
 from server.operations.arguments import PerItemInput
 from server.operations.base import MCP_HIDDEN, GrantRoleStr
-from server.operations.reply_shape import ReplyChars
+from server.operations.reply_shape import ReplyResume
 
 VisibilityStr = Literal["private", "public"]
 # What lives in the namespace. 'memory' is the agent-memory default; 'code'
@@ -431,7 +431,7 @@ class NamespaceListOutput(BaseModel):
     truncated: bool = False
 
 
-class NamespaceGetInput(ReplyChars, PerItemInput):
+class NamespaceGetInput(ReplyResume, PerItemInput):
     org: str
     namespace: str
 
@@ -586,7 +586,7 @@ class NamespaceDeleteOutput(BaseModel):
     sources_retired: list[str] = Field(default_factory=list)
 
 
-class NamespaceBrowseInput(ReplyChars, PerItemInput):
+class NamespaceBrowseInput(ReplyResume, PerItemInput):
     org: str
     # Substring match on the namespace name or description, or on a public
     # namespace's guide summary.
@@ -706,7 +706,7 @@ class NamespaceCancelRequestOutput(BaseModel):
     cancelled_at: datetime | None = None
 
 
-class NamespaceListMineInput(ReplyChars, PerItemInput):
+class NamespaceListMineInput(ReplyResume, PerItemInput):
     org: str
     # Whose memberships to list, used only when the request carries no authenticated
     # caller (dev mode).
@@ -788,7 +788,7 @@ class NamespaceListMineOutput(BaseModel):
     completes_registration: list[_CompletableEntry] = Field(default_factory=list)
 
 
-class NamespaceListAccessibleInput(ReplyChars):
+class NamespaceListAccessibleInput(ReplyResume):
     org: str
 
 
@@ -1088,7 +1088,7 @@ class NamespaceRollbackOutput(BaseModel):
 # ------------------------------------------------------------------
 
 
-class NamespaceHistoryCoverageInput(ReplyChars):
+class NamespaceHistoryCoverageInput(ReplyResume):
     """State what a read of a namespace at another time can answer for, without reading
     any content: from when memory history is retained, the retention window in force,
     whether the time is settled, and the level each kind of content is answered at.

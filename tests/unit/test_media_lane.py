@@ -16,7 +16,7 @@ from server.core import org_registry, pg
 from server.core.datetimes import naive_utc_now
 from server.core.schema import pg_online_index
 from server.knowledge.app import ingest_jobs
-from server.knowledge.domain import media
+from server.knowledge.domain import job_routes, media
 from server.knowledge.store import ingestions, pg_jobs
 from server.knowledge.store.ingestions import Lane
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, LocalCH, ddl, run
@@ -110,6 +110,136 @@ def test_each_lane_turns_through_the_orgs_from_where_it_last_read(
         (Lane.INGEST, "ingest-org"),
         (Lane.TRANSCRIBE, "transcribe-org"),
     ]
+
+
+def test_each_lane_s_queue_read_binds_the_routes_held_for_its_own_formats(
+    monkeypatch: pytest.MonkeyPatch, settings_override: Any
+) -> None:
+    """The ingest lane's read leaves out the document formats sent to a held service, the
+    transcribe lane's the media formats; once the service answered, neither leaves out
+    any."""
+    from server.knowledge.app import dependency_holds
+
+    calls: list[tuple[Lane, Any]] = []
+
+    async def due(limit: int, *, lane: Lane, held: Any, **_: Any) -> list[dict[str, Any]]:
+        calls.append((lane, held))
+        return []
+
+    settings_override(
+        document_extractor_url="http://docs",
+        document_extractors_json='{"pdf": "http://pdf", "audio": "http://stt"}',
+    )
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg_jobs, "due", due)
+    monkeypatch.setattr(ingest_jobs, "_last_org", {})
+    dependency_holds.hold_service("http://stt")
+    dependency_holds.hold_service("http://pdf")
+    for lane in (Lane.TRANSCRIBE, Lane.INGEST):
+        asyncio.run(ingest_jobs.due(8, stale_after_s=120, refused=[], lane=lane))
+    dependency_holds.service_answered("http://stt")
+    dependency_holds.service_answered("http://pdf")
+    asyncio.run(ingest_jobs.due(8, stale_after_s=120, refused=[], lane=Lane.TRANSCRIBE))
+    assert [(lane, held.own, held.by_default) for lane, held in calls] == [
+        (Lane.TRANSCRIBE, ("audio",), ()),
+        (Lane.INGEST, ("pdf",), ()),
+        (Lane.TRANSCRIBE, (), ()),
+    ]
+
+
+def test_each_postgres_queue_leaves_out_a_held_route_s_jobs_after_their_source_s_pick() -> None:
+    """Both org picks and the org's read leave out the jobs routed to a held service
+    ($5 to $8), by `route_format` in the ingest lane and `format` in the transcribe lane,
+    outside the probe for an earlier job: such a job still holds its source's later jobs
+    back."""
+    for lane, sql in pg_jobs._DUE_SQL.items():
+        up = pg_jobs._up(lane)
+        column = "format" if lane is Lane.TRANSCRIBE else "route_format"
+        assert sql.count(up) == 3 and f"j.row->>'{column}'" in up
+        probe = sql.split("e.source_uri = j.source_uri AND ", 1)[1].split("LIMIT 1", 1)[0]
+        assert not any(f"${n}" in probe for n in (5, 6, 7, 8))
+
+
+@pytest.mark.parametrize("held_orgs", [3, 0])
+def test_a_postgres_queue_read_is_one_statement_whatever_the_orgs_hold(
+    monkeypatch: pytest.MonkeyPatch, settings_override: Any, held_orgs: int
+) -> None:
+    """Under Postgres an idle ingest pass reads the queue once: three orgs hold only Word
+    files routed to the held service, and the one statement, which leaves those out in
+    every org it reads, offers nothing. With a fourth org's PDF, routed to a service that
+    is up, that one statement offers the PDF, which runs."""
+    from server.knowledge.app import dependency_holds, ingest_run
+    from server.knowledge.workers import ingest as ingest_worker
+    from server.workers import pass_context
+    from tests.unit.held_routes_fake import held_out
+
+    settings_override(
+        document_extractor_url="http://word", document_extractors_json='{"pdf": "http://pdf"}'
+    )
+    jobs = [
+        {
+            "org": f"org{o}",
+            "namespace": f"ns{n}",
+            "ingestion_id": f"{o}-{n}-{i}",
+            "route_format": "docx",
+            "content_type": "",
+            "filename": f"f{i}.docx",
+            "options": "{}",
+            "format": "",
+            "transcript_sha256": "",
+        }
+        for o in range(3)
+        for n in range(4)
+        for i in range(5)
+    ]
+    if not held_orgs:
+        jobs.append(
+            {
+                **jobs[0],
+                "org": "org3",
+                "ingestion_id": "pdf",
+                "route_format": "pdf",
+                "filename": "deck.pdf",
+            }
+        )
+    statements: list[str] = []
+
+    async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
+        """`_DUE_SQL` over `jobs`: the first org past $4 with a job its held terms leave
+        in, each namespace's first."""
+        statements.append(sql)
+        held = job_routes.HeldRoutes(*(tuple(a) for a in args[4:8]))
+        up = [j for j in jobs if not held_out(held, j["route_format"], j["content_type"])]
+        orgs = sorted({j["org"] for j in up}, key=lambda org: (org <= args[3], org))
+        if not orgs:
+            return []
+        firsts = {j["namespace"]: j for j in reversed(up) if j["org"] == orgs[0]}
+        return [{"row": j} for j in list(firsts.values())[: args[1]]]
+
+    ran: list[str] = []
+
+    async def take_and_run(job: dict[str, Any]) -> str:
+        ran.append(job["ingestion_id"])
+        return "ready"
+
+    async def refused() -> frozenset[str]:
+        return frozenset()
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg, "fetch", fetch)
+    monkeypatch.setattr(pg_jobs, "_decode", lambda row: row)
+    monkeypatch.setattr(ingest_jobs, "_last_org", {})
+    monkeypatch.setattr(ingest_run, "take_and_run", take_and_run)
+    monkeypatch.setattr(org_registry, "work_refused", refused)
+    dependency_holds.hold_service("http://word")
+    pass_context.begin("knowledge_ingest")
+    try:
+        for _ in range(3):
+            asyncio.run(ingest_worker.run_pass())
+    finally:
+        pass_context.clear()
+    assert statements == [pg_jobs._DUE_SQL[Lane.INGEST]] * 3
+    assert ran == ([] if held_orgs else ["pdf"] * 3)
 
 
 def _job(

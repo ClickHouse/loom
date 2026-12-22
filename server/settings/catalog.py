@@ -104,6 +104,9 @@ class AssistantSettings(BaseModel):
     # Seconds an answer's first model call waits, at most, for the answer writing the same
     # prompt prefix to the provider's cache to begin its response; 0 sends at once.
     assistant_prompt_cache_wait_s: Annotated[float, LIVE] = Field(default=10.0, ge=0, le=60)
+    # Seconds a completed answer's turn key keeps refusing a repeat of its question, at
+    # most the idempotency store's 24 h row lifetime, so its marker expires with the row.
+    assistant_turn_key_window_s: Annotated[int, LIVE] = Field(default=3600, ge=60, le=86400)
     # The online answer judge's input token budget, which its fingerprint names
     # (`answer_judge.fingerprint_in_force`).
     answer_judge_max_input_tokens: Annotated[int, LIVE] = Field(
@@ -182,6 +185,50 @@ class EndUserIssuer:
     def signs_for(self, org: str) -> bool:
         """Whether this issuer's tokens may name `org`: listed, or under a `prefix*`."""
         return any(star_patterns.matches(o, org) for o in self.orgs)
+
+
+@functools.lru_cache(maxsize=4)
+def _security_event_transmitters(raw: str) -> dict[str, Transmitter]:
+    """Decoded once per raw value: every pushed event reads it."""
+    if not raw:
+        return {}
+    parsed = decode_json_or_b64(raw, "auth_security_event_transmitters_json")
+    if not isinstance(parsed, dict):
+        raise ValueError("auth_security_event_transmitters_json must map issuer to its stream")
+    return {str(issuer): Transmitter.parse(str(issuer), spec) for issuer, spec in parsed.items()}
+
+
+@dataclass(frozen=True)
+class Transmitter:
+    """One security event transmitter: where its keys are, the audience its events name
+    this receiver by, and the orgs whose directories may map an event's email to people."""
+
+    jwks_url: str
+    audience: str
+    orgs: tuple[str, ...]
+
+    @classmethod
+    def parse(cls, issuer: str, spec: object) -> Transmitter:
+        if not isinstance(spec, dict):
+            raise ValueError(f"transmitter {issuer!r}: expected {{jwks_url, audience, orgs}}")
+        unknown = sorted(set(spec) - {"jwks_url", "audience", "orgs"})
+        if unknown:
+            raise ValueError(f"transmitter {issuer!r}: unknown fields {unknown}")
+        jwks_url, audience, orgs = spec.get("jwks_url"), spec.get("audience"), spec.get("orgs")
+        if not isinstance(jwks_url, str) or not jwks_url.startswith("https://"):
+            raise ValueError(f"transmitter {issuer!r}: `jwks_url` is an https URL")
+        if not isinstance(audience, str) or not 0 < len(audience) <= 256:
+            raise ValueError(f"transmitter {issuer!r}: `audience` is 1 to 256 characters")
+        if (
+            not isinstance(orgs, list)
+            or not orgs
+            or not all(isinstance(o, str) and o.strip() for o in orgs)
+        ):
+            raise ValueError(f"transmitter {issuer!r}: `orgs` lists the orgs its events reach")
+        # An event revokes in each org by name, so a pattern would reach orgs no one listed.
+        if any("*" in o for o in orgs):
+            raise ValueError(f"transmitter {issuer!r}: name its orgs, with no `*`")
+        return cls(jwks_url=jwks_url, audience=audience, orgs=tuple(o.strip() for o in orgs))
 
 
 def _one_mailbox(raw: str) -> str:
@@ -643,8 +690,9 @@ class AuthSettings(BaseModel):
     # Under the Postgres authority, seconds a registered OAuth client is kept while no
     # sign-in has used it; one a sign-in used is kept 90 days after its registration.
     oauth_unused_client_seconds: Annotated[int, LIVE] = Field(default=86400, ge=60)
-    # Workload-token exchanges (RFC 8693) one trust may make in 10 minutes,
-    # deployment-wide; past it /oauth/token answers 429 until older ones age out.
+    # Token exchanges (RFC 8693) one trust may make in 10 minutes, deployment-wide: a
+    # workload's, and a delegating bot's for every person it reads as; past it
+    # /oauth/token answers 429 until older ones age out.
     workload_exchanges_per_trust: int = Field(default=50000, ge=1)
     # Workload-token exchanges one agent of a trust (a token with an agent claim) may
     # make in 10 minutes, so one agent's loop cannot spend the trust's. A trust without
@@ -755,6 +803,17 @@ class AuthSettings(BaseModel):
         """issuer → what it may sign. Empty when none set."""
         return _end_user_issuers(self.jwt_end_user_issuers_json.strip())
 
+    # `on`: a bot that sends a DPoP proof to /oauth/token gets a token bound to its key
+    # (RFC 9449); `off` binds no new token (a bound one still needs its proof).
+    auth_sender_constrained_tokens: Annotated[Literal["off", "on"], LIVE] = "off"
+    # Transmitters whose session-revoked events end a person's earlier tokens: JSON or base64
+    # {issuer: {"jwks_url", "audience", "orgs"}}. Empty: /v1/auth/security-events answers 404.
+    auth_security_event_transmitters_json: str = ""
+
+    def security_event_transmitters(self) -> dict[str, Transmitter]:
+        """issuer → its stream. Empty when none set."""
+        return _security_event_transmitters(self.auth_security_event_transmitters_json.strip())
+
     @model_validator(mode="after")
     def _end_user_issuers_stand_apart(self) -> AuthSettings:
         issuers = self.end_user_issuers()
@@ -765,6 +824,11 @@ class AuthSettings(BaseModel):
                 f"{both} are both end-user and trusted issuers (LOOM_JWT_ISSUER, "
                 "LOOM_JWT_TRUSTED_ISSUERS)"
             )
+        # An event's signing key never verifies a token, so a transmitter issues none.
+        token_issuers = set(issuers) | self.trusted_issuers()
+        signing = sorted(set(self.security_event_transmitters()) & token_issuers)
+        if signing:
+            raise ValueError(f"{signing} are both security event transmitters and token issuers")
         # A federated key verifies any token of a trusted `iss`, Loom-shaped ones
         # included, so an end-user service's key is never one.
         federated = self.federated_key_numbers()
@@ -930,14 +994,21 @@ class AuthSettings(BaseModel):
     policy_namespace_rows_ttl_seconds: Annotated[int, LIVE] = Field(default=300, gt=0)
 
     # Lets bots registered with delegation consented ask people for consent to read as them,
-    # and records each approval. No endpoint exchanges an approval's code for a token, so a
-    # bot reads with its own roles. Off: no consent link is issued and no approval is
-    # recorded.
+    # records each approval and issues the tokens it allows. Off: no consent link is
+    # issued, no approval is recorded, no delegation token is issued and every one already
+    # issued is refused. Turn it on once every replica runs a build that serves the
+    # authorization page.
     auth_delegation_enabled: Annotated[bool, LIVE] = False
     # Days a consent lasts from its approval.
     auth_delegation_max_days: Annotated[int, LIVE] = Field(default=90, ge=1, le=365)
     # Seconds a consent link can be opened; a stale link records nothing.
     auth_delegation_link_ttl_s: Annotated[int, LIVE] = Field(default=600, ge=60, le=3600)
+    # Seconds a delegation access token lives; the bot exchanges again for the next one.
+    auth_delegation_token_ttl_s: Annotated[int, LIVE] = Field(default=300, ge=60, le=900)
+    # Days before a consent expires that the token exchange and whoami carry a renewal
+    # link, which the bot shows the person, at most half of auth_delegation_max_days;
+    # 0 sends none.
+    auth_delegation_renew_notice_days: Annotated[int, LIVE] = Field(default=7, ge=0, le=30)
 
     # ---- timeouts, budgets and caches ----
     # Seconds a machine issuer's discovery document (its JWKS URL) is cached.
@@ -3431,13 +3502,15 @@ class KnowledgeSettings(BaseModel):
     # asks; a larger ask is served this and named in `applied`. At most 600, the shipped
     # proxy's read timeout, which is also the wire bound of `live_deadline_ms`.
     knowledge_live_search_timeout_max_s: Annotated[float, LIVE] = Field(default=30.0, ge=1, le=600)
-    # Connected registrations one live search runs, each as its own leg in parallel; a
-    # further one reads `skipped: source_limit`. An admin limit: raise it only after every
+    # Connected registrations one live search runs, each as its own leg in parallel, and
+    # apart from them as many live sources whose search operations it runs; a further one
+    # of either reads `skipped: source_limit`. An admin limit: raise it only after every
     # replica runs a build without the old bound of 3.
     knowledge_live_search_max_sources: Annotated[int, LIVE] = Field(default=16, ge=1)
-    # Live hits across all registrations of one search, and the per-provider page bound.
-    # An admin limit: raise it only after every replica runs a build without the old bound
-    # of 10.
+    # Live hits across all connected registrations of one search, and the per-provider
+    # page bound; the rows of the live sources' search operations have a budget of their
+    # own of this size. An admin limit: raise it only after every replica runs a build
+    # without the old bound of 10.
     knowledge_live_search_max_hits: Annotated[int, LIVE] = Field(default=100, ge=1)
     # Bytes read from one live-search provider response; the document-source download
     # limit may shorten it. An admin limit: raise it only after every replica runs a build
@@ -3499,6 +3572,10 @@ class KnowledgeSettings(BaseModel):
     # and check answers reachable: false; on a crawl source each of them answers
     # BACKEND_UNAVAILABLE.
     knowledge_source_probe_timeout_s: Annotated[float, LIVE] = Field(default=20.0, gt=0, le=25.0)
+    # Seconds between two golden-parameter probes of one approved operation of a ready live
+    # source; the live_registration_check worker passes every 60 s and probes the
+    # operations this spacing makes due.
+    source_probe_interval_seconds: Annotated[int, LIVE] = Field(default=300, ge=60, le=86_400)
     # The knowledge_source_sync worker: pulls each registered document source's changed
     # files into its namespace's documents. Off by default: it needs each source's
     # credential, spends embedding calls on every changed document and model calls
@@ -3581,6 +3658,9 @@ class KnowledgeSettings(BaseModel):
     # Seconds between passes that found no source to sync; one idle sleep plus one
     # pass stays under three intervals, so the worker never reads as stalled.
     knowledge_source_sync_idle_interval_seconds: int = Field(default=1800, ge=60)
+    # Seconds between passes while an embedder or store outage holds the sync: the next
+    # pass asks again soon after the hold's backoff (at most 300 s) ends.
+    knowledge_source_sync_held_interval_seconds: int = Field(default=60, ge=10, le=300)
     # Seconds one sync pass may run before it is cancelled; it stops starting sources
     # at three quarters of it. At least 180: 90 for the sync, then 60 of read time for
     # one document's extraction and 30 for its writes before the deadline.
@@ -3868,8 +3948,9 @@ class LiveSettings(BaseModel):
     # Who may turn on a live source's ad hoc SQL: admin (a namespace admin) or org_admin.
     # Raised to org_admin, it turns off every switch a namespace admin turned on.
     live_sql_approval_role: Annotated[Literal["admin", "org_admin"], LIVE] = "admin"
-    # Run the live_registration_check worker, which runs each live source's checklist again.
-    # Off, no source is checked again, so each stops serving at its check's maximum age.
+    # Run the live_registration_check worker, which runs each live source's checklist again
+    # and probes its approved operations. Off, no source is checked again, so each stops
+    # serving at its check's maximum age, and no operation is probed.
     live_registration_check_enabled: bool = True
     # Seconds between two checklist runs of one live source; the worker passes every 60 s
     # and checks the sources this spacing makes due.
@@ -3878,6 +3959,9 @@ class LiveSettings(BaseModel):
     # read unavailable: registration_refused and live.source.list shows it stale. At least
     # live_registration_recheck_s.
     live_registration_check_max_age_s: Annotated[int, LIVE] = Field(default=7200, ge=60)
+    # Distinct values of one admin-selected column that join its table's schema card. A
+    # column with more is left out of the index. Zero turns the value index off.
+    live_value_index_max_values: Annotated[int, LIVE] = Field(default=1000, ge=0, le=100_000)
     # The operator's settings profile a live ClickHouse registration's user must have
     # enabled, else its checklist refuses it. Empty = none.
     ch_profile_live: OperatorProfile = ""
@@ -3927,6 +4011,9 @@ class McpSettings(BaseModel):
     mcp_loom_search_catalog_min_similarity: Annotated[float, LIVE] = Field(
         default=0.30, ge=0.0, le=1.0
     )
+    # The most a caller's own catalogue card reads of the last 30 days lift a card, as a share
+    # of the best score, among the 20 after the exact names, which stay first. 0 = off.
+    search_catalog_usage_prior_weight: Annotated[float, LIVE] = Field(default=0.0, ge=0.0, le=0.06)
     # loom_search's profile leg: sections the words missed pass by cosine
     # against `label\nvalue` at this hard floor. 0 = lexical only.
     mcp_loom_search_profile_min_similarity: float = 0.38
@@ -5354,9 +5441,15 @@ class MemorySearchSettings(BaseModel):
     memory_exposure_ledger_enabled: Annotated[bool, LIVE] = True
     # Read receipts in loom.read_receipts: one row per memory row, document chunk or
     # namespace's skill a read's answer carried, with the revision the read held (version
-    # and hash, never content or query text). Off stops new rows; stored ones expire by
-    # the table's TTL.
+    # and hash, never content or query text). Off stops new rows, except those of a read
+    # `audit_reads_required` covers; stored ones expire by the table's TTL.
     read_receipts_enabled: Annotated[bool, LIVE] = True
+    # Which reads commit their receipts before the reply, and are refused when they cannot:
+    # "off" (none), "bots" (a read a bot makes or is behind) or "all" (every read with a token).
+    audit_reads_required: Annotated[Literal["off", "bots", "all"], CaseFolded, LIVE] = "off"
+    # Milliseconds a covered read's receipts wait in ClickHouse's shared async-insert buffer:
+    # lower adds less latency and writes more parts (at most 1000 / this value a second).
+    audit_receipt_commit_ms: Annotated[int, LIVE] = Field(default=50, ge=10, le=500)
     # Cosine floor: hits below it are dropped as noise (ANN always returns
     # top_k). The backstop when rerank is bypassed or fails.
     memory_search_min_similarity: float = 0.22
@@ -7479,6 +7572,9 @@ class RateLimitSettings(BaseModel):
     # token that earns only refusals empties its own bucket, not its org's. 1.0 = the
     # org bucket's size; a trusted caller draws none.
     ratelimit_subject_fraction: Annotated[float, LIVE] = Field(default=1.0, gt=0, le=1)
+    # On a rate limiter error: refuse (503 rate_limiter_unavailable), admit_interactive (a
+    # person's own interactive reads) or admit (every call).
+    ratelimit_on_error: Annotated[Literal["refuse", "admit_interactive", "admit"], LIVE] = "refuse"
     # Share rate buckets across one server's web workers via a memory-mapped file, so a
     # keep-alive client pinned to one worker sees the full rate. auto = when
     # web_workers > 1; on = always; off = per-process buckets whose rate is divided by
@@ -7591,8 +7687,8 @@ class RuntimeSettings(BaseModel):
     # before the next. 0 reads on every check.
     budget_spend_cache_seconds: Annotated[float, LIVE] = Field(default=60.0, ge=0, le=600)
     # Seconds the last read still answers a check that goes ahead uncapped when its read
-    # fails (a request's paid call) while the next reads fail; at least
-    # budget_spend_cache_seconds.
+    # fails (a request's paid call), and a bot's daily cost quota, while the next reads
+    # run or fail; at least budget_spend_cache_seconds.
     budget_spend_stale_seconds: Annotated[float, LIVE] = Field(default=600.0, ge=0, le=3600)
     # True: reads call no LLM (ask synthesis: 409), skip the spelling-fix and set-expansion
     # embeddings, and rerank only as named, since a reranker is a model call.
@@ -8168,7 +8264,11 @@ class StorageSettings(BaseModel):
     # rows from, so a page should end well inside pg_commit_lock_timeout_ms, which a
     # commit queued behind a migration's ALTER waits. A memory with more revisions is a
     # page of its own, and a user page also scans the consolidated heads of those
-    # namespaces.
+    # namespaces. It also bounds a page of a user erasure's verifier rewrite
+    # (`pg_verified_by.scrub`): the heads of any writer, and as many commits, that one
+    # transaction rewrites while holding those heads' locks, so a commit of one of them
+    # waits for that page, and each page is followed by a wait for the publishers that
+    # may still send a row it rewrote.
     pg_erasure_page_rows: Annotated[int, LIVE] = Field(default=2000, ge=1)
 
     # ---- timeouts, budgets and caches ----
@@ -9063,6 +9163,12 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # The bot's row, the person's directory rows and view, the link's nonce, then, under
     # the consent's claim, its version read, its row and its journal record.
     "delegation.grant": 300,
+    # Directory, view, one page of consents, then last uses capped at consent.LAST_USE_READ_S.
+    "delegation.list": 300,
+    # The consent by id, the caller's checks (its spellings, view or namespace roles),
+    # then, under the consent's claim, its version read, the revocation, the restrictive
+    # record and the tombstone version.
+    "delegation.revoke": 300,
     # A strict identity read of the names (150 ms), the preview counts in the 150 ms
     # left; a commit adds the audit row, the identity key and the decision's rows.
     "entity.decide": 300,
@@ -9297,6 +9403,9 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "knowledge.grep": 3000,
     "knowledge.ingest": 60,
     "knowledge.ingest_cancel": 60,
+    # The job, its cancel, its stored original and the live document read, then one
+    # conditional write of the job.
+    "knowledge.ingest_retry": 120,
     "knowledge.ingest_status": 40,
     # Thirteen reads: eight of the documents, chunks and retired ingestions (one a join), one
     # of the extractions' coverage, three of the knowledge.ingest jobs (each a GROUP BY
@@ -9432,9 +9541,14 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # One head read, the checklist on the target within its 40 s bound, then the
     # namespace's claim, a second head read, the erasure ledger and one waited insert.
     "live.source.check": 45000,
-    # The namespace's claim, one head, the spec's operation count, and with `apply` the
-    # fleet read, the erasure ledger and one waited insert.
-    "live.source.remove": 1000,
+    # With `apply`: the fleet read, the registration's cards claim (waiting up to 20 s for
+    # a cards step) and the read of its cards owed to ClickHouse, then within its 150 s
+    # bound one head, the pages of stored cards and each card's delete and audit row, four
+    # at a time, the namespace's claim (waiting up to 5 s), a second head, the spec's
+    # operation count, the erasure ledger and one waited insert. A dry run is the
+    # namespace's claim, one head and the count, then up to four pages of stored cards and
+    # one read of their legal holds.
+    "live.source.remove": 170000,
     # The admin verdict, one page of the namespace's registrations and one read of their
     # approved operations.
     "live.source.list": 250,

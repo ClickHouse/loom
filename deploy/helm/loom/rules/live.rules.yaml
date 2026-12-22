@@ -59,3 +59,14 @@ groups:
           summary: "{{ $value }} live sources are refused or past their check age"
           description: "A live source's last checklist run refused it, or no run passed within live_registration_check_max_age_s; its calls read unavailable. live.source.list shows it with serving refused or stale."
           runbook_url: __RUNBOOK_URL__#loomremoteregistrationunsafe
+      # The gauge is set only on the workers-lease holder, which runs the probes.
+      - alert: LoomLiveProbeFailing
+        expr: max(loom_live_probe_failing_operations{job="__JOB__"}) > 0
+        for: 30m
+        labels:
+          severity: warning
+          job: __JOB__
+        annotations:
+          summary: "{{ $value }} live operations fail their scheduled probe"
+          description: "An approved live operation's golden-parameter probe fails: the source's tables, grants or data changed under its approved spec. live.source.list names each operation and its probe_reason; the source's owners were notified."
+          runbook_url: __RUNBOOK_URL__#loomliveprobefailing

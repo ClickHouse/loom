@@ -502,6 +502,7 @@ async def run_pass(ch: _CHClient | None = None) -> dict[str, Any]:
     window_s = int(settings.knowledge_retired_version_purge_seconds)
     until = time.monotonic() + pass_deadline_seconds(WORKER) * _BUDGET_SHARE
     ch = ch or _default_client()
+    # One path for the pass: its rule holds every content table a leg deletes from.
     with record_pass(WORKER) as rec, governance_journal.not_journalled("knowledge.retired_purge"):
         if not window_s:
             result = Purged(swept=True)  # every version is kept: no statement

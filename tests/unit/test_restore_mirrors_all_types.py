@@ -399,9 +399,8 @@ def test_the_restore_paths_carry_no_type_guard() -> None:
 async def test_a_restore_inside_an_erasure_records_who_restored_it(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from types import SimpleNamespace
-
     from server.auth.context import set_current_auth
+    from tests.unit.principals import principal
 
     class _ErasureCH(_CH):
         async def query_all(self, sql: str, params: Any = None, **kw: Any) -> list[dict[str, Any]]:
@@ -412,7 +411,7 @@ async def test_a_restore_inside_an_erasure_records_who_restored_it(
     existing = _row("semantic", tombstoned_at=_NOW - timedelta(days=2))
     ch = _ErasureCH([])
     _wire(monkeypatch, existing, ch)
-    set_current_auth(SimpleNamespace(org="ops-org", subject="alice", is_service_account=False))
+    set_current_auth(principal(org="ops-org", subject="alice", service_account=False))
     try:
         assert (await restore_mod.handle_memory_restore(_restore_input())).restored
     finally:

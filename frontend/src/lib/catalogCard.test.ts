@@ -1,7 +1,7 @@
 // A catalogue card in words: each code to its word and title, the clock, spend and probe
 // lines, the headline, the summary lines a card takes, and the pages of one read merged.
 import { describe, expect, it } from "vitest";
-import type { CatalogCard, KnowledgeCatalogOutput } from "../api/catalog";
+import type { CatalogCard, ExampleResult, KnowledgeCatalogOutput, ProbeView } from "../api/catalog";
 import fixture from "../api/catalog.fixture.json";
 import {
   adviceWords,
@@ -10,8 +10,10 @@ import {
   clockLine,
   clockLines,
   costLine,
+  failureWords,
+  hitAt1Line,
   mergeCatalog,
-  probeLine,
+  probeLines,
   summaryFor,
   tagProblem,
   taggable,
@@ -24,11 +26,14 @@ import { listTimeTitle } from "./format";
 const ADMIN: KnowledgeCatalogOutput = fixture.admin;
 const VIEWER: KnowledgeCatalogOutput = fixture.viewer;
 const card = (over: Partial<CatalogCard> = {}): CatalogCard => ({ ...ADMIN.sources[0], ...over });
-const probe = (...outcomes: string[]) => ({
+const probe = (...outcomes: string[]): ProbeView => ({
   ran_at: "2026-12-01T09:30:00Z",
   failing: outcomes.includes("no_hit"),
-  examples: outcomes.map((outcome, example) => ({ example, outcome, reason: "" })),
+  examples: outcomes.map((outcome, example) => ({ example, outcome, reason: "", card_rank: null })),
+  hit_at_1: null,
 });
+const asked = (...queries: string[]) =>
+  queries.map((query) => ({ query, tags: [], fields: [], expected_call: null, expected_property: null }));
 
 describe("the card's words", () => {
   // Fails when a code has no word or no title, a code this build does not know reads as
@@ -95,20 +100,63 @@ describe("the admin lines", () => {
     expect(costLine(card().cost_30d!)).toBe("Last 30 days: $0.42 embedding, $0.10 extraction");
   });
 
-  // Fails when an admin does not read each failing example and missing field, anyone else
-  // reads more than the counts, or a passing probe shows a line.
+  // Fails when an admin does not read each failing example with its question and why, or
+  // each missing field, anyone else reads more than the counts, or a passing probe shows a
+  // line.
   it("words the probe for an admin and a viewer", () => {
-    const both = { probe: probe("ok", "no_hit", "ok"), missing_fields: ["label"] };
-    expect(probeLine(both, true)).toBe("Example 2 found nothing (no_hit); field label is no longer provided");
-    expect(probeLine(both, false)).toBe("1 of 3 examples found nothing; 1 field no longer provided");
-    const failing = { probe: probe("no_hit", "no_hit"), missing_fields: [] };
-    expect(probeLine(failing, true)).toBe("Example 1 found nothing (no_hit); Example 2 found nothing (no_hit)");
-    expect(probeLine(failing, false)).toBe("2 of 2 examples found nothing");
-    const fields = { probe: probe("ok"), missing_fields: ["label", "state"] };
-    expect(probeLine(fields, true)).toBe("field label is no longer provided; field state is no longer provided");
-    expect(probeLine(fields, false)).toBe("2 fields no longer provided");
-    expect(probeLine({ probe: probe("ok", "unknown"), missing_fields: [] }, true)).toBe("");
-    expect(probeLine({ probe: null, missing_fields: [] }, false)).toBe("");
+    const examples = asked("Who is on call?", "What broke last week?", "Where is the rota?");
+    const both = { probe: probe("ok", "no_hit", "ok"), missing_fields: ["label"], examples };
+    expect(probeLines(both, true)).toEqual([
+      "Example 2 “What broke last week?”: found nothing",
+      "field label is no longer provided",
+    ]);
+    expect(probeLines(both, false)).toEqual(["1 of 3 examples failed", "1 field no longer provided"]);
+    const failing = { probe: probe("no_hit", "no_hit"), missing_fields: [], examples: examples.slice(0, 2) };
+    expect(probeLines(failing, true)).toEqual([
+      "Example 1 “Who is on call?”: found nothing",
+      "Example 2 “What broke last week?”: found nothing",
+    ]);
+    expect(probeLines(failing, false)).toEqual(["2 of 2 examples failed"]);
+    const fields = { probe: probe("ok"), missing_fields: ["label", "state"], examples };
+    expect(probeLines(fields, true)).toEqual([
+      "field label is no longer provided",
+      "field state is no longer provided",
+    ]);
+    expect(probeLines(fields, false)).toEqual(["2 fields no longer provided"]);
+    expect(probeLines({ probe: probe("ok", "unknown"), missing_fields: [], examples }, true)).toEqual([]);
+    expect(probeLines({ probe: null, missing_fields: [], examples }, false)).toEqual([]);
+  });
+
+  // Fails when a reason reads as a code, the hits an example's property asks for are lost,
+  // or a reason a later server adds is hidden.
+  it("words why an example failed", () => {
+    const [plain] = asked("Who is on call?");
+    const two = { ...plain, expected_property: { min_hits: 2, from_source: true, contains: null } };
+    expect(failureWords("min_hits", plain)).toBe("found nothing");
+    expect(failureWords("min_hits", two)).toBe("found fewer than 2 hits");
+    expect(failureWords("", two)).toBe("found nothing");
+    expect(failureWords("from_source", plain)).toBe("no hit from this source");
+    expect(failureWords("contains", plain)).toBe("no hit contains the text");
+    expect(failureWords("call_refused:VALIDATION_FAILED")).toBe("the call was refused: VALIDATION_FAILED");
+    expect(failureWords("stale_answer")).toBe("stale_answer");
+  });
+
+  // Fails when examples the routing read did not rank are counted, or a probe that ranked
+  // none shows a line.
+  it("counts the examples that find the card first", () => {
+    const ranked = probe("ok", "no_hit", "ok", "unknown");
+    ranked.examples = ranked.examples.map((e, i) => ({ ...e, card_rank: [1, 3, null, 1][i] }));
+    expect(hitAt1Line(ranked)).toBe("Hit@1 2 of 3");
+    expect(hitAt1Line(probe("ok"))).toBe("");
+    expect(hitAt1Line(null)).toBe("");
+  });
+
+  // Fails when an earlier server's probe, whose examples carry no `card_rank`, counts each
+  // example as ranked and none first.
+  it("counts no example of a probe that recorded no places", () => {
+    const earlier = probe("ok", "ok", "no_hit");
+    earlier.examples = earlier.examples.map(({ card_rank: _, ...e }) => e as ExampleResult);
+    expect(hitAt1Line(earlier)).toBe("");
   });
 
   // Fails when a word the source does not declare gets a line, or an admin's reason is lost.

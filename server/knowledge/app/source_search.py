@@ -21,7 +21,6 @@ from server.knowledge.app.search import (
     rewrite_query,
 )
 from server.knowledge.app.source_access import Admitted, ReadPlan
-from server.knowledge.domain.access_list import candidate_keys
 from server.knowledge.domain.search_order import copy_position
 from server.knowledge.store import source_candidates as store
 from server.observability import degradations
@@ -146,16 +145,7 @@ def _statement(
         toks=query.tokens,
         keys=query.keys,
     )
-    reader = plan.discovery_reader
-    coarse = (
-        None
-        if pg.enabled()
-        else candidate_keys(
-            subject=reader.subject if reader else "",
-            emails=reader.emails if reader else frozenset(),
-            domains=reader.domains if reader else frozenset(),
-        )
-    )
+    coarse = None if pg.enabled() else plan.discovery_keys()
     return store.statement(
         where,
         params,

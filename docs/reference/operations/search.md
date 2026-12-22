@@ -25,7 +25,7 @@ Search every plane of the caller's Loom content in one call.
 | `contains_whole` | `bool` | `False` | With contains: match the literal only where no ASCII letter, digit, '_', '-', or '.' or ':' before a letter or digit continues it on either side; default false. |
 | `match` | `Literal['any', 'all']` | `'any'` | all: keep only knowledge chunks whose text or context holds every word of the query; the other sections are skipped. |
 | `uri_prefix` | `list[str]` | *(computed)* | Keep only documents whose address starts with one of these prefixes (at most 8); the other sections are skipped. |
-| `literal` | `Literal['auto', 'off']` | `'off'` | auto: identifier-shaped words of the query (ids, symbols, file names, quoted text) also run as whole-identifier passes over the documents, and their hits rank first; off: no such passes. |
+| `literal` | `Literal['auto', 'off']` | `'auto'` | auto: identifier-shaped words of the query (ids, symbols, file names, quoted text) also run as whole-identifier passes over the documents, and their hits rank first; off: no such passes. |
 | `min_similarity` | `float \| None` | `None` | Knowledge hits under this similarity are left out and counted in `coverage.trimmed.below_floor`; 0 turns the floor off. |
 | `top_k` | `int` | `5` | At most this many hits per section (1 to `search_top_k_max`, 100 by default); conversations cap it at 200, tracker search at 50, duplicate checks at 10. |
 | `tags` | `list[str]` | *(computed)* | Tag filter for the memory and knowledge legs, any one of these (every one under `tags_every`); profile, conversations and tracker search ignore it. |
@@ -45,7 +45,7 @@ Search every plane of the caller's Loom content in one call.
 | `recipe` | `Literal['', 'fast', 'balanced', 'quality', 'verbatim', 'code', 'temporal', 'graph']` | `''` | Named `memory.search` preset for the memory leg (`fast`, `balanced`, `quality`, ...); empty = the server's defaults. |
 | `bodies` | `Literal['full', 'excerpt', 'none', 'unit']` | `'excerpt'` | What each memory hit carries: `excerpt` (the first 200 characters; a decision or a constraint as stored), `full` (the stored clip; a `kind:summary` row its head, `next` reads the rest), `none` (keys and scores only) or `unit` (whole values… |
 | `explain` | `bool` | `False` | Every section unwithheld, and the ranking terms of each memory hit. |
-| `live` | `bool` | `False` | Search the asker's connected sources without storing their results; off by default. |
+| `live` | `bool` | `False` | Search the asker's connected sources and the search operations of the live sources of the namespaces read, without storing their results; off by default. |
 | `live_deadline_ms` | `int \| None` | `None` | Milliseconds the live sources may take, default `knowledge_live_search_timeout_s`, clamped to `knowledge_live_search_timeout_max_s` and named in `applied` when clamped. |
 | `reviewed_only` | `bool` | `False` | Keep only memory rows that a person other than their writer attested at their current content. |
 | `include_scoped` | `bool` | `False` | True also returns memories kept for one session, branch or person, each labelled; pass true when the user refers to this task, session or branch; default false leaves them out. |
@@ -54,7 +54,7 @@ Search every plane of the caller's Loom content in one call.
 | `sections` | `list[Literal['memory', 'knowledge', 'profile', 'conversations', 'tracker', 'catalog']] \| None` | `None` | The corpora to search, each named once; unset searches every one. |
 | `coverage` | `Literal['summary', 'full']` | `'summary'` | How much the coverage block lists: `summary` keeps it within 1,000 characters, `full` lists every leg, source and namespace; default `summary`. |
 | `lifecycle` | `Literal['include', 'down_rank', 'exclude_archived']` | `'include'` | How knowledge hits of archived sources and namespaces rank, as on knowledge.search: `include` (the default) keeps their rank, `down_rank` multiplies their score by the namespace's factor, `exclude_archived` leaves them out and counts them… |
-| `exclude` | `list[str]` | *(computed)* | Refs not to serve again, such as those of an earlier answer: a document hit's or a conversation turn's `ref`, a memory key, or the `catalog://` address a catalogue hit's `next` reads. |
+| `exclude` | `list[str]` | *(computed)* | Refs not to serve again, such as those of an earlier answer: a document hit's, a catalogue card hit's or a conversation turn's `ref`, a memory key, or the `catalog://` address a catalogue hit's `next` reads. |
 | `dedupe` | `bool` | `True` | Fold copies of one passage (the same text, the same link at its source at the same chunk, or a document another hit's document replaces) into one knowledge hit that lists the others in `alternates`; default true. |
 | `collapse_documents` | `bool` | `False` | Keep at most one knowledge hit per document, its best-ranked passage, whose `siblings_folded` counts the chunks of the others too; default false. |
 | `prefer` | `list[Literal['recent', 'current', 'authoritative']]` | *(computed)* | Bounded ranking preferences of the knowledge hits ranked by relevance: recent (a newer passage ranks higher, by a decay on its age; never a filter), current (a passage of a document neither replaced nor archived), authoritative (a passage… |
@@ -68,7 +68,7 @@ Search every plane of the caller's Loom content in one call.
 | `formats` | `list[str]` | *(computed)* | Only documents in these formats (`sql`, `markdown`, ..., or '' for a document with none); the other sections are skipped (`filtered_out`). |
 | `block_types` | `list[str]` | *(computed)* | Only document chunks of these block types (`heading`, `paragraph`, `code`, ...); the other sections are skipped (`filtered_out`). |
 | `brute_force` | `bool` | `False` | Rank the documents by brute force even where a namespace's index is on: slower, highest recall. |
-| `rerank` | `str` | `''` | Reranker for the knowledge section's fused head: "" = the deployment default (LOOM_KNOWLEDGE_SEARCH_RERANK_DEFAULT), "none" = off, "builtin:openai[:<model>]", "builtin:cohere[:<model>]", "builtin:local[:<alias>]" or an endpoint name in… |
+| `rerank` | `str` | `''` | Reranker for the knowledge section's fused head: "" = the deployment default (LOOM_KNOWLEDGE_SEARCH_RERANK_DEFAULT), "none" = off, "builtin:openai[:&lt;model>]", "builtin:cohere[:&lt;model>]", "builtin:local[:&lt;alias>]" or an endpoint name in… |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 Options this op takes and [`knowledge.search`](knowledge.md#knowledgesearch) does not:
@@ -103,12 +103,12 @@ Options both take that this op reads otherwise than [`knowledge.search`](knowled
 | `coverage` | `Coverage \| None` | What the answer covers: each section's leg (searched, partly searched past a namespace limit, cut off by the deadline, unavailable, or skipped by the request), the hits held back behind a leading answer, and one sentence. |
 | `namespaces_unread_count` | `int \| None` | How many names of the request's `namespaces` were not searched because the caller cannot read them or they do not exist, counted alike and never named. |
 | `tracker` | `dict[str, Any] \| None` | Issue/PR matches, less the `duplicate_dropped` rows that a served knowledge hit names, or a scoped defect report's duplicate-check verdict even with no matches; absent for empty general search or an unavailable, failed or timed-out leg. |
-| `live` | `LiveSearchResults \| None` | Ephemeral connected-source hits; absent unless the optional live leg answered. |
+| `live` | `LiveSearchResults \| None` | Ephemeral connected-source hits and live-source rows; absent unless the optional live section answered. |
 | `applied` | `list[Applied]` | Request options served differently from how they were asked, such as a `live_deadline_ms` past its ceiling; absent when every option was served as sent. |
 | `abstain_code` | `str \| None` | `page_expired` when the request's `page` is unknown, expired or parked for another caller, with no hits: run the search again. |
 | `set_changed` | `bool \| None` | On a later page of a search ordered by date: true when a document it lists was written, or its scope (namespaces, sources) changed, since the first page was read, so the pages may miss or repeat a document; false when neither. |
 | `memory` | `SearchSection` | The `memory.search` result plus the scoped repository's decisions, rendered as a reader block, without the hits the calibration flagged below its threshold (unless every hit is flagged). |
-| `knowledge` | `SearchSection` | The `knowledge.search` result plus the scoped repository's documents, hits below the knowledge similarity floor (`min_similarity`) dropped and counted in `below_floor_dropped` (absent when none was), a literal match never among them. |
+| `knowledge` | `SearchSection` | The `knowledge.search` result plus the scoped repository's documents, less the hits under the similarity floor (`min_similarity`), which keeps a literal match and, under the default `literal: "auto"`, a match by words or by key. |
 | `profile` | `dict[str, Any]` | Profile sections whose label or text matches the query words, then by meaning. |
 | `conversations` | `dict[str, Any]` | The `conversation.search` hits under `results`. |
 | `catalog` | `CatalogSearchSection \| None` | Catalogue cards the query names, then those whose line it means at the catalogue similarity floor (`mcp_loom_search_catalog_min_similarity`) or above, each as its reader is shown it. |

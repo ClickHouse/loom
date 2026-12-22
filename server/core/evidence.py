@@ -34,8 +34,11 @@ MATCH_ORDER: tuple[MatchedBy, ...] = get_args(MatchedBy)
 # No served time is earlier than this: an earlier one is an unknown time written as 0.
 EPOCH_FLOOR = datetime(1971, 1, 1, tzinfo=UTC)
 REF_PREFIX = "doc:"
+# A catalogue card hit's ref starts with this.
+CARD_REF_PREFIX = "card:"
 _REF_HEX = 24  # not a setting: 96 bits of a hit ref's digest
 _HIT_REF = re.compile(rf"{REF_PREFIX}[0-9a-f]{{{_REF_HEX}}}")
+_CARD_REF = re.compile(rf"{CARD_REF_PREFIX}[0-9a-f]{{{_REF_HEX}}}")
 # Why a copy folded into a hit: the same chunk text, the same link at its source at the
 # same chunk, or a document the hit's document replaces.
 FoldReason = Literal["same_text", "same_link", "replaced"]
@@ -206,6 +209,18 @@ def is_hit_ref(text: str) -> bool:
     return _HIT_REF.fullmatch(text) is not None
 
 
+def card_ref(namespace: str, card_type: str, card_key: str) -> str:
+    """The ref of a catalogue card hit: `card:` and 24 hex characters of a digest over its
+    namespace, card type and index key. It names no stored or mirror address."""
+    key = json.dumps([namespace, card_type, card_key], separators=(",", ":"))
+    return CARD_REF_PREFIX + hashlib.sha256(key.encode()).hexdigest()[:_REF_HEX]
+
+
+def is_card_ref(text: str) -> bool:
+    """Whether `text` has the form of a `card_ref`."""
+    return _CARD_REF.fullmatch(text) is not None
+
+
 def ordered_matches(found: Iterable[str]) -> list[MatchedBy]:
     """The match kinds of `found`, each once, in MATCH_ORDER; a value that is none is
     left out."""
@@ -214,6 +229,7 @@ def ordered_matches(found: Iterable[str]) -> list[MatchedBy]:
 
 
 __all__ = [
+    "CARD_REF_PREFIX",
     "EPOCH_FLOOR",
     "MATCH_ORDER",
     "REF_PREFIX",
@@ -228,10 +244,12 @@ __all__ = [
     "SyncedFrom",
     "TextRange",
     "as_partial",
+    "card_ref",
     "clean_datetime",
     "clean_iso",
     "clean_time",
     "hit_ref",
+    "is_card_ref",
     "is_hit_ref",
     "ordered_matches",
 ]

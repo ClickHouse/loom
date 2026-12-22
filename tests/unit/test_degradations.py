@@ -333,6 +333,19 @@ def test_on_response_puts_the_requests_notes_after_the_ops_own_each_once():
     assert D.on_response(["a list"]) == ["a list"]  # a non-dict result passes as it is
 
 
+def test_a_note_of_a_step_after_the_response_is_listed_in_that_response_alone():
+    """A step that runs once the notes are on the response (a reply budget's cut) lists
+    its note last, once, in that response: the request's notes, which a later step may
+    store, gain nothing, and a `degraded` that is no list is left as it is."""
+    body = {"degraded": ["a: b"]}
+    out = D.noted(body, "search.query", "cut_next_dropped", RuntimeError("insert refused"))
+    assert out["degraded"] == ["a: b", "search.query: cut_next_dropped (RuntimeError)"]
+    assert body == {"degraded": ["a: b"]} and D.current() == []
+    assert D.noted(out, "search.query", "cut_next_dropped", RuntimeError("again")) is out
+    assert D.noted({}, "x", "y") == {"degraded": ["x: y"]}
+    assert D.noted({"degraded": True}, "x", "y") == {"degraded": True}
+
+
 def test_every_op_response_carries_the_requests_notes_on_both_transports():
     """An op whose output declares no `degraded` (memory.get) answers it on HTTP's body and
     on MCP's lean result; the lean pass drops a section's own copy, not the top one."""
@@ -388,6 +401,7 @@ def test_loom_search_says_degraded_in_its_text_and_its_structured_result():
         mcp_session_id="",
         listing=lambda: mcp_listing(None, None),
         reads_by_address=lambda: True,
+        fenced_structured=False,
     )
     D.begin()
     clean = asyncio.run(_search_answer(call, result))  # type: ignore[arg-type]

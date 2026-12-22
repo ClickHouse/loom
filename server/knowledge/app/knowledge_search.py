@@ -31,6 +31,7 @@ from server.core.read_envelope import (
     LegCoverage,
     RerankLeg,
     TrimmedReason,
+    current_budget,
     fanout_leg,
     present_coverage,
     rerank_leg,
@@ -117,7 +118,7 @@ log = logging.getLogger(__name__)
 _READ_TO_THE_END = PageEdge()
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Coroutine, Mapping, Sequence
+    from collections.abc import Awaitable, Callable, Collection, Coroutine, Mapping, Sequence
 
     from server.embedding import Embedder
     from server.knowledge.app.search import ChunkHit, HybridSearchQuery
@@ -508,7 +509,9 @@ async def dressed_hits(
     if marked is not None:
         # `apply` moves a lowered hit in relevance order alone.
         order = "recent" if keep_order else "relevance"
-        top = hit_marks.apply(top, found, marked, order=order, rules=rules)
+        # Over MCP a copied repository path is named by its field, which the reply fences.
+        fenced = current_budget().fences_copied_text
+        top = hit_marks.apply(top, found, marked, order=order, rules=rules, fenced=fenced)
         hit_marks.note_lowered(top)
     else:
         for hit in top:
@@ -1204,25 +1207,9 @@ async def _run_search(request: SearchRequest, plan: ReadPlan) -> CheckedSearch:
     # default included: its statement reads no vector and its page is in date order. A
     # source filter that selects nothing reads nothing at all.
     recent = input.order == "recent"
-
-    async def query_vector() -> list[float]:
-        if recent or nothing or request.query_vec:
-            return list(request.query_vec)
-        return await embed_query(embedder, input.query)
-
-    async def rewritten() -> rewrite_leg.Rewrite:
-        if request.rewrite is not None:
-            return request.rewrite
-        # A source filter that selects nothing reads nothing: no model is asked either,
-        # and the answer names no rewrite served otherwise.
-        return rewrite_leg.NOT_ASKED if nothing else await rewrite_leg.resolve(input)
-
-    # The rewrite's model call runs beside the query's embedding, not after it, and an
-    # embedding that fails the search cancels it.
-    reads: tuple[Coroutine[Any, Any, Any], ...] = (query_vector(), rewritten())
-    query_vec: list[float]
-    rewrite: rewrite_leg.Rewrite
-    query_vec, rewrite = await gather_or_cancel(*reads)
+    query_vec, rewrite = await _vector_and_rewrite(
+        request, embedder, recent=recent, nothing=nothing
+    )
     # Read once: every pass of the search fuses by it, and its preferences weigh by it.
     fusion = read_fusion(input.lexical_weight)
     # Decided once: the legs fetch rows for them, the render applies them and `applied`
@@ -1319,6 +1306,35 @@ async def _run_search(request: SearchRequest, plan: ReadPlan) -> CheckedSearch:
     )
 
 
+async def _vector_and_rewrite(
+    request: SearchRequest, embedder: Embedder, *, recent: bool, nothing: bool
+) -> tuple[list[float], rewrite_leg.Rewrite]:
+    """The query's vector and its rewrite, each the request's own when it carries one. A
+    search ordered by date (`recent`) or whose source filter selects nothing (`nothing`)
+    embeds nothing."""
+    input = request.input
+
+    async def query_vector() -> list[float]:
+        if recent or nothing or request.query_vec:
+            return list(request.query_vec)
+        return await embed_query(embedder, input.query)
+
+    async def rewritten() -> rewrite_leg.Rewrite:
+        if request.rewrite is not None:
+            return request.rewrite
+        # A source filter that selects nothing reads nothing: no model is asked either,
+        # and the answer names no rewrite served otherwise.
+        return rewrite_leg.NOT_ASKED if nothing else await rewrite_leg.resolve(input)
+
+    # The rewrite's model call runs beside the query's embedding, not after it, and an
+    # embedding that fails the search cancels it.
+    reads: tuple[Coroutine[Any, Any, Any], ...] = (query_vector(), rewritten())
+    query_vec: list[float]
+    rewrite: rewrite_leg.Rewrite
+    query_vec, rewrite = await gather_or_cancel(*reads)
+    return query_vec, rewrite
+
+
 async def _attempt(
     render: Awaitable[KnowledgeSearchOutput],
 ) -> tuple[KnowledgeSearchOutput, list[degradations.Entry]]:
@@ -1394,10 +1410,35 @@ def _missed(
 
 
 def answered(hits: Sequence[_SearchHit]) -> bool:
-    """Whether a hit answers its query: one as close as the noise filter's threshold, an
-    exact-key match or a literal match."""
+    """Whether a hit answers its query (`_answers`)."""
     close = _close()
-    return any(h.similarity >= close or h.keys_matched or "literal" in h.matched_by for h in hits)
+    return any(_answers(h.similarity, h.keys_matched, h.matched_by, close) for h in hits)
+
+
+def answering(hits: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
+    """The hits of a search's answer, as its JSON holds them, that answer their query
+    (`_answers`). A hit listed by date (`UNSCORED_SOURCE`) matched the query's words and
+    has no closeness to judge, so it stands."""
+    close = _close()
+    return [
+        h
+        for h in hits
+        if h.get("source") == UNSCORED_SOURCE
+        or _answers(
+            h.get("similarity") or 0.0,
+            h.get("keys_matched") or (),
+            h.get("matched_by") or (),
+            close,
+        )
+    ]
+
+
+def _answers(
+    similarity: float, keys_matched: Collection[str], matched_by: Collection[str], close: float
+) -> bool:
+    """Whether a hit answers its query: it is as close as the noise filter's threshold
+    (`close`), an exact-key match or a literal match."""
+    return similarity >= close or bool(keys_matched) or "literal" in matched_by
 
 
 def noise_last(hits: list[_SearchHit]) -> list[_SearchHit]:

@@ -16,6 +16,7 @@ from server.assistant.domain.searched import page_handle, search_filters
 from server.clients._http import new_client
 from server.core import request_work, shielded
 from server.core.errors import AssistantUpstreamError
+from server.core.read_envelope import RESUME_ARGS
 from server.llm import endpoint_posture
 from server.observability.cost_accumulator import CostWatch, watch_costs
 from server.operations.toolsets import (
@@ -59,9 +60,16 @@ _INPUTS = frozenset(
 )
 # What a cut result's `cut.next` names so the model can read on: accepted as it is sent on
 # an op whose input declares it, and never offered to the model. `reply_chars` is always
-# the host's bound (`Tools.call`); `page` reads the hits a cut search reply left out, and
-# `cursor` the rows after those a cut `knowledge.list` reply kept.
-_CONTINUED = frozenset({"reply_chars", "reply_offset", "reply_set", "page", "cursor"})
+# the host's bound (`Tools.call`); `page` reads the hits a cut search reply left out,
+# `cursor` the rows after those a cut `knowledge.list` reply kept, and the `reply_*`
+# position the rest of any other cut reply.
+_CONTINUED = frozenset({"reply_chars", *RESUME_ARGS, "page", "cursor"})
+# The inputs of a search that read on past the hits a call already served.
+_PAGES = ("cursor", "reply_offset", "reply_item_offset")
+# What a code read's call carries that the host or the connection set, so the `cut.next`
+# of its cut reply repeats it: the code plane's namespace and the memory home its lessons
+# read, which the connection fills, and the token budget the host sets (`Tools.call`).
+_CODE_SET = frozenset({"namespace", "lesson_namespaces", "token_budget"})
 
 
 def set_app(app: Any) -> None:
@@ -107,6 +115,8 @@ class Tools:
         # Each page handle a reply's `cut.next` named, mapped to the signature of the
         # search it continues: a page call carries no filters to sign that search by.
         self.pages: dict[str, str] = {}
+        # The signature of each call a reply's `cut.next` named.
+        self.handed: set[str] = set()
 
     def descriptors(self, names: AbstractSet[str]) -> list[dict[str, Any]]:
         """The offered tools among `names`, in registry order, so the same names give the
@@ -173,17 +183,24 @@ class Tools:
             raise AssistantUpstreamError(
                 "this answer cannot call that tool", reason="tool_outside_plan"
             )
-        hidden = {
-            "org",
-            "namespace",
-            "consumer",
-            *ASSISTANT_DROPPED_ARGS,
-            *ASSISTANT_FORCED_ARGS.get(op.name, {}),
-        }
+        code = op.name.startswith("code.")
+        # A call a reply's `cut.next` named is sent with every argument it carries, which the
+        # server built from a call this answer made (what the input's validators set
+        # included), and a code read without what the host and the connection set on the
+        # call it continues, which they set again. Any other call is checked as sent: an
+        # argument outside the tool's schema is refused, and another namespace changes the
+        # scope.
+        handed = _signature(name, raw) in self.handed
+        reset = _CODE_SET if code and handed else frozenset()
+        dropped = ASSISTANT_DROPPED_ARGS | reset
+        hidden = {"org", "namespace", "consumer", *dropped, *ASSISTANT_FORCED_ARGS.get(op.name, {})}
         # An input the schema does not offer is outside the plan: copied text can name one
         # as readily as a tool.
         inputs = ASSISTANT_OP_INPUTS.get(op.name, _INPUTS)
-        if set(raw) - inputs - (_CONTINUED & op.input_model.model_fields.keys()) - hidden:
+        if (
+            not handed
+            and set(raw) - inputs - (_CONTINUED & op.input_model.model_fields.keys()) - hidden
+        ):
             raise AssistantUpstreamError(
                 "a tool requested an input outside its bounded schema", reason="tool_outside_plan"
             )
@@ -192,15 +209,16 @@ class Tools:
                 "the answer exceeded its tool budget", reason="tool_budget"
             )
         if any(
-            k in raw and raw[k] != v for k, v in (("org", self.org), ("namespace", self.namespace))
+            k in raw and k not in reset and raw[k] != v
+            for k, v in (("org", self.org), ("namespace", self.namespace))
         ):
             raise AssistantUpstreamError(
                 "a tool cannot change this answer's scope", reason="tool_outside_plan"
             )
-        args = {k: v for k, v in raw.items() if k not in ASSISTANT_DROPPED_ARGS}
+        args = {k: v for k, v in raw.items() if k not in dropped}
         # Code reads use MCP's configured plane target and existing caller grants.
         # A memory namespace would point them at a different, empty index.
-        if op.name.startswith("code."):
+        if code:
             args.pop("namespace", None)
             # Code estimates four characters per token. Leave half the result for metadata.
             args["token_budget"] = settings.assistant_max_tool_result_chars // 8
@@ -220,8 +238,7 @@ class Tools:
             {
                 k: v
                 for k, v in (("org", self.org), ("namespace", self.namespace))
-                if k in op.input_model.model_fields
-                and (k != "namespace" or not op.name.startswith("code."))
+                if k in op.input_model.model_fields and (k != "namespace" or not code)
             }
         )
         search, signature = self._keys(op.name, args)
@@ -277,10 +294,10 @@ class Tools:
         """The signature of the search a call runs or continues, which an expired page
         frees, and the call's own, which a repeat matches. A search is signed by its
         normalized query and the filters it sets (`search_filters`), whatever its other
-        arguments, and a cursor of its hits adds the cursor. A page of its hits runs no
-        search and serves the one whose reply named it, whatever else the call carries, so
-        it is signed by its handle alone, under that search. Any other call is signed by
-        all its arguments."""
+        arguments, and a cursor or reply position past its first hits adds it. A page of
+        its hits runs no search and serves the one whose reply named it, whatever else the
+        call carries, so it is signed by its handle alone, under that search. Any other
+        call is signed by all its arguments."""
         if handle := page_handle(args):
             own = _signature(op, {"page": handle})
             return self.pages.get(handle, own), own
@@ -289,15 +306,18 @@ class Tools:
             return own, own
         key = {"query": " ".join(args["query"].casefold().split()), **search_filters(op, args)}
         search = _signature(op, key)
-        if cursor := args.get("cursor"):
-            return search, _signature(op, {**key, "cursor": cursor})
+        if read_on := {k: args[k] for k in _PAGES if args.get(k)}:
+            return search, _signature(op, {**key, **read_on})
         return search, search
 
     def _settle(self, search: str, result: dict[str, Any]) -> None:
-        """Keep the page handle `result`'s `cut.next` names under `search`, the search it
-        continues. An expired page names that search to run again, whose pages may carry
-        the same handles while its hits have not changed (`search_pages.store_page`):
-        neither the search nor any of its pages is a completed request any more."""
+        """Keep the call `result`'s `cut.next` names, and the page handle it names under
+        `search`, the search it continues. An expired page names that search to run again,
+        whose pages may carry the same handles while its hits have not changed
+        (`search_pages.store_page`): neither the search nor any of its pages is a completed
+        request any more."""
+        if handed := _next_call(result):
+            self.handed.add(handed)
         if parked := _next_page(result):
             self.pages[parked] = search
         if result.get("reason") == "page_expired":
@@ -361,11 +381,25 @@ def _signature(op: str, arguments: dict[str, Any]) -> str:
     return json.dumps([op, arguments], sort_keys=True, separators=(",", ":"))
 
 
-def _next_page(result: dict[str, Any]) -> str:
-    """The page handle `result`'s `cut.next` names, '' for none."""
+def _cut_next(result: dict[str, Any]) -> dict[str, Any]:
+    """`result`'s `cut.next`, {} for none."""
     cut = result.get("cut")
     then = cut.get("next") if isinstance(cut, dict) else None
-    arguments = then.get("arguments") if isinstance(then, dict) else None
+    return then if isinstance(then, dict) else {}
+
+
+def _next_call(result: dict[str, Any]) -> str:
+    """The signature of the call `result`'s `cut.next` names, '' for none."""
+    then = _cut_next(result)
+    tool, arguments = then.get("tool"), then.get("arguments")
+    if not isinstance(tool, str) or not isinstance(arguments, dict):
+        return ""
+    return _signature(tool, arguments)
+
+
+def _next_page(result: dict[str, Any]) -> str:
+    """The page handle `result`'s `cut.next` names, '' for none."""
+    arguments = _cut_next(result).get("arguments")
     handle = arguments.get("page") if isinstance(arguments, dict) else None
     return handle if isinstance(handle, str) else ""
 

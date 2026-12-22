@@ -100,6 +100,11 @@ and no `creator` reads as its own subject. A delegated token reads as its creato
 with the signed Boolean `reads_as_creator` claim. Missing means false; a non-Boolean
 claim refuses the token. An on-behalf request, an end-user identity and auth-off mode
 name nobody. A subject spelling proves neither a verified email nor a hosted domain.
+A registered bot's own token reads as no person, but through the `reads_as` mappings of
+the labels its row declares (`bot_name`); of the tokens made from another, only an
+assistant answer token whose creator is its own subject and that carries the signed
+Boolean `reads_as_bot` claim does, which the assistant sets only when it answers the
+bot's own token.
 
 `POST /v1/me/personal_tokens.create` sets this claim only from a person's primary
 first-party sign-in session. It rejects service accounts, delegated tokens,
@@ -241,6 +246,79 @@ at the current time; wait until the rollout completes before submitting a past c
 **Why fail closed.** Admitting tokens before the list is loaded would accept a revoked
 token on every fresh process, which is when an operator restarts the fleet after
 revoking a leaked token. The cost is a short 503 window at boot.
+
+**Sender-constrained tokens** (RFC 9449 DPoP, `server/auth/dpop.py`). A bot that sends a
+`DPoP` proof to `/oauth/token` for client credentials, a workload exchange, or a delegation
+code or refresh grant gets a token bound to the proof's key: its `cnf.jkt` claim is the
+key's RFC 7638 thumbprint, answered as `token_type: DPoP`. A token is bound only while
+`auth_sender_constrained_tokens` is `on` and every live process checks the binding
+(`dpop.SENDER_CONSTRAINED_MIGRATION`); otherwise the header is ignored and the token is a
+bearer token. A person's sign-in is never bound. The proof is checked before the grant spends
+its assertion or code, so a refused proof (400 `invalid_dpop_proof`) leaves them usable.
+
+A bound token is served, on every route and transport and whatever the setting says later,
+only with `Authorization: DPoP <token>` and one `DPoP` proof for the request
+(`dpop.enforce`, called from `jwt.authenticate_token`). The proof is a JWT of type
+`dpop+jwt` signed with ES256, EdDSA, RS256 or PS256 (an RSA key of 2048 to 4096 bits whose
+exponent fits 32 bits, so a key the caller picks costs no more to check than a usual one) by
+the public key in its `jwk` header, whose thumbprint must be the token's `cnf.jkt`; it names
+the request's method (`htm`) and URL (`htu`, compared without query and fragment, scheme and
+host in lower case and the default port dropped, against the path at the issuer origin the
+metadata advertises and at this host's own origin), carries the token's SHA-256 (`ath`), and
+was made within the last 60 seconds (`jwt_leeway_seconds` either way). Without the scheme or
+a proof the request is refused 401 with reason `dpop_proof_required`; with a proof that fails
+a check, two proofs, or a bearer token sent under the DPoP scheme, `dpop_proof_invalid`.
+Either refusal adds the challenge `WWW-Authenticate: DPoP error="invalid_token",
+algs="ES256 EdDSA RS256 PS256"`. A `jkt` that is not a thumbprint refuses the token; a
+`cnf` without `jkt` (a certificate's `x5t#S256`) binds nothing here. A child token minted
+with a bound one is not bound: the binding stops a stolen token from being used without its
+key, and a child is minted only by a caller that proved it.
+
+No server nonce is asked for and no proof `jti` is remembered. A replay store would have to
+be shared by every replica and cost a write per request; one per process stops nothing
+behind a load balancer. So a proof captured with its token (by a logging proxy, say) can be
+replayed within its 60 seconds, for the same method, URL and token, which is a bound
+narrower than a bearer token's hour. The SDKs make a new P-256 key for each process, never
+written down, and sign the URL the server's metadata names, so a bot reaching Loom by an
+internal address still signs the URL the server checks.
+
+**Security events** (`server/auth/security_events.py`). An identity provider pushes
+security event tokens (RFC 8417, push delivery RFC 8935) to `POST /v1/auth/security-events`
+as `application/secevent+jwt`. `auth_security_event_transmitters_json` names each
+transmitter by its issuer, with its keys URL, the audience its events name this receiver
+by, and the orgs it reaches by name (no `*`); a transmitter is never also a token issuer.
+An event verifies only against its own transmitter: an asymmetric signature by one of its
+keys (`issuer_keys`, never a federated one), its audience, an `iat` at most a day old, a
+`jti`, and exactly one event. A session-revoked event (OpenID CAEP) whose subject is an
+email (RFC 9493 `email`, or a `complex` subject whose `user` is one) names a person only in
+a listed org this cell holds (`tenancy.is_held`) that has an account with the email
+verified (`aliases.verified_tie`). There it revokes every token issued before the event's
+`event_timestamp` (else its `iat`) to every spelling the org's directory pairs with the
+email (`subject_revocation.revoke_in_org` with a cutoff, recorded by
+`security-event:<issuer>`). Sessions end and a later sign-in works; every replica reloads
+revocations within `jwt_revocation_cache_ttl_seconds`. Other events, subject formats and
+emails are accepted (202) and ignored.
+
+A subject's revocation holds in every org, as `/v1/admin/revoke_subject`'s does, and the
+sign-in sessions and bot tokens it ends are the subject's in every org. An org-scoped
+revocation exists only for an org's own SCIM token under the Postgres authority, on that
+SCIM's own key. So a transmitter's `orgs` decide whom it may name, not where the
+revocation holds: an email no listed org has verified is ignored, so a transmitter cannot
+end the sessions of a person outside its orgs, and one it may name loses their earlier
+tokens everywhere.
+
+An event that fails a check answers 400 with its RFC 8935 code (`invalid_request`,
+`invalid_issuer`, `invalid_key`, `invalid_audience`); keys or stores that cannot be read
+answer 503 with `Retry-After: 30`, which the transmitter retries, and the setting unset
+answers 404. A session-revoked event naming an email is remembered by its issuer and `jti`
+once handled, for the day its `iat` lets it verify, in the sign-in state every replica
+shares: a replay answers 202 `ignored` and reads and audits nothing. A delivery that failed
+is not remembered, so the transmitter's retry finishes it. An `event_timestamp` later than
+the event's `iat` (with `jwt_leeway_seconds`) is refused, so even a redelivery's cutoff
+never passes the event's own time. The receiver reads no bearer and acts on no caller's org, and logs no subject or event:
+`loom.auth.security_events` counts each outcome. Each cell revokes only for the orgs it
+holds, so a deployment of several cells registers the receiver of each cell with the
+transmitter.
 
 **A claim goes no further than the grant.** A token names namespaces, and a flat token's
 claim on one would otherwise admit it with the token's own role. Where the subject holds a
@@ -919,11 +997,19 @@ op's role or a lower one. A repeat of the key is served the answer only once
 admitted in (`gates.idempotency_check`); a check that cannot be verified and a role name
 the build does not know do not serve it. A call that would record more than 32 checks,
 or a check of another org, stores no answer. The restricted-namespace predicates, the
-org-wide and platform roles a handler reads from the token, and a collection a handler
-reads through the sharing reads (`sharing.readable`, `sharing.roles`) record nothing. A
-stored answer whose handler admitted the caller by an org-wide or platform role is
-served to any token of the same org, subject and pinned end user that passes the role
-gate and the checks the answer records.
+org-wide and platform roles a handler reads from the token, the role map and the write
+claim a handler reads from the token itself (the membership ops, the new name of
+`collection.create`, and a new name of `namespace.register` or `namespace.restore` under
+a token with no role map), the join rule of `namespace.join`, the right of the owner a
+first write named to complete a registration, a collection a handler reads through the
+sharing reads (`sharing.readable`, `sharing.roles`) and a collection's `owner` record
+nothing. A stored answer whose handler admitted the caller by one of
+these is served to any token of the same org, subject and pinned end user that passes
+the role gate and the checks the answer records: a token whose role map does not reach
+the namespace reads the answer the first call was given, and so does a repeat of a join
+once its grant is revoked or the namespace closed; nothing is written for either.
+`grants.accept_invite`, which the link's secret and its maker's standing admit, keeps no
+stored answer (`replays=False`): its handler answers every repeat.
 `tracker.source.remove` and `tracker.source.set_mapping` decide a restricted namespace
 by their own rule and record it at admin; the repeat's check also asks that the token
 names the namespace, so a caller whose token does not name it has the call run. A keyed
@@ -1355,7 +1441,7 @@ claim. The row-only attributes (`delegation`, `public_client`, `client_id_url`,
 know a key or value of the `bot_flags` claim refuses the token, so the claim names only what
 every serving build reads.
 A build serves a flag only where it enforces it, so a replica never serves a bot wider
-than its flags. This one enforces three:
+than its flags. This build enforces three flags:
 
 - `read_only`: every role the bot's token names is read at viewer, its agent's own
   namespace's too, whichever build minted the token (`jwt.verify_token`), so every call
@@ -1579,10 +1665,11 @@ review asks one question of each write: who is acting. It is the actor a documen
 is judged as (`document_rules.review_actor`, which is `provenance.acting_actor`): a
 `human:` actor is a person, every other one (a service account, a pipeline, a command)
 an agent. A token's kind decides: signing in, `loom login` and `--user-token` tokens are
-people; Standard and My coding agent tokens are agents. On a server without sign-in that
-only this machine reaches, the one user is a person on their own HTTP call from this
-machine and their agent on any other call ([the one user](#the-one-user)), so protection
-there holds against MCP calls only.
+people; Standard and My coding agent tokens are agents, and so is a bot's delegation
+token, which writes as `process:<person>` ([bots that read as a person](delegation.md)).
+On a server without sign-in that only this machine reaches, the one user is a person on
+their own HTTP call from this machine and their agent on any other call
+([the one user](#the-one-user)), so protection there holds against MCP calls only.
 
 Setting or removing protection and prefixes is a person's act (`require_person`): an
 agent's token, and any call not served over HTTP whatever its token, is refused with 403
@@ -2132,6 +2219,9 @@ device approval and refresh grants. `verified_email` is optional session metadat
 Keeper record and `loom.oauth_state` (`String DEFAULT ''`). A build without the field can
 read the record and drop it on rewrite; the receiving build treats omission as empty and
 checks the actual subject and accounts, never a guessed email or a verification exemption.
+With single sign-on off, a refresh of a grant that came through no org connection and
+carries a verified email is refused, as one that holds an identity provider token is: the
+session signed in through single sign-on, and nothing vouches for it.
 The held compare-and-set value remains the exact raw value read. A local provisioning
 outage uses the existing refresh put-back path, preserving the same token, family and
 current sealed upstream credential. Account activity and roles are still rechecked, so
@@ -2803,9 +2893,14 @@ the part of the org's worker budget that another's draws.
 | `default`                   | Everything else                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 
 The org bucket comes from the verified token, never the body. A refusal is 429
-`RATE_LIMITED` with `Retry-After` and `X-RateLimit-*` headers. The limiter fails open: a
-limiter error admits the call and is counted. Sizing and the shared backend are in
-[failure and recovery](failure-and-recovery.md).
+`RATE_LIMITED` with `Retry-After` and `X-RateLimit-*` headers. A limiter error refuses the
+call by default (`ratelimit_on_error`: 503 `BACKEND_UNAVAILABLE`, reason
+`rate_limiter_unavailable`), so a broken bucket table never lifts every limit; an operator
+can admit a person's own interactive reads, or every call, and each call admitted so is
+counted and listed in `ops.incidents`. A platform admin can give a bot its own rate, daily
+request and daily cost quota, which every call the bot is behind draws, whoever the call
+reads as. Sizing, the bot quotas and the shared backend are in
+[failure and recovery](failure-and-recovery.md#rate-limits).
 
 ## Refuse: the blacklist
 
@@ -3680,16 +3775,29 @@ redirect hop it follows) asks `server/llm/endpoint_posture.py` whether the call 
   is sent: a request answers 503 `MODEL_ENDPOINT_INSECURE` (category `configuration`,
   never retried) naming the endpoint's setting and the allowance, and the host only to a
   platform admin; a background job leaves the scope's rows for five minutes with no
-  attempt spent, as for any held model call; a reranker keeps its input order and a
-  classifier the caller's type; a knowledge search serves its hits unnarrowed, naming
-  `spans_unnarrowed` in `degraded`, and a search's other optional legs (a profile
-  section's vector, the tracker's catch-up) are left out as for any failure of their
-  call, named in `degraded` too. A namespace's own classifier off the gateway sends no
-  key, so a restricted namespace's text reaches it only at a loopback or allowed host. A
-  hold is logged once a minute per host and scope, with the host, org and namespace, never
-  the URL's path or the text, and not at all under [private
-  work](live-broker.md#private-work) or later in a [marked
-  request](live-broker.md#marked-requests).
+  attempt spent, as for any held model call; a reranker keeps its input order, a
+  classifier the caller's type and the duplicate check's judge the fit's verdict (naming
+  `dupcheck_judge_skipped` in `degraded`); a knowledge search serves its hits
+  unnarrowed, naming `spans_unnarrowed` in `degraded`. `code.ask` answers from lexical
+  evidence without its question's vector, naming `question_vector_dropped` in
+  `degraded`, and without its synthesis names `synthesis_skipped` in `degraded` and
+  serves the cited evidence as an abstain with reason `synthesis_unavailable`. Optional
+  legs are left out as for any failure of their call, named in `degraded` too: a profile
+  section's vector, the vector leg of a code search, which then answers from its lexical
+  leg (`vector_leg_dropped`), the vector leg of `tracker.similar` and
+  `tracker.duplicate_check` and its catch-up, and the report's vector rank in
+  `code.bisect_candidates`. The other legs answer. A `memory.search` or
+  `knowledge.search` whose query embedding is held answers the 503, as it answers a
+  failed query embedding; in `search.query` that section is left out
+  (`memory_leg_dropped`, `knowledge_leg_dropped`). A held query embedding names the
+  vector leg `tracker_unavailable` in a tracker answer's `legs`, which makes a duplicate
+  check's `epistemic` `degraded`; a held catch-up keeps the table's answer and is named
+  `vector_fresh_dropped`. A namespace's own classifier off the gateway sends no key, so
+  a restricted namespace's text reaches it only at a loopback or allowed host. A hold is
+  logged once a minute per host and scope, with the host, org and namespace, never the
+  URL's path or the text, and not at all under
+  [private work](live-broker.md#private-work) or later in a
+  [marked request](live-broker.md#marked-requests).
 - **Health.** The `model_endpoint_insecure` problem
   ([monitoring](../operations/monitoring.md#v1health)) names each configured endpoint
   that is plain HTTP and each host this process called plain or keyless in the last
@@ -4117,15 +4225,25 @@ Task inbox webhooks and memory webhooks share one sender (`server/core/webhooks.
   credentials (`loom.knowledge_sources.credential_enc` and `secret_enc`) and provider
   keys are encrypted at rest with a key derived from `LOOM_JWT_SECRET` and a
   per-purpose salt (`seal` and `unseal` in `server/core/secrets_at_rest.py`), as are
-  the signing keys in `loom.signing_keys`. Changing the secret makes them
-  undecryptable; re-enter the credentials and re-mint tokens. A removed repository's
+  the signing keys in `loom.signing_keys`. A rotation keeps them usable when the old
+  secret is set as `LOOM_JWT_SECRET_PREVIOUS` and `loom secrets reseal` is run; a changed
+  secret without that makes them undecryptable: re-enter each credential where an
+  operation takes one (a repository entry is removed and added again) and re-mint
+  tokens. A removed repository's
   `loom.code_repos` row keeps no token: `code.repo.remove` writes it empty. A removed
   tracker source's `loom.qa_sources` row keeps no password: `tracker.source.remove`
   writes it empty. A mapping or an audience change (`tracker.source.set_mapping`,
-  `tracker.source.set_audience`) writes the sealed password its row held: sealed again
-  under the root secret when only `LOOM_JWT_SECRET_PREVIOUS` opens it, and as it is
-  otherwise. One that neither secret opens stays in the row, and opens again under the
-  secret that sealed it.
+  `tracker.source.set_audience`) writes the sealed password its row held, sealed again
+  under the root secret when only `LOOM_JWT_SECRET_PREVIOUS` opens it. One that neither
+  secret opens stays in the row as it is, through an audience change too, and opens again
+  under the secret that sealed it. While it does not open, Loom builds no client for the
+  source: a process that holds none answers its namespaces as unavailable, and
+  `tracker.source.inspect` by name, `tracker.source.check` and
+  `tracker.source.set_mapping` answer `CREDENTIAL_REFUSED` before the source is asked.
+  `tracker.source.rotate` enters the credential again. A sign-in session's refresh
+  token from the identity provider is sealed the same way. When it does not open, the
+  session is refused at its next refresh and its owner signs in again, whether single
+  sign-on is on or off, and a sign-in in flight starts again.
 - **Ledger arguments.** `loom.agent_events` stores free-text arguments as
   `sha256:<digest>/<length>`, not text (`server/observability/event_args.py`).
 - **Errors.** A 500 carries only the request id, never exception text.
@@ -4228,6 +4346,8 @@ Task inbox webhooks and memory webhooks share one sender (`server/core/webhooks.
 | Token verification and mint | `server/auth/jwt.py` (`verify_token`, `mint_token`, `require_real_signing_secret`)                                          |
 | Bearer parsing              | `server/auth/bearer.py` (`verify_bearer`)                                                                                   |
 | Revocation                  | `server/auth/revocation.py` (`load_at_boot`, `is_revoked`)                                                                  |
+| Sender-constrained tokens   | `server/auth/dpop.py` (`verify_proof`, `enforce`, `token_endpoint_key`), `server/transport/proof_context.py`                |
+| Security events             | `server/auth/security_events.py` (`verify_set`, `apply`)                                                                    |
 | Authorization               | `server/auth/authz.py` (`check_authorized`, `row_reach`, `row_in_scope`); `server/core/grant_sql.py` (`LIVE_GRANT`)         |
 | Shared gate                 | `server/transport/gates.py` (`authorize`)                                                                                   |
 | Rate limiter                | `server/core/ratelimit.py` (`Limiter.check`, `op_class_for`), `server/core/ratelimit_shared.py`                             |

@@ -1324,7 +1324,8 @@ CREATE TABLE IF NOT EXISTS loom.code_repos
     `include_contrib_paths` Array(String) DEFAULT [],
     `ignore_file` Nullable(String) DEFAULT NULL,
     `indexer` LowCardinality(String) DEFAULT 'local',
-    `name_stem` LowCardinality(String) DEFAULT ''
+    `name_stem` LowCardinality(String) DEFAULT '',
+    `inherits_trunk_access` UInt8 DEFAULT 2
 )
 ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, namespace)
@@ -3847,7 +3848,9 @@ CREATE TABLE IF NOT EXISTS loom.knowledge_ingestions
     `next_attempt_at` DateTime64(3) DEFAULT now64(3),
     `error_code` LowCardinality(String) DEFAULT '',
     `error_message` String DEFAULT '',
+    `failure_class` LowCardinality(String) DEFAULT '',
     `format` LowCardinality(String) DEFAULT '',
+    `route_format` LowCardinality(String) DEFAULT '',
     `coverage` String DEFAULT '',
     `warnings` Array(String) DEFAULT [],
     `artifact_sha256` String DEFAULT '',
@@ -8967,8 +8970,8 @@ AS WITH
 SELECT
     org,
     namespace,
-    if(grouping(uid) = 0, 'u', 'n') AS scope,
-    uid AS user_id,
+    multiIf(grouping(bot) = 0, 'b', grouping(uid) = 0, 'u', 'n') AS scope,
+    if(grouping(bot) = 0, bot, uid) AS user_id,
     operation,
     hour,
     sum(upstream_cost_usd) AS cost_usd,
@@ -8979,6 +8982,7 @@ FROM
         org,
         namespace,
         if((user_id IN ('', '-')), '', user_id) AS uid,
+        bot,
         operation,
         toDateTime(toStartOfHour(ts)) AS hour,
         upstream_cost_usd
@@ -8989,6 +8993,7 @@ FROM
         org,
         namespace,
         if((user_id IN ('', '-')), '', user_id) AS uid,
+        bot,
         operation,
         toDateTime(toStartOfHour(ts)) AS hour,
         upstream_cost_usd
@@ -8998,8 +9003,9 @@ FROM
 GROUP BY
     GROUPING SETS (
         (org, namespace, operation, hour),
-        (org, namespace, uid, hour))
-HAVING NOT ((grouping(uid) = 0) AND (uid = ''))
+        (org, namespace, uid, hour),
+        (org, bot, hour))
+HAVING (NOT ((grouping(uid) = 0) AND (uid = ''))) AND (NOT ((grouping(bot) = 0) AND (bot = '')))
 UNION ALL
 WITH
     greatest((

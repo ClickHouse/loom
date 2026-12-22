@@ -548,12 +548,8 @@ def load_manifest(path: Path) -> Manifest:
     run = _run_files(at.maybe(raw, "run"), root, at)
     if kind != "baseline" and not {"plan", "rows", "proofs"} <= run.keys():
         raise ValueError(f"{path.name}: a {kind} report needs the run's plan, rows and proofs")
-    calibration = None
-    if "calibration" in run:
-        try:
-            calibration = parse_calibration(str(run["calibration"]))
-        except (KeyError, TypeError, ValueError) as e:
-            raise ValueError(f"{RUN_FILES['calibration']}: not a calibration: {e}") from e
+    # parse_calibration's ValueError names the file and why, so it refuses the manifest as is.
+    calibration = parse_calibration(str(run["calibration"])) if "calibration" in run else None
     baseline, rollup = (
         None if (p := optional(key)) is None else _read_json(p)
         for key in ("baseline_report", "rollup")

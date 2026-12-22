@@ -193,11 +193,15 @@ def to_markdown(result: ReplayResult) -> str:
         else f", interrupted in phase {d['phase']} after {d['finished']} queries"
     )
     classes = ", ".join(i["classes"])
+    op = i["op"]
+    # The time both phases read at.
+    at = "the present time" if op == "search.query" else i["as_of"] or "each query's recorded time"
     lines = [
         f"# Parity replay: {d['verdict']}",
         "",
         f"{i['selected']} of {i['queries']} recorded queries at k = {k}{stopped}; classes "
-        f"{classes}; recording sha256 {i['recording_sha256']}; map sha256 {i['map_sha256']}.",
+        f"{classes}; searched through {op} at {at}; recording sha256 "
+        f"{i['recording_sha256']}; map sha256 {i['map_sha256']}.",
         "",
     ]
     lines += _table("Principals", d["principals"], {"label": "Label", "token": "Token"})

@@ -51,6 +51,7 @@ def test_one_token_and_its_reminted_copy_hash_alike() -> None:
         {"creator": "user@example.com"},
         {"impersonated_by": "admin@example.com"},
         {"agent_principal": "agent:helper"},
+        {"act": "sa:helpdesk"},
         {"namespaces": ("shop",)},
         {"ns_roles": (("shop", "viewer"), ("wiki", "viewer"))},
         {"read_scope": "own_user"},
@@ -62,6 +63,7 @@ def test_one_token_and_its_reminted_copy_hash_alike() -> None:
         "creator",
         "impersonator",
         "agent",
+        "delegating_bot",
         "namespaces",
         "ns_roles",
         "read_scope",
@@ -94,6 +96,11 @@ def test_every_part_of_who_asks_changes_the_digest(change: dict[str, Any]) -> No
             _viewer(token_id=ANSWER, session_protection=True, answer_mirrors=True),
             _viewer(token_id=ANSWER, answer_mirrors=True),
         ),
+        # only a bot's own answer reads mirrored documents through the bot's labels
+        (
+            _viewer(token_id=ANSWER, creator="sa:viewer", reads_as_bot=True),
+            _viewer(token_id=ANSWER, creator="sa:viewer"),
+        ),
         # a third-party client's session wields writer in place of platform_admin
         (
             _person("platform_admin", session_id="sid"),
@@ -110,6 +117,7 @@ def test_every_part_of_who_asks_changes_the_digest(change: dict[str, Any]) -> No
         "sign_in_session",
         "answer_token",
         "answer_mirrors",
+        "bot_answer",
         "unwielded_platform_admin",
         "own_reach",
     ],

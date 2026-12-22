@@ -20,6 +20,9 @@ MEMORY = "memory"
 DOCUMENT = "document"
 # A namespace's skill: the key is its name, the version its revision.
 SKILL = "skill"
+# A catalogue card read from its start at its `catalog://` address: the key is
+# `card_receipt_key`, the version 0. The catalogue section's usage prior counts these.
+CATALOG_CARD = "catalog_card"
 # A person's catch-up position in a code namespace (`code.catch_up` with `remember`): the
 # key is the scope read, the version the position. No read's answer carries one.
 CODE_CATCH_UP = "code_catch_up"
@@ -31,9 +34,18 @@ LIST_ENTRY = "list_entry"
 LIVE_OP = "live_op"
 # An item-shaped hit a live leg served: the key is its locator.
 LIVE_ITEM = "live_item"
+# The migration of the release that commits a read's receipts before its reply when
+# `audit_reads_required` covers it: a value other than "off" waits until every live
+# process runs it, since an older one serves those reads with no receipt committed.
+RECEIPT_COMMIT_MIGRATION: Final = 340  # not a setting: the number of the gate migration
 # A locator past this many characters is kept as its digest (`sha256:<hex>`).
 # not a setting: bounds one key, alike on every deployment
 LOCATOR_MAX: Final = 1024
+
+
+def card_receipt_key(card_type: str, name: str) -> str:
+    """The key a catalogue card's receipt names: `<card type>:<card name>`."""
+    return f"{card_type}:{name}"
 
 
 # Where an item was read from: the stored copy, or the upstream at read time.

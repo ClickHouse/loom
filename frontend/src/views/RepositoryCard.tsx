@@ -27,6 +27,7 @@ import { Badge, type BadgeState } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Icon, type IconName } from "@clickhouse/click-ui/Icon";
 import { Select } from "@clickhouse/click-ui/Select";
+import { Switch } from "@clickhouse/click-ui/Switch";
 import { SplitButton } from "../components/ui/SplitButton";
 import { Table, type TableRowType } from "@clickhouse/click-ui/Table";
 import type { CodeRepoPrDecisions, CodeRepoSummary, WhoAmI } from "../api";
@@ -53,12 +54,16 @@ import {
   branchState,
   closedHint,
   CREATOR_HINT,
+  inheritanceLine,
+  inheritSwitch,
   leavable,
   maintainsOutOfScope,
   OUT_OF_SCOPE_MAINTAINER,
   primaryAction,
   RECORD_NOUN,
   retireAllTargets,
+  takesTrunkReaders,
+  trunkOf,
   verbForState,
   waiting,
   type CodeFacet,
@@ -400,13 +405,17 @@ export interface CodeActions {
   /** `code.repos`' `self_service`: false where the page manages no repository, and the
    *  server refuses to retire a configured branch (REPO_FROM_CONFIG). */
   selfService?: boolean;
-  /** A maintainer sets the repository's access (every branch it maintains). */
+  /** A maintainer sets one branch's access; set on the trunk, it reaches every branch that
+   *  takes the trunk's readers. */
   onSetAccess?: (
     facet: CodeFacet,
+    branch: CodeRepoSummary,
     classification: "standard" | "restricted",
     join_policy: "open" | "approval" | "closed",
     opening: boolean,
   ) => void;
+  /** A maintainer turns whether a branch takes its trunk's readers on or off. */
+  onSetInheritance?: (branch: CodeRepoSummary, on: boolean) => void;
   /** The repository's trackers in order, primary first ([] unlinks all). */
   onSetSource?: (facet: CodeFacet, tracker_namespaces: string[]) => void;
   /** The card stored a repository option (its Markdown files as documents, its PR decision
@@ -1135,8 +1144,9 @@ export const RepositoryCard = memo(function RepositoryCard({
 });
 
 // ---------------------------------------------------------------------------
-// The maintainer's access (classification, join policy), in Settings. Every write goes
-// through one op, audited.
+// The maintainer's access (classification, join policy), in Settings. The trunk's controls
+// reach every branch that takes its readers; a branch that keeps its own has its own
+// controls. Every write goes through one op, audited.
 // ---------------------------------------------------------------------------
 
 type RepoClass = "standard" | "restricted";
@@ -1151,6 +1161,127 @@ const POLICIES: ReadonlyArray<{ value: JoinPolicy; label: string }> = [
   { value: "closed", label: "closed — invitation only" },
 ];
 
+/** One branch's classification and join policy, saved in one call. */
+function AccessControls({
+  name,
+  branch,
+  busy,
+  note,
+  onSave,
+}: {
+  /** What the Open button names: the repository on its trunk, else the branch. */
+  name: string;
+  branch: CodeRepoSummary;
+  busy: boolean;
+  note?: string;
+  onSave: (classification: RepoClass, join_policy: JoinPolicy, opening: boolean) => void;
+}) {
+  const currentClass: RepoClass = branch.classification === "restricted" ? "restricted" : "standard";
+  const currentPolicy =
+    oneOf(
+      POLICIES.map((o) => o.value),
+      String(branch.join_policy ?? ""),
+    ) ?? "approval";
+  const [cls, setCls] = useState<RepoClass>(currentClass);
+  const [policy, setPolicy] = useState<JoinPolicy>(currentPolicy);
+  const dirty = cls !== currentClass || policy !== currentPolicy;
+  const opening = currentClass === "restricted" && cls === "standard";
+  const restrictedOpen = cls === "restricted" && policy === "open";
+  return (
+    <div className="space-y-1">
+      <div className="flex flex-wrap items-end gap-2">
+        <div className="w-full sm:w-72">
+          <Select
+            label="Access"
+            value={cls}
+            disabled={busy}
+            onSelect={(value) => {
+              const v = oneOf(
+                CLASSES.map((o) => o.value),
+                value,
+              );
+              if (v === null) return;
+              setCls(v);
+              if (v === "restricted" && policy === "open") setPolicy("approval");
+            }}
+          >
+            {CLASSES.map((o) => (
+              <Select.Item key={o.value} value={o.value}>
+                {o.label}
+              </Select.Item>
+            ))}
+          </Select>
+        </div>
+        <div className="w-full sm:w-72">
+          <Select
+            label="Join policy"
+            value={policy}
+            disabled={busy}
+            onSelect={(value) => {
+              const v = oneOf(
+                POLICIES.map((o) => o.value),
+                value,
+              );
+              if (v !== null) setPolicy(v);
+            }}
+          >
+            {POLICIES.map((o) => (
+              <Select.Item key={o.value} value={o.value} disabled={o.value === "open" && cls === "restricted"}>
+                {o.label}
+              </Select.Item>
+            ))}
+          </Select>
+        </div>
+        <Button
+          type={opening ? "primary" : "secondary"}
+          htmlType="button"
+          disabled={busy || !dirty || restrictedOpen}
+          onClick={() => onSave(cls, policy, opening)}
+        >
+          {opening ? `Open ${name}` : "Save access"}
+        </Button>
+        {opening && (
+          <span className="text-xs text-warn">
+            Opening a restricted index: you will be asked to type its namespace.
+          </span>
+        )}
+      </div>
+      {note && <p className="text-xs text-text-muted">{note}</p>}
+    </div>
+  );
+}
+
+/** A branch's line about its trunk's readers, with the switch that turns them on or off; a
+ *  row with no trunk has its name alone. */
+function TrunkReadersRow({ branch, busy, actions }: { branch: CodeRepoSummary; busy: boolean; actions: CodeActions }) {
+  const line = inheritanceLine(branch);
+  const sw = inheritSwitch(branch);
+  const noteId = useId();
+  const switchable = !!actions.onSetInheritance && !!branch.inheritance;
+  return (
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+      <span>
+        <span className="font-medium">{branch.branch}</span>
+        {line && <span className="text-text-muted"> · {line}</span>}
+      </span>
+      {switchable && (
+        <Switch
+          aria-label={`Inherit trunk access: ${branch.branch}`}
+          checked={sw.on}
+          disabled={busy || !sw.enabled}
+          onCheckedChange={(on) => actions.onSetInheritance?.(branch, on === true)}
+          aria-describedby={sw.note ? noteId : undefined}
+        />
+      )}
+      {switchable && sw.note && (
+        <span id={noteId} className="text-xs text-text-muted">
+          {sw.note}
+        </span>
+      )}
+    </div>
+  );
+}
+
 function RepoAccessPanel({
   card,
   facet,
@@ -1162,78 +1293,54 @@ function RepoAccessPanel({
   busy: boolean;
   actions: CodeActions;
 }) {
-  const primary = facet.primary;
-  const currentClass: RepoClass = card.restricted ? "restricted" : "standard";
-  const currentPolicy =
-    oneOf(
-      POLICIES.map((o) => o.value),
-      String(primary.join_policy ?? ""),
-    ) ?? "approval";
-  const [cls, setCls] = useState<RepoClass>(currentClass);
-  const [policy, setPolicy] = useState<JoinPolicy>(currentPolicy);
-  const accessDirty = cls !== currentClass || policy !== currentPolicy;
-  const openingRestricted = currentClass === "restricted" && cls === "standard";
-  const restrictedOpen = cls === "restricted" && policy === "open";
+  const onSetAccess = actions.onSetAccess;
+  const trunk = trunkOf(facet);
+  const listed = facet.branches.filter((b) => b.readable !== false && b.namespace !== trunk?.namespace);
+  const taking = trunk ? takesTrunkReaders(listed, trunk.namespace) : [];
+  // Every other row has its own controls: one that keeps its own readers, and one whose
+  // trunk is not listed, which a call on it changes alone.
+  const apart = listed.filter(
+    (b) => !taking.includes(b) && (!!b.inheritance || (!!onSetAccess && b.my_role === "admin")),
+  );
+  const reaches = trunk ? listed.some((b) => b.trunk_namespace === trunk.namespace) : false;
   return (
     <section aria-label={`Access to ${card.repo}`} className="space-y-3">
-      {actions.onSetAccess && (
-        <div className="flex flex-wrap items-end gap-2">
-          <div className="w-full sm:w-72">
-            <Select
-              label="Access"
-              value={cls}
-              disabled={busy}
-              onSelect={(value) => {
-                const v = oneOf(
-                  CLASSES.map((o) => o.value),
-                  value,
-                );
-                if (v === null) return;
-                setCls(v);
-                if (v === "restricted" && policy === "open") setPolicy("approval");
-              }}
-            >
-              {CLASSES.map((o) => (
-                <Select.Item key={o.value} value={o.value}>
-                  {o.label}
-                </Select.Item>
-              ))}
-            </Select>
-          </div>
-          <div className="w-full sm:w-72">
-            <Select
-              label="Join policy"
-              value={policy}
-              disabled={busy}
-              onSelect={(value) => {
-                const v = oneOf(
-                  POLICIES.map((o) => o.value),
-                  value,
-                );
-                if (v !== null) setPolicy(v);
-              }}
-            >
-              {POLICIES.map((o) => (
-                <Select.Item key={o.value} value={o.value} disabled={o.value === "open" && cls === "restricted"}>
-                  {o.label}
-                </Select.Item>
-              ))}
-            </Select>
-          </div>
-          <Button
-            type={openingRestricted ? "primary" : "secondary"}
-            htmlType="button"
-            disabled={busy || !accessDirty || restrictedOpen}
-            onClick={() => actions.onSetAccess?.(facet, cls, policy, openingRestricted)}
-          >
-            {openingRestricted ? `Open ${card.repo}` : "Save access"}
-          </Button>
-          {openingRestricted && (
-            <span className="text-xs text-warn">
-              Opening a restricted index: you will be asked to type the namespace.
-            </span>
-          )}
-        </div>
+      {onSetAccess && trunk?.my_role === "admin" && (
+        <AccessControls
+          name={card.repo}
+          branch={trunk}
+          busy={busy}
+          note={reaches ? "Applies to the trunk and every branch that takes its readers." : undefined}
+          onSave={(cls, policy, opening) => onSetAccess(facet, trunk, cls, policy, opening)}
+        />
+      )}
+      {taking.length > 0 && (
+        <ul className="space-y-1 text-sm" aria-label="Trunk readers">
+          {taking.map((b) => (
+            <li key={b.namespace}>
+              <TrunkReadersRow branch={b} busy={busy} actions={actions} />
+            </li>
+          ))}
+        </ul>
+      )}
+      {apart.length > 0 && (
+        <ul className="space-y-3 text-sm" aria-label="Own readers">
+          {apart.map((b) => (
+            <li key={b.namespace} className="space-y-1">
+              <TrunkReadersRow branch={b} busy={busy} actions={actions} />
+              {onSetAccess && b.my_role === "admin" && (
+                <fieldset aria-label={`Access to ${b.branch}`} className="m-0 min-w-0 border-0 p-0">
+                  <AccessControls
+                    name={b.branch}
+                    branch={b}
+                    busy={busy}
+                    onSave={(cls, policy, opening) => onSetAccess(facet, b, cls, policy, opening)}
+                  />
+                </fieldset>
+              )}
+            </li>
+          ))}
+        </ul>
       )}
     </section>
   );

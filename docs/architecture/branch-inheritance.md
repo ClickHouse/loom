@@ -1,0 +1,290 @@
+# Branch inheritance
+
+Loom indexes each branch of a repository in its own namespace
+([repositories with several branches](repository-branches.md)). A branch is read by whoever
+reads its repository's trunk unless the branch is classified differently, has a stricter
+join rule, or is set not to. A reader of the trunk then needs no grant on each new branch,
+and a branch that must stay narrower stays narrower.
+
+## The trunk
+
+One repository is one org and one repository key: the remote's host, owner and name
+(`repo_key` in `server/code/domain/index/remote.py`), whatever mirror each entry fetches
+into. A branch added from the Repositories page beside an operator's entry fetches into a
+mirror of its own and is a branch of that entry's repository. A fork has another key, so it
+is another repository.
+
+The trunk is chosen by who configured it, never by name order
+(`_repository_trunk` in `server/code/domain/index/repos.py`):
+
+1. An operator entry configured with `"trunk": true`.
+2. Else, when the repository has operator entries, the operator's entry on `master` or
+   `main`. A repository with operator entries takes its trunk only from them: with none
+   marked and none on `master` or `main`, it has no trunk, whatever the page added.
+3. Else the registry's entry on `master` or `main` registered first: a repository added
+   from the Repositories page.
+
+A writer may add any repository's `main` from the page and is the admin of what they add,
+so a registry row is never the trunk of a repository the operator configured, and never
+displaces a registry trunk registered before it. Where a step finds two candidates (two
+entries marked `trunk`, two operator entries on `master` and `main`, or two registry
+entries on those branches registered in the same second) the repository has no trunk: its
+branches keep their own readers, and `code.repos` names `several_trunks`. A repository
+with no candidate has no trunk either, and none of its branches takes any readers but its
+own. An entry on `master` or `main` that is not the trunk is no branch of it.
+
+A branch registered before its registry trunk takes none of that trunk's readers, and
+`code.repos` names `newer_trunk`: its value was set while the repository had no trunk, or
+another one, so a writer who adds `main` to a repository registered on another branch
+reads none of the branches already there. A registry row's `created_at` gives the order;
+an operator's trunk counts for every branch.
+
+`repos.entry_index()` holds each entry with the trunk whose readers it may take, and each
+trunk's branches. It is built again only when what the entries derive from changes: a
+registry read that replaces the snapshot, or the operator's configuration, compared by its
+JSON and its scalar entry. A lookup builds that scalar entry from the settings, compares
+and reads a dictionary, with no JSON parse and no `stat` of a clone directory.
+
+This trunk is not always the entry whose namespace holds the repository's documents. That
+one is the first `repo_members` lists in the Repositories page's order: the entry on
+`master` or `main` first by namespace, else the newest release branch, else the first by
+name ([repositories with several branches](repository-branches.md)).
+
+## When a branch takes its trunk's readers
+
+A branch takes its trunk's readers when all three hold (`inheritance.blocked_by` in
+`server/code/domain/inheritance.py`):
+
+1. It is classified as its trunk is: both restricted, or both standard. An org-readable
+   entry is standard. The classification is the entry's, or the directory row's when that
+   one is restricted.
+2. Its join rule is no stricter than the trunk's, in the order `open`, `approval`,
+   `closed`. The rule is the directory row's effective one (`effective_join_policy`), read
+   with the org's classification snapshot (`namespace_classification.code_join_policy`).
+3. Its `inherits_trunk_access` holds.
+
+`code.repos` states the outcome for each branch it lists. `inheritance` is `inherits`,
+`from_upgrade` (the branch will inherit once every live process runs migration 339), or
+`off`. An `off` branch names its reason in `inheritance_blocked_by`:
+
+| Reason           | Meaning                                                                                       |
+| ---------------- | --------------------------------------------------------------------------------------------- |
+| `several_trunks` | more than one entry could be the repository's trunk, so it has none                           |
+| `newer_trunk`    | the trunk was added from the page after the branch                                            |
+| `classification` | the branch and its trunk are classified differently                                           |
+| `unknown`        | a join rule or the org's classification snapshot could not be read                            |
+| `join_policy`    | the branch's join rule is stricter than the trunk's                                           |
+| `undecided`      | the registry row is not decided yet; it reads as no until it is                               |
+| `field`          | `inherits_trunk_access` is false, or the branch is a restricted operator entry that sets none |
+
+The first reason that applies is named, in the table's order. A reason a maintainer cannot
+lift by setting the value comes before `field`. A trunk, and an entry whose repository has
+no trunk entry, carry empty fields.
+
+## The stored value
+
+`loom.code_repos.inherits_trunk_access` holds 0 (no), 1 (yes) or 2 (undecided), in
+ClickHouse and in the Postgres head. A row written before the column existed, or by a
+build that does not know it, reads 2.
+
+- `code.repo.add_branch` stores the call's `inherits_trunk_access`, true unless the call
+  says otherwise. False closes the new branch to the trunk's readers from creation. True
+  stores 2, decided by the rule below against the trunk, on a repository with no trunk
+  yet, and for a branch added from one registered before its trunk (`newer_trunk`): the
+  trunk's readers never read that source, so they read its copy only where the rule
+  opens it, never on a restricted repository.
+- `code.repo.add` stores 2.
+- An operator entry takes its `inherits_trunk_access` key. An entry without the key takes
+  the rule below at each read. A maintainer's access row whose value is decided wins over
+  the key and survives restarts.
+
+The code-repos refresher (`server/code/app/index/inheritance_decide.py`) decides each
+undecided registry branch once. A restricted branch, and a branch whose join rule is
+stricter than its trunk's, get 0. Every other branch gets 1. It decides between its
+registry reads, never before the process serves, and one replica decides at a time, under
+a cluster lease. A pass decides at most 32 branches and leaves the rest for the next one,
+so the refresher's other steps never wait on every branch of an upgrade.
+
+Each decision reads the registry row again under the account claim every whole-row writer
+holds and writes only a row still undecided, so a value a maintainer wrote meanwhile is
+kept; a branch whose claim another writer holds is left for the next pass. The value is
+decided on the branch's registry row and directory row as read under that claim, and the
+trunk's directory row read then, not on the snapshot: a branch restricted, or given a
+stricter join rule, since the snapshot was read gets 0. A branch is left undecided, with no
+lease taken for it, while its repository has no trunk, when its trunk was registered after
+it, and while either join rule is not in the org's snapshot: a directory row not registered
+yet, or not of kind `code`, would otherwise close the branch for good.
+
+Each decision goes through the governance journal (`governed_write`), as the writer
+`process:code_inheritance`. A 0 is a restrictive record written before the change, and a 1
+is a widening record written after it, only when the write changed a row. In ClickHouse the
+write is an `INSERT … SELECT` of the undecided row, which the decider reads back by its
+version. Each decision also writes the audit event `code.repo.inheritance_decided`, with
+the same actor.
+
+## The fleet gate
+
+Readers apply inheritance only once every live process runs migration 339, which adds
+the column: `machines.fleet_at` with `INHERITANCE_MIGRATION`
+(`server/code/app/index/inheritance_state.py`). A build without it reads no branch through
+its trunk, so two processes would otherwise answer one read differently. The refresher asks
+the fleet at each registry read, the first before the process serves, and the gate reads
+the answer with no I/O. A fleet that cannot be read turns inheritance off, and so does a
+process without the migration that joins after a rollback. The decider runs before the
+gate opens too, but it decides at most 32 branches a pass and leaves a branch whose claim
+another writer holds, so a branch can still be undecided when the gate opens. It then takes
+its trunk's readers once it is decided 1, without having been listed as `from_upgrade`:
+the [upgrade steps](../operations/upgrades.md#branches-take-their-trunks-readers) wait for
+`code.repos` to list no branch `undecided` before the last old process stops.
+
+## Admission
+
+The gate decides a request in `authz._check_caller`. A viewer read of a branch that its
+own grants and claims refuse is checked again on the trunk the directory names
+(`directory().trunk_of`). A direct grant on the trunk, a claim that names it, a join, an
+org-readable entry, and a delegated or acting-for read within its ceiling all admit the
+branch as they admit the trunk. The branch's grant, read once, is not reused for the trunk:
+the check reads the trunk's own.
+
+- A write, an admin op and a collection are never decided on a trunk. Neither is the read
+  check a repository member's write rests on (`member_writes.is_member`, with
+  `allow_trunk_read=False`): a token that names only the trunk writes no team row on a
+  branch.
+- A refusal on the trunk raises the branch's own refusal. The caller's error names the
+  branch and never the trunk, so a refusal says nothing about which repository a branch
+  belongs to.
+- A trunk that cannot be told, because the org's classification snapshot cannot be read,
+  refuses as the branch did and marks the refusal unverified, the server's.
+- `authz.restricted_verdict` answers a branch's restricted check on its trunk the same way.
+- `resolve_my_namespaces` lists each inheriting branch where the gate admits it, after a
+  trunk the caller reads in a scoped or delegated token's list, in name order in a flat
+  one (`directory().inheriting_branches`, one read of the entries for every trunk).
+
+## Changing the value
+
+`code.repo.set_access` with `inherits_trunk_access` alone sets the value on one branch
+(`server/code/app/repo_admin.py`). Sent with `classification` or `join_policy` it is
+refused (`inherit_alone`), so one call never both widens a branch's own access and gives it
+its trunk's readers.
+
+- On an entry that is no branch of its repository's trunk (the trunk itself, another
+  entry on `master` or `main`, a branch registered before its trunk, or an entry whose
+  repository has no trunk), the call answers 422 `inherit_not_allowed` with `why: trunk`.
+- Turning it off narrows who reads the branch: the branch's admin does it in one call.
+- Turning it on is refused while the branch could not take the readers anyway, with `why`
+  set to `classification` or `join_policy`, and answers 503 when either join rule cannot
+  be read.
+- On a standard repository the branch's admin turns it on in one call.
+- On a restricted repository only an org admin who holds a direct admin grant of their own
+  on the branch turns it on. The restricted gate decides first, so a caller it refuses gets
+  the answer a missing namespace gets. A first call with `dry_run: true` answers `preview`:
+  the trunk, `direct_grant_holders` (the people and accounts with a direct grant on the
+  trunk and none on the branch; groups and everyone grants are not counted) and
+  `preview_sha256`. The hash covers the change and every live grant on the trunk
+  (`widening.decision_hash`). The confirm sends it back, as 64 lowercase hex characters.
+  The server computes it again under the account claim and writes only when it matches,
+  else it answers 409 `PRECONDITION_FAILED` with reason `preview_changed`. A trunk or
+  branch with more than 10,000 live grants is refused (`preview_too_large`), since the
+  preview could not count them in one request.
+
+Each write goes through the governance journal, as the refresher's do: turning it off is a
+restrictive record written before the change, and turning it on is a widening record
+written after it. The audit row of each call names whether it turned inheritance off
+and the preview's count.
+
+`code.repos` sets `may_turn_on_inheritance` on a restricted branch that is off only by its
+value, for a caller who may turn it on, so the page can tell a switch a grant would unlock
+from one the branch's own access blocks.
+
+## A trunk's access change
+
+`code.repo.set_access` on a trunk applies the trunk's new classification and join rule to
+every branch that takes its readers, in the same call. The branches are the ones
+`trunk_branches` (`server/identity/app/directory.py`) finds before the first write: a
+branch the gate does not let inherit, by its value, classification or join rule, keeps its
+own access. The answer names the changed branches in `applied_to` and those left as they
+are in `left_unchanged`, each holding only the branches `code.repos` lists to the caller,
+so it never names a restricted branch the listing hides. The call's audit row stores
+every branch it changed in `applied_to` (`request_work.note_audit`), and each reader is
+named only those `code.repos` lists to that reader: `audit.list` and `erasure.export`
+count the others in `hidden_branches` (`caller_audit_subject`), and the audit tail of
+`namespace.snapshot` names none. The set does not wait for the fleet gate, since the
+trunk's readers are what the branches would take. The trunk is the one `branch_trunk`
+names, grouped by repository as the gate groups entries; `code.repos` lists it on each
+row as `trunk_namespace` (`access_trunk`), which is how the card knows which row's
+controls reach the others.
+
+The trunk's access, read once before any claim, fills a classification or join rule the
+call leaves out and decides the order. Each write checks it again under its own claims
+(`_hold_to`):
+
+- The trunk's directory row must be as the call read it, or, after the trunk's own write,
+  as that write left it. Otherwise the call answers 503 `GRANT_BUSY` and writes nothing
+  more; sent again, it reads the new access.
+- A branch must still take the trunk's readers by the access the call read. One whose
+  value was turned off, or that was set apart, since the call found the branches keeps
+  its own access and is named in `left_unchanged`: the trunk's `confirm` never opens it.
+
+The writes run one target at a time, each under its own account claim, in the order that
+never leaves a branch wider than its trunk:
+
+- A narrowing change writes the branches first and the trunk last. A call that stops part
+  way leaves some branches narrower than the trunk, and the gate then reads them as not
+  inheriting until the call is repeated.
+- A widening change writes the trunk first and the branches after it. Opening a restricted
+  trunk with `confirm` equal to its namespace opens the inheriting branches with it. A
+  call that stops after the trunk's write leaves each branch it had not reached narrower
+  than the trunk, which the gate then reads as keeping its own readers. Sent again, the
+  call names those branches in `left_unchanged` and leaves them: each is opened or
+  loosened by a call on its own namespace, after which its value, still on, gives it the
+  trunk's readers again.
+- The classification decides which a change is: making the trunk restricted narrows even
+  when the same call loosens its join rule. A change that keeps the classification widens
+  only when it loosens the join rule.
+
+After the last write the process reads the registry once and syncs each written
+repository's maintainers.
+
+A change on a branch that sets it apart from its trunk, classified differently or with a
+stricter join rule, also turns its value off in the same write. The answer says so in
+`inheritance_turned_off`, and the journal holds a restrictive record. Opening such a
+branch later needs its own namespace in `confirm`.
+
+## Mixed versions and rollback
+
+While builds N-1 and N serve side by side ([rolling upgrades](rolling-upgrades.md), rule
+632), no process applies inheritance. A build N-1 process copies an existing row whole when
+it changes its access or removes it, so a value N decided survives. A row N-1 writes anew
+reads 2 and is decided again. The mixed-version gate checks each of these
+(`branch_inheritance_waits_for_the_fleet`).
+
+A build N-1 process changes only the namespace a `code.repo.set_access` call names, so a
+trunk change it serves leaves the branches as they were, and its answer has no
+`applied_to`. It refuses a call that sends `inherits_trunk_access` without
+`classification` and `join_policy`. Change a repository's access only once every process
+runs this release ([upgrades](../operations/upgrades.md#branches-take-their-trunks-readers)).
+
+A build N-1 process answers the audit row of a trunk's access change as stored: its
+`audit.list`, `erasure.export` and `namespace.snapshot` audit tail name every branch in
+`applied_to`, a branch `code.repos` hides from the reader included, such as a restricted,
+closed branch the reader holds no grant on. So while both builds serve, and after a
+rollback, a reader of the trunk can be told such a branch's name by an N-1 process and not
+by an N one. The rows stay as stored, and N scopes them again once it serves.
+
+A rollback to a build without migration 339 stops inheritance at the next registry read
+of each process that still runs N. The column stays, and readers apply it again once
+every process runs N.
+
+## Source entry points
+
+| Path                                              | Holds                                                              |
+| ------------------------------------------------- | ------------------------------------------------------------------ |
+| `server/code/domain/inheritance.py`               | The three conditions, the decided value and the reasons.           |
+| `server/code/domain/index/repos.py`               | `entry_index`, `is_trunk`, `trunk_entry` and the operator keys.    |
+| `server/code/app/index/inheritance_decide.py`     | The refresher's decision of undecided rows.                        |
+| `server/code/app/index/inheritance_state.py`      | The fleet gate.                                                    |
+| `server/code/app/repo_admin.py`                   | `code.repo.set_access`: the value, its preview, the trunk fan-out. |
+| `server/code/domain/audit_names.py`               | A trunk change's audit row as each reader gets it.                 |
+| `server/identity/app/directory.py`                | `trunk_of`, `inheriting_branches`, `trunk_branches`, listed state. |
+| `server/identity/app/namespace_classification.py` | The code join rules kept with the classification snapshot.         |
+| `server/auth/authz.py`, `server/auth/context.py`  | The trunk check and the listing of readable namespaces.            |

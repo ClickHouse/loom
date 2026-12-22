@@ -213,7 +213,7 @@ def _marked(sent: list[tuple[str, tuple[Any, ...]]], org: str = ORG) -> list[Any
     change lock (`pg_code_repos.mark`)."""
     *write, (lock, _), (change, args) = sent
     assert lock == pg_code_repos._CHANGE_LOCK
-    assert change.startswith("INSERT INTO loom.code_repos_changes") and args == (org,)
+    assert change.startswith("INSERT INTO loom.code_repos_changes") and args == ([org],)
     return write
 
 
@@ -294,8 +294,22 @@ async def test_an_access_change_on_a_current_row_changes_its_access_fields_in_pl
     (update, args), (owe, _) = _marked(head["sent"])
     assert update.startswith("UPDATE loom.code_repos AS c SET classification = $3")
     assert "github_token_enc" not in update  # a token resealed since the read stays
-    assert args == (ORG, "code-a", "restricted", "closed", "ann")
+    # No inheritance value given: the row keeps its own.
+    assert "inherits_trunk_access = coalesce($6, c.inherits_trunk_access)" in update
+    assert args == (ORG, "code-a", "restricted", "closed", "ann", None)
     assert "mirror_deliveries" in owe and head["landed"] == []
+    head["sent"].clear()
+    await repo_registry.upsert_access(
+        cfg,
+        classification="standard",
+        join_policy="open",
+        created_by="ann",
+        current=current,
+        inherits_trunk_access=0,
+        ch=_RefusingClickHouse(),
+    )
+    (_update, args), _ = _marked(head["sent"])
+    assert args == (ORG, "code-a", "standard", "open", "ann", 0)
 
 
 async def test_an_access_change_with_no_row_to_change_writes_the_configured_one(
@@ -630,7 +644,7 @@ async def test_a_table_already_rebuilt_is_copied_with_no_token_and_its_keys_logg
 
     with caplog.at_level(logging.WARNING):
         assert await page.insert(Conn(sent)) == 3
-    assert f"{ORG}/code-a" in caplog.text and "enter its token again" in caplog.text
+    assert f"{ORG}/code-a" in caplog.text and "add it again with its token" in caplog.text
     for namespace in ("code-b", "code-c", "code-d"):
         assert f"{ORG}/{namespace}" not in caplog.text
 
@@ -790,3 +804,20 @@ async def test_the_export_lists_repositories_from_the_head(
     assert all("loom.code_repos" not in s for s in ch.sent)
     ((sql, args),) = [r for r in head["reads"] if "loom.code_repos" in r[0]]
     assert "AND active" in sql and args == ([ORG], [f"{ORG}/code-a", f"{ORG}/"])
+
+
+async def test_marking_many_orgs_takes_the_change_lock_once() -> None:
+    """Fails when a write over many orgs marks them one statement pair at a time: every
+    other registry write waits at the change lock for the whole of it."""
+    sent: list[tuple[str, tuple[Any, ...]]] = []
+
+    class _Conn:
+        async def execute(self, sql: str, *args: Any) -> None:
+            sent.append((sql, args))
+
+    await pg_code_repos.mark_orgs(_Conn(), ["beta", "acme", "beta"])
+
+    (lock, _), (change, args) = sent
+    assert lock == pg_code_repos._CHANGE_LOCK
+    assert change.startswith("INSERT INTO loom.code_repos_changes") and "unnest($1" in change
+    assert args == (["acme", "beta"],)

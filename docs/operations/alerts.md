@@ -105,6 +105,54 @@ First step: the server log's `read_receipts` lines (`rows dropped past the queue
 column a migration has not added, a full disk); a slow one points at the ClickHouse server
 that ran it. Rows already lost do not come back.
 
+## LoomReadReceiptsRefused
+
+Reads were refused in the last 10 minutes because their read receipts could not be
+committed before the reply (`loom.read_receipts.commit_refused` rose).
+`audit_reads_required` covers these reads (`bots`: a bot's reads, and the reads a bot makes
+for a person; `all`: every read with a caller's token), and a covered read never drops its
+receipts: it answers 503 `BACKEND_UNAVAILABLE` with reason `read_receipts_unavailable` and
+serves nothing. A commit waits for a majority of the receipt table's replicas, so on a
+two-replica self-hosted ClickHouse one replica down refuses every covered read
+([required receipts](../architecture/read-receipts.md#required-receipts)).
+
+First step: `/v1/health` and `system.replicas` (`active_replicas` below `total_replicas` for
+`read_receipts` or `read_receipts_private`), then the server log, which has a line for
+each cause but one, at most once a minute:
+
+- `read receipts not committed to <table>`: no quorum or the store did not confirm the
+  insert, with the ClickHouse error;
+- `read receipts not written: … (the read was refused)`: a live replica is older than
+  the receipts' migration, or the list of live replicas was not read;
+- `read receipts of <op> not recorded (the read was refused`: the rows could not be built.
+
+A read refused because too many of the process's receipts already waited on their commit
+logs no line: `loom.read_receipts.commit_wait` shows the commits that hold them, running
+near their 5-second quorum wait.
+
+Bring the stopped replica back. To keep serving through one replica's loss, add a third
+replica in a third zone or move to shared storage; until then, `audit_reads_required` set
+to `off` serves the reads with their receipts queued after the answer (`loom settings set
+audit_reads_required off`).
+
+## LoomRateLimiterAdmittedOnError
+
+Calls were admitted in the last 15 minutes while the rate limiter raised
+(`loom.ratelimit.admitted_on_error` rose). `ratelimit_on_error` is `admit`, or
+`admit_interactive` and a person's own interactive read met the error, so those calls ran
+with no bucket drawn: no namespace, org, caller or bot limit held them. Under the default,
+`refuse`, a limiter error answers 503 `BACKEND_UNAVAILABLE` with reason
+`rate_limiter_unavailable` instead, which `loom.ratelimit.refused_on_error` counts and the
+server-fault rules read
+([rate limits](../architecture/failure-and-recovery.md#rate-limits)).
+
+First step: `ops.incidents` lists an `admission` entry per limiter gate with the error's
+kind, and the server log holds one `rate limiter failed at the <gate> gate` line per gate
+every 15 minutes with the counts. A shared bucket table that cannot be opened or written
+(the host's `ratelimit_shared_path`, its disk) is the usual cause; fix it, or set
+`ratelimit_on_error` back to `refuse` (`/v1/admin/settings.set`, applied on the next error)
+to stop admitting unmetered calls while it is fixed.
+
 ## LoomLatencyBudgetFastBurn
 
 Over the last hour and the last 5 minutes, more than 14.4% of one SLO class's `ok` requests
@@ -292,6 +340,24 @@ First step: the worker's passes in `/v1/admin/workers.status` and its log lines,
 name the errors; an intermittent failure is often a timeout against ClickHouse or
 Postgres at a busy hour.
 
+## LoomWorkerSuccessOld
+
+A supervised worker has not finished a pass that ended ok or idle within its objective,
+in the process that runs it. The objective is the bound past which
+`/v1/admin/workers.status` reads the worker `stalled`: three of its waits, or one wait and
+one whole pass when that is longer, a wait being the longer of its interval and its idle
+interval. A pass with a failed leg is no success, so a worker that keeps finishing with a
+failed leg fires here even while its passes end. The age starts at the worker's last
+successful pass in the deployment when the process starts it, or at the process start when
+none is recorded, and a process that stops running the worker (a lost lease) stops
+exporting it, so the new holder's passes decide.
+
+First step: `/v1/admin/workers.status` (a platform admin's token) names the worker's last
+pass, its status and its error ([worker status](monitoring.md#worker-status)). A worker
+that fails also raises [LoomWorkerFailing](#loomworkerfailing); one whose passes stopped,
+or never end, raises only this alert: look for a pass held at its deadline or a process
+that stopped running it.
+
 ## LoomAuditVerifyBehind
 
 Audit rows older than four hours are not verified yet, for 30 minutes. The runbook is in
@@ -425,14 +491,15 @@ One or more active sources have a card whose examples last failed, for 30 minute
 `loom.catalog.cards_probe_failing`, counted by each `knowledge_source_governance` pass).
 A card's examples are the questions an admin says the source answers. They run as a plain
 reader of the namespace when they change, daily, and again after a complete listing of a
-source whose card they flag. An example fails when its search finds nothing. A card also
-fails when an example relies on a field the source's last complete listing did not provide
-([card examples](../features/knowledge.md#card-examples-and-field-checks)). An example the
-probe could not run, such as during an embedder outage, flags nothing.
+source whose card they flag. An example fails when its read finds nothing, when the
+answer misses the example's expected property, or when the read it names is refused. A
+card also fails when an example relies on a field the source's last complete listing did
+not provide ([card examples](../features/knowledge.md#card-examples-and-field-checks)). An
+example the probe could not run, such as during an embedder outage, flags nothing.
 
 First step: `ops.incidents` names each source as a `source_contract` incident with the
-reason `card_probe_failing`, such as "1 of 3 examples found nothing". `knowledge.catalog`
-with `fields: ["probe"]` shows the card's examples, each one's outcome and
+reason `card_probe_failing`, such as "1 of 3 examples failed". `knowledge.catalog` with
+`fields: ["probe"]` shows the card's examples, each one's outcome and reason and
 `missing_fields`.
 
 Causes and remedies:
@@ -443,6 +510,12 @@ Causes and remedies:
 - **The data moved.** The upstream renamed a field or stopped sending it, or the source's
   items no longer hold what the example asks for. Fix the source, or change the example
   with `knowledge.source.update` (`examples`), which runs it at once.
+- **The expected call no longer fits.** A reason `call_refused:<CODE>` says the read an
+  example names was refused, such as a search whose `sources` names a source the
+  namespace's readers can no longer read (`VALIDATION_FAILED`). A `knowledge.get` of an
+  address that is gone is not refused: it finds no document and reads `min_hits`. Change
+  the example's `expected_call`
+  ([example questions](../features/knowledge.md#example-questions)).
 - **A mirrored source's items are private.** The probe reads as a viewer in no group, so
   it finds nothing a mirror's access lists keep to their readers. Choose examples any
   reader of the namespace can find, or remove them.
@@ -700,6 +773,36 @@ deployment as a whole.
 First step: set `LOOM_OIDC_JIT_ORG_MODE=fixed` and restart the first cell, which stops new
 personal orgs and leaves every existing org serving, then list the new orgs with
 `org.list(origin="jit")`.
+
+## LoomDelegationRefusals
+
+Delegation refusals were more than a fifth of the delegation tokens issued plus those
+refusals for 15 minutes, at more than 3 a minute (`loom.auth.delegation`, outcomes
+`refused`, `inactive` and `unavailable` against those and `issued`). A per-request check
+that passes is not counted, so one bot that keeps calling with a token whose person left
+can fire it while its exchanges succeed. Bots that read as people get no token, or their
+calls answer 401 or 503.
+
+First step: the outcome that rose.
+
+- `unavailable`: a consent, bot or account read failed, ran past its deadline or was shed,
+  or a replica's revocation list is stale, so nothing could be judged and each answer was
+  a 503. Check ClickHouse (and Postgres under the Postgres memory authority) as for
+  [LoomInstanceBackendUnavailable](#loominstancebackendunavailable).
+- `inactive`: `auth_delegation_enabled` was turned off, a bot was disabled, or a person
+  was deactivated (SCIM, or no live grant left). A request answers 401 with the reason
+  `delegation_inactive` while the setting is off, for a disabled bot until the revocation
+  list holds its cutoff, and for a person whose account is not active. At the token
+  endpoint, `inactive` is a redemption or exchange answered `invalid_grant` for a revoked
+  bot or person, an inactive account or an unprovisioned person. A disabled bot's
+  redemption and exchange answer `invalid_client` at its key proof, and with the setting
+  off the token endpoint answers `unauthorized_client` before any key is proved: neither
+  is counted. Once the revocation list holds a disabled bot or a SCIM deactivation, the
+  request answers `revoked` instead (or `invalid` where SCIM refuses first), which this
+  metric does not count. Turn the setting back on if that was not meant, or tell the
+  bot's owner which people left.
+- `refused`: consents were revoked or expired, or a bot presents codes or refresh grants
+  that do not hold. The people need to approve the bot again through a new consent link.
 
 ## LoomRetentionRestampBehind
 
@@ -1217,9 +1320,10 @@ More than a quarter of one kind's live legs over 15 minutes, with at least 20 le
 `unavailable: upstream_error`: the upstream of that kind answers with errors, or cannot be
 reached. A leg's `kind` is its registration's engine, or for a fresh read's `verify` leg
 its source's kind ([fresh reads](../architecture/live-broker.md#fresh-reads)). The live
-metrics count only legs run outside private work; a connected source's search runs under
-it and leaves only audit rows that name the source, with no outcome
-([live broker](../architecture/live-broker.md#private-work)).
+metrics count only callers' legs run outside private work; a connected source's search runs
+under it and leaves only audit rows that name the source, with no outcome
+([live broker](../architecture/live-broker.md#private-work)), and a scheduled probe is
+Loom's own leg, which [`LoomLiveProbeFailing`](#loomliveprobefailing) reports instead.
 
 First step: list the failing legs with `audit.list` for `event_type` `live.leg`; each row
 names the registration (`source_id`, `source_name`), its state and reason, and the request.
@@ -1280,6 +1384,39 @@ the source, which answers the new verdict. A source that stays `stale` while its
 never finish within 40 seconds has a slow target or too many objects; the
 `loom.live.check_failures` counter reads `reason="timeout"` for it. Remove a source that
 should not serve any more with `live.source.remove`.
+
+## LoomLiveProbeFailing
+
+For 30 minutes, at least one approved operation of a ready live source failed its
+golden-parameter probe. The `live_registration_check` worker probes each operation with
+the golden parameters of its approved spec every `source_probe_interval_seconds` (300 s
+by default), and sets the gauge on the workers-lease holder each pass. The other
+operations of the source keep serving.
+
+First step: run `live.source.list` in each namespace that registers live sources; a
+failing operation reads `probe_state` `failing` with its `probed_at` and `probe_reason`.
+The `live.probe` audit rows (`audit.list` with `event_type` `live.probe`) name each
+operation whose probe changed state. A `live.source.notice` row with `state`
+`probe_failing` is written on a pass in which an operation of the source turned failing,
+and names every operation that pass stored failing. The owners' inbox keeps the first
+notice of each source and UTC day, so an operation that turns failing later in the day is
+named in the next day's notice. The reason says what to fix:
+
+- `upstream_error:unknown_identifier`: a table, view or column the operation reads was
+  renamed or dropped on the target;
+- `upstream_error:columns_mismatch`: the operation answers other columns or types than its
+  spec declares;
+- `upstream_error:access_denied`: the source's user lost a grant;
+- `upstream_error:limit` or `estimate_over_budget`: the golden call now reads more than a
+  limit allows;
+- `param_invalid`: the golden parameters no longer bind to the operation's parameters;
+- `deadline`: the golden call ran past the probe's 60-second bound, or the source's
+  `max_execution_s`;
+- `upstream_error:timeout` or `upstream_error:other`: the target timed out or failed.
+
+Restore the column, view or grant on the target, or set a spec that matches the target
+and approve it; the next probe reads `ok`. Golden parameters should answer well inside 60
+seconds.
 
 ## LoomUpstreamThrottled
 
@@ -1343,6 +1480,43 @@ Causes and remedies:
 - Too many sources on one credential: split them over credentials, or raise
   `upstream_budget_sync_weight` to favour sync turns over live reads.
 - A long `Retry-After`: nothing to do, the pause ends by itself.
+
+## LoomSourceSyncBehind
+
+A source's last successful turn is older than its freshness bound: the sync interval
+(`LOOM_KNOWLEDGE_SOURCE_SYNC_INTERVAL_SECONDS`) times
+`LOOM_KNOWLEDGE_SOURCE_AGE_OBJECTIVE_FACTOR`, or for a source assigned to a worker subject
+the time its copies may go unverified. A source that never succeeded counts from when it
+was added. Every turn stamps `last_synced_at`, a failed or held one too, so the time a
+source last succeeded is kept apart (`last_ok_at` in its sync state). The sync pass
+publishes the count per kind from the states it reads; sources an admin paused are left
+out. The alert's label names the kind alone, never a source or an org.
+
+First step: Health → Sources, as an org admin, lists every source with its state, the last
+turn's status and error, and for a status that names its remedy what to do; as a namespace
+admin, `loom knowledge source list` shows the same within one namespace, and prints a line
+on stderr for each source whose upstream API is turned off.
+
+Causes and remedies:
+
+- A failing status (`failed`, `credential_invalid`, `needs_reconnect`, `blocked`): the
+  status and error name it; rotate the credential, reconnect, or fix what the error says.
+- `upstream_disabled`: the upstream's admin turned its API off. No turn runs until a
+  namespace admin updates the source or asks for a sync, or a check of the source that
+  reads the upstream API passes (`loom knowledge source check`). Ask an admin of the
+  upstream account to turn the API back on, then sync the source now.
+- A held dependency (`dependency_hold`): the embedder, an extractor, a store or the
+  upstream did not answer, and the turns charge no item while the hold lasts
+  ([a dependency that is down](../architecture/failure-and-recovery.md#document-ingest-and-source-sync-while-a-dependency-is-down)).
+- A budget pause: the upstream's rate limit keeps the source's turns waiting
+  ([LoomUpstreamThrottled](#loomupstreamthrottled)); lower the declared rate or spread the
+  sources over credentials.
+- More work than one pass reaches: the pass's document or time bound ends it before every
+  source has had a turn within its bound, and the late sources are the ones it did not
+  reach. A turn the bound cuts short still ends ok and dates its source. Raise
+  `LOOM_KNOWLEDGE_SOURCE_SYNC_DOCUMENTS_PER_PASS` or
+  `LOOM_KNOWLEDGE_SOURCE_SYNC_MAX_PASS_SECONDS`, or split a source that takes most of the
+  pass.
 
 ## LoomAccessListStale
 
