@@ -869,6 +869,22 @@ describe("Users tabs", () => {
     expect(window.location.search).toBe("?tab=bots");
   });
 
+  it("keeps the accounts loaded when People is picked again, with no read", async () => {
+    adminListUsers
+      .mockResolvedValueOnce({ ...result([user(1), user(2)]), total: 3, next_cursor: "c1" })
+      .mockResolvedValueOnce({ ...result([user(3)]), total: 3, next_cursor: null });
+    render(<Users />);
+    await screen.findByText("user-1@example.com");
+    fireEvent.click(screen.getByRole("button", { name: "Load more accounts" }));
+    expect(await screen.findByText("user-3@example.com")).toBeInTheDocument();
+    fireEvent.mouseDown(screen.getByRole("tab", { name: "Bots" }));
+    await screen.findByText("No bots are registered in this org.");
+    fireEvent.mouseDown(screen.getByRole("tab", { name: "People" }));
+    expect(await screen.findByText("user-3@example.com")).toBeInTheDocument();
+    expect(bodyRows()).toHaveLength(3);
+    expect(adminListUsers).toHaveBeenCalledTimes(2);
+  });
+
   it("opens Bots from the address, and People reads its accounts as before once picked", async () => {
     window.history.replaceState(null, "", "/?tab=bots");
     adminListUsers.mockResolvedValue(result([user(1)]));

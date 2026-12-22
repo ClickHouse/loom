@@ -4,8 +4,9 @@ listing also answers an org admin, for its own org."""
 
 from __future__ import annotations
 
+import asyncio
 import logging
-from collections.abc import Awaitable, Iterable
+from collections.abc import Iterable
 from datetime import datetime
 from typing import Annotated, Any, NamedTuple
 
@@ -478,14 +479,17 @@ async def _org_reads(
         view = await bot_view.view_for(info, org)
         hidden, scope, scope_params = bot_view.cut_of(view)
         labels = sorted({label for name in bots for label in flags[name].reads_as})
-        mapped_read: Awaitable[Any] = source_reads_as.mapped_sources(
-            org, labels, hidden=hidden, scope=scope, scope_params=scope_params
+        # Two tasks awaited together, so each result keeps its own type.
+        mapped = asyncio.ensure_future(
+            source_reads_as.mapped_sources(
+                org, labels, hidden=hidden, scope=scope, scope_params=scope_params
+            )
         )
-        use_read: Awaitable[Any] = bot_use.use_in_view(
-            org, bots, hidden=hidden, scope=scope, scope_params=scope_params
+        use = asyncio.ensure_future(
+            bot_use.use_in_view(org, bots, hidden=hidden, scope=scope, scope_params=scope_params)
         )
-        mapped, use = await gather_or_cancel(mapped_read, use_read)
-        return _OrgRead(view, mapped, use)
+        await gather_or_cancel(mapped, use)
+        return _OrgRead(view, mapped.result(), use.result())
 
     done = await bounded_gather(
         _ORG_READS_AT_ONCE, [read(org, bots) for org, bots in names.items()]

@@ -2,10 +2,11 @@
  * Users → Bots: each registered bot with its ceiling (the namespaces and roles it is
  * registered with), its flags as the server words them, its use, and in its detail what it
  * acts as, its audience groups, key, quota, identity mappings and delegations. An org admin
- * reads its own org's bots and a platform admin every org's, and the server cuts every
- * per-namespace field to the reader's view with no mark of what it leaves out, so the column
- * of use reads "Use within your view" for every reader. Only a platform admin sets a quota
- * or disables a bot.
+ * reads its own org's bots and a platform admin every org's. The server cuts the mappings,
+ * use and delegations to every reader's view, and the roles to an org admin's (a platform
+ * admin's list every role the bot is registered with), with no mark of what it leaves out,
+ * so the column of use reads "Use within your view" for every reader. Only a platform admin
+ * sets a quota or disables a bot.
  */
 import { Fragment, useState } from "react";
 import { Badge } from "@clickhouse/click-ui/Badge";
@@ -101,13 +102,19 @@ export function Bots() {
   );
 }
 
-/** A 403 from a replica a release behind, whose listing only platform admins read, or for a
- *  reader who is neither admin; any other failure as the server words it. */
+/** The words of a replica a release behind refusing an org admin the listing, which it serves
+ *  to platform admins alone (`_verified_admin`, server/insights/app/admin_routes.py). */
+const PLATFORM_ONLY = "requires the PLATFORM_ADMIN role";
+
+/** A 403 to a reader who is neither admin, or to an org admin from a replica a release behind;
+ *  any other failure as the server words it, such as an org that refuses the subject the
+ *  token acts for, or one this cell does not hold. */
 function refusal(error: unknown, whoami: WhoAmI | null): unknown {
   if (!(error instanceof ApiError) || error.status !== 403) return error;
-  return hasOrgAdminClaim(whoami)
+  if (!hasOrgAdminClaim(whoami)) return "Only org and platform admins see bots.";
+  return error.serverMessage.includes(PLATFORM_ONLY)
     ? "Bots are listed for org admins once every replica runs this release."
-    : "Only org and platform admins see bots.";
+    : error;
 }
 
 /** The host command that registers a bot. The narrowing flags are offered once every

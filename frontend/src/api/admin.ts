@@ -754,9 +754,10 @@ export interface BotMapping {
   sources: { namespace: string; name: string }[];
 }
 
-/** One registered bot of `/v1/admin/bots.list`, the fields the dashboard reads. Every
- *  per-namespace field is cut to the reader's view. The optional fields are absent from a
- *  server a release behind. */
+/** One registered bot of `/v1/admin/bots.list`, the fields the dashboard reads. The mappings
+ *  and use are cut to the reader's view, and the roles to an org admin's: a platform admin's
+ *  list every role the bot is registered with. The optional fields are absent from a server
+ *  a release behind. */
 export interface AdminBotRow {
   name: string;
   org: string;

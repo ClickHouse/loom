@@ -3156,7 +3156,9 @@ sets or clears a quota there, disables a bot (**Disable**, after a confirmation:
 tokens are revoked and its next request is refused), and sees the `loom bot create`
 command, which offers `--read-only`, `--grants-only` and `--acting-for` once every replica
 enforces them. While a replica of the release before answers, an org admin's listing is
-refused, and the tab says bots are listed once every replica runs this release.
+refused, and the tab says bots are listed once every replica runs this release; any other
+refusal, such as an org that refuses the subject the token acts for, shows the server's
+reason.
 
 ### The Review queue
 

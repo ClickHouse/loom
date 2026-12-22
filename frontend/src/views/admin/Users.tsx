@@ -56,7 +56,7 @@ const USERS_DESCRIPTIONS: Record<UsersTab, string> = {
     "See the accounts with a grant or a namespace of their own in the organization, outside the restricted namespaces you cannot read, what they can reach, and when they were last active.",
   credentials:
     "See the stored credentials you answer for, within the namespaces you can read: each one's owner, holder, verified scope, age and uses.",
-  bots: "See each registered bot's namespaces and roles, flags, quota, use, identity mappings and delegations, within the namespaces you can read.",
+  bots: "See each registered bot's namespaces and roles, flags, quota, use, identity mappings and delegations, within the namespaces you can read; a platform admin sees every role a bot is registered with.",
 };
 
 /**
@@ -93,10 +93,14 @@ export function Users() {
 
   // admin.users requires ORG_ADMIN of the org: without it the page says so and reads nothing.
   const operator = administersOrg(whoami);
+  // People reads its accounts once its tab first opens: a return from another tab keeps the
+  // accounts loaded, and the page shown, as they were.
+  const [peopleOpened, setPeopleOpened] = useState(tab === "people");
+  if (tab === "people" && !peopleOpened) setPeopleOpened(true);
   // Refresh and Retry read again through the effect, so a newer read drops an older one.
   const [reads, setReads] = useState(0);
   const load = (signal: AbortSignal, live: () => boolean) => {
-    if (!identity || !operator || tab !== "people") return;
+    if (!identity || !operator || !peopleOpened) return;
     setError(null);
     setRefreshing(true);
     adminListUsers(
@@ -126,7 +130,7 @@ export function Users() {
         if (live()) setRefreshing(false);
       });
   };
-  useAbortableEffect(load, [identity?.org, includeServiceAccounts, reads, operator, tab]);
+  useAbortableEffect(load, [identity?.org, includeServiceAccounts, reads, operator, peopleOpened]);
 
   // The next accounts after those loaded. They are added only to the read their cursor
   // came from: a refresh or a toggle in the meantime replaced it.

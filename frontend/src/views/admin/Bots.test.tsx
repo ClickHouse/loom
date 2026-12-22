@@ -373,19 +373,29 @@ describe("Bots delegations", () => {
 });
 
 describe("Bots states", () => {
-  const refused = () => new ApiError({ status: 403, code: "AUTH_INSUFFICIENT", message: "no" });
+  const refused = (message: string) => new ApiError({ status: 403, code: "AUTH_INSUFFICIENT", message });
+  // A replica a release behind serves the listing to platform admins alone.
+  const platformOnly = "this admin endpoint requires the PLATFORM_ADMIN role";
 
   it("tells an org admin refused by a replica a release behind when bots are listed", async () => {
-    api.adminListBots.mockRejectedValue(refused());
+    api.adminListBots.mockRejectedValue(refused(platformOnly));
     render(<Bots />);
     expect(
       await screen.findByText("Bots are listed for org admins once every replica runs this release."),
     ).toBeInTheDocument();
   });
 
+  it("gives an org admin its own org's refusal in the server's words", async () => {
+    const own = "cannot list the bots of org 'acme': the subject this token acts for is refused there";
+    api.adminListBots.mockRejectedValue(refused(own));
+    render(<Bots />);
+    expect(await screen.findByText(/the subject this token acts for is refused there/)).toBeInTheDocument();
+    expect(screen.queryByText(/once every replica runs this release/)).toBeNull();
+  });
+
   it("tells any other refused reader who sees bots", async () => {
     signIn("writer");
-    api.adminListBots.mockRejectedValue(refused());
+    api.adminListBots.mockRejectedValue(refused(platformOnly));
     render(<Bots />);
     expect(await screen.findByText("Only org and platform admins see bots.")).toBeInTheDocument();
   });
