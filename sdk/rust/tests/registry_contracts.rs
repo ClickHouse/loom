@@ -6160,6 +6160,11 @@ fn knowledge_source_inspect() {
         "knowledge.source.inspect:card"
     );
     assert_eq!(
+        encoded["contract"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.inspect:contract"
+    );
+    assert_eq!(
         encoded["rate_budget"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.source.inspect:rate_budget"
@@ -6387,6 +6392,11 @@ fn knowledge_source_update() {
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.source.update:card"
     );
+    assert_eq!(
+        encoded["contract"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.update:contract"
+    );
 }
 #[test]
 fn knowledge_source_parse_links() {
@@ -6602,6 +6612,11 @@ fn knowledge_source_worker_assign() {
         encoded["switch"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "knowledge.source.worker_assign:switch"
+    );
+    assert_eq!(
+        encoded["contract"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.worker_assign:contract"
     );
 }
 #[test]

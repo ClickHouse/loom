@@ -250,7 +250,7 @@ markers = [
   "lite_differs(reason): needs what Loom Lite does not have by design; skips under the Lite harness (tests/integration/_lite_server.py)",
   "destructive: stops merges, drops or rewrites shared objects; needs a disposable ClickHouse",
   "provider: calls a real LLM or embedding provider; skips without its key",
-  "local_model: runs the local embedder's own libraries, to count with a model's tokenizer or to build a model from its directory; skips without them or the model's pinned tokenizer files, and fails instead under LOOM_TEST_REQUIRE_LOCAL_MODEL=1 (ci.yml's local-model job)",
+  "local_model: runs the local embedder's own libraries, to count with a model's tokenizer, to build a model from its directory or to check that a reranker runs one batch at a time; skips without them or the model's pinned tokenizer files, and fails instead under LOOM_TEST_REQUIRE_LOCAL_MODEL=1 (ci.yml's local-model job)",
   "recovery: kills, restarts or resumes a worker, saga or migration mid-flight",
   "copy_head_check: a unit test that runs the post-copy head re-check (off by default in unit)",
   "doctor_tier_read: a unit test that runs loom doctor's read of the failing code-index tiers (off by default in unit)",

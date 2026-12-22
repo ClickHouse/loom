@@ -14,6 +14,7 @@ import {
   LABEL,
   LEAD,
   SEEN_MAX,
+  addHeld,
   addSeen,
   fileVocabularyBlock,
   forgetSeen,
@@ -22,6 +23,7 @@ import {
   matchPrompt,
   mayName,
   promptVocabulary,
+  readHeld,
   readSeen,
   readVocabularyMatch,
   readVocabularyPaths,
@@ -138,15 +140,15 @@ test("a start that could not decide leaves a stub, and one that decided nothing 
   };
   // An older server names the field in ignored_args and answers no manifest: no stub.
   const older = { ignored_args: ["vocabulary_manifest"], section_meta: {} };
-  for (const [res, on] of [
-    [none, true],
-    [older, true],
-    [{ vocabulary_manifest: MANIFEST }, false],
-    [null, false],
+  for (const [res, options] of [
+    [none, {}],
+    [older, {}],
+    [{ vocabulary_manifest: MANIFEST }, { on: false }],
+    [null, { on: false }],
   ]) {
     startVocabulary(id, { vocabulary_manifest: MANIFEST });
-    startVocabulary(id, res, { on });
-    assert.equal(fs.existsSync(sessionStatePath("vocabulary-match", id)), false, JSON.stringify({ res, on }));
+    startVocabulary(id, res, options);
+    assert.equal(fs.existsSync(sessionStatePath("vocabulary-match", id)), false, JSON.stringify({ res, options }));
     assert.equal(fs.existsSync(sessionStatePath("vocabulary-paths", id)), false);
   }
 });
@@ -267,11 +269,12 @@ test("with no decision the local block stands, and the server is asked only wher
     text: tried.text,
     served: tried.served,
   });
-  // No answer: the local block; nothing delivered here: the files go.
+  // No answer: the local block; nothing delivered here, or a refused token: the files go.
   assert.deepEqual((await promptVocabulary({ local: cut, ask: ask(null) })).block.text, LOCAL.text);
   for (const [answer, isStub] of [
     [{ gone: true }, () => true],
     [{ text: "", served: [], entries: 0 }, () => false],
+    [{ refused: true }, () => false],
   ]) {
     assert.deepEqual(await promptVocabulary({ local: cut, ask: ask(answer), isStub }), {
       block: null,
@@ -335,6 +338,27 @@ test("the terms told are kept per agent context, the last 200, and forgotten tog
   assert.deepEqual([held[0], held.at(-1)], ["x0", `x${SEEN_MAX - 1}`]);
   forgetSeen(id);
   assert.deepEqual([readSeen(id, "main"), readSeen(id, "agent-1")], [[], []]);
+});
+
+test("the records given whole are kept per agent context apart from the terms told, and forgotten with them", (t) => {
+  const id = session(t);
+  addHeld(id, "main", ["memory:n/definition/customer"]);
+  addHeld(id, "agent-1", ["memory:n/k"]);
+  addHeld(id, "main", ["memory:n/k", "memory:n/definition/customer"]);
+  addSeen(id, "main", ["entity_type/customer"]);
+  assert.deepEqual(
+    [readHeld(id, "main"), readHeld(id, "agent-1"), readSeen(id, "main")],
+    [["memory:n/definition/customer", "memory:n/k"], ["memory:n/k"], ["entity_type/customer"]],
+  );
+  addHeld(
+    id,
+    "main",
+    Array.from({ length: SEEN_MAX }, (_, i) => `memory:n/${i}`),
+  );
+  assert.equal(readHeld(id, "main").length, SEEN_MAX);
+  // A start forgets both, as a compaction does (forgetSeen).
+  startVocabulary(id, { vocabulary_manifest: MANIFEST });
+  assert.deepEqual([readHeld(id, "main"), readHeld(id, "agent-1"), readSeen(id, "main")], [[], [], []]);
 });
 
 test("a hook's read keeps both of the session's files from the sweep of day-old state", (t) => {

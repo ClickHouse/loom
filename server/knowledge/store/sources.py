@@ -1783,7 +1783,8 @@ def _served_states(*, mirrored_slack: bool = False) -> str:
     """The sync states of the org's sources shown to every reader of their namespace
     (`domain.served`), after a statement's own `not_reserved_sql()` and scope terms. The
     state of a removed source stays, so the registry's active row is joined in; a
-    mirrored or worker source's and an inactive namespace's are left out. With
+    mirrored or worker source's is left out, and `_ACTIVE_NAMESPACE`, which each constant
+    built from this appends, leaves out an inactive namespace's. With
     `mirrored_slack` also a shared Slack source whose copies sit in the namespace's
     mirror, whose namespace row holds only codes and a waiting time, never a channel's id
     or name. `pg_sources._served` repeats these filters for the Postgres reads: a filter
@@ -1798,16 +1799,20 @@ def _served_states(*, mirrored_slack: bool = False) -> str:
       WHERE org = {{org:String}} AND active
         AND {access} AND credential_mode = 'shared'
         AND NOT {WORKER_HISTORY}
-  )
-  AND namespace NOT IN (
-      SELECT namespace FROM loom.namespaces FINAL
-      WHERE org = {{org:String}} AND active = false
   )"""
 
 
-_SERVED_STATES = _served_states()
+# Leaves out an inactive namespace's sources. A constant, so each statement that carries it
+# names the registry itself and is held to its mode branch
+# (tests/unit/test_moved_access_tables.py).
+_ACTIVE_NAMESPACE = """
+  AND namespace NOT IN (
+      SELECT namespace FROM loom.namespaces FINAL
+      WHERE org = {org:String} AND active = false
+  )"""
+_SERVED_STATES = _served_states() + _ACTIVE_NAMESPACE
 # The notice-waiting read's.
-_WAITING_STATES = _served_states(mirrored_slack=True)
+_WAITING_STATES = _served_states(mirrored_slack=True) + _ACTIVE_NAMESPACE
 
 
 # The served sources whose last turn failed, newest failure first, each row with how many
@@ -1935,11 +1940,7 @@ def _org_page_sql(scope: str) -> str:
 SELECT {_COLUMNS}
 FROM {TABLE} FINAL
 WHERE org = {{org:String}} AND active
-  AND {not_reserved_sql()}{scope}
-  AND namespace NOT IN (
-      SELECT namespace FROM loom.namespaces FINAL
-      WHERE org = {{org:String}} AND active = false
-  )
+  AND {not_reserved_sql()}{scope}{_ACTIVE_NAMESPACE}
   AND (namespace, name) > ({{after_ns:String}}, {{after_name:String}})
 ORDER BY namespace, name
 LIMIT {{limit:UInt32}}

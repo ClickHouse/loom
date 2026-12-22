@@ -515,6 +515,12 @@ error's kind only; the full text is in the server log.
 - A code enrichment cut by `LOOM_CODE_ENRICH_TIMEOUT_S` is listed: the store answered
   slowly. One cut by what is left of the request's own deadline is the budget working,
   not a fallback, and is not listed.
+- A `builtin:local` rerank that scores fewer than the candidates it reads is listed as
+  `rerank:local: partly_reranked (first K of N scored)`. In `code.search`, a head whose
+  end its request's `deadline_ms` set is the budget working, named in `partial_reason`
+  and not listed. A `context.pack` section's short head is listed, though its end comes
+  from the pack's `deadline_ms`
+  ([a short head](../operations/deployment.md#providers)).
 - `answer: nesting_cut` marks an answer nested deeper than the encoder writes: every array
   and object below level 116 of the answer (the answer object is level 1) is served as
   `null`. Only a value stored without the [nesting bound](#request) is that deep. The
