@@ -792,11 +792,12 @@ tool searches are counted apart beside the proof; none of them fails it.
 switch on every Loom call it forwards, over any value the model sent, wherever the op
 takes the field: `format` on each call of a `loom_query`, and at its top level only beside
 a `handle`; `fields` only with names the op serves, so a live query keeps its own.
-`b_snippet` replaces each document hit's snippet by the whole record, which the runner
-reads page by page through `knowledge.get` and its `next`. Each page is a Loom call of
-its own, declared as `<tool_use id>.x<k>.p<n>`, with its own trace and ledger row; it
-counts in none of the model's calls, turns or critical-path time. Beside the checks of
-`b`, an ablation arm's proof reads each forwarded call's ledger row, and fails when:
+`b_snippet` replaces each document hit's snippet by the whole record, in a list of hits
+or a table's rows alike, which the runner reads page by page through `knowledge.get` and
+its `next`. Each page is a Loom call of its own, declared as `<tool_use id>.x<k>.p<n>`,
+with its own trace and ledger row; it counts in none of the model's calls, turns or
+critical-path time. Beside the checks of `b`, an ablation arm's proof reads each forwarded
+call's ledger row, and fails when:
 
 - the row's operation differs from the call's;
 - the reply's `ignored_args` names the switched field: the server did not apply it;
@@ -812,12 +813,13 @@ counts in none of the model's calls, turns or critical-path time. Beside the che
 | `b_table`    | `format` `table` on each search, and `out_format` `table` on each live query, or empty when no call returned rows                                                                                                                                  |
 | `b_evidence` | `fields` holding the names the runner sent for the op                                                                                                                                                                                              |
 | `b_snippet`  | For each record read whole: one runner call and one row per page, page spans that run on from 0 without a gap (`out_char_start`, `out_char_end`), a last page that is `out_complete` at the record's `out_body_total`, and as many characters read |
-| `b_fanout`   | No live leg in a search's `out_coverage_legs` other than a skipped one, at most one call per live query (`out_calls`), and each trial's listing hash the plan's                                                                                    |
+| `b_fanout`   | No live leg in a search's `out_coverage_legs` other than a skipped one, no `live_sources` on a document search, at most one call per live query (`out_calls`), and each trial's listing hash the plan's                                            |
 
-`b_fanout`'s guard answers a search that sets `live`, or a live query of more than one
-call, with a refusal that names the one-call form, and sends nothing. A trial with a
-refused call counts as refused. The run prints the arm's refused share, and an arm whose
-guard refused more than 5% of its trials is not interpretable.
+`b_fanout`'s guard answers a search that sets `live`, a document search that names
+`live_sources`, or a live query of more than one call, with a refusal that names the
+one-call form, and sends nothing. A trial with a refused call counts as refused. The run
+prints the arm's refused share, and an arm whose guard refused more than 5% of its trials
+is not interpretable.
 
 **Labels and rows.** The label judge is the `longmemeval` judge under the plan's judge
 model. It grades only trials of proved arms that are not broken and whose item has a
@@ -829,7 +831,8 @@ reads. Each trial's row holds:
 - its measured tokens, split by decomposition component, and its cost;
 - its tool calls and turns, the time to the first result that holds a gold source URI,
   and the slowest call of each turn, summed;
-- the calls a per-system tool answered, and the Loom cost from its ledger rows;
+- its upstream calls: those a per-system tool answered, plus the calls each live query
+  sent (its ledger row's `out_calls`), and the Loom cost from its ledger rows;
 - its label, and whether its arm could reach the gold evidence. A selection error is
   evidence in reach that no call addressed.
 
@@ -880,7 +883,7 @@ judge in both arms shows none of the three, so it leaves both broken shares.
 | time to first evidence, time to answer | The mean paired log ratio, each arm's p50 and p95, and p95(B) ÷ p95(A) with a bootstrap of that ratio itself. Time to first evidence reads only the questions with gold evidence.                                         |
 | answer quality                         | The paired gate on majority labels over the trials, under the A/A arm's band scaled from its n to the gate's by √(n_AA ÷ n).                                                                                              |
 | cost-of-pass                           | (model cost + Loom cost) ÷ correct trials, as ln(B) − ln(A) by a bootstrap of the statistic. A resample with no correct trial in an arm is undefined; with more than 1% of resamples undefined, the cell is not measured. |
-| upstream calls                         | B − A paired difference of per-system calls.                                                                                                                                                                              |
+| upstream calls                         | B − A paired difference of upstream calls: per-system calls, plus each live query's calls (`out_calls`).                                                                                                                  |
 | selection errors                       | Each arm's share of questions with evidence in reach that no call addressed, and the paired difference.                                                                                                                   |
 | Loom-side cost                         | B − A paired difference of ledger cost; B's includes Loom's background cost per question unless it is modelled.                                                                                                           |
 | cost per answer                        | Each arm's mean spend per trial, for an answer app.                                                                                                                                                                       |

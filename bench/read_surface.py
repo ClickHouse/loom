@@ -1624,8 +1624,9 @@ def _b_failures(t: TrialRecord, cohort: CohortPlan, apart: dict[str, int]) -> li
             found.append((c.tool_call_id, f"the per-system read tool {c.tool} called in {t.arm}"))
         elif spec is not None:
             apart[f"residual_{spec['kind']}"] += 1
-        elif c.op and not c.forwarded:
-            # In a trial that is not broken, only a refused write stays off the server.
+        elif c.op and not c.forwarded and not c.guard_refused:
+            # In a trial that is not broken, a call stays off the server only as a refused
+            # write or as a call the fan-out guard answered, which the guard's share counts.
             apart["writes_refused"] += 1
     return found
 
@@ -1979,9 +1980,10 @@ def build_row(
     label: str,
 ) -> Row:
     """One trial's figures: tokens and cost as the provider measured them, tool calls and
-    turns, time to first evidence and on the critical path, the calls a per-system tool
-    answered, the Loom cost from its ledger rows, the label and whether the gold evidence
-    was in reach and addressed."""
+    turns, time to first evidence and on the critical path, the upstream calls (those a
+    per-system tool answered and the calls of each live query, its ledger row's
+    `out_calls`), the Loom cost from its ledger rows, the label and whether the gold
+    evidence was in reach and addressed."""
     r, item = trial.record, trial.item
     requests = r.requests
     calls, turns, critical_ms = tool_figures(r.calls)
@@ -1991,6 +1993,11 @@ def build_row(
     )
     reach, selection_error = in_reach(trial, cohort)
     offered = [len(h.offered) for h in r.heads]
+    live_calls = sum(
+        int(n)
+        for row in ledger
+        if row.operation == "live.query" and (n := row.args.get("out_calls", "")).isdigit()
+    )
     return Row(
         arm=r.arm,
         cohort=r.cohort,
@@ -2016,7 +2023,7 @@ def build_row(
         first_evidence_basis=evidence_basis,
         answer_ms=r.answer_ms,
         tool_time_critical_ms=critical_ms,
-        upstream_calls=sum(bool(c.system) and not c.recording_miss for c in r.calls),
+        upstream_calls=sum(bool(c.system) and not c.recording_miss for c in r.calls) + live_calls,
         model_cost_usd=r.model_cost_usd,
         model_cost_basis="measured",
         loom_cost_usd=sum(row.upstream_cost_usd for row in ledger),
@@ -2406,7 +2413,8 @@ def run_prove(args: argparse.Namespace) -> int:
     """The proofs of a finished run again, from its folder alone: its plan, trials and
     ledger rows, for each (cohort, arm) its proofs.json or its trials name. Writes
     proofs.json and spends nothing; the labels and rows stay the run's. Exit codes: 0
-    every proof passed, 1 one failed, 2 the folder cannot be read."""
+    every proof passed, 1 one failed, 2 the folder cannot be read or names a cohort its
+    plan lacks."""
     folder: Path = args.folder
     path = folder / RUN_FILES["proofs"]
     try:
@@ -2417,6 +2425,9 @@ def run_prove(args: argparse.Namespace) -> int:
     except ValueError as e:
         return _refused([f"prove: {folder}: {e}"])
     pairs = dict.fromkeys([*stored, *((t.cohort, t.arm) for t in trials)])
+    planned = {c.cohort for c in plan.cohorts}
+    if unknown := sorted({name for name, _ in pairs} - planned):
+        return _refused([f"prove: {folder}: plan.json has no cohort {name}" for name in unknown])
     capped = len(ledger) >= ledger_cap(trials, LoopLimits())
     proofs = prove_all(plan, pairs, trials, _by_prompt(ledger), capped)
     write_proofs(path, proofs.values())

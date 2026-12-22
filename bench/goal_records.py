@@ -224,7 +224,7 @@ class Row:
     first_evidence_basis: Literal["citation_map", "gold", "proxy"]
     answer_ms: int
     tool_time_critical_ms: int
-    upstream_calls: int
+    upstream_calls: int  # per-system calls answered, plus each live query's `out_calls`
     model_cost_usd: float
     model_cost_basis: Basis
     loom_cost_usd: float  # the trial's ledger rows' upstream cost

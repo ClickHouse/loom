@@ -587,8 +587,11 @@ TEXT_KEYS: frozenset[str] = frozenset(
 # the refs it excludes name memory keys, and the namespaces a search names may be ones the
 # caller cannot read, which no row names. `items`, the entries a call of any op sends as
 # one list (the documents a `knowledge.get` reads, the rows of a bulk write or a push), is
-# how many it sends.
-COUNTED_KEYS: frozenset[str] = frozenset({"sources", "kinds", "exclude", "namespaces", "items"})
+# how many it sends, and `live_sources`, the connected sources a `knowledge.search` asks,
+# how many it searched beside the documents.
+COUNTED_KEYS: frozenset[str] = frozenset(
+    {"sources", "kinds", "exclude", "namespaces", "items", "live_sources"}
+)
 
 _MAX_IDENT_CHARS = 200
 _MAX_LIST_ITEMS = 20

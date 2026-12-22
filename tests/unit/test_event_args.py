@@ -762,3 +762,9 @@ def test_a_document_read_records_the_span_it_served():
     ):
         keys = project_result(result, op_name=op_name)
         assert not {"out_body_total", "out_char_start", "out_char_end", "out_complete"} & set(keys)
+
+
+def test_the_live_sources_a_document_search_asks_are_stored_as_their_count():
+    sources = [{"namespace": "acme", "name": "tickets"}, {"namespace": "acme", "name": "wiki"}]
+    out = project_args({"query": "export owner", "live_sources": sources})
+    assert out["live_sources"] == "2" and "tickets" not in json.dumps(out)

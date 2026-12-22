@@ -66,6 +66,7 @@ from server.transport.mcp_schemas import (
     strip_model_docstring,
 )
 from server.transport.mcp_tools import _curated_description
+from server.transport.reply_shaping import tabulate_items
 
 SYSTEM_PROMPT = (
     "You answer questions about your earlier conversations with this user. The "
@@ -301,12 +302,17 @@ def _refused_fields(response: httpx.Response) -> list[str]:
 
 def _loc_fields(errors: Any) -> list[str]:
     """The field names of pydantic validation errors' `loc` entries, each once."""
-    fields: list[str] = []
-    for err in errors if isinstance(errors, list) else []:
-        loc = [p for p in (err.get("loc") or []) if isinstance(p, str) and p != "body"]
-        if loc and loc[0] not in fields:
-            fields.append(loc[0])
-    return fields
+    return list(dict.fromkeys(loc[0] for loc in _loc_paths(errors) if loc))
+
+
+def _loc_paths(errors: Any) -> list[tuple[str, ...]]:
+    """The field path of each pydantic validation error's `loc`, without the `body` root
+    or list indexes: `("calls", "format")` for `["body", "calls", 0, "format"]`."""
+    return [
+        tuple(p for p in (err.get("loc") or []) if isinstance(p, str) and p != "body")
+        for err in (errors if isinstance(errors, list) else [])
+        if isinstance(err, dict)
+    ]
 
 
 # ---------------------------------------------------------------- text probes
@@ -708,19 +714,20 @@ def switch_value(op_name: str, field: str, value: Any) -> Any:
 
 def apply_switch(
     op: Operation, target: Mapping[str, Any], ablation: Ablation, trace: dict[str, Any]
-) -> tuple[dict[str, Any], list[str]]:
-    """`target` with the arm's switch set for a call of `op`, and the top-level fields it
-    set. A field is set only on the read surface's ops and only where the op takes it:
-    on each item of a list the call sends whose item model declares the field (each of
-    `live.query`'s `calls`), else at the top level, so `live.query` takes `format` there
-    only to page a `handle`. A value the model sent is replaced, and the field is listed
-    in trace["switch_overrode"]."""
+) -> tuple[dict[str, Any], list[tuple[str, ...]]]:
+    """`target` with the arm's switch set for a call of `op`, and the path of each field
+    it set: `("format",)` at the top level, `("calls", "format")` on each item of
+    `calls`. A field is set only on the read surface's ops and only where the op takes
+    it: on each item of a list the call sends whose item model declares the field (each
+    of `live.query`'s `calls`), else at the top level, so `live.query` takes `format`
+    there only to page a `handle`. A value the model sent is replaced, and the field is
+    listed in trace["switch_overrode"]."""
     switched = dict(target)
     if op.name not in SWITCHED_OPS:
         return switched, []
     declared = op.input_model.model_fields
     overrode: list[str] = []
-    top: list[str] = []
+    paths: list[tuple[str, ...]] = []
 
     def put(into: Mapping[str, Any], field: str, value: Any) -> dict[str, Any]:
         if field in into and into[field] != value and field not in overrode:
@@ -740,12 +747,13 @@ def apply_switch(
             switched[name] = [
                 put(i, field, value) if isinstance(i, dict) else i for i in switched[name]
             ]
+            paths.append((name, field))
         if not lists and field in declared:
             switched = put(switched, field, value)
-            top.append(field)
+            paths.append((field,))
     if overrode:
         trace["switch_overrode"] = overrode
-    return switched, top
+    return switched, paths
 
 
 def _item_fields(annotation: Any) -> Collection[str]:
@@ -765,6 +773,10 @@ FANOUT_REFUSALS: Final[Mapping[str, str]] = {
     "search.query": (
         "Live legs are off in this arm: call loom_query once per source instead of setting live."
     ),
+    "knowledge.search": (
+        "Live sources are off in this arm: call loom_query once per source instead of "
+        "setting live_sources."
+    ),
     "live.query": (
         "One call per loom_query in this arm: send `calls` with a single item, one "
         "loom_query per source."
@@ -774,25 +786,31 @@ FANOUT_REFUSALS: Final[Mapping[str, str]] = {
 
 def fanout_refusal(op_name: str, target: Mapping[str, Any]) -> str:
     """The guard's answer to a call that would fan out on the server, '' for one that
-    does not: a search that asks for live legs, or a live query of more than one call."""
+    does not: a search that asks for live legs, a document search that names live
+    sources, or a live query of more than one call."""
     calls = target.get("calls")
-    fans_out = (op_name == "search.query" and bool(target.get("live"))) or (
-        op_name == "live.query" and isinstance(calls, list) and len(calls) > 1
+    fans_out = (
+        (op_name == "search.query" and bool(target.get("live")))
+        or (op_name == "knowledge.search" and bool(target.get("live_sources")))
+        or (op_name == "live.query" and isinstance(calls, list) and len(calls) > 1)
     )
     return FANOUT_REFUSALS[op_name] if fans_out else ""
 
 
 def fanout_off_listing(descriptors: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
     """`descriptors`, a listing as the server lists it (before a client's prefix, MCP or
-    model-tool form), without server-side fan-out: `live` removed from the search tool's
-    input schema, its properties and `required`, and the live query tool's `calls`
-    capped at one item. Raises ValueError when either tool or property is absent: the
-    arm cannot be built on that listing."""
+    model-tool form), without server-side fan-out: `live` and the deadline of its sources
+    (`live_deadline_ms`) removed from the search tool's input schema, its properties and
+    `required`, and the live query tool's `calls` capped at one item. Raises ValueError
+    when either tool or `live` or `calls` is absent: the arm cannot be built on that
+    listing."""
     tools = [copy.deepcopy(dict(d)) for d in descriptors]
     search = _listed_schema(tools, "search.query", "live")
-    del search["properties"]["live"]
+    dropped = ("live", "live_deadline_ms")
+    for name in dropped:
+        search["properties"].pop(name, None)
     if "required" in search:
-        search["required"] = [name for name in search["required"] if name != "live"]
+        search["required"] = [name for name in search["required"] if name not in dropped]
     _listed_schema(tools, "live.query", "calls")["properties"]["calls"]["maxItems"] = 1
     return tools
 
@@ -803,14 +821,37 @@ SNIPPET_HITS_MAX: Final = 50  # the document hits one call's whole records are r
 SNIPPET_PAGES_MAX: Final = 64  # the pages one whole record is read in
 
 
-def document_hits(op_name: str, structured: Mapping[str, Any]) -> list[dict[str, Any]]:
-    """The document hits of a search answer, as the model reads them: `knowledge.search`'s
-    `results`, and those of `search.query`'s knowledge section."""
-    section = structured.get("knowledge") if op_name == "search.query" else structured
-    results = section.get("results") if isinstance(section, dict) else None
-    if op_name not in ("search.query", "knowledge.search") or not isinstance(results, list):
-        return []
-    return [h for h in results if isinstance(h, dict) and isinstance(h.get("source_uri"), str)]
+def document_section(op_name: str, structured: dict[str, Any]) -> dict[str, Any] | None:
+    """The part of a search answer that holds its document hits: `knowledge.search`'s
+    answer, `search.query`'s knowledge section; None for another op or no section."""
+    if op_name == "knowledge.search":
+        return structured
+    section = structured.get("knowledge") if op_name == "search.query" else None
+    return section if isinstance(section, dict) else None
+
+
+def document_hits(section: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """The hits of a document section as objects: its `results`, or under `format:
+    "table"` one object per row, its cells by column beside the table's `constants`."""
+    if not is_table(section):
+        results = section.get("results")
+        return [h for h in results if isinstance(h, dict)] if isinstance(results, list) else []
+    constants = section.get("constants") or {}
+    return [
+        {**constants, **dict(zip(section["columns"], row, strict=True))} for row in section["rows"]
+    ]
+
+
+def is_table(section: Mapping[str, Any]) -> bool:
+    """Whether a section sends its hits as a table (`server.transport.reply_shaping`):
+    `columns`, a row of as many cells per hit, and `constants` an object when present."""
+    columns, rows = section.get("columns"), section.get("rows")
+    return (
+        isinstance(columns, list)
+        and isinstance(rows, list)
+        and isinstance(section.get("constants", {}), dict)
+        and all(isinstance(row, list) and len(row) == len(columns) for row in rows)
+    )
 
 
 def _listed_schema(tools: list[dict[str, Any]], op_name: str, prop: str) -> dict[str, Any]:
@@ -843,10 +884,10 @@ class McpDispatcher:
     `ablation` sets its switch on every call over the forced fields, which the switched
     fields join, and its fan-out guard answers a call that would fan out without sending
     it (trace `guard_refused`). With `whole_records`, each document hit's content is the
-    whole record, read page by page through `knowledge.get` and its `next` under the ids
-    `<tool_use id>.x<k>.p<n>`: the trace lists each page (`sub_calls`) and each record
-    (`expanded`), and a read that crosses a bound or fails names why in
-    `expansion_broken`, leaving the answer as served."""
+    whole record, in a list of hits or a table's rows alike, read page by page through
+    `knowledge.get` and its `next` under the ids `<tool_use id>.x<k>.p<n>`: the trace
+    lists each page (`sub_calls`) and each record (`expanded`), and a read that crosses
+    a bound or fails names why in `expansion_broken`, leaving the answer as served."""
 
     def __init__(
         self,
@@ -870,8 +911,15 @@ class McpDispatcher:
         expand = self.ablation is not None and self.ablation.whole_records
         if not expand or outcome.is_error or not isinstance(structured, dict):
             return outcome
-        hits = document_hits(outcome.op, structured)
-        if hits and await self._whole_records(hits, call_id, outcome.trace, started):
+        section = document_section(outcome.op, structured)
+        if section is None:
+            return outcome
+        hits = document_hits(section)
+        records = [h for h in hits if isinstance(h.get("source_uri"), str)]
+        if records and await self._whole_records(records, call_id, outcome.trace, started):
+            if is_table(section):
+                # The whole records tabulated again, as the server tabulates a hit list.
+                section.update(tabulate_items({"results": hits}, ["results"]))
             outcome.text = as_claude_code_json(structured)
         return outcome
 
@@ -948,7 +996,7 @@ class McpDispatcher:
             trace["write_refused"] = True
             return ToolOutcome(WRITE_REFUSAL, is_error=True, op=op_name, trace=trace), None
         sent = dict(args)
-        forced_fields: list[str] = []
+        forced: list[tuple[str, ...]] = []
         # The server reads an empty `arguments` as none; a `loom_op` whose `arguments` is
         # any other non-object goes as sent, and the server refuses it.
         target = target or {}
@@ -957,15 +1005,15 @@ class McpDispatcher:
             trace["guard_refused"] = True
             return ToolOutcome(refusal, is_error=True, op=op_name, trace=trace), None
         if op is not None and isinstance(target, dict):
-            forced = self._forced(op, target, trace)
-            forced_fields = [f for f in SHIPPED_FORCED if f in op.input_model.model_fields]
+            arguments = self._forced(op, target, trace)
+            forced = [(f,) for f in SHIPPED_FORCED if f in op.input_model.model_fields]
             if self.ablation is not None:
-                forced, switched = apply_switch(op, forced, self.ablation, trace)
-                forced_fields += switched
+                arguments, switched = apply_switch(op, arguments, self.ablation, trace)
+                forced += switched
             if tool == "loom_op":
-                sent["arguments"] = forced
+                sent["arguments"] = arguments
             else:
-                sent = forced
+                sent = arguments
         params: dict[str, Any] = {"name": tool, "arguments": sent}
         if self.meta:
             if not DECLARED_ID.fullmatch(call_id):
@@ -990,12 +1038,13 @@ class McpDispatcher:
                 if c.get("type") == "text"
             )
             if result.get("isError"):
-                # A validation refusal names its fields; one the dispatcher forced is the
-                # harness's fault, never the model's.
+                # A validation refusal names its fields; one the dispatcher forced, at
+                # the top level or on each item of a list, is the harness's fault, never
+                # the model's.
                 errors = structured.get("errors") if isinstance(structured, dict) else None
                 trace["refused_fields"] = _loc_fields(errors)
-                trace["forced_field_refused"] = bool(
-                    set(trace["refused_fields"]) & set(forced_fields)
+                trace["forced_field_refused"] = any(
+                    loc[: len(path)] == path for loc in _loc_paths(errors) for path in forced
                 )
                 return self._error(op_name, "isError", text, trace), None
             return ToolOutcome(text, is_error=False, op=op_name, trace=trace), None

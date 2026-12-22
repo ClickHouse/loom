@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from typing import Final
 
 from bench.agent_arms import ABLATIONS, MINIMAL_FIELDS, Ablation, switch_value
@@ -22,8 +22,8 @@ from bench.goal_records import JUDGE_FAILURE, CallTrace, CohortPlan, LedgerRow, 
 from bench.goal_report import RULES
 
 SEARCH_OPS: Final = frozenset({"search.query", "knowledge.search"})
-# Where a build records the vector legs a search ran, one `|`-joined entry per leg whose
-# fifth field is the reason the leg was skipped, `-` for a leg that ran.
+# Where a build records the vector legs a search ran: a JSON array of `|`-joined leg
+# notes, the fifth field the reason the leg was skipped, `-` for a leg that ran.
 VECTOR_LEGS: Final = "out_vector_legs"
 NO_VECTOR_LEGS: Final = "vector legs not recorded by this build"
 
@@ -62,6 +62,7 @@ def prove_lever(
         by_call: dict[str, list[LedgerRow]] = {}
         for r in ledger.get(t.prompt_id, ()):
             by_call.setdefault(r.tool_call_id, []).append(r)
+        runner = {c.tool_call_id for c in t.calls if c.caller == "runner"}
         found: list[_Failure] = []
         for c in t.calls:
             if c.forwarded:
@@ -69,7 +70,9 @@ def prove_lever(
                     (c.tool_call_id, reason)
                     for reason in _call_failures(arm, ablation, c, by_call.get(c.tool_call_id, []))
                 ]
-                found += [(c.tool_call_id, reason) for reason in _chain_failures(c, t, by_call)]
+                found += [
+                    (c.tool_call_id, reason) for reason in _chain_failures(c, runner, by_call)
+                ]
         if arm == "b_rank" and vectors:
             found += [
                 (r.tool_call_id, _lacks(VECTOR_LEGS))
@@ -137,13 +140,18 @@ def _row_failures(arm: str, r: LedgerRow) -> list[str]:
             return [_lacks("fields")]
         kept = set(args["fields"].split(","))
         return [] if kept == set(sent) else [f"fields {args['fields']}, not {','.join(sent)}"]
-    if arm == "b_fanout" and op == "search.query":
-        return [
+    if arm == "b_fanout" and op in SEARCH_OPS:
+        found = [
             f"a live leg ran: {entry}"
             for entry in filter(None, args.get("out_coverage_legs", "").split(","))
             if entry.split("=", 1)[0].split(":", 1)[0] == "live"
             and entry.partition("=")[2].split(":", 1)[0] != "skipped"
         ]
+        # A document search's coverage names its documents leg alone: the live sources
+        # it asked for show as the count of its `live_sources`, absent when none were.
+        if op == "knowledge.search" and args.get("live_sources", "0") != "0":
+            found.append(f"{args['live_sources']} live sources asked")
+        return found
     if arm == "b_fanout" and op == "live.query":
         if "out_calls" not in args:
             return [_lacks("out_calls")]
@@ -152,13 +160,12 @@ def _row_failures(arm: str, r: LedgerRow) -> list[str]:
 
 
 def _chain_failures(
-    c: CallTrace, t: TrialRecord, by_call: Mapping[str, Sequence[LedgerRow]]
+    c: CallTrace, runner: Collection[str], by_call: Mapping[str, Sequence[LedgerRow]]
 ) -> list[str]:
     """The whole records a call's document hits were replaced by: each page has one
-    runner trace and one row, the pages' spans run on from 0 without a gap, the last one
-    is complete at the document's `body_total`, and the record holds that many
-    characters."""
-    runner = {s.tool_call_id for s in t.calls if s.caller == "runner"}
+    runner trace (`runner`, the trial's runner call ids) and one row, the pages' spans
+    run on from 0 without a gap, the last one is complete at the document's
+    `body_total`, and the record holds that many characters."""
     found: list[str] = []
     for entry in c.expanded:
         ids = [str(i) for i in entry.get("call_ids") or ()]

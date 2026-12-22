@@ -228,7 +228,8 @@ def _read(result: Any, name: str) -> Any:
     return result.get(name) if isinstance(result, dict) else getattr(result, name, None)
 
 
-# The most call results a `live.query` answer holds: its input's bound on `calls`.
+# The most call results a `live.query` answer holds: its input's bound on `calls`
+# (`server.live.api.models.CALLS_WIRE_MAX`, which a unit test pins it to).
 _LIVE_CALLS_MAX: Final = 256
 
 

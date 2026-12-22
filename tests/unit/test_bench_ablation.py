@@ -37,11 +37,13 @@ from bench.goal_records import (
     LedgerRow,
     TrialRecord,
     load_plan,
+    write_jsonl,
 )
 from server.observability.event_args import project_args, project_result
 from server.observability.ledger import PRIVATE_MEASURES
 from server.operations.registry import retains_no_payload
 from server.transport.mcp_op import op_of
+from server.transport.reply_shaping import tabulate_items
 from tests.unit.test_bench_read_surface_run import (
     LISTING,
     Ledger,
@@ -202,17 +204,31 @@ def test_a_value_the_model_sent_is_replaced_and_named_in_the_trace() -> None:
     assert "switch_overrode" not in outcome.trace
 
 
+class Refusing(Server):
+    """A bench server that refuses every call, naming the field at `loc`."""
+
+    def __init__(self, loc: list[Any]) -> None:
+        super().__init__(lambda tool, args: {"errors": [{"loc": loc, "msg": "not served"}]})
+
+    async def rpc(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
+        return {**await super().rpc(method, params), "isError": True}
+
+
 def test_a_refusal_naming_a_switched_field_is_the_runners() -> None:
-    def refuse(tool: str, args: dict[str, Any]) -> dict[str, Any]:
-        return {"errors": [{"loc": ["body", "search_mode"], "msg": "not served"}]}
-
-    class Refusing(Server):
-        async def rpc(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
-            answer = await super().rpc(method, params)
-            return {**answer, "isError": True}
-
-    outcome = _call(_dispatcher("b_rank", Refusing(refuse)), "loom_search", {"query": "q"})
+    server = Refusing(["body", "search_mode"])
+    outcome = _call(_dispatcher("b_rank", server), "loom_search", {"query": "q"})
     assert outcome.is_error and outcome.trace["forced_field_refused"] is True
+
+
+@pytest.mark.parametrize(("field", "runners"), [("format", True), ("op", False)])
+def test_a_refusal_of_a_field_switched_on_each_item_is_the_runners(
+    field: str, runners: bool
+) -> None:
+    server = Refusing(["calls", 0, field])
+    outcome = _call(_dispatcher("b_table", server), *LIVE)
+    assert outcome.trace["refused_fields"] == ["calls"]
+    # The switch set `format` on each call; the call's `op` is the model's.
+    assert outcome.trace["forced_field_refused"] is runners
 
 
 def test_each_call_declares_the_trial_and_its_tool_use_id() -> None:
@@ -229,10 +245,11 @@ def test_each_call_declares_the_trial_and_its_tool_use_id() -> None:
 def test_the_fanout_listing_drops_live_legs_and_caps_live_calls_at_one() -> None:
     listing = json.loads(json.dumps(LISTING["tools"]))
     search = next(t for t in listing if t["name"] == "loom_search")
-    search["inputSchema"]["required"] = ["query", "live"]
+    search["inputSchema"]["properties"]["live_deadline_ms"] = {"type": "integer"}
+    search["inputSchema"]["required"] = ["query", "live", "live_deadline_ms"]
     off = fanout_off_listing(listing)
     by_name = {t["name"]: t["inputSchema"] for t in off}
-    assert "live" not in by_name["loom_search"]["properties"]
+    assert not {"live", "live_deadline_ms"} & set(by_name["loom_search"]["properties"])
     assert by_name["loom_search"]["required"] == ["query"]
     assert by_name["loom_query"]["properties"]["calls"]["maxItems"] == 1
     # The listing it was built from is unchanged, and the arm's hashes apart from B's.
@@ -252,6 +269,14 @@ def test_a_listing_without_live_queries_cannot_build_the_fanout_arm() -> None:
     [
         ("loom_search", {"query": "q", "live": True}, "call loom_query once per source"),
         ("loom_query", {"calls": [{"op": "a/t/x"}, {"op": "a/t/y"}]}, "a single item"),
+        (
+            "loom_op",
+            {
+                "op": "knowledge.search",
+                "arguments": {"query": "q", "live_sources": [{"namespace": "acme", "name": "t"}]},
+            },
+            "call loom_query once per source instead of setting live_sources",
+        ),
     ],
 )
 def test_the_guard_answers_a_fanning_call_without_sending_it(
@@ -270,7 +295,8 @@ def test_the_guard_forwards_a_call_that_does_not_fan_out() -> None:
     dispatcher = _dispatcher("b_fanout", server)
     _call(dispatcher, "loom_query", {"calls": [{"op": "acme/tickets/open"}]})
     _call(dispatcher, "loom_search", {"query": "q", "live": False})
-    assert len(server.calls) == 2
+    _call(dispatcher, *KSEARCH)
+    assert len(server.calls) == 3
 
 
 def test_a_fanout_plan_refuses_a_listing_that_has_no_fan_out_to_drop(
@@ -372,6 +398,43 @@ def test_a_record_of_exactly_the_page_bound_is_read_whole() -> None:
     assert call.trace["expanded"][0]["pages"] == SNIPPET_PAGES_MAX
 
 
+DOC_2 = "https://docs.example.com/runbooks/import"
+
+
+def _tabled(tool: str, args: dict[str, Any]) -> dict[str, Any]:
+    """The bench server's answers, with two document hits sent as the server tabulates
+    them when a search asks for `format: "table"`."""
+    if tool != "loom_search" or args.get("format") != "table":
+        return _answer(tool, args)
+    hits = [
+        {"source_uri": uri, "content": BODY[:200], "snippet_truncated": True}
+        for uri in (DOC, DOC_2)
+    ]
+    knowledge = tabulate_items({"results": hits}, ["results"])
+    return {"knowledge": knowledge, "coverage": {"complete": True, "legs": []}}
+
+
+def test_a_table_of_hits_is_read_whole_row_by_row() -> None:
+    table_search = ("loom_search", {"query": "export owner", "format": "table"})
+    trial, ledger = _run_calls("b_snippet", [table_search], _tabled)
+    first = trial.calls[0]
+    assert [(e["k"], e["source_uri"], e["chars"]) for e in first.expanded] == [
+        (1, DOC, 2500),
+        (2, DOC_2, 2500),
+    ]
+    assert [t.caller for t in trial.calls].count("runner") == 6
+    proved, failures, _ = _prove("b_snippet", trial, ledger)
+    assert (proved, failures) == (True, [])
+    # The model reads each row's whole record, without the cut that pointed at the rest.
+    server = Server(_tabled)
+    text = str(_call(_dispatcher("b_snippet", server), *table_search).text)
+    table = json.loads(text)["knowledge"]
+    columns, constants = table["columns"], table["constants"]
+    hits = [{**constants, **dict(zip(columns, row, strict=True))} for row in table["rows"]]
+    assert "results" not in table and not any("snippet_truncated" in h for h in hits)
+    assert [(h["source_uri"], h["content"]) for h in hits] == [(DOC, BODY), (DOC_2, BODY)]
+
+
 # ---------------------------------------------------------------- the proofs
 
 COHORT = CohortPlan(
@@ -452,6 +515,7 @@ def _prove(
 
 
 SEARCH = ("loom_search", {"query": "export owner"})
+KSEARCH = ("loom_op", {"op": "knowledge.search", "arguments": {"query": "export owner"}})
 LIVE = ("loom_query", {"calls": [{"op": "acme/tickets/open"}]})
 FETCH = ("loom_fetch", {"source_uri": DOC})
 
@@ -463,7 +527,7 @@ FETCH = ("loom_fetch", {"source_uri": DOC})
         ("b_table", [SEARCH, LIVE]),
         ("b_evidence", [SEARCH, FETCH]),
         ("b_snippet", [SEARCH]),
-        ("b_fanout", [SEARCH, LIVE]),
+        ("b_fanout", [SEARCH, KSEARCH, LIVE]),
     ],
 )
 def test_each_arm_is_proved_from_the_rows_its_calls_wrote(
@@ -588,6 +652,12 @@ LACKS = "written by a build that does not record it"
         ),
         (
             "b_fanout",
+            [KSEARCH],
+            lambda t, ledger: (t, _edit_row(ledger, 0, live_sources="2")),
+            "2 live sources asked",
+        ),
+        (
+            "b_fanout",
             [LIVE],
             lambda t, ledger: (t, _edit_row(ledger, 0, out_calls="2")),
             "2 calls in one",
@@ -642,6 +712,10 @@ def test_a_guard_that_refused_over_five_percent_of_trials_is_not_interpretable(
     lever = prove_lever("b_fanout", cohort=COHORT, trials=records, ledger=rows)
     assert lever.guard_refused_share == refused / trials
     assert lever.interpretable is interpretable and lever.failures == ()
+    proof = rs.prove_arm(COHORT, "b_fanout", records, rows)
+    assert proof.proved and proof.interpretable is interpretable
+    # A call the guard answered is no refused write.
+    assert proof.counted_apart["writes_refused"] == 0
 
 
 def test_a_trial_the_judge_failed_on_is_still_proved() -> None:
@@ -649,6 +723,22 @@ def test_a_trial_the_judge_failed_on_is_still_proved() -> None:
     judged = dataclasses.replace(trial, broken="judge_failure")
     proof = rs.prove_arm(COHORT, "b_rank", [judged], _edit_row(ledger, 0, drop="search_mode"))
     assert not proof.proved and proof.broken == {"item-1": "judge_failure"}
+
+
+def test_a_rows_upstream_calls_count_each_live_querys_calls() -> None:
+    trial, ledger = _run_calls("b_rank", [LIVE, SEARCH])
+    rows = _edit_row(ledger, 0, out_calls="2")[PROMPT]
+    item = rs.Item("item-1", COHORT.cohort, "single_fact", "Who owns the export job?")
+    loop = LoopResult("", [], [], 1, False, 0, [])
+    row = rs.build_row(
+        rs.Trial(item, trial, loop, rs.ArmSetup("", [], [], "", "", "")),
+        COHORT,
+        rows,
+        parts={},
+        exact_definitions=False,
+        label="",
+    )
+    assert row.upstream_calls == 2
 
 
 # ---------------------------------------------------------------- a paid run
@@ -709,3 +799,17 @@ def test_prove_refuses_a_folder_it_cannot_read(
 ) -> None:
     assert rs.main(["prove", "--run", str(tmp_path)]) == 2
     assert capsys.readouterr().err.startswith(f"prove: {tmp_path}: plan.json:")
+
+
+def test_prove_refuses_a_folder_whose_trials_name_a_cohort_the_plan_lacks(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    inputs = _plan(tmp_path, "--arms", "b,b_rank")
+    out = tmp_path / "run"
+    out.mkdir()
+    (out / RUN_FILES["plan"]).write_bytes((inputs / "plan.json").read_bytes())
+    write_jsonl(out / RUN_FILES["trials"], [_trial("b_rank", [], cohort="elsewhere")])
+    write_jsonl(out / RUN_FILES["ledger"], [])
+    capsys.readouterr()
+    assert rs.main(["prove", "--run", str(out)]) == 2
+    assert capsys.readouterr().err == f"prove: {out}: plan.json has no cohort elsewhere\n"

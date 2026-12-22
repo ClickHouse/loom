@@ -486,3 +486,9 @@ def test_a_live_query_row_keeps_its_call_count_and_the_formats_served(emitter: _
 def test_another_payload_free_row_keeps_only_its_status(emitter: _Emitter) -> None:
     result = {"status": "ok", "calls": [{"rows": [["Broken export"]], "row_count": 1}]}
     assert _private_row(emitter, "knowledge.source.live", result) == {"out_status": "ok"}
+
+
+def test_the_live_call_bound_is_the_live_query_inputs() -> None:
+    from server.live.api.models import CALLS_WIRE_MAX
+
+    assert ledger._LIVE_CALLS_MAX == CALLS_WIRE_MAX
