@@ -10,7 +10,7 @@ from pydantic import BaseModel, Field
 from server.core.content_tag import CONTENT
 from server.operations.arguments import PerItemInput
 from server.operations.base import MCP_HIDDEN
-from server.operations.reply_shape import ReplyChars
+from server.operations.reply_shape import ReplyResume
 
 PatternType = Literal["substring", "regex"]
 Scope = Literal["namespace", "org", "global"]
@@ -79,7 +79,7 @@ class BlacklistSweepOutput(BaseModel):
     error: str = ""
 
 
-class BlacklistListInput(ReplyChars, PerItemInput):
+class BlacklistListInput(ReplyResume, PerItemInput):
     org: str
     namespace: str
     # scope=None returns every pattern that applies to this (org, namespace),

@@ -6326,37 +6326,45 @@ async def test_a_verifier_rewrite_fences_the_claim_still_sending_the_old_attesta
     call: Any, pg_conn: Any, org: str, ch_client: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A delivery claimed before a user erasure rewrites the user as a verifier
-    (`pg_verified_by.scrub`) is fenced by the rewrite: the step waits out the holder's
-    lease as it read it, the holder can no longer renew it, so it sends nothing past that
-    lease, and the next claim publishes the row with `<erased>` as its verifier."""
+    (`pg_verified_by.scrub`) is fenced by the page that rewrites its commit: the step waits
+    out the holder's lease as it read it, the holder can no longer renew it, so it sends
+    nothing past that lease, and the next claim publishes the row with `<erased>` as its
+    verifier. In pages of one head and one commit, a run that stops at its first page's
+    wait (the process died) leaves the other checks to the next run, which finds that
+    page's rows rewritten, reads the fenced lease before its own first page and waits it
+    out with that page's leases."""
     from server.core import pg
     from server.erasure.store import steps_pg
     from server.memory.store import pg_memory
+    from server.settings import settings
 
     ns = f"pg-{uuid.uuid4().hex[:8]}"
-    assert (await call("memory.set", _set(ns, "k", "Runners use ubuntu."))).status_code == 200
-    head = (await call("memory.get", {"namespace": ns, "agent": "a", "memory_key": "k"})).json()
-    checked = await call(
-        "memory.verify",
-        {
-            "namespace": ns,
-            "memory_id": head["memory_id"],
-            "if_match_sha256": head["content_sha256"],
-        },
-    )
-    # The suite's token is a service account's: its check is a process check.
-    assert checked.status_code == 200, checked.text
-    assert checked.json()["verified_by"] == "process:test-suite", checked.text
+    facts = {"k1": "Runners use ubuntu.", "k2": "Disks are wiped.", "k3": "Caches expire."}
+    for key, value in facts.items():
+        assert (await call("memory.set", _set(ns, key, value))).status_code == 200
+        head = (await call("memory.get", {"namespace": ns, "agent": "a", "memory_key": key})).json()
+        checked = await call(
+            "memory.verify",
+            {
+                "namespace": ns,
+                "memory_id": head["memory_id"],
+                "if_match_sha256": head["content_sha256"],
+            },
+        )
+        # The suite's token is a service account's: its check is a process check.
+        assert checked.status_code == 200, checked.text
+        assert checked.json()["verified_by"] == "process:test-suite", checked.text
     await _published(pg_conn, org)
+    # The first of the checked revisions, which the first page rewrites with k1's head.
     seq = await pg_conn.fetchval(
-        "SELECT seq FROM loom.memory_journal WHERE org = $1 AND namespace = $2 "
+        "SELECT min(seq) FROM loom.memory_journal WHERE org = $1 AND namespace = $2 "
         "AND payload->'row'->>'verified_by' = 'process:test-suite'",
         org,
         ns,
     )
-    # A lane's claim of the checked revision, read before the rewrite, its lease running
-    # past the test's checks, so no other lane takes it meanwhile: its holder (a slow
-    # publish) would renew it under the same token and send the row naming the account.
+    # A lane's claim of it, read before the rewrite, its lease running past the test's
+    # checks, so no other lane takes it meanwhile: its holder (a slow publish) would renew it
+    # under the same token and send the row naming the account.
     await pg_conn.execute(
         "INSERT INTO loom.memory_deliveries (org, namespace, seq, committed_at, targets, "
         f"lease_token, lease_until) VALUES ($1, $2, $3, {_POINTED}, $4, 2, now() + interval "
@@ -6379,13 +6387,25 @@ async def test_a_verifier_rewrite_fences_the_claim_still_sending_the_old_attesta
     )
     waited: list[list[float]] = []
 
+    async def stopped(leases: list[float]) -> None:
+        waited.append(leases)
+        raise asyncio.CancelledError  # the process shutting down in the first page's wait
+
     async def wait_out(leases: list[float]) -> None:
         waited.append(leases)  # recorded, not slept: the checks below run inside the lease
 
-    monkeypatch.setattr(pg, "wait_out", wait_out)
+    attested = (
+        "SELECT payload->'row'->>'verified_by' AS by FROM loom.memory_journal "
+        "WHERE org = $1 AND namespace = $2 AND payload->'row'->>'verified_by' <> '' "
+        "UNION ALL SELECT row->>'verified_by' FROM loom.memory_current "
+        "WHERE org = $1 AND namespace = $2"
+    )
+    monkeypatch.setattr(settings, "pg_erasure_page_rows", 1)
+    monkeypatch.setattr(pg, "wait_out", stopped)
     try:
-        assert await steps_pg.scrub_pg_verifier(org, ["test-suite"]) >= 2
-        # The holder's lease as the step read it, which its wait covers.
+        with pytest.raises(asyncio.CancelledError):
+            await steps_pg.scrub_pg_verifier(org, ["test-suite"])
+        # The holder's lease as the first page read it, which its wait covers.
         assert len(waited) == 1 and max(waited[0]) > 30, waited
         fenced = await pg_conn.fetchval(
             "SELECT lease_token FROM loom.memory_deliveries "
@@ -6396,8 +6416,20 @@ async def test_a_verifier_rewrite_fences_the_claim_still_sending_the_old_attesta
         )
         assert fenced > 2  # past the holder's, and past any lane's claim since
         assert await pg_memory.renew([claim]) == []
+        # One head and one commit rewritten; the other two checks still name the account.
+        left = [r["by"] for r in await pg_conn.fetch(attested, org, ns)]
+        assert left.count("process:<erased>") >= 2 and left.count("process:test-suite") >= 4
+
+        waited.clear()
+        monkeypatch.setattr(pg, "wait_out", wait_out)
+        assert await steps_pg.scrub_pg_verifier(org, ["test-suite"]) >= 4
+        # The fenced lease, read before the first page of this run, which finds that page's
+        # rows rewritten; then a wait per page.
+        assert len(waited) > 2 and max(waited[0], default=0) > 30, waited
     finally:
         await pg.close_pool()
+    left = [r["by"] for r in await pg_conn.fetch(attested, org, ns)]
+    assert left and set(left) == {"process:<erased>"}, left
     # The lanes publish the delivery under a new claim, which reads the rewritten row: no
     # ClickHouse step ran here, so only that send writes `<erased>`.
     await _published(pg_conn, org, ns)

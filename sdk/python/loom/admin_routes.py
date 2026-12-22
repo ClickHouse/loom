@@ -214,7 +214,7 @@ class AdminRoutes:
         )
 
     async def ratelimit_set(self, body: dict[str, Any] | None = None) -> Any:
-        """`POST /v1/admin/ratelimit.set` (platform_admin). Install a per-(namespace|org) rate-limit override."""
+        """`POST /v1/admin/ratelimit.set` (platform_admin). Install a per-(namespace|org) rate-limit override, or a bot's own quota."""
         return await self._agent.transport.request_json(
             "POST", "/v1/admin/ratelimit.set", json=body or {}
         )

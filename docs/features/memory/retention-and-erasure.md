@@ -651,16 +651,19 @@ flowchart TD
   and the hash it covers, so the memory still reads as checked by a person, as a
   decision's review records keep standing with `<erased>` as their actor and project the
   same attestation. Under the Postgres authority `pg_verified_by.scrub` rewrites the
-  heads and the journal's rows, then waits for the publishers that may still send a row
-  as it was (a run resumed after an earlier one rewrote the rows and stopped before that
-  wait waits for the org's publishers); `verified_by.scrub` then rewrites the ClickHouse
-  rows. The census counts the rows that still name the user (`verified_by:<table>`), and
-  a `loom authority migrate` pre-copy forgets the namespaces holding one, to be copied
-  again. A write that carries an attestation forward from a head read before the rewrite
-  can name the user again. The census counts it, and a resumed saga runs the steps again,
-  when it names the user id: the census runs after `personal.retire`, so the directory
-  then ties the user to their user id alone, and an attestation under another spelling the
-  person used is reached by an `erasure.request` with that spelling as its `user_id`
+  heads and the journal's rows in pages of `pg_erasure_page_rows` heads, each followed by
+  the wait for the publishers that may still send a row it rewrote as it was. Each run
+  also waits, with its first page, for the publishers of the org's fenced deliveries,
+  which covers an earlier run that stopped between a page and its wait, so a recent fence
+  anywhere in the org, such as a redaction's, delays the step. `verified_by.scrub` then
+  rewrites the ClickHouse rows. The census counts the rows that still name the user
+  (`verified_by:<table>`), and a `loom authority migrate` pre-copy forgets the namespaces
+  holding one, to be copied again. A write that carries an attestation forward from a head
+  read before the rewrite can name the user again. The census counts it, and a resumed
+  saga runs the steps again, when it names the user id: the census runs after
+  `personal.retire`, so the directory then ties the user to their user id alone, and an
+  attestation under another spelling the person used is reached by an `erasure.request`
+  with that spelling as its `user_id`
   ([maintenance](../../operations/maintenance.md#erasure)).
   Every user erasure completed by a build without these steps left the name:
   `loom erasure-re-verify --completed-since <ISO timestamp>` counts the attestations made
@@ -833,6 +836,16 @@ flowchart TD
   deletes the alias rows they own. A user erasure leaves them: they are catalogue rows,
   with `user_id` `-` on every one, and records of a person kind are refused until a
   person erasure reaches them.
+- **Consents to bots that read as a person** (`loom.delegation_consents`): a user erasure
+  takes every consent whose person is the user, or that the user revoked, under any
+  spelling the directory ties to them, and a namespace erasure every consent that names
+  the namespace. It revokes each live one first, so no token issued under it is served,
+  and then deletes every version of each, since deleting only the matched version would
+  bring an older live version back; a consent narrowed out of the namespace since keeps
+  its newest version, and only its older versions that name the namespace are deleted.
+  Erasing an admin therefore ends the consents that admin revoked; they read nothing
+  already, and the audit log and the governance journal keep their history as ids
+  ([tokens and grants](../../guides/tokens-and-grants.md#bots-that-read-as-you)).
 
 ### The federated cascade
 

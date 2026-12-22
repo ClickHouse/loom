@@ -17,10 +17,10 @@ from server.memory.domain.record_kinds import Kind
 from server.memory.domain.worklist import STALE_SECTION
 from server.operations.arguments import PerItemInput
 from server.operations.base import MCP_HIDDEN
-from server.operations.reply_shape import ReplyChars
+from server.operations.reply_shape import ReplyResume
 
 
-class NamespaceWorklistInput(ReplyChars, PerItemInput):
+class NamespaceWorklistInput(ReplyResume, PerItemInput):
     """List what waits for a person's decision in one namespace, by kind.
 
     An item names one memory row and carries no memory value; an entry names one waiting

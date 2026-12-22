@@ -138,8 +138,11 @@ _auth_refusals: Any = None
 _assistant_refusals: Any = None
 _assistant_cost_status: Any = None
 _assistant_first_step: Any = None
+_assistant_turn_key_unchecked: Any = None
+_assistant_duplicate_turns: Any = None
 _agents_provisioned: Any = None
 _delegation: Any = None
+_security_events: Any = None
 _orgs_signed_up: Any = None
 _jit_orgs_created: Any = None
 _identity_index_skips: Any = None
@@ -921,8 +924,8 @@ def _init_cost_instruments(meter: Any) -> None:
     # The cost caps' per-process entries (server/observability/budget.py).
     _budget_backoff_served = meter.create_counter(
         name="loom.budget.backoff_served_total",
-        description="Fail-open cost checks answered from a namespace's older spend read, "
-        "since its last read failed",
+        description="Cost checks answered from an older spend read of a namespace or a "
+        "bot, since its last read failed",
         unit="1",
     )
     _budget_unverified = meter.create_counter(
@@ -1012,7 +1015,7 @@ def _init_worker_instruments(meter: Any) -> None:
 def _init_auth_instruments(meter: Any) -> None:
     """The authentication instruments, and the refusals made before any route runs."""
     global _auth_refusals, _agents_provisioned, _process_refusals, _orgs_signed_up, _delegation
-    global _jit_orgs_created, _identity_index_skips
+    global _jit_orgs_created, _identity_index_skips, _security_events
     # A refused bearer has no op ledger row (the request has no principal yet;
     # a /v1/me/* route writes only its own me.* row) and never reaches the SLI
     # rollup, so this counter is the trace of a 401 storm or of every caller
@@ -1059,17 +1062,36 @@ def _init_auth_instruments(meter: Any) -> None:
         ),
         unit="1",
     )
-    # The consent flow of bots that read as people: a burst of hint_mismatch is a link
-    # forwarded to, or opened by, someone else.
+    # Bots that read as people: a burst of hint_mismatch is a link forwarded to, or opened
+    # by, someone else; refused, inactive and unavailable feed LoomDelegationRefusals.
     _delegation = meter.create_counter(
         name="loom.auth.delegation",
         description=(
-            "Steps of the delegation consent flow, by outcome: link_issued (a bot got a"
-            " consent link), approved, denied, or hint_mismatch (the link was opened by"
-            " another account than the one it was made for)"
+            "Steps of delegation, by outcome: link_issued (a bot got a consent link),"
+            " approved, renewed (a renewal link extended a consent), denied, hint_mismatch"
+            " (the link was opened by another account than the one it was made for),"
+            " issued (a code redemption or an exchange minted a"
+            " token), refused (the consent, code or grant does not hold), inactive"
+            " (delegation off, or the bot or the person not active) or unavailable (what"
+            " decides it could not be read)"
         ),
         unit="1",
     )
+    # Pushed security events: a rising `unverifiable` points at a transmitter's keys or
+    # audience that no longer match its configuration.
+    _security_events = meter.create_counter(
+        name="loom.auth.security_events",
+        description=(
+            "Security events a transmitter pushed, by outcome: applied (a session-revoked"
+            " event revoked the person's earlier tokens), ignored (another event type or"
+            " subject format, an email no listed org held here has verified, or a replay),"
+            " unverifiable (refused 400) or unavailable (keys or stores unreadable; answered"
+            " 503, which the transmitter retries)"
+        ),
+        unit="1",
+    )
+    for outcome in SECURITY_EVENT_OUTCOMES:
+        _security_events.add(0, attributes={"outcome": outcome})
     # Deployment-wide and unlabelled: an alert on its hourly increase is the platform's
     # one view of a sign-up flood; refusing on it would let a few addresses stop everyone.
     _orgs_signed_up = meter.create_counter(
@@ -1259,6 +1281,7 @@ def _init_live_instruments(meter: Any) -> None:
 def _init_assistant_instruments(meter: Any) -> None:
     """The native assistant's instruments."""
     global _assistant_refusals, _assistant_cost_status, _assistant_first_step
+    global _assistant_turn_key_unchecked, _assistant_duplicate_turns
     # Every error the assistant answers, on assistant.ask and on its chat route, before
     # its answer or inside its stream: a rise of one reason names what to fix (a bound,
     # a provider, a grant) without reading the ledger.
@@ -1290,12 +1313,33 @@ def _init_assistant_instruments(meter: Any) -> None:
         ),
         unit="ms",
     )
+    # Answers with a turn key that ran without the check: a rise says the lease or the
+    # idempotency store stopped answering, and duplicates may have run meanwhile.
+    _assistant_turn_key_unchecked = meter.create_counter(
+        name="loom.assistant.turn_key_unchecked",
+        description="Answers with a turn key that ran because the claim store could not answer",
+        unit="1",
+    )
+    # Requests refused because their turn key's answer was running or completed: a
+    # client that resends while its first request still runs shows as `running`.
+    _assistant_duplicate_turns = meter.create_counter(
+        name="loom.assistant.duplicate_turns",
+        description=(
+            "Answer requests refused because their turn key's answer was running or"
+            " completed, by state"
+        ),
+        unit="1",
+    )
 
 
 # `authorized_party`: a token that misses one of its end-user issuer's required claims.
+# `dpop_proof_required`: a token bound to a proof key sent without `Authorization: DPoP` and
+# a proof; `dpop_proof_invalid`: its proof refused, or a bearer token sent under DPoP.
 # `bot_flags_pending`: a bot's flag this server does not enforce (503). `grants_only`: a
 # grants-only bot's op or route; `grants_only_read`: its content read, answered as a
-# missing namespace (server/auth/bot_flags.py).
+# missing namespace (server/auth/bot_flags.py). `delegation_inactive`: a delegation token
+# while delegation is off or its bot or person is no longer active (server/auth/consent.py);
+# `delegation_route`: one on a route its consent does not bound (server/auth/bearer.py).
 AUTH_REFUSAL_REASONS = (
     "missing",
     "malformed",
@@ -1307,7 +1351,13 @@ AUTH_REFUSAL_REASONS = (
     "bot_flags_pending",
     "grants_only",
     "grants_only_read",
+    "delegation_inactive",
+    "delegation_route",
+    "dpop_proof_required",
+    "dpop_proof_invalid",
 )
+# `loom.auth.security_events`' outcomes.
+SECURITY_EVENT_OUTCOMES = ("applied", "ignored", "unverifiable", "unavailable")
 AUTH_REFUSAL_TRANSPORTS = ("http", "mcp", "scim")
 # The transports of a request metric; anything else is counted as the last.
 TRANSPORTS = ("http", "mcp", "other")
@@ -1342,14 +1392,23 @@ def auth_refusal_reason(error: BaseException | None) -> str:
 def record_auth_refusal(
     error: BaseException | None, *, transport: str, surface: str = "other", n: int = 1
 ) -> None:
-    """`n` ticks of `loom.auth.refusals`. Never raises."""
+    """`n` ticks of `loom.auth.refusals`, and one of `loom.auth.delegation` for a
+    delegation token's own refusal: `inactive` for `delegation_inactive`, `unavailable` for
+    a 503 its checks raised (`AuthUnavailable.delegation`). Counted where the refusal is
+    answered, so a request the tenancy middleware passed on after the same refusal counts
+    once, and a caller that swallows it (`/v1/health`) counts none. Never raises."""
+    reason = auth_refusal_reason(error)
+    if reason == "delegation_inactive":
+        record_delegation(outcome="inactive")
+    elif getattr(error, "delegation", False):
+        record_delegation(outcome="unavailable")
     if _auth_refusals is None:
         return
     try:
         _auth_refusals.add(
             n,
             attributes={
-                "reason": auth_refusal_reason(error),
+                "reason": reason,
                 "loom.transport": transport,
                 "loom.surface": surface if surface in SURFACES else "other",
             },
@@ -1366,6 +1425,29 @@ def record_assistant_refusal(reason: str) -> None:
         return
     try:
         _assistant_refusals.add(1, attributes={"reason": reason})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_turn_key_unchecked() -> None:
+    """One tick of `loom.assistant.turn_key_unchecked`. Never raises."""
+    if _assistant_turn_key_unchecked is None:
+        return
+    try:
+        _assistant_turn_key_unchecked.add(1)
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_duplicate_turn(state: str) -> None:
+    """One tick of `loom.assistant.duplicate_turns`; `state` is `running` or
+    `completed`. Never raises."""
+    if _assistant_duplicate_turns is None:
+        return
+    try:
+        _assistant_duplicate_turns.add(1, attributes={"state": state})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 
@@ -1436,12 +1518,24 @@ def record_agent_provisioned(*, outcome: str) -> None:
 
 @public_only
 def record_delegation(*, outcome: str) -> None:
-    """One tick of `loom.auth.delegation`; `outcome` is link_issued, approved, denied or
-    hint_mismatch. Never raises."""
+    """One tick of `loom.auth.delegation`; `outcome` is link_issued, approved, renewed,
+    denied, hint_mismatch, issued, refused, inactive or unavailable. Never raises."""
     if _delegation is None:
         return
     try:
         _delegation.add(1, attributes={"outcome": outcome})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_security_event(*, outcome: str) -> None:
+    """One tick of `loom.auth.security_events`; `outcome` is one of
+    SECURITY_EVENT_OUTCOMES. Never raises."""
+    if _security_events is None:
+        return
+    try:
+        _security_events.add(1, attributes={"outcome": outcome})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 

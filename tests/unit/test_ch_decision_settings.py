@@ -367,7 +367,7 @@ async def _provisioning_decision(client: _SettingsRecorder) -> None:
         patch.setattr(client, "query_all", owners)
         patch.setattr(client, "query_one", one_row)
         patch.setattr(scim_people, "requires_provisioning", lambda: True)
-        patch.setattr(authz, "_remembered", unkept)
+        patch.setattr(authz, "remembered", unkept)
         assert await scim_people.refuses_subject("ada", org="globex", home="acme", issued_at=0)
     assert "loom.sso_links" in client.sent[-1][0]
 
@@ -549,6 +549,11 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         unended=consent.UNENDED,
         ch=c,  # type: ignore[arg-type]
     ),
+    # The consents a person lists, cut to their view, and the one a revoke names by its id.
+    "delegation consent listing": lambda c: consent.listing(
+        "acme", persons=["ada"], view=None, limit=10
+    ),
+    "delegation consent by id": lambda c: consent.by_id("acme", "c" * 32),
     "revocation refresh": lambda c: revocation.refresh(),
     "revocation keyed read": lambda c: revocation._read_revocations(["ada-token"]),
     "revocation outright read": lambda c: revocation.revoked_outright("ada-token"),
@@ -607,6 +612,9 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         ch=c,  # type: ignore[arg-type]
     ),
     "idempotency replay": lambda c: idempotency._stored("key-1"),
+    "turn key marker read": lambda c: idempotency.read_marker(
+        idempotency.Scope(key="key-1", org="acme", subject="alice")
+    ),
     "transcription quota read": lambda c: transcribed_audio.seconds_today(
         "acme",
         "docs",

@@ -267,7 +267,7 @@ def test_a_failing_probe_prints_its_counts_and_missing_fields_and_a_passing_one_
         "tracker", probe=_probe("ok", "no_hit", "no_hit", "ok", "unknown"), missing_fields=["label"]
     )
     assert cli_catalog.card_lines(failing, lint=False)[2:] == [
-        "  probe: 2 of 5 examples found nothing; missing fields: label",
+        "  probe: 2 of 5 examples failed; missing fields: label",
     ]
     fields_only = _card("tracker", probe=_probe("ok"), missing_fields=["label", "state"])
     assert cli_catalog.card_lines(fields_only, lint=False)[2:] == [

@@ -410,6 +410,10 @@ def test_the_journal_files() -> None:
         "333_code_repo_name_stem.sql",
         "334_recording_scope_gate.sql",
         "335_delegation_consents.sql",
+        "336_delegation_gate.sql",
+        "337_sender_constrained_gate.sql",
+        "338_agent_spend_by_bot.sql",
+        "339_branch_inheritance.sql",
     ]
 
 

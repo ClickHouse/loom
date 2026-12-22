@@ -45,6 +45,7 @@ parity! {
     "context.pack" => context_pack(ContextPackInput),
     "cost.budget_status" => cost_budget_status(BudgetStatusInput),
     "cost.summary" => cost_summary(CostSummaryInput),
+    "delegation.list" => delegation_list(DelegationListInput),
     "erasure.list" => erasure_list(ErasureListInput),
     "erasure.status" => erasure_status(ErasureStatusInput),
     "insights.query" => insights_query(InsightsQueryInput),

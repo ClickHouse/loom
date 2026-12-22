@@ -29,9 +29,8 @@ class FakeClock:
 
 
 def _auth(subject: str = "sa:bot", org: str = "acme", **kw: Any) -> AuthInfo:
-    return AuthInfo(
-        subject=subject, org=org, namespaces=(), roles=(Role.WRITER,), is_service_account=True, **kw
-    )
+    kw.setdefault("is_service_account", True)
+    return AuthInfo(subject=subject, org=org, namespaces=(), roles=(Role.WRITER,), **kw)
 
 
 @pytest.fixture
@@ -137,6 +136,10 @@ def test_the_credential_is_the_bearer_never_a_name_a_gateway_sends(
     assert ratelimit.caller_credential(end_user) == "https://chat.example"
     assert ratelimit.caller_credential(_auth(subject="sa:bot")) == "sa:bot"
     assert ratelimit.caller_credential(None) is None
+    # A delegation token is keyed on its bot, so the people it reads as share one bucket.
+    for person in ("ada", "bob"):
+        delegated = _auth(subject=person, is_service_account=False, act="sa:helpdesk")
+        assert ratelimit.caller_credential(delegated) == "sa:helpdesk"
 
 
 def test_a_trusted_caller_rotating_end_users_creates_no_subject_bucket(
