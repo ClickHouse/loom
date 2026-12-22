@@ -1531,10 +1531,13 @@ Causes and remedies:
 - A budget pause: the upstream's rate limit keeps the source's turns waiting
   ([LoomUpstreamThrottled](#loomupstreamthrottled)); lower the declared rate or spread the
   sources over credentials.
-- More work than one pass reaches: the pass's document or time bound ends it before every
-  source has had a turn within its bound, and the late sources are the ones it did not
-  reach. A turn the bound cuts short still ends ok and dates its source. Raise
-  `LOOM_KNOWLEDGE_SOURCE_SYNC_DOCUMENTS_PER_PASS` or
+- More work than the passes reach: each workers pod (the leader alone without Postgres)
+  runs up to `LOOM_KNOWLEDGE_SOURCE_SYNC_CONCURRENCY` turns at once, and a pass starts no
+  turn once its time bound is spent, so the late sources are the ones no pass started in
+  time. A turn that its own document bound
+  (`LOOM_KNOWLEDGE_SOURCE_SYNC_DOCUMENTS_PER_TURN`) cuts short still ends ok, with
+  `cut_reason` `documents`, and dates its source, so raising that bound does not clear
+  this alert. Raise `LOOM_KNOWLEDGE_SOURCE_SYNC_CONCURRENCY`, add a workers pod, raise
   `LOOM_KNOWLEDGE_SOURCE_SYNC_MAX_PASS_SECONDS`, or split a source that takes most of the
   pass.
 

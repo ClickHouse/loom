@@ -538,6 +538,9 @@ class TurnResult:
     # The newest revision the listing returned, capped at the listing's start.
     newest: str = ""
     full: bool = False
+    # The turn began a walk that lists the source in full over many turns (a Slack
+    # channel's): like a full turn, it starts a full listing (`changes_from`).
+    walk_began: bool = False
     # A kind's own bookkeeping, written into the sync state as it is.
     kind_state: dict[str, Any] = field(default_factory=dict)
     # A mirrored source's mirror, once its turn knows it: the state the turn derived
@@ -991,13 +994,14 @@ async def _sync_order(
     starts, and the cursor names the first source that did not start, so every source
     turns once per sweep of the rotation. Once a turn set a shared dependency's hold,
     nothing more starts either, and the cursor names the next source. The sources whose
-    turn ran to an end on this process, for the mining leg."""
-    turned: list[KnowledgeSource] = []
+    turn ran to an end on this process, in `order` whichever ended first, for the mining
+    leg."""
+    turned: set[str] = set()
 
     async def one(src: KnowledgeSource) -> None:
         turn = await _sync_one(src, _turn_pass(run), result, lease_wait_s=TURN_STATE_LEASE_WAIT_S)
         if turn is not None:
-            turned.append(src)
+            turned.add(_cursor_of(src))
 
     async def starts(turns: InFlight) -> None:
         for i, src in enumerate(order):
@@ -1015,7 +1019,7 @@ async def _sync_order(
             turns.start(one(src))
 
     await InFlight(int(settings.knowledge_source_sync_concurrency)).run(starts)
-    return turned
+    return [s for s in order if _cursor_of(s) in turned]
 
 
 def _turn_pass(run: Pass) -> Pass:
@@ -4024,10 +4028,7 @@ def _record_turn(detail: dict[str, Any], turn: TurnResult, now: str) -> None:
         detail["prompt_synced_at"] = now
     else:
         detail.pop("prompt_synced_at", None)
-    if turn.full and turn.started_at and "changes_from" not in detail:
-        detail["changes_from"] = turn.started_at  # set once: the first full listing's start
-    if turn.full and turn.complete and "first_full_at" not in detail:
-        detail["first_full_at"] = now  # set once: the first full listing that completed
+    _date_first_full(detail, turn, now)
     if turn.dependency_hold is not None:
         detail["dependency_hold"] = turn.dependency_hold
     else:
@@ -4062,6 +4063,19 @@ def _record_turn(detail: dict[str, Any], turn: TurnResult, now: str) -> None:
                 detail["checks_held_over"] = turn.checks_held_over
     detail.pop("checks_released", None)  # a turn's own, never stored
     turn.checks_held_total = checks_held_in(detail)[1]
+
+
+def _date_first_full(detail: dict[str, Any], turn: TurnResult, now: str) -> None:
+    """When the source's first full listing started (`changes_from`) and when the first
+    one that completed ended (`first_full_at`), each set once in the sync state `detail`,
+    before the turn's kind state joins it. A kind that lists in full over many turns
+    (Slack, recording discovery) begins with a walk and records the listing's end in its
+    own state: a new `full_listed_at` there completes a full listing too."""
+    if (turn.full or turn.walk_began) and turn.started_at:
+        detail.setdefault("changes_from", turn.started_at)
+    walked = turn.kind_state.get("full_listed_at")
+    if (turn.full and turn.complete) or (walked and walked != detail.get("full_listed_at")):
+        detail.setdefault("first_full_at", now)
 
 
 def _ok_at(stored: Mapping[str, Any], turn: TurnResult, now: str) -> str:

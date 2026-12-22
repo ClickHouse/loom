@@ -1673,6 +1673,7 @@ def _begin_walk(t: _Turn, cid: str, top: str) -> None:
     t.entries[cid].update(
         before=top, walk_top=top, walk_started_at=slack_domain.iso_second(t.now), walk_oldest=""
     )
+    t.result.walk_began = True
     sync.grant_retries(
         t.result, lambda file_id, reason: file_id.startswith(f"{cid}/") and reason != "too_large"
     )

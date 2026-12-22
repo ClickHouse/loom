@@ -133,7 +133,11 @@ first, by their revision time: a turn cut at its budget has written the newest, 
 next turn, which lists again, starts at the newest it did not write, so an item edited
 during a backfill moves to the front and is stored at its new revision. The first full
 listing of a source records when it started (`changes_from`) and the first one that
-completed records when it ended (`first_full_at`), each once, in the sync state.
+completed records when it ended (`first_full_at`), each once, in the sync state. A source
+that lists in full over many turns, a Slack source walking its channels or a `recording`
+source read by scope walking its users, dates the start from the first turn that began a
+walk and the end from the first turn whose walks recorded a full listing
+(`full_listed_at`).
 
 **A pass a dependency outage holds.** While the process holds the embedder or a store
 ([a dependency that is down](failure-and-recovery.md#document-ingest-and-source-sync-while-a-dependency-is-down)),
@@ -400,8 +404,8 @@ revalidator (`server/knowledge/app/revalidation.py`), and each turn of one of it
 ends with a revalidation pass: the turn's last phase that reads the upstream, inside the
 turn's sync gate and on the turn's [upstream budget](upstream-budgets.md); only the
 [links catch-up](links.md#writing-links), which fetches nothing, runs after it. The pass
-runs only after a turn that ended `ok`, while the pass's document and time bounds are
-not reached. A mirrored source runs none.
+runs only after a turn that ended `ok`, while neither the turn's document bound nor the
+pass's time bound is reached. A mirrored source runs none.
 
 - **What it hands over.** The pass reads the source's copies in address order from where
   the last pass stopped, 500 addresses a read and at most 40 reads a pass, so a source

@@ -417,6 +417,34 @@ def test_the_mining_leg_reads_only_the_sources_this_process_turned(
     assert ran == mined == ["aaa"] and result.failed == 0
 
 
+def test_the_mining_leg_reads_the_turned_sources_in_the_pass_s_order(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A slow turn of the source the pass started first is mined first all the same."""
+    monkeypatch.setattr(settings, "knowledge_source_sync_concurrency", 2)
+    world.sources = [_source(name) for name in ("aaa", "bbb", "ccc")]
+    ended: list[str] = []
+    bbb_ended = asyncio.Event()
+
+    async def _turn(src: KnowledgeSource, state: Any, run: Any) -> source_sync.TurnResult:
+        if src.name == "aaa":
+            await bbb_ended.wait()
+        ended.append(src.name)
+        if src.name == "bbb":
+            bbb_ended.set()
+        return source_sync.TurnResult()
+
+    monkeypatch.setattr(source_sync, "_turn", _turn)
+    mined: list[str] = []
+
+    async def _extract_pending(order: list[KnowledgeSource], run: Any, result: Any) -> None:
+        mined.extend(s.name for s in order)
+
+    monkeypatch.setattr(source_sync, "_extract_pending", _extract_pending)
+    asyncio.run(source_sync.run_sync())
+    assert ended[0] == "bbb" and mined == ["aaa", "bbb", "ccc"]
+
+
 @pytest.mark.parametrize(
     ("sharded", "leads", "deployment_wide"),
     [(True, False, False), (True, True, True), (False, False, True), (False, True, True)],
@@ -649,6 +677,26 @@ def test_the_first_full_listing_s_times_are_set_once(
         cut["changes_from"],
         done["first_full_at"],
     )
+
+
+def test_a_listing_kept_in_the_kind_s_state_dates_its_first_full_listing_once() -> None:
+    """A kind that lists in full over many turns records the end in its own state (a
+    recording source read by scope: its first turn is the full one, its last records
+    `full_listed_at`). The time a source held before it was dated is no new listing."""
+    t = [f"2026-06-01T00:{m:02}:00+00:00" for m in range(6)]
+    detail: dict[str, Any] = {}
+    record = source_sync._record_turn
+    record(detail, source_sync.TurnResult(full=True, complete=False, started_at=t[0]), t[1])
+    assert detail["changes_from"] == t[0] and "first_full_at" not in detail
+    record(
+        detail, source_sync.TurnResult(started_at=t[2], kind_state={"full_listed_at": t[3]}), t[3]
+    )
+    assert (detail["changes_from"], detail["first_full_at"]) == (t[0], t[3])
+    record(detail, source_sync.TurnResult(full=True, kind_state={"full_listed_at": t[5]}), t[5])
+    assert (detail["changes_from"], detail["first_full_at"]) == (t[0], t[3])
+    before = {"full_listed_at": t[0]}
+    record(before, source_sync.TurnResult(kind_state={"full_listed_at": t[0]}), t[1])
+    assert "first_full_at" not in before
 
 
 def test_the_document_bound_is_a_turn_s_and_the_concurrency_is_bounded() -> None:
