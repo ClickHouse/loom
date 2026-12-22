@@ -665,6 +665,32 @@ A privacy removal has waited more than 12 hours for its purge, for 30 minutes: h
 the 24-hour bound is gone and the vector copies still have to leave. The causes and
 first steps are those of LoomDocumentPurgeBehind.
 
+## LoomRollingCopiesOverdue
+
+The governance pass's last rolling leg counted a rolling source with a copy past its
+re-derive age by more than two hours (or halfway to its expire age, where the two are less
+than four hours apart), and the count has held for two hours (gauge
+`loom.knowledge.rolling_overdue_sources`). A rolling source's sync turns derive each copy
+again before its window ends; a copy they do not reach is privacy-removed at its window
+less 24 hours, cause `rolling_expired`, so its document leaves search until a sync writes
+it again ([rolling sources](../architecture/source-governance.md#rolling-sources)). A strict
+source (`rolling_rederive` off) derives no copy again and is never counted.
+
+Causes: the sync worker cannot fetch the files, through a refused credential, an upstream
+rate limit or outage, or files past `knowledge_source_sync_max_file_bytes`; or the sync
+worker is off or behind.
+
+First steps: the alert carries no tenant label, so find the namespaces and sources in the
+WARNING lines `rolling copies of <namespace>/<source> overdue: oldest derived <n> s`, logged
+by the process that holds the workers' lease (the workers pod under the chart's
+`workers.enabled`), where the governance pass runs. For each namespace named,
+`loom knowledge source list --namespace <ns>` shows each source's `sync.status` and, for a
+shared Drive source in its namespace, its oldest copy (`sync.max_derived_age_s`); a
+connected, crawl or mirrored source shows no age, so the WARNING line is where its age is
+read. `loom workers status` shows the passes of `knowledge_source_sync` and
+`knowledge_source_governance`. Rotate a refused credential or wait out the rate limit;
+lower `rolling_days` only with the content owner's agreement.
+
 ## LoomErasureCompactionBehind
 
 No compaction pass without a failed mask has run for more than two hours past

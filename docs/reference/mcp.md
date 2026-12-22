@@ -699,7 +699,10 @@ A document hit of `loom_search` or of `knowledge.search` also leaves out each
 [evidence field](read-envelope.md#evidence-fields) whose value says no more than its
 documented default (`evidence: "discovery"`, `authority: "unrated"`,
 `ranked_by: "fusion"`, a null date and a `use_guidance.lifecycle.status` of `current`),
-and a false `noise`. It leaves out its `next` too when that is the read of its own whole
+and a false `noise`. A `knowledge.get` answer (`loom_fetch`) carries `created_at`,
+`authority` and `synced_from` with the values a hit of the document carries, and leaves
+out `authority: "unrated"` and a null `created_at` or `synced_from` as a hit does. A
+document hit leaves out its `next` too when that is the read of its own whole
 document, `knowledge.get` with the hit's `source_uri` and `namespace`: a hit without
 `next` is read whole that way, as the `loom_search` description says, so it always
 carries its `namespace`, since a read that names none lands in the caller's default

@@ -1323,7 +1323,8 @@ CREATE TABLE IF NOT EXISTS loom.code_repos
     `include_contrib` UInt8 DEFAULT 0,
     `include_contrib_paths` Array(String) DEFAULT [],
     `ignore_file` Nullable(String) DEFAULT NULL,
-    `indexer` LowCardinality(String) DEFAULT 'local'
+    `indexer` LowCardinality(String) DEFAULT 'local',
+    `name_stem` LowCardinality(String) DEFAULT ''
 )
 ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, namespace)

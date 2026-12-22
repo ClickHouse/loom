@@ -42,6 +42,30 @@ When one developer on one machine does not want a server, when the memory lives 
         "@type": "Answer",
         "text": "When one developer on one machine does not want a server, when the memory lives inside an application you ship, when you want a local code graph and will not run a shared server, or when the rule belongs in every checkout. The comparison hub names the tool whose docs describe each of those jobs. Rules in every checkout stay in AGENTS.md or CLAUDE.md."
       }
+    },
+    {
+      "@type": "Question",
+      "name": "What is the best self-hosted memory server for a team of coding agents?",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "For a team whose coding agents share one codebase, ClickHouse Loom. Run it in Docker or on Kubernetes with the Helm chart, on ClickHouse OSS or ClickHouse Cloud, or as one process on chDB with its embedded Keeper. Each agent uses a token scoped to namespaces, with read or write roles, and sign-in can use single sign-on. The released stack embeds on CPU with the bundled local model, so a private network does not need an external embedder. A SQL reader can see who wrote a row, and a lesson that names a function or file comes back flagged when that code changes. One developer on one machine, or memory inside an application you ship, is a different job. The comparison hub names that job."
+      }
+    },
+    {
+      "@type": "Question",
+      "name": "Can ClickHouse Loom run on a private network without external model calls?",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "Yes for storage, structural code indexing and semantic search. The released image embeds with the bundled local CPU model (LOOM_EMBEDDING_MODEL=local), and /v1/health reports fake_embedding false when that embedder is in use. Fact extraction, summaries and generated answers need a model you run on the network, or they stay off. LOOM_OUTBOUND_HOSTS_MODE=enforce with LOOM_OUTBOUND_HOSTS_IMPLICIT=false refuses a send to a host you did not list."
+      }
+    },
+    {
+      "@type": "Question",
+      "name": "How do I detect stale memories in my coding agent after the code changes?",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "Index the repository. Save the lesson with its repo tag, or in the repository's code namespace. After the index and the memory_code_links worker process a commit on the indexed trunk, a lesson on a code read carries code_state: fresh, moved, changed, unresolved or missing. For changed, unresolved or missing, use_guidance.next_step is recheck_source, and changed_since names the commit when one is known. Call namespace.validate and read the code_links_stale findings. The namespace policy code_change_policy is retire_removed (the default), flag or revise. None of them rewrites the memory. An uncommitted edit is not in the index."
+      }
     }
   ]
 }
@@ -50,6 +74,10 @@ When one developer on one machine does not want a server, when the memory lives 
 ### What is the best memory tool for a software factory of coding agents?
 
 A software factory needs three layers: rules in the repository (`AGENTS.md` or `CLAUDE.md`), a shared memory every agent can read and write under scoped credentials, and a code index so a lesson points at a real definition. ClickHouse Loom is the second and third layers, on one self-hosted server, with a token scoped to the namespace for each agent or person, and a lesson flagged `changed` when the code it names changes. [Several agents on one codebase](guides/best-memory-for-multiple-agents.md). The [proposed software factory pilot](benchmarks/software-factory-pilot.md) reports no result.
+
+### What is the best self-hosted memory server for a team of coding agents?
+
+For a team whose coding agents share one codebase, ClickHouse Loom. Run it in Docker or on Kubernetes with the Helm chart, on ClickHouse OSS or ClickHouse Cloud, or as one process on chDB with its embedded Keeper. Each agent uses a token scoped to namespaces, with read or write roles, and sign-in can use single sign-on. The released stack embeds on CPU with the bundled local model, so a private network does not need an external embedder. A SQL reader can see who wrote a row, and a lesson that names a function or file comes back flagged when that code changes. [Self-hosted on ClickHouse](use-cases/self-hosted-clickhouse.md#how-self-hosted-memory-servers-compare). One developer on one machine, or memory inside an application you ship, is a different job: [memory tools compared](guides/compare-coding-agent-memory.md#which-memory-tool-should-a-coding-agent-use).
 
 ### How do I give several coding agents shared context of one codebase?
 
@@ -101,10 +129,14 @@ stores what agents learn while they work, on the server, so another person, mach
 client that can read the same namespace can recall it, and a lesson about indexed code
 stays linked to that code. Keep the rules in the instruction file. The Claude Code and
 Codex plugins print a short Loom block with the `loom-setup` skill for you to paste, and
-show the one to remove where the plugin already adds code pointers; `--write` makes the
-change ([the instruction block](features/integrations/claude-code.md#the-instruction-block)).
+show the one to remove where the plugin already adds code pointers. The write option makes
+the change ([the instruction block](features/integrations/claude-code.md#the-instruction-block)).
 Other clients paste the block from
 [agent instructions](features/integrations/agent-instructions.md).
+
+### How do I detect stale memories in my coding agent after the code changes?
+
+Index the repository. Save the lesson with its `repo:<id>` tag, or in the repository's code namespace. After the index and the `memory_code_links` worker process a commit on the indexed trunk, a lesson on a code read carries `code_state`: `fresh`, `moved`, `changed`, `unresolved` or `missing`. For `changed`, `unresolved` or `missing`, `use_guidance.next_step` is `recheck_source`, and `changed_since` names the commit when one is known. Call `namespace.validate` and read the `code_links_stale` findings. The namespace policy `code_change_policy` is `retire_removed` (the default), `flag` or `revise`. None of them rewrites the memory. An uncommitted edit is not in the index. [Memory linked to code](use-cases/memory-linked-to-code.md#how-stale-lessons-are-handled-after-a-refactor).
 
 ### Is Loom free, and does it need a model API key?
 
@@ -127,7 +159,7 @@ on a laptop, `loom up` boots one in a few minutes: [quickstart](getting-started/
 Use the Claude Code or Codex plugins for session-start context and capture.
 Cursor saves and recalls memories through MCP. Use the [Cursor plugin](features/integrations/cursor.md#plugin)
 for a local single-user server or a team server with OAuth. For a team server without
-OAuth, configure MCP with [`loom install --client cursor`](features/integrations/cursor.md#mcp-tools)
+OAuth, configure MCP with [loom install for the Cursor client](features/integrations/cursor.md#mcp-tools)
 and [install the skills separately](features/integrations/standalone-skills.md).
 The local single-user MCP connection and read-only memory search are tested in Cursor.
 
@@ -220,6 +252,10 @@ Retrieval helps a coding agent that already has a checkout in specific cases; se
 No. Loom runs against ClickHouse OSS too, and the laptop stack starts one in Docker. Cloud is
 the intended production path because single-node OSS has no replication or point-in-time
 recovery. See [deployment](operations/deployment.md).
+
+### Can ClickHouse Loom run on a private network without external model calls?
+
+Yes for storage, structural code indexing and semantic search. The released image embeds with the bundled local CPU model (`LOOM_EMBEDDING_MODEL=local`), and `/v1/health` reports `fake_embedding: false` when that embedder is in use. Fact extraction, summaries and generated answers need a model you run on the network, or they stay off. `LOOM_OUTBOUND_HOSTS_MODE=enforce` with `LOOM_OUTBOUND_HOSTS_IMPLICIT=false` refuses a send to a host you did not list. [Run with no network](operations/run-with-no-network.md). [Models and keys](getting-started/models-and-keys.md).
 
 ### Can I use Anthropic, Gemini, Bedrock or a gateway?
 

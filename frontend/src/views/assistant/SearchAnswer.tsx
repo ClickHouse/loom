@@ -153,6 +153,7 @@ export function SearchAnswer({
             checkLost={turn.checkLost}
             unknownNames={turn.unknownNames ?? []}
             scope={turn.scope}
+            coverage={turn.coverage}
             answer={at + 1}
             numbers={numbers}
             idPrefix={rowPrefix}

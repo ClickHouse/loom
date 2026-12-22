@@ -109,21 +109,64 @@ def test_search_sends_each_flag_as_the_operations_field(
     assert refused.value.code == 2
 
 
-def test_an_order_by_date_is_sent_in_lexical_mode(
+def test_an_order_by_date_is_sent_with_no_mode(
     wired: Wire, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    """Fails when `--order recent` sends a mode of its own: the server serves the order
+    in any mode and names what it read by in `applied`."""
     server, _ = _search(wired, capsys, _answer(_hit()), "q", "--order", "recent")
     sent = _sent(server)
-    assert (sent["order"], sent["search_mode"]) == ("recent", "lexical")
+    assert sent["order"] == "recent" and "search_mode" not in sent
     # A mode the caller names is sent as given: the server decides.
     answer = _answer(_hit())
-    server, _ = _search(wired, capsys, answer, "q", "search_mode=hybrid", "--order", "recent")
-    assert _sent(server)["search_mode"] == "hybrid"
+    server, _ = _search(wired, capsys, answer, "q", "search_mode=lexical", "--order", "recent")
+    assert (_sent(server)["order"], _sent(server)["search_mode"]) == ("recent", "lexical")
     server, _ = _search(wired, capsys, _answer(_hit()), "q", "--order", "relevance")
     assert not {"order", "search_mode"} & set(_sent(server))
     server, _ = _search(wired, capsys, _answer(_hit()), "q", "order=recent")
     sent = _sent(server)
-    assert (sent["order"], sent["search_mode"]) == ("recent", "lexical")
+    assert sent["order"] == "recent" and "search_mode" not in sent
+
+
+def test_the_whole_source_and_date_flags_send_their_fields_only_when_given(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when `--whole`, a repeated `--source` or `--date` is not sent as
+    `contains_whole`, `sources` and `date`, or when a search without them sends any."""
+    flags = ("--exact", "x-ab-12", "--whole", "--source", "a", "--source", "b")
+    server, _ = _search(wired, capsys, _answer(_hit()), "", *flags, "--date", "created")
+    assert _sent(server) == {
+        "org": "acme",
+        "namespace": "team",
+        "query": "",
+        "contains": "x-ab-12",
+        "contains_whole": True,
+        "sources": ["a", "b"],
+        "date": "created",
+    }
+    server, _ = _search(wired, capsys, _answer(_hit()), "q", "--exact", "x-ab-12")
+    assert not {"contains_whole", "sources", "date"} & set(_sent(server))
+    server, _ = _search(wired, capsys, _answer(_hit()), "q", "--date", "modified")
+    assert _sent(server)["date"] == "modified"
+    # The token stands for the flag's field: --exact's text, given as a token.
+    server, _ = _search(wired, capsys, _answer(_hit()), "", "contains=x-ab-12", "--whole")
+    assert (_sent(server)["contains"], _sent(server)["contains_whole"]) == ("x-ab-12", True)
+
+
+def test_whole_without_an_exact_text_is_refused_before_any_request(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when `--whole` with no text to match sends a request, or exits other than 2."""
+    server = wired(ScriptedServer(knowledge_search=[]))
+    assert _docs(capsys, "search", "q", "--whole") == (
+        2,
+        "",
+        "loom docs search: --whole needs --exact\n",
+    )
+    assert server.sent(SEARCH) == []
+    with pytest.raises(SystemExit) as refused:
+        _docs(capsys, "search", "q", "--date", "today")
+    assert refused.value.code == 2
 
 
 def test_search_takes_any_other_field_as_a_token(
@@ -194,6 +237,7 @@ def test_the_bodies_pass_the_operations_input_models(
 ) -> None:
     flags = ("--top-k", "3", "--tag", "adr", "--tag", "security", "--since", "2026-12-01")
     more = ("--folder", "docs/", "--exact", "ERR_42", "--order", "recent", "--cursor", "c1")
+    more += ("--whole", "--source", "wiki", "--date", "created")
     server, _ = _search(
         wired, capsys, _answer(_hit()), "token validation", *flags, "--until", "2026-12-31", *more
     )
@@ -201,7 +245,8 @@ def test_the_bodies_pass_the_operations_input_models(
     # The day bounds are times with an offset, as the operation requires.
     assert searched.since is not None and searched.since.utcoffset() is not None
     assert searched.until is not None and searched.until.isoformat() == "2026-12-31T23:59:59+00:00"
-    assert (searched.order, searched.search_mode, searched.top_k) == ("recent", "lexical", 3)
+    assert (searched.order, searched.search_mode, searched.top_k) == ("recent", "hybrid", 3)
+    assert (searched.contains_whole, searched.sources, searched.date) == (True, ["wiki"], "created")
     server = wired(
         ScriptedServer(knowledge_list=[{"prefixes": [], "rows": [], "next_cursor": None}])
     )
@@ -229,7 +274,7 @@ def test_search_prints_each_hit_with_its_source_date_and_excerpt(
             section="Security > Tokens",
             revision=3,
             locator={"line_start": 10, "line_end": 24},
-            synced_from={"name": "wiki", "document_id": "p1"},
+            synced_from={"name": "wiki", "kind": "notion", "document_id": "p1"},
             source_link="https://wiki.example.com/adr/1",
         ),
         # Another namespace's hit is named by its knowledge address; a document with no
@@ -252,7 +297,8 @@ def test_search_prints_each_hit_with_its_source_date_and_excerpt(
     assert (code, err) == (0, "")
     assert out.split("\n") == [
         "docs/adr/0001.md\t2026-11-30T09:12:00Z\tToken validation",
-        "  Security > Tokens  revision 3, lines 10-24  from wiki  https://wiki.example.com/adr/1",
+        "  Security > Tokens  revision 3, lines 10-24  synced from wiki (notion)  "
+        "https://wiki.example.com/adr/1",
         "    Tokens are validated at the edge.",
         "    A token that fails the check is refused.",
         "    The refusal names no id. …",
@@ -266,6 +312,42 @@ def test_search_prints_each_hit_with_its_source_date_and_excerpt(
         "    port = 7777",
         "",
     ]
+
+
+def test_a_hit_names_when_its_item_was_created_where_it_was_synced_from_and_its_grade(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a hit's line leaves out its creation time, the source, kind and time its
+    copy was synced from, or a grade an admin gave its source, or when it prints the
+    default grade `unrated`."""
+    origin = {
+        "name": "wiki",
+        "kind": "notion",
+        "document_id": "p1",
+        "synced_at": "2031-02-03T04:05:06+00:00",
+    }
+    hits = [
+        _hit(
+            "a.md",
+            created_at="2030-03-04T05:06:07+00:00",
+            synced_from=origin,
+            authority="primary",
+        ),
+        _hit("b.md", created_at=None, authority="unrated"),
+    ]
+    _, (code, out, err) = _search(wired, capsys, _answer(*hits), "q")
+    assert (code, err) == (0, "")
+    assert out.split("\n")[:5] == [
+        "a.md\t2026-01-02T03:04:05Z\t",
+        "  created 2030-03-04T05:06:07+00:00  synced from wiki (notion) "
+        "2031-02-03T04:05:06+00:00  authority primary",
+        "    text",
+        "b.md\t2026-01-02T03:04:05Z\t",
+        "    text",
+    ]
+    # --json prints the answer, its evidence included.
+    _, (code, out, _) = _search(wired, capsys, _answer(*hits), "q", "--json")
+    assert json.loads(out)["results"] == hits
 
 
 @pytest.mark.parametrize(
@@ -503,28 +585,39 @@ def test_skipped_namespaces_coverage_and_notes(
     answer = _answer(_hit(), coverage=coverage, degraded=["lexical leg unavailable"])
     _, (code, out, err) = _search(wired, capsys, answer, "q", "known_as_of=2026-11-01T00:00:00Z")
     assert code == 0
-    assert out.split("\n")[-4:] == [
+    assert out == "a.md\t2026-01-02T03:04:05Z\t\n    text\n"
+    assert err.split("\n") == [
+        "  not covered: written before history was kept (4)",
+        "Documents as recorded at 2026-11-01; one kind is not covered.",
+        "degraded: lexical leg unavailable",
         "",
+    ]
+    # --json prints the answer alone on standard output, which holds its own notes; what
+    # it did not cover is said on standard error.
+    _, (code, out, err) = _search(wired, capsys, answer, "q", "--json", "--explain")
+    assert (code, json.loads(out)) == (0, answer)
+    assert err.split("\n") == [
         "  not covered: written before history was kept (4)",
         "Documents as recorded at 2026-11-01; one kind is not covered.",
         "",
     ]
-    assert err == "degraded: lexical leg unavailable\n"
-    # --json is the answer and nothing else: it holds its own notes.
-    _, (code, out, err) = _search(wired, capsys, answer, "q", "--json", "--explain")
-    assert (code, json.loads(out), err) == (0, answer, "")
 
 
-def test_the_summary_of_a_present_answer_is_printed_only_when_it_is_not_complete(
+def test_the_summary_of_a_present_answer_is_said_on_standard_error_when_it_is_not_complete(
     wired: Wire, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """Every answer carries coverage; a complete one for the present adds no line."""
+    """Fails when a complete answer for the present adds a coverage line, or when the
+    summary of an incomplete one (a source behind its lag bound) is not the server's
+    sentence on standard error, with or without --json, or changes standard output."""
     whole = {"complete": True, "summary": "Searched documents.", "legs": []}
-    _, (_, out, _) = _search(wired, capsys, _answer(_hit(), coverage=whole), "q")
-    assert "Searched documents." not in out
-    partly = {**whole, "complete": False, "summary": "Partly searched: documents."}
-    _, (_, out, _) = _search(wired, capsys, _answer(_hit(), coverage=partly), "q")
-    assert out.endswith("\n\nPartly searched: documents.\n")
+    _, (_, plain, err) = _search(wired, capsys, _answer(_hit(), coverage=whole), "q")
+    assert "Searched documents." not in plain + err
+    behind = "Searched documents; wiki is behind (last synced 2026-11-30 09:00 UTC)."
+    partly = {**whole, "complete": False, "summary": behind}
+    _, (_, out, err) = _search(wired, capsys, _answer(_hit(), coverage=partly), "q")
+    assert (out, err) == (plain, f"{behind}\n")
+    _, (_, out, err) = _search(wired, capsys, _answer(_hit(), coverage=partly), "q", "--json")
+    assert json.loads(out)["coverage"] == partly and err == f"{behind}\n"
 
 
 def test_search_exit_codes(wired: Wire, capsys: pytest.CaptureFixture[str]) -> None:
@@ -552,6 +645,18 @@ def test_search_exit_codes(wired: Wire, capsys: pytest.CaptureFixture[str]) -> N
             2,
             "",
             "this server does not support since; nothing was printed\n",
+        )
+    # A server a release behind ignores the whole-identifier, source and date fields.
+    for field, flags in (
+        ("contains_whole", ("--exact", "x-ab-12", "--whole")),
+        ("sources", ("--source", "wiki")),
+        ("date", ("--date", "created")),
+    ):
+        older = _answer(_hit(), ignored_args=[field])
+        assert _search(wired, capsys, older, "q", *flags)[1] == (
+            2,
+            "",
+            f"this server does not support {field}; nothing was printed\n",
         )
     # A record time the server did not read answers today's documents: refused.
     _, (code, out, err) = _search(

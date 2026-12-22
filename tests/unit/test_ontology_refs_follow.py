@@ -9,8 +9,10 @@ quiet; a Markdown section reads Changed with its text; a ref whose code comes ba
 the stale states with nothing left over; a file ref is never Changed; and rows printed
 under other rules are printed again without a flag (a checked text gone with a rewrite
 reads as the baseline, and a change the older rules read settles as these read it), or
-baselined at head when their baseline cannot be printed again, while a change behind them
-is still found, also when the backlog outlasts a slice."""
+baselined at head when their baseline cannot be printed again (a flagged row keeps its flag,
+its next change judged against the text it was last checked at when that was its
+baseline's, whose fingerprint it takes under new rules), while a change behind them is still found, also when the backlog outlasts a
+slice."""
 
 from __future__ import annotations
 
@@ -32,7 +34,7 @@ from server.identity.app.ontology_refs import pending_row
 from server.identity.app.ontology_refs_follow import OntologyRefs, settle_owed
 from server.identity.app.ontology_refs_pass import RefsResult
 from server.identity.store import ontology_refs as store
-from server.identity.store.ontology_refs import ref_row
+from server.identity.store.ontology_refs import RefRow, ref_row
 from tests.unit.ch_fake import RecordingCH
 from tests.unit.clock_fake import ManualClock
 from tests.unit.git_repo import git
@@ -748,21 +750,32 @@ async def test_an_edit_after_an_exact_rename_is_read_against_the_renamed_text(
         checked = commit
 
 
+def _unprintable(row: dict[str, Any], gone: str) -> RefRow:
+    """`row` printed under older rules, which had no members print, whose baseline cannot
+    be printed again: its commit has left the mirror since, or does not hold it."""
+    commit, path, name = anchor_follow.baseline_source(ref_row(row))
+    if gone == "commit":
+        commit = "f" * 40
+    else:
+        name += "Gone"
+    return ref_row(
+        row,
+        prints_version=0,
+        members_sig_hash="",
+        checked_members_sig_hash="",
+        baseline_commit=commit,
+        baseline_path=path,
+        baseline_name=name,
+    )
+
+
 @pytest.mark.parametrize("gone", ["commit", "definition"])
 async def test_a_change_whose_baseline_cannot_be_printed_again_is_baselined_at_head(
     table: RefsTable, repo: _Repo, gone: str
 ) -> None:
     c0 = repo.commit({"a.py": ACCOUNT})
     row = await _baselined(table, c0, "a.py", "Account", kind="class", def_kind="container")
-    # printed under older rules, which had no members print, at a commit that has left
-    # the mirror since, or of a definition that commit does not hold
-    where: dict[str, Any] = {"anchored_commit": "f" * 40}
-    if gone == "definition":
-        missing = row["qualified_name"].replace("Account", "Gone")
-        where = {"baseline_commit": c0, "baseline_path": "a.py", "baseline_name": missing}
-    table.put(
-        ref_row(row, prints_version=0, members_sig_hash="", checked_members_sig_hash="", **where)
-    )
+    table.put(_unprintable(row, gone))
     c1 = repo.commit({"a.py": ACCOUNT.replace("return True", "return 1")})
     now, result = await _followed(table, c0, c1)
     # no old-rules print is compared with this build's: taken at head, flagging nothing
@@ -777,6 +790,29 @@ async def test_a_change_whose_baseline_cannot_be_printed_again_is_baselined_at_h
     )
     assert (result.flagged, result.baselined_at_head) == (0, 1)
     assert result.errors and "cannot be printed again" in result.errors[0]
+
+
+@pytest.mark.parametrize("gone", ["commit", "definition"])
+async def test_a_move_whose_baseline_cannot_be_printed_again_takes_it_at_head_unreported(
+    table: RefsTable, repo: _Repo, gone: str
+) -> None:
+    c0 = repo.commit({"a.py": ACCOUNT})
+    row = await _baselined(table, c0, "a.py", "Account", kind="class", def_kind="container")
+    table.put(_unprintable(row, gone))
+    # the class moves down its file unchanged: the text at head has the baseline's
+    # fingerprint, so its prints are the baseline's and nothing is lost
+    c1 = repo.commit({"a.py": "X = 1\n\n\n" + ACCOUNT})
+    moved, result = await _followed(table, c0, c1)
+    assert moved["start_line"] != row["start_line"]
+    assert (moved["shown_state"], moved["baseline_commit"], moved["prints_version"]) == (
+        "current",
+        c1,
+        PRINTS_VERSION,
+    )
+    assert _baseline_prints(moved) == await _printed_at(
+        c1, "a.py", row["qualified_name"], "container"
+    )
+    assert (result.errors, result.baselined_at_head, result.flagged) == ([], 0, 0)
 
 
 async def test_a_rehash_whose_baseline_left_the_mirror_is_baselined_at_head(
@@ -795,6 +831,181 @@ async def test_a_rehash_whose_baseline_left_the_mirror_is_baselined_at_head(
     )
     assert (result.rehashed, result.baselined_at_head) == (0, 1)
     assert result.errors and "cannot be printed again" in result.errors[0]
+
+
+@pytest.mark.parametrize("gone", ["commit", "definition"])
+async def test_a_flagged_change_whose_baseline_cannot_be_printed_again_keeps_its_flag(
+    table: RefsTable, repo: _Repo, gone: str
+) -> None:
+    c0 = repo.commit({"a.py": ACCOUNT})
+    await _baselined(table, c0, "a.py", "Account", kind="class", def_kind="container")
+    edited = ACCOUNT.replace("def close(", "def close_account(")
+    c1 = repo.commit({"a.py": edited})
+    flagged, _ = await _followed(table, c0, c1)
+    assert (flagged["shown_state"], flagged["change_kind"]) == ("changed", "members")
+    table.put(_unprintable(flagged, gone))
+    # a method body edit, then a docstring edit: there is no false flag to avoid, and no
+    # baseline to read either as quiet against, so the flag, its kind, its members and
+    # its commit stay
+    checked = c1
+    for old, new in (("return True", "return 1"), ("A billing", "One")):
+        edited = edited.replace(old, new)
+        commit = repo.commit({"a.py": edited})
+        now, result = await _followed(table, checked, commit)
+        assert (now["shown_state"], now["change_kind"], now["last_change_commit"]) == (
+            "changed",
+            "members",
+            c1,
+        )
+        assert (now["members_before"], now["state_since"]) == (
+            flagged["members_before"],
+            flagged["state_since"],
+        )
+        assert (result.quiet, result.flagged) == (0, 0)
+        assert await settle_owed(OntologyRefs(ORG, CNS, commit, _files(), result), until=math.inf)
+        checked = commit
+    # settled: no baseline prints under this build's rules, and its checked ones
+    (now,) = table.live()
+    assert (now["shown_state"], now["prints_version"]) == ("changed", PRINTS_VERSION)
+    assert _baseline_prints(now) == ("", "", "", "")
+    checked_prints = tuple(now[f"checked_{k}"] for k in _PRINT_KEYS)
+    assert checked_prints == await _printed_at(checked, "a.py", now["qualified_name"], "container")
+    # the code comes back to the text it was flagged against: the flag clears, and that
+    # text at head is its baseline now
+    c4 = repo.commit({"a.py": ACCOUNT})
+    back, _ = await _followed(table, checked, c4)
+    assert (back["shown_state"], back["change_kind"], back["last_change_commit"]) == (
+        "current",
+        "",
+        "",
+    )
+    assert (back["baseline_commit"], back["prints_version"]) == (c4, PRINTS_VERSION)
+    assert _baseline_prints(back) == await _printed_at(
+        c4, "a.py", back["qualified_name"], "container"
+    )
+    # so a change of its head after it reads Changed
+    c5 = repo.commit({"a.py": ACCOUNT.replace("class Account:", "class Account(Base):")})
+    signed, _ = await _followed(table, c4, c5)
+    assert (signed["shown_state"], signed["change_kind"], signed["last_change_commit"]) == (
+        "changed",
+        "signature",
+        c5,
+    )
+
+
+@pytest.mark.parametrize("later", ["body", "head"])
+@pytest.mark.parametrize("shown", ["changed", "renamed", "missing"])
+async def test_a_flagged_rehash_whose_baseline_left_the_mirror_keeps_its_flag(
+    table: RefsTable, repo: _Repo, shown: str, later: str
+) -> None:
+    # the head that flags it ('' removes its file), and a later change of that head
+    heads = {
+        "changed": ("class Account(Base):", "class Account(Base, Mixin):"),
+        "renamed": ("class Ledger:", "class Ledger(Base):"),
+        "missing": ("", "class Account(Base):"),
+    }
+    flag, changed_head = heads[shown]
+    c0 = repo.commit({"a.py": ACCOUNT, "b.py": "TAX = 1\n"})
+    await _baselined(table, c0, "a.py", "Account", kind="class", def_kind="container")
+    c1 = repo.commit({"a.py": ACCOUNT.replace("class Account:", flag) if flag else None})
+    flagged, _ = await _followed(table, c0, c1)
+    assert flagged["shown_state"] == shown
+    table.put(_unprintable(flagged, "commit"))
+    result = RefsResult()
+    assert await settle_owed(OntologyRefs(ORG, CNS, c1, _files(), result), until=math.inf)
+    (now,) = table.live()
+    kept = ("state", "shown_state", "state_since", "change_kind", "last_change_commit")
+    place = ("path", "qualified_name", "anchored_path", "anchored_name", "anchored_commit")
+    for k in (*kept, *place, "body_hash", "checked_commit", "covered"):
+        assert now[k] == flagged[k], k
+    assert (now["prints_version"], _baseline_prints(now)) == (PRINTS_VERSION, ("", "", "", ""))
+    assert (result.rehashed, result.baselined_at_head, result.flagged) == (0, 0, 0)
+    assert result.errors and "its flag is kept" in result.errors[0]
+    # then a method body edit, or a change of its head; a Missing ref's code comes back
+    # with either
+    text = ACCOUNT.replace("class Account:", flag or "class Account:")
+    if later == "head":
+        text = ACCOUNT.replace("class Account:", changed_head)
+    c2 = repo.commit({"a.py": text.replace("return True", "return 1")})
+    edited, _ = await _followed(table, c1, c2)
+    expected = {
+        # nothing to read a body edit as quiet against: the flag, its kind and commit stay
+        ("changed", "body"): ("changed", "signature", c1),
+        # read against the renamed text it was last checked at: quiet, and Renamed by
+        # its place
+        ("renamed", "body"): ("renamed", "", c1),
+        # its code back with a quiet change of the text it was removed at
+        ("missing", "body"): ("current", "", ""),
+    }.get((shown, later), ("changed", "signature", c2))
+    assert (edited["shown_state"], edited["change_kind"], edited["last_change_commit"]) == expected
+    if edited["shown_state"] == shown:
+        assert edited["state_since"] == flagged["state_since"]
+
+
+@pytest.mark.parametrize("shown", ["renamed", "missing"])
+async def test_a_flag_kept_over_a_fingerprint_bump_reads_no_change_by_itself(
+    table: RefsTable, repo: _Repo, monkeypatch: pytest.MonkeyPatch, shown: str
+) -> None:
+    state = _State()  # the follow's parked paths, read by the retry
+    monkeypatch.setattr(memory_links, "CodeRepo", lambda *_: state)
+    c0 = repo.commit({"a.py": ACCOUNT, "b.py": "TAX = 1\n"})
+    await _baselined(table, c0, "a.py", "Account", kind="class", def_kind="container")
+    renamed = ACCOUNT.replace("class Account:", "class Ledger:")
+    c1 = repo.commit({"a.py": renamed if shown == "renamed" else None})
+    flagged, _ = await _followed(table, c0, c1)
+    assert flagged["shown_state"] == shown
+    # hashed under older fingerprint rules, its baseline commit since gone
+    older: dict[str, Any] = {
+        "fingerprint_version": "older",
+        "body_hash": "old",
+        "checked_hash": "old",
+    }
+    table.put(ref_row(_unprintable(flagged, "commit"), **older))
+    # a line added below the renamed class, or the removed code back as it was: the
+    # follow parks the file until the row is hashed again, and the retry rechecks it
+    c2 = repo.commit({"a.py": renamed + "\nX = 1\n" if shown == "renamed" else ACCOUNT})
+    result = RefsResult()
+    files = _files()
+    subject = OntologyRefs(ORG, CNS, c2, files, result)
+    assert await anchor_follow.follow_to(subject, ORG, CNS, c1, c2, files, result)
+    assert await settle_owed(subject, until=math.inf)
+    await anchor_follow.retry_unparsed(subject, ORG, CNS, c2, files, result)
+    (now,) = table.live()
+    expected = {"renamed": ("renamed", "", c1), "missing": ("current", "", "")}[shown]
+    assert (now["shown_state"], now["change_kind"], now["last_change_commit"]) == expected
+    # rechecked, and baselined at the text it was found at
+    version = fingerprint_version()
+    assert (now["checked_commit"], now["baseline_commit"], now["fingerprint_version"]) == (
+        c2,
+        c2,
+        version,
+    )
+    assert result.flagged == 0
+
+
+async def test_a_ref_removed_while_changed_reads_changed_when_that_code_comes_back(
+    table: RefsTable, repo: _Repo
+) -> None:
+    c0 = repo.commit({"a.py": ACCOUNT, "b.py": "TAX = 1\n"})
+    await _baselined(table, c0, "a.py", "Account", kind="class", def_kind="container")
+    changed = ACCOUNT.replace("class Account:", "class Account(Base):")
+    c1 = repo.commit({"a.py": changed})
+    await _followed(table, c0, c1)
+    c2 = repo.commit({"a.py": None})
+    missing, _ = await _followed(table, c1, c2)
+    assert missing["shown_state"] == "missing"
+    table.put(_unprintable(missing, "commit"))
+    assert await settle_owed(OntologyRefs(ORG, CNS, c2, _files(), RefsResult()), until=math.inf)
+    # the text it was removed at is not its baseline's, so nothing stands in for the
+    # baseline: the changed code back is not quiet against itself
+    c3 = repo.commit({"a.py": changed})
+    back, result = await _followed(table, c2, c3)
+    assert (back["shown_state"], back["change_kind"], back["last_change_commit"]) == (
+        "changed",
+        "signature",
+        c3,
+    )
+    assert (result.quiet, result.flagged) == (0, 1)
 
 
 async def test_a_lost_rehash_whose_checked_commit_left_the_mirror_reads_the_baseline(

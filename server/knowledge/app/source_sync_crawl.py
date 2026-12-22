@@ -246,6 +246,9 @@ async def _publish(
     result: sync.TurnResult,
 ) -> None:
     result.documents_seen = len(files)
+    # The union is complete: a removed revision of a file it lacks says nothing any more.
+    revisions = {file.id: str(file.metadata.get("modifiedTime") or "") for file in files}
+    sync.prune_expired(result, revisions, trusted=True)
     # A head ClickHouse does not have yet is not among the copies read, so one owed when
     # they are read leaves the listing vouching for nothing.
     suffix = mirror_uri_suffix(source.source_id)
@@ -277,6 +280,8 @@ async def _publish(
             # needs no checkout or Drive grant.
             result.waits.pop(file.id, None)
             continue
+        if sync.expired_skip(result, file.id, revision):
+            continue  # removed at its window's end in strict mode: no checkout either
         selected = tuple(people[person_id] for person_id in file.presenters)
         async with authority.using(selected):
             token = await authority.drive(selected[0])

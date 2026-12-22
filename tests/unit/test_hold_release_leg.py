@@ -1156,10 +1156,11 @@ def _sources_leg(
     catalog: Any = None,
     shared: list[Any] | None = None,
     optout: Any = None,
+    rolling: Any = None,
 ) -> None:
-    """The sources leg answers `tally`, the catalogue leg `catalog` and the opt-out leg
-    `optout` (empty tallies by default); each records its stop time in `seen`, and the
-    first two their pass reads in `shared`."""
+    """The sources leg answers `tally`, the rolling leg `rolling`, the catalogue leg
+    `catalog` and the opt-out leg `optout` (empty tallies by default); each records its
+    stop time in `seen`, and the first three their pass reads in `shared`."""
 
     def leg(answer: Any) -> Any:
         async def run_once(*, stop_at: float, reads: Any, **refresh: float) -> Any:
@@ -1172,6 +1173,8 @@ def _sources_leg(
         return run_once
 
     monkeypatch.setattr(source_governance.source_governance, "run_once", leg(tally))
+    rolling = rolling if rolling is not None else source_governance.rolling_sweep.Tally()
+    monkeypatch.setattr(source_governance.rolling_sweep, "run_once", leg(rolling))
     catalog = catalog if catalog is not None else source_governance.catalog_leg.Tally()
     monkeypatch.setattr(source_governance.catalog_leg, "run_once", leg(catalog))
     answer = optout if optout is not None else source_governance.attribution_optout.LegTally()
@@ -1205,19 +1208,20 @@ def test_the_worker_marks_a_behind_pass_despite_failures(monkeypatch: pytest.Mon
         counts = asyncio.run(source_governance.run_pass())
     finally:
         pass_context.clear()
-    # The sources leg first, then the catalogue leg over the same pass's reads, its
-    # refresh phase stopping at its own share before its retags'; the opt-out leg last,
-    # to the pass's deadline.
+    # The sources leg first, then the rolling leg, the release leg, and the catalogue leg
+    # over the same pass's reads, its refresh phase stopping at its own share before its
+    # retags'; the opt-out leg last, to the pass's deadline.
     assert seen == [
         100.0 + 600.0 * 0.5,
+        100.0 + 600.0 * 0.7,
         100.0 + 600.0 * 0.8,
         100.0 + 600.0 * 0.85,
         100.0 + 600.0 * 0.95,
         100.0 + 600.0,
     ]
-    sources_reads, catalog_reads = reads
+    sources_reads, rolling_reads, catalog_reads = reads
     assert isinstance(sources_reads, source_governance.source_governance.PassReads)
-    assert catalog_reads is sources_reads
+    assert rolling_reads is sources_reads and catalog_reads is sources_reads
     assert counts["released"] == 1000 and counts["removed"] == 3
     assert counts["tags_rewritten"] == 7
     assert ctx.behind and ctx.behind_despite_failures and not ctx.idle
@@ -1229,6 +1233,15 @@ def test_the_worker_marks_a_behind_pass_despite_failures(monkeypatch: pytest.Mon
         "sources": 0,
         "blocked": 0,
         "retired_links": 0,
+        "rolling_sources": 0,
+        "rolling_removed_sources": 0,
+        "rolling_purged_unrederived": 0,
+        "rolling_expired_retired": 0,
+        "rolling_versions_purged": 0,
+        "rolling_deferred": 0,
+        "rolling_decisions_marked": 0,
+        "rolling_decisions_held": 0,
+        "rolling_overdue": 0,
         "released": 1000,
         "cancelled": 0,
         "held_unreadable": 0,
@@ -1258,6 +1271,57 @@ def test_the_sources_leg_alone_marks_a_pass_behind(monkeypatch: pytest.MonkeyPat
     finally:
         pass_context.clear()
     assert ctx.behind and not ctx.idle
+
+
+@pytest.mark.parametrize(
+    ("rolling", "behind", "idle"),
+    [
+        ({"behind": True}, True, False),
+        ({"purged_unrederived": 2}, False, False),
+        ({"overdue": 1}, False, True),
+    ],
+)
+def test_the_rolling_leg_counts_and_alone_marks_a_pass_behind(
+    monkeypatch: pytest.MonkeyPatch, rolling: dict[str, Any], behind: bool, idle: bool
+) -> None:
+    async def leg_pass(*, stop_at: float) -> hold_release.LegResult:
+        return hold_release.LegResult()
+
+    tally = source_governance.rolling_sweep.Tally(**rolling)
+    _sources_leg(monkeypatch, source_governance.source_governance.Tally(), rolling=tally)
+    monkeypatch.setattr(source_governance.hold_release, "run_pass", leg_pass)
+    monkeypatch.setattr(source_governance, "record_pass", _record)
+    ctx = pass_context.begin(source_governance.WORKER)
+    try:
+        counts = asyncio.run(source_governance.run_pass())
+    finally:
+        pass_context.clear()
+    # An overdue count alone is no work: the pass waits the worker's interval.
+    assert counts["rolling_overdue"] == rolling.get("overdue", 0)
+    assert ctx.public_counts["rolling_purged_unrederived"] == rolling.get("purged_unrederived", 0)
+    assert (ctx.behind, ctx.idle) == (behind, idle)
+
+
+def test_a_failed_rolling_leg_is_noted_and_the_release_leg_runs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def run_once(*, stop_at: float, reads: Any) -> Any:
+        raise OverloadedError("the removed sources read failed")
+
+    async def leg_pass(*, stop_at: float) -> hold_release.LegResult:
+        return hold_release.LegResult(released=2)
+
+    _sources_leg(monkeypatch, source_governance.source_governance.Tally())
+    monkeypatch.setattr(source_governance.rolling_sweep, "run_once", run_once)
+    monkeypatch.setattr(source_governance.hold_release, "run_pass", leg_pass)
+    monkeypatch.setattr(source_governance, "record_pass", _record)
+    ctx = pass_context.begin(source_governance.WORKER)
+    try:
+        counts = asyncio.run(source_governance.run_pass())
+    finally:
+        pass_context.clear()
+    assert counts["released"] == 2 and counts["rolling_sources"] == 0
+    assert ctx.failures[0][:2] == ("rolling sweep", "OverloadedError")
 
 
 @pytest.mark.parametrize("behind", [True, False])

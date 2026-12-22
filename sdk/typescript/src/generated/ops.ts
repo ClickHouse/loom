@@ -2762,6 +2762,8 @@ export interface CodeRepoAddInput {
   /** GitHub owner/name or an HTTPS/SSH Git URL. */
   repo: string;
   branch?: string;
+  /** The stem of the index's namespace: `code-<name>` for a `main` or `master` branch, `code-<name>-<branch>` for any other, in place of the last segment of the repo */
+  name?: string;
   join_policy?: "open" | "approval";
   classification?: "standard" | "restricted";
   /** Token for a private HTTPS remote; stored encrypted, never returned. */
@@ -8629,6 +8631,14 @@ export interface TextRange {
   line_end?: number | null;
 }
 
+export interface SyncedFrom {
+  name?: string;
+  kind?: string;
+  document_id?: string;
+  synced_at?: string;
+  uploaded_by?: string;
+}
+
 export interface RestsOnOut {
   state: "current" | "changed" | "kept" | "not_linked" | "not_linked_yet" | "unread" | "unreadable";
   readable: boolean;
@@ -8730,6 +8740,9 @@ export interface KnowledgeGetOutput {
   content_sha256?: string | null;
   source_link?: string | null;
   source_modified_at?: string | null;
+  created_at?: string | null;
+  authority?: "primary" | "authoritative" | "corroborating" | "unrated";
+  synced_from?: SyncedFrom | null;
   properties?: Record<string, string> | null;
   text_owner?: TextOwner | null;
   write_note?: string | null;
@@ -10439,14 +10452,6 @@ export interface Alternate {
   why: "same_text" | "same_link" | "replaced";
 }
 
-export interface SyncedFrom {
-  name?: string;
-  kind?: string;
-  document_id?: string;
-  synced_at?: string;
-  uploaded_by?: string;
-}
-
 export interface CodeLink {
   code_namespace: string;
   path: string;
@@ -10995,6 +11000,10 @@ export interface KnowledgeSourceSync {
   rolling_since?: string;
   /** Drive only: the copies fetched and derived again before their rolling window ended, since the source began rolling; each is embedded again and charged as any sy */
   rederived_total?: number;
+  /** Only for a shared Drive source whose copies are in its namespace: the age in seconds of the oldest copy within its window, as the governance pass last read it;  */
+  max_derived_age_s?: number;
+  /** Only for a shared Drive source whose copies are in its namespace, 0 for every other: the live copies removed at their window's end, a day before it, because non */
+  purged_unrederived?: number;
   documents_seen?: number;
   changed?: number;
   removed?: number;

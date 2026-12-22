@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import dataclasses
+import json
 from collections.abc import AsyncIterator
 from typing import Any
 
@@ -40,6 +41,7 @@ from tests.unit.test_knowledge_source_sync import (
     MEET_EXPORT,
     PDF,
     REV1,
+    REV2,
     T0,
     _detail,
     _file,
@@ -234,6 +236,29 @@ def test_a_mirrored_rolling_copy_is_derived_again_when_it_is_due(
     assert r.revisions == {uri: 2} and r.reuse == [False, False]
     assert r.purges == [{"uris": [uri], "below": {uri: 2}, "vectors": "window"}]
     assert _own(world)["rederived_total"] == 1
+
+
+def test_a_mirrored_strict_copy_removed_at_its_windows_end_is_not_fetched_again(
+    world: Any, mirror: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a mirrored strict source fetches again the revision whose copy the
+    governance pass removed at its window's end, keeps the record of a file its complete
+    listing no longer lists, or never fetches the file once it changes."""
+    src = _mirrored(kind_options={"rolling_rederive": False})
+    r = _Rolling(world, monkeypatch, source=src)
+    r.own_tag = f"source-id:{src.source_id}"
+    world.files = [_file("doc1", DOCS, REV1, permissions=READERS)]
+    _turn(world, src)
+    uri = mirror_uri(DOC1, src.source_id)
+    del world.docs[uri]  # the governance pass removed it, and recorded its revision
+    removed = {"doc1": REV1, "gone": REV1}
+    world.states[src.source_id]["detail"] = json.dumps(_own(world) | {"rolling_expired": removed})
+    _turn(world, src)
+    assert r.revisions == {uri: 1} and uri not in world.docs
+    assert _own(world)["skipped"] == 1 and _own(world)["rolling_expired"] == {"doc1": REV1}
+    world.files = [_file("doc1", DOCS, REV2, permissions=READERS)]
+    _turn(world, src)
+    assert r.revisions == {uri: 2} and _own(world)["rolling_expired"] == {}
 
 
 def test_a_mirror_never_takes_a_name_already_in_use(monkeypatch: pytest.MonkeyPatch) -> None:

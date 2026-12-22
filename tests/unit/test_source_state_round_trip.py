@@ -50,6 +50,8 @@ CARRIES: dict[tuple[str, str, int], str] = {
     "source's mirror row, recorded on the row read",
     ("knowledge/app/source_sync.py", "_write_mined", 0): "the extraction state, set on the "
     "detail read under the lease",
+    ("knowledge/app/rolling_sweep.py", "_write_state", 0): "a rolling sweep's keys, merged "
+    "into the detail read under the lease",
     ("knowledge/app/slack_sources.py", "write_own", 0): "a member-access slack source's "
     "mirror row, its update's or confirmation's keys merged into the detail read under the "
     "lease",

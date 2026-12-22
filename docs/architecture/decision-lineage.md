@@ -312,7 +312,11 @@ PR's description reads live), and selects a key when:
 - an own `live` edge cites a gone document;
 - a privacy removal reaches the key: an own `refused`, `retired` or `kept` edge, a `live`
   edge of a standing row that is not served, or an earlier edge in any state;
-- an edge carries a privacy cause it has not acted on (the mark, below);
+- an edge carries a privacy cause it has not acted on (the mark, below): one the cascade's
+  own phase 1 stamped, an erasure's, or the governance pass's rolling leg's, which stamps
+  `rolling_expired` once a window on each markable edge citing a rolling source, state and
+  keeper kept, since every such decision was mined before the window
+  ([rolling sources](source-governance.md#rolling-sources));
 - a `kept` edge's document is live again, or the row changed since it was judged;
 - an own `retired` edge's row is standing again, or its document is live again within
   14 days while the row is tombstoned.

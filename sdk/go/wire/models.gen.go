@@ -3420,6 +3420,7 @@ type CodeRepoAddInput struct {
 	Org                 string           `json:"org"`
 	Repo                string           `json:"repo"`
 	Branch              *string          `json:"branch,omitempty"`
+	Name                *string          `json:"name,omitempty"`
 	JoinPolicy          *string          `json:"join_policy,omitempty"`
 	Classification      *string          `json:"classification,omitempty"`
 	AccessToken         *string          `json:"access_token,omitempty"`
@@ -10299,6 +10300,9 @@ type KnowledgeGetOutput struct {
 	ContentSHA256    Optional[string]                     `json:"content_sha256,omitempty"`
 	SourceLink       Optional[string]                     `json:"source_link,omitempty"`
 	SourceModifiedAt Optional[string]                     `json:"source_modified_at,omitempty"`
+	CreatedAt        Optional[string]                     `json:"created_at,omitempty"`
+	Authority        *string                              `json:"authority,omitempty"`
+	SyncedFrom       Optional[SyncedFrom]                 `json:"synced_from,omitempty"`
 	Properties       Optional[map[string]string]          `json:"properties,omitempty"`
 	TextOwner        Optional[TextOwner]                  `json:"text_owner,omitempty"`
 	WriteNote        Optional[string]                     `json:"write_note,omitempty"`
@@ -12015,6 +12019,8 @@ type KnowledgeSourceSync struct {
 	RevokedPurgeAt                *string                             `json:"revoked_purge_at,omitempty"`
 	RollingSince                  *string                             `json:"rolling_since,omitempty"`
 	RederivedTotal                *int64                              `json:"rederived_total,omitempty"`
+	MaxDerivedAgeS                *int64                              `json:"max_derived_age_s,omitempty"`
+	PurgedUnrederived             *int64                              `json:"purged_unrederived,omitempty"`
 	DocumentsSeen                 *int64                              `json:"documents_seen,omitempty"`
 	Changed                       *int64                              `json:"changed,omitempty"`
 	Removed                       *int64                              `json:"removed,omitempty"`

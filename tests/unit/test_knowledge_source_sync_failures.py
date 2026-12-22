@@ -7,7 +7,10 @@ only when most of the orgs it serves had most of their units (sources, or the do
 mining tried) fail: an outage of what every source relies on, or a deployment with a
 single org. One org's failures, however many of the sources are its own, are no failure
 of the worker every org shares. A retirement, which no tenant fails, serves only the
-orgs it retired for."""
+orgs it retired for.
+
+A plain Drive source is rolling and never mined, so the sources of a case that mines
+hold a terms attestation (`rolling.rolling_of`)."""
 
 from __future__ import annotations
 
@@ -22,13 +25,27 @@ import pytest
 from server.knowledge.app import source_sync
 from server.knowledge.domain.sources import KnowledgeSource
 from server.workers import pass_context
-from tests.unit.test_knowledge_source_sync import FOLDER, NS, ORG, _detail, _source, _World
+from tests.unit.test_knowledge_source_sync import (
+    ATTESTED,
+    FOLDER,
+    NS,
+    ORG,
+    _detail,
+    _source,
+    _World,
+)
 from tests.unit.test_knowledge_source_sync import world as world  # the fixture
 from tests.unit.test_knowledge_source_sync_mirror import _mirrored
 
 
-def _sources(world: _World, *names: str) -> None:
-    world.sources = [_source(name) for name in names]
+def _mined_source(name: str) -> KnowledgeSource:
+    """A Drive source the pass mines: one holding a terms attestation and no
+    `rolling_days` is not rolling (`sources.mines`)."""
+    return _source(name, kind_options=ATTESTED)
+
+
+def _sources(world: _World, *names: str, mined: bool = False) -> None:
+    world.sources = [_mined_source(name) if mined else _source(name) for name in names]
 
 
 def _noted(leg: str, kind: str, orgs: str = "1 of 1") -> list[tuple[str, str, str]]:
@@ -235,7 +252,7 @@ def test_a_mining_note_names_the_reason_of_most_failed_documents(
     from server.memory.app.decision_extract import ExtractReport
 
     world.sources = [
-        dataclasses.replace(_source(name), org=org) for name, org in (("a", ORG), ("b", "o2"))
+        dataclasses.replace(_mined_source(name), org=org) for name, org in (("a", ORG), ("b", "o2"))
     ]
     docs = {"source:a": 3, "source:b": 2}
 
@@ -273,7 +290,7 @@ def test_dormant_orgs_do_not_hide_a_model_outage_of_the_active_ones(
     from server.memory.app.decision_extract import ExtractReport
 
     world.sources = [
-        dataclasses.replace(_source(name), org=org)
+        dataclasses.replace(_mined_source(name), org=org)
         for name, org in (("d1", "o1"), ("d2", "o2"), ("d3", "o3"), ("a", ORG), ("b", "o5"))
     ]
 
@@ -457,7 +474,7 @@ def test_a_failed_store_read_every_source_shares_notes_once(
 ) -> None:
     """The mining leg's read of each source's documents is the store's: when it fails
     for every source, the leg notes one failure, though every turn was ok."""
-    _sources(world, "a", "b", "c")
+    _sources(world, "a", "b", "c", mined=True)
     _turns(monkeypatch, set())
 
     async def down(*args: Any, **kw: Any) -> Any:
@@ -480,7 +497,7 @@ def test_a_documents_failed_mining_is_its_sources_unless_most_fail(
     source's mining failing (the model) is the worker's."""
     from server.memory.app.decision_extract import ExtractReport
 
-    _sources(world, "a", "b", "c")
+    _sources(world, "a", "b", "c", mined=True)
     _turns(monkeypatch, set())
 
     async def revisions(org: str, ns: str, tag: str, **kw: Any) -> list[dict[str, str]]:
@@ -507,7 +524,7 @@ def test_one_failing_document_does_not_fail_its_source(
     source's mining failing."""
     from server.memory.app.decision_extract import ExtractReport
 
-    _sources(world, "a")
+    _sources(world, "a", mined=True)
     _turns(monkeypatch, set())
 
     async def revisions(org: str, ns: str, tag: str, **kw: Any) -> list[dict[str, str]]:
@@ -532,7 +549,7 @@ def test_a_store_read_failing_for_each_orgs_only_source_notes_once(
 ) -> None:
     """A read that fails fails the source's mining whole, so it counts however few
     documents an org has: two orgs of one source each are an outage of the store."""
-    world.sources = [_source("a"), dataclasses.replace(_source("c"), org="other")]
+    world.sources = [_mined_source("a"), dataclasses.replace(_mined_source("c"), org="other")]
     _turns(monkeypatch, set())
 
     async def down(*args: Any, **kw: Any) -> Any:
@@ -550,7 +567,7 @@ def test_a_failed_store_read_of_a_deployments_only_source_notes_once(
 ) -> None:
     """The two-try floor is for documents: a read of the only source's documents failing
     every pass is the store's, and the worker's failure, however few sources there are."""
-    _sources(world, "a")
+    _sources(world, "a", mined=True)
     _turns(monkeypatch, set())
 
     async def down(*args: Any, **kw: Any) -> Any:
@@ -569,7 +586,7 @@ def test_a_failed_record_write_of_each_orgs_only_source_notes_once(
     """Each org's only source mines its one document, and the write of what it mined
     fails: a source whose mining raised failed whole, so its org counts though it tried
     a single document."""
-    world.sources = [_source("a"), dataclasses.replace(_source("c"), org="other")]
+    world.sources = [_mined_source("a"), dataclasses.replace(_mined_source("c"), org="other")]
     _turns(monkeypatch, set())
 
     async def revisions(at: str, ns: str, tag: str, **kw: Any) -> list[dict[str, str]]:
@@ -597,7 +614,7 @@ def test_a_failed_record_write_of_documents_left_waiting_notes_once(
     """Documents left for later (mining switched off for the org) still record why they
     wait; that write failing for each org's only source (a store outage) fails the
     source whole."""
-    world.sources = [_source("a"), dataclasses.replace(_source("c"), org="other")]
+    world.sources = [_mined_source("a"), dataclasses.replace(_mined_source("c"), org="other")]
     _turns(monkeypatch, set())
 
     async def revisions(at: str, ns: str, tag: str, **kw: Any) -> list[dict[str, str]]:
@@ -640,7 +657,7 @@ def test_a_model_outage_on_a_large_source_is_the_workers_failure(
     its mining failing, however many it has left."""
     from server.memory.app.decision_extract import ExtractReport
 
-    _sources(world, "a")
+    _sources(world, "a", mined=True)
     _turns(monkeypatch, set())
     _documents(monkeypatch, 100)
     world.mine_answer = lambda uri: ExtractReport(uri, False, error="model down")
@@ -658,7 +675,7 @@ def test_one_orgs_failing_documents_are_not_the_others_failure(
     mine has not failed, so one org never makes the worker fail for the other."""
     from server.memory.app.decision_extract import ExtractReport
 
-    world.sources = [_source("a"), dataclasses.replace(_source("c"), org="other")]
+    world.sources = [_mined_source("a"), dataclasses.replace(_mined_source("c"), org="other")]
     _turns(monkeypatch, set())
     _documents(monkeypatch, 3)
     world.mine_answer = lambda uri: ExtractReport(uri, False, error="no chunks")
@@ -678,9 +695,9 @@ def test_a_model_outage_on_one_document_of_each_org_is_the_workers_failure(
     from server.memory.app.decision_extract import ExtractReport
 
     world.sources = [
-        _source("a"),
-        dataclasses.replace(_source("b"), org="o2"),
-        dataclasses.replace(_source("c"), org="o3"),
+        _mined_source("a"),
+        dataclasses.replace(_mined_source("b"), org="o2"),
+        dataclasses.replace(_mined_source("c"), org="o3"),
     ]
     _turns(monkeypatch, set())
 
@@ -706,7 +723,7 @@ def test_the_only_document_mined_in_a_pass_failing_is_not_the_workers_failure(
     nothing of the model, so it stays the document's own."""
     from server.memory.app.decision_extract import ExtractReport
 
-    _sources(world, "a")
+    _sources(world, "a", mined=True)
     _turns(monkeypatch, set())
     _documents(monkeypatch, 1)
     world.mine_answer = lambda uri: ExtractReport(uri, False, error="no chunks")
@@ -726,9 +743,9 @@ def test_orgs_the_document_bound_left_waiting_have_not_failed(
     from server.memory.app.decision_extract import ExtractReport
 
     world.sources = [
-        _source("a"),
-        dataclasses.replace(_source("b"), org="o2"),
-        dataclasses.replace(_source("c"), org="o3"),
+        _mined_source("a"),
+        dataclasses.replace(_mined_source("b"), org="o2"),
+        dataclasses.replace(_mined_source("c"), org="o3"),
     ]
     _turns(monkeypatch, set())
 
