@@ -2733,6 +2733,51 @@ def test_the_search_filters_are_checked_as_the_base_build_declares_them(
     assert len(scenario.failures) == failures, scenario.failures
 
 
+_SEARCH_WITH_NAMESPACES = "    namespaces: NamedNamespaces = Field(default_factory=list)\n"
+_NAMED_READ = {"namespaces_unread_count": 1}
+_NAMED_IGNORED = {
+    "ignored_args": ["namespaces", "session_ids", "source_classes", "formats", "block_types"]
+}
+
+
+@pytest.mark.parametrize(
+    ("declared", "base_answer", "failures"),
+    [
+        pytest.param("", _NAMED_IGNORED, 0, id="base-ignores-them"),
+        # A base build without the fields that answers a count, or filters silently.
+        pytest.param("", {**_NAMED_IGNORED, **_NAMED_READ}, 1, id="base-counts"),
+        pytest.param("", {"ignored_args": ["namespaces"]}, 1, id="base-filters-silently"),
+        pytest.param(_SEARCH_WITH_NAMESPACES, _NAMED_READ, 0, id="base-knows-them"),
+        pytest.param(_SEARCH_WITH_NAMESPACES, _NAMED_IGNORED, 1, id="base-knows-but-ignores"),
+    ],
+)
+def test_a_named_set_is_checked_as_the_base_build_declares_it(
+    tmp_path, declared: str, base_answer: dict[str, object], failures: int
+) -> None:
+    """Fails when a base build that declares `namespaces` is not held to N's answer, or
+    one that does not is let through without naming the named set and every document
+    filter in `ignored_args`, or with a count it cannot have made."""
+    models = tmp_path / "server" / "memory" / "api" / "models_loom_search.py"
+    models.parent.mkdir(parents=True)
+    models.write_text(declared)
+    scenario = object.__new__(mixed_version.Scenario)
+    scenario.builds = {"N-1": SimpleNamespace(tree=tmp_path), "N": None}  # type: ignore[dict-item]
+    scenario.org, scenario.failures = "org", []
+    scenario.ident = {"org": "org", "namespace": "mixed", "agent": "gate"}
+
+    def call(build: str, op: str, body: dict[str, object]) -> dict[str, object]:
+        assert op == "search.query" and body["namespaces"][0] == "mixed"  # type: ignore[index]
+        return _NAMED_READ if build == "N" else base_answer
+
+    async def not_applied(body: dict[str, object], field: str) -> bool:
+        return field == "namespaces"
+
+    scenario.call = call  # type: ignore[method-assign]
+    scenario.not_applied = not_applied  # type: ignore[method-assign]
+    scenario.named_namespaces_across()
+    assert len(scenario.failures) == failures, scenario.failures
+
+
 _ADD_WITH_OUTCOME = "    outcome: Outcome | None = None\n"
 _WHOLE = (True, True, True)
 
@@ -2844,3 +2889,30 @@ def test_a_part_the_base_build_answers_is_read_by_the_outcome_the_helper_names(
         ("http://base", "gate-n-1", "gate://gate-n-1/a"),
         ("http://head", "gate-n-1", "read"),
     ]
+
+
+def test_the_head_build_serves_the_outline_from_a_position() -> None:
+    """Fails when the gate misses the head tree's outline input taking the resume fields,
+    so a later base build that ships them is checked as one that ignores them."""
+    assert mixed_version.outline_resumes(mixed_version.ROOT)
+
+
+@pytest.mark.parametrize(
+    ("models_line", "resumes"),
+    [
+        ("class KnowledgeOutlineInput(PerItemInput, ReplyResume):\n", True),
+        ("class KnowledgeOutlineInput(PerItemInput):\n", False),
+        (None, False),
+    ],
+    ids=["resume-among-bases", "no-resume", "no-models-file"],
+)
+def test_a_base_build_serves_the_outline_from_a_position_once_its_input_resumes(
+    tmp_path, models_line: str | None, resumes: bool
+) -> None:
+    """Fails when the gate reads the order of the outline input's bases, or a tree without
+    the knowledge models, as anything but whether the input takes the resume fields."""
+    if models_line is not None:
+        models = tmp_path / "server" / "knowledge" / "api" / "models_knowledge.py"
+        models.parent.mkdir(parents=True)
+        models.write_text(models_line)
+    assert mixed_version.outline_resumes(tmp_path) is resumes

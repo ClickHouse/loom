@@ -204,7 +204,7 @@ def test_an_ended_sessions_row_follows_the_setting_caps_not_the_settings(
     assert oauth._session_row_s() == row
     # A raised cap lengthens it by as much.
     leeway = Settings.model_fields["jwt_leeway_seconds"]
-    cap = oauth._setting_cap("jwt_leeway_seconds")
+    cap = oauth.setting_cap("jwt_leeway_seconds")
     monkeypatch.setattr(leeway, "metadata", [annotated_types.Le(cap + 100)])
     assert oauth._session_row_s() == row + 100
 

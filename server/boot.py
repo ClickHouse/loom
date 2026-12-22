@@ -1669,14 +1669,33 @@ def start_runtime_overrides() -> asyncio.Task[None]:
         while True:
             try:
                 await adopt_runtime_overrides()
+                first = not _OVERRIDES_ADOPTED
                 _OVERRIDES_ADOPTED = True
             except Exception as e:  # noqa: BLE001 — keep the overrides already adopted; retry
                 logging.getLogger(__name__).warning("runtime overrides not adopted: %s", e)
+                first = False
             finally:
                 _warm_event("runtime_overrides").set()
+            if first:
+                _log_rerank_unmatched()
             await asyncio.sleep(max(1.0, float(settings.runtime_overrides_refresh_seconds)))
 
     return asyncio.create_task(_loop(), name="loom-runtime-overrides")
+
+
+def _log_rerank_unmatched() -> None:
+    """Log each rerank token or options entry, and each rerank default, that names no
+    endpoint, once, after the first adopt: an override that completes the URL map logs
+    nothing."""
+    from server.settings import rerank_unmatched
+
+    try:
+        unmatched = rerank_unmatched(settings)
+    except Exception as e:  # noqa: BLE001 — a diagnostic line never stops the overrides loop
+        logging.getLogger(__name__).warning("rerank endpoint entries not checked: %s", e)
+        return
+    for sentence in unmatched:
+        logging.getLogger(__name__).warning("%s", sentence)
 
 
 def _overrides_ready() -> Any:

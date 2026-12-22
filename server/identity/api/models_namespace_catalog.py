@@ -15,8 +15,10 @@ from server.identity.api.models_findings import FindingContract, ReportCoverage
 from server.identity.domain.code_refs import REF_TEXT_MAX
 from server.identity.domain.relations import (
     ALIASES_MAX,
+    DIRECTION_CHARS,
     ENUM_VALUE_CHARS,
     ENUM_VALUES_MAX,
+    INVERSE_CHARS,
     TYPES_MAX,
 )
 from server.identity.domain.vocabulary import (
@@ -27,11 +29,11 @@ from server.identity.domain.vocabulary import (
 )
 from server.memory.domain.entity_kinds import EntitySpec
 from server.operations.arguments import PerItemInput
-from server.operations.reply_shape import ReplyChars
+from server.operations.reply_shape import ReplyResume
 from server.settings.catalog import RELATION_ATTRIBUTES_CEILING
 
 
-class NamespaceTaxonomyInput(ReplyChars, PerItemInput):
+class NamespaceTaxonomyInput(ReplyResume, PerItemInput):
     """The de-facto taxonomy of a namespace — tags + entities across its
     memories. Lets a writing agent reuse existing vocabulary instead of
     inventing new tags, reducing topic drift across sessions.
@@ -112,7 +114,7 @@ class NamespaceRegisterCategoryOutput(BaseModel):
     written: bool | None = None
 
 
-class NamespaceListCategoriesInput(ReplyChars, PerItemInput):
+class NamespaceListCategoriesInput(ReplyResume, PerItemInput):
     org: str
     namespace: str
 
@@ -129,7 +131,7 @@ class NamespaceListCategoriesOutput(BaseModel):
     categories: list[_CategoryEntry]
 
 
-class NamespaceSearchCategoriesInput(ReplyChars, PerItemInput):
+class NamespaceSearchCategoriesInput(ReplyResume, PerItemInput):
     org: str
     namespace: str
     # Text embedded and compared with each category's embedding.
@@ -153,7 +155,7 @@ class NamespaceSearchCategoriesOutput(BaseModel):
     results: list[_CategoryHit]
 
 
-class NamespaceSummaryInput(ReplyChars, PerItemInput):
+class NamespaceSummaryInput(ReplyResume, PerItemInput):
     """Aggregated read-only metadata for one namespace, for a single-shot
     dashboard tile (category/memory counts, top entities, recent activity)."""
 
@@ -277,10 +279,10 @@ class NamespaceRegisterOntologyInput(PerItemInput):
     cardinality: _RelationCardinality = ""
     # The relation's name as read from the other end: '' for none, its own name if
     # symmetric.
-    inverse: str | None = Field(default=None, max_length=64)
+    inverse: str | None = Field(default=None, max_length=INVERSE_CHARS)
     # '' (links stored as stated) or '<from type>-><to type>'; a link stated the other
     # way round is stored this way.
-    direction: str | None = Field(default=None, max_length=150)
+    direction: str | None = Field(default=None, max_length=DIRECTION_CHARS)
     # '' lets the source's trust policy decide; `lead` keeps every link a lead; `strong`
     # makes a declared link strong without a policy entry.
     authority_class: _Authority | None = None
@@ -347,14 +349,17 @@ class _OntologyRef(BaseModel):
     now: Annotated[str, CONTENT] = ""
     # changed: "signature" when the declaration head changed; else "columns" for a SQL
     # table or view whose columns changed, and "members" for a container or a model whose
-    # members changed. A method-body edit is never a change.
+    # members changed or a Markdown section whose text changed. A method-body edit is
+    # never a change.
     change: Literal["", "signature", "members", "columns"] = ""
     # The commit of the newest change since the entry was accepted or confirmed.
     commit: str = ""
     signature_before: Annotated[str, CONTENT] = ""
     signature_now: Annotated[str, CONTENT] = ""
     # change "members" or "columns" (the signature did not change): the line naming each
-    # direct member or column at the baseline and now, at most 30 each.
+    # direct member or column at the baseline and now, or a Markdown section's lines
+    # around the change (with no baseline to read, none before and its lines now from
+    # their start), at most 30 each.
     members_before: Annotated[list[str], CONTENT] = Field(default_factory=list)
     members_now: Annotated[list[str], CONTENT] = Field(default_factory=list)
     # When the ref took this state.
@@ -433,7 +438,7 @@ class NamespaceRegisterOntologyOutput(BaseModel):
     entry: _OntologyEntry | None = None
 
 
-class NamespaceListOntologyInput(ReplyChars, PerItemInput):
+class NamespaceListOntologyInput(ReplyResume, PerItemInput):
     org: str
     namespace: str
     kind: _OntologyKind | None = None  # None = both
@@ -472,7 +477,7 @@ class NamespaceListOntologyOutput(BaseModel):
 _ValidateSeverity = Literal["error", "warning", "info"]
 
 
-class NamespaceValidateInput(ReplyChars, PerItemInput):
+class NamespaceValidateInput(ReplyResume, PerItemInput):
     """Integrity report for one namespace, in one call, shaped for the agent
     that just wrote to it.
 
@@ -550,7 +555,7 @@ class NamespaceValidateOutput(BaseModel):
 _AuditSeverity = Literal["info", "warning", "critical"]
 
 
-class NamespaceAuditInput(ReplyChars):
+class NamespaceAuditInput(ReplyResume):
     """Usage report for one namespace: is it being used as a memory, or as an
     object store? Every check is one read over existing tables (loom.memory,
     loom.memory_embeddings, loom.memory_versions, loom.search_trace_log,

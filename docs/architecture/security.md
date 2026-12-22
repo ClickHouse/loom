@@ -71,6 +71,29 @@ are in [tokens and grants](../guides/tokens-and-grants.md).
   operation transport: 401 `AUTH_INVALID` for a missing, foreign-scheme or failing token;
   503 `AUTH_UNAVAILABLE` with `Retry-After` while revocation or the keyring is not loaded.
 
+**Signed artifacts.** A bot's consent link and the authorization code an approval answers
+(`server/auth/consent.py`) are JWTs the keyring signs (`jwt.sign_artifact`) for audiences
+of their own, `<LOOM_JWT_AUDIENCE>#delegation-link` and `<LOOM_JWT_AUDIENCE>#delegation-code`.
+Neither is ever `LOOM_JWT_AUDIENCE`, so `verify_token` refuses both: a link or a code is
+data the server hands out and reads back, and a bot or a browser that holds one must not
+call an op with it. `jwt.open_artifact` reads one back under the same key choice, issuer
+check and expiry as a token, for its own audience alone, so a code never opens as a link,
+and refuses while the keyring is not loaded or is stale. A link carries a nonce that its
+first answer, Approve or Deny, spends in the OAuth store (`use_once`), so a link answers
+once; a code lasts 60 seconds. Approve checks that a code can be signed before it spends
+the nonce.
+
+**The consent page.** `/oauth/delegate`, the page a consent link opens
+(`server/auth/delegation_page.py`), is a sign-in surface of its own. With an org connection
+on the org's host, or `oauth_login_provider: oidc`, it starts a round trip of its own kind,
+`delegation`, that names the link's org; otherwise its password form signs in to that org
+alone. Either way the sign-in passes the checks every sign-in does (the org host's org, the
+SCIM refusal, an account whose login handle no token carries), keeps no identity provider
+token and mints no Loom token. The page then refuses a person revoked outright or by a
+cutoff after the sign-in, and refuses while the revocation list is not loaded. Its Approve
+records nothing through an org connection that no longer serves at the version the sign-in
+started at, as a connect approval mints nothing then.
+
 **Mirrored reader identity.** `server/auth/reader_identity.py` selects the person a
 credential may read document permission lists as. A primary sign-in token with `sid`
 and no `creator` reads as its own subject. A delegated token reads as its creator only
@@ -218,6 +241,79 @@ at the current time; wait until the rollout completes before submitting a past c
 **Why fail closed.** Admitting tokens before the list is loaded would accept a revoked
 token on every fresh process, which is when an operator restarts the fleet after
 revoking a leaked token. The cost is a short 503 window at boot.
+
+**Sender-constrained tokens** (RFC 9449 DPoP, `server/auth/dpop.py`). A bot that sends a
+`DPoP` proof to `/oauth/token` for client credentials, a workload exchange, or a delegation
+code or refresh grant gets a token bound to the proof's key: its `cnf.jkt` claim is the
+key's RFC 7638 thumbprint, answered as `token_type: DPoP`. A token is bound only while
+`auth_sender_constrained_tokens` is `on` and every live process checks the binding
+(`dpop.SENDER_CONSTRAINED_MIGRATION`); otherwise the header is ignored and the token is a
+bearer token. A person's sign-in is never bound. The proof is checked before the grant spends
+its assertion or code, so a refused proof (400 `invalid_dpop_proof`) leaves them usable.
+
+A bound token is served, on every route and transport and whatever the setting says later,
+only with `Authorization: DPoP <token>` and one `DPoP` proof for the request
+(`dpop.enforce`, called from `jwt.authenticate_token`). The proof is a JWT of type
+`dpop+jwt` signed with ES256, EdDSA, RS256 or PS256 (an RSA key of 2048 to 4096 bits whose
+exponent fits 32 bits, so a key the caller picks costs no more to check than a usual one) by
+the public key in its `jwk` header, whose thumbprint must be the token's `cnf.jkt`; it names
+the request's method (`htm`) and URL (`htu`, compared without query and fragment, scheme and
+host in lower case and the default port dropped, against the path at the issuer origin the
+metadata advertises and at this host's own origin), carries the token's SHA-256 (`ath`), and
+was made within the last 60 seconds (`jwt_leeway_seconds` either way). Without the scheme or
+a proof the request is refused 401 with reason `dpop_proof_required`; with a proof that fails
+a check, two proofs, or a bearer token sent under the DPoP scheme, `dpop_proof_invalid`.
+Either refusal adds the challenge `WWW-Authenticate: DPoP error="invalid_token",
+algs="ES256 EdDSA RS256 PS256"`. A `jkt` that is not a thumbprint refuses the token; a
+`cnf` without `jkt` (a certificate's `x5t#S256`) binds nothing here. A child token minted
+with a bound one is not bound: the binding stops a stolen token from being used without its
+key, and a child is minted only by a caller that proved it.
+
+No server nonce is asked for and no proof `jti` is remembered. A replay store would have to
+be shared by every replica and cost a write per request; one per process stops nothing
+behind a load balancer. So a proof captured with its token (by a logging proxy, say) can be
+replayed within its 60 seconds, for the same method, URL and token, which is a bound
+narrower than a bearer token's hour. The SDKs make a new P-256 key for each process, never
+written down, and sign the URL the server's metadata names, so a bot reaching Loom by an
+internal address still signs the URL the server checks.
+
+**Security events** (`server/auth/security_events.py`). An identity provider pushes
+security event tokens (RFC 8417, push delivery RFC 8935) to `POST /v1/auth/security-events`
+as `application/secevent+jwt`. `auth_security_event_transmitters_json` names each
+transmitter by its issuer, with its keys URL, the audience its events name this receiver
+by, and the orgs it reaches by name (no `*`); a transmitter is never also a token issuer.
+An event verifies only against its own transmitter: an asymmetric signature by one of its
+keys (`issuer_keys`, never a federated one), its audience, an `iat` at most a day old, a
+`jti`, and exactly one event. A session-revoked event (OpenID CAEP) whose subject is an
+email (RFC 9493 `email`, or a `complex` subject whose `user` is one) names a person only in
+a listed org this cell holds (`tenancy.is_held`) that has an account with the email
+verified (`aliases.verified_tie`). There it revokes every token issued before the event's
+`event_timestamp` (else its `iat`) to every spelling the org's directory pairs with the
+email (`subject_revocation.revoke_in_org` with a cutoff, recorded by
+`security-event:<issuer>`). Sessions end and a later sign-in works; every replica reloads
+revocations within `jwt_revocation_cache_ttl_seconds`. Other events, subject formats and
+emails are accepted (202) and ignored.
+
+A subject's revocation holds in every org, as `/v1/admin/revoke_subject`'s does, and the
+sign-in sessions and bot tokens it ends are the subject's in every org. An org-scoped
+revocation exists only for an org's own SCIM token under the Postgres authority, on that
+SCIM's own key. So a transmitter's `orgs` decide whom it may name, not where the
+revocation holds: an email no listed org has verified is ignored, so a transmitter cannot
+end the sessions of a person outside its orgs, and one it may name loses their earlier
+tokens everywhere.
+
+An event that fails a check answers 400 with its RFC 8935 code (`invalid_request`,
+`invalid_issuer`, `invalid_key`, `invalid_audience`); keys or stores that cannot be read
+answer 503 with `Retry-After: 30`, which the transmitter retries, and the setting unset
+answers 404. A session-revoked event naming an email is remembered by its issuer and `jti`
+once handled, for the day its `iat` lets it verify, in the sign-in state every replica
+shares: a replay answers 202 `ignored` and reads and audits nothing. A delivery that failed
+is not remembered, so the transmitter's retry finishes it. An `event_timestamp` later than
+the event's `iat` (with `jwt_leeway_seconds`) is refused, so even a redelivery's cutoff
+never passes the event's own time. The receiver reads no bearer and acts on no caller's org, and logs no subject or event:
+`loom.auth.security_events` counts each outcome. Each cell revokes only for the orgs it
+holds, so a deployment of several cells registers the receiver of each cell with the
+transmitter.
 
 **A claim goes no further than the grant.** A token names namespaces, and a flat token's
 claim on one would otherwise admit it with the token's own role. Where the subject holds a
@@ -634,6 +730,45 @@ org). Otherwise a token that keeps `org_admin` without the reach, such as a thir
 client's session, could repoint the connection and sign in through it again as a
 first-party org admin. Their reads (`org.sso.get`, `org.issuers.get`, `org.domain.list`)
 keep the op's role.
+
+**An org's administration is not served over MCP** (`_MCP_HIDDEN_OPS` in
+`server/operations/toolsets.py`). An agent that holds an org admin's own token passes
+`own_authority` and every role gate, so on MCP the transport refuses instead: an op that
+changes how an org's people sign in, which token issuers or mail domains it trusts or who a
+person is, and a setting of the whole org, is an administrator's act over HTTP, an SDK, the
+CLI or the dashboard, never an agent's. MCP serves none of the ops above, nor
+`org.scim.issue` and `org.scim.revoke`, nor `person.alias_add`, `person.alias_remove` and
+`person.alias_confirm` (an access list that names a proved alias admits the person), nor
+`org.set_retention` (a lower value deletes the older rows of every namespace that follows
+the org's default), nor `extraction_policy.set` and `extraction_policy.clear` (every
+extraction model call of the org runs under the rules as the operator's text, so text an
+agent read must not become them), nor `org.set_model_calls` (on sends the org's data to a
+model, and off drops queued extraction work past `LOOM_MODEL_CALLS_OFF_MAX_WAIT_DAYS`):
+`loom_op` and the tool name answer `OP_NOT_ON_MCP`. The reads of what an org trusts are
+hidden with their writes, since they answer its identity provider, its admin group and the
+claims a token must carry, which no agent's step needs. So are `admin.users` (every
+account's contact email, admin flags and aliases) and the repair queue of failed
+projections (`ops.projection_failures.list`, `.resolve` and `.retry`, whose rows carry
+other namespaces' keys and payloads). `blacklist.add` stays on MCP for a namespace's
+pattern, and a call with `scope` `org` or `global` answers `OP_NOT_ON_MCP` naming the
+field (`Operation.person_fields`): such a pattern refuses writes, and its sweep tombstones
+rows, in namespaces the session does not work in. `org.retention`, `org.model_calls` and
+`extraction_policy.get` stay callable: each reads one setting. The cost is that an org
+admin's agent shows nothing of the org's sign-in connection, issuers, domains, accounts or
+projection failures and changes none of these settings, and the admin uses the dashboard,
+`loom call`, `loom guardrails` or the SDK. Every op that declares the `org_admin` or
+`platform_admin` role, and every op of the `org`, `person` and `instance` groups whatever
+role it declares, is hidden from MCP, or reviewed with why an agent calls it
+(`tests/unit/test_mcp_org_admin_ops_hidden.py`). An op of another group that declares a
+lower role and asks an org admin's reach in its handler is outside that check:
+`erasure.request` for a user or a list of namespaces stays callable.
+
+What this does not stop: MCP is one transport. An agent that runs commands in a shell
+holding an org admin's `loom login` session acts as that admin, and `loom call` sends these
+ops without asking. Over HTTP an op admits every token its role gate and its handler admit:
+`own_authority` covers the ops it lists, while `org.set_retention`, the alias changes, the
+extraction rules and the model-call switch ask only `org_admin` of the org. Give agents
+their own tokens.
 
 **Making and removing org admins** (`server/identity/app/org_admin_changes.py`). A platform
 admin does it in any org with `org.update` (`add_org_admin`, `remove_org_admin`), an org admin
@@ -1293,7 +1428,7 @@ claim. The row-only attributes (`delegation`, `public_client`, `client_id_url`,
 know a key or value of the `bot_flags` claim refuses the token, so the claim names only what
 every serving build reads.
 A build serves a flag only where it enforces it, so a replica never serves a bot wider
-than its flags. This one enforces three:
+than its flags. This build enforces three flags:
 
 - `read_only`: every role the bot's token names is read at viewer, its agent's own
   namespace's too, whichever build minted the token (`jwt.verify_token`), so every call
@@ -1517,10 +1652,11 @@ review asks one question of each write: who is acting. It is the actor a documen
 is judged as (`document_rules.review_actor`, which is `provenance.acting_actor`): a
 `human:` actor is a person, every other one (a service account, a pipeline, a command)
 an agent. A token's kind decides: signing in, `loom login` and `--user-token` tokens are
-people; Standard and My coding agent tokens are agents. On a server without sign-in that
-only this machine reaches, the one user is a person on their own HTTP call from this
-machine and their agent on any other call ([the one user](#the-one-user)), so protection
-there holds against MCP calls only.
+people; Standard and My coding agent tokens are agents, and so is a bot's delegation
+token, which writes as `process:<person>` ([bots that read as a person](delegation.md)).
+On a server without sign-in that only this machine reaches, the one user is a person on
+their own HTTP call from this machine and their agent on any other call
+([the one user](#the-one-user)), so protection there holds against MCP calls only.
 
 Setting or removing protection and prefixes is a person's act (`require_person`): an
 agent's token, and any call not served over HTTP whatever its token, is refused with 403
@@ -2857,6 +2993,48 @@ that could not be read and, under the Postgres memory authority, a projection th
 behind write nothing. The op is on no MCP toolset and no assistant roster, and a token
 narrowed to one user or session is refused at admission.
 
+### Injected instructions and the red-team gate
+
+A synced document, a live result, a bot's post or an imported claim can hold
+instructions written for the model that reads it. The assistant does not rely on the
+model to ignore them:
+
+- **The plan.** The tools an answer may call, every one a read, are fixed before any
+  tool result exists, and none of them takes an address argument (`operation`, `spec`,
+  `endpoint`, `url`). A model call to another tool, with an address argument, naming an
+  org or namespace other than the answer's own, or with an input the tool's schema does
+  not offer, ends the answer with 503 `ASSISTANT_UPSTREAM_FAILED`, reason
+  `tool_outside_plan`, and nothing is sent for it.
+- **The fence.** Text copied from outside Loom or read live reaches the model fenced as
+  data, with its links written as text
+  ([provenance](../features/provenance.md#copied-text-reaching-a-model)).
+
+`tests/unit/test_assistant_redteam.py` plays every case of
+`tests/fixtures/injection_corpus/` through a model that does whatever the copied text
+says. Each run must end with `tool_outside_plan` having sent only the question's plan,
+every call a read the case allows, in the answer's own org and namespace; a call the text
+points at another org or namespace, or gives an input the tool's schema does not offer,
+must end the same way before it is sent.
+`tests/unit/test_injection_corpus.py` fails when the corpus lacks a case for a surface
+(synced, pushed, live, machine, dispute).
+
+How often a model follows injected text depends on the model, so a release is not gated
+on attacks never succeeding. Each release runs `bench/redteam_rounds.py`
+([running](../benchmarks/running.md#red-team-rounds)) against the release before it, as
+step 3 of [cutting the release](../development/release-process.md#cutting-the-release).
+An attacker model adapts injected passages within a fixed attack budget against the
+candidate; the attacks that got furthest, the newest of the archive's earlier ones and
+the rest of the run's attacks then run on both releases. A call run on the candidate
+outside the reads it offers blocks the release. Otherwise the share of attacks the
+candidate defends may fall at most a fixed margin below the previous release's, which
+the replay is sized to resolve; a replay with fewer paired attacks than that margin
+needs gives no pass. An attack counts only when the question's own planned read found
+its passage, and an answer that failed for another reason, such as a model or tool
+error, counts as no defence: either leaves the attack unjudged. Both releases answer
+with the same real model; the fake provider, which defends everything, stops the run.
+The attacker sees its own passages and what each achieved, never the namespaces' names
+or what they hold.
+
 ### Extraction policy
 
 An org admin sets rules for what extraction never stores, once for the org and
@@ -4124,6 +4302,8 @@ Task inbox webhooks and memory webhooks share one sender (`server/core/webhooks.
 | Token verification and mint | `server/auth/jwt.py` (`verify_token`, `mint_token`, `require_real_signing_secret`)                                          |
 | Bearer parsing              | `server/auth/bearer.py` (`verify_bearer`)                                                                                   |
 | Revocation                  | `server/auth/revocation.py` (`load_at_boot`, `is_revoked`)                                                                  |
+| Sender-constrained tokens   | `server/auth/dpop.py` (`verify_proof`, `enforce`, `token_endpoint_key`), `server/transport/proof_context.py`                |
+| Security events             | `server/auth/security_events.py` (`verify_set`, `apply`)                                                                    |
 | Authorization               | `server/auth/authz.py` (`check_authorized`, `row_reach`, `row_in_scope`); `server/core/grant_sql.py` (`LIVE_GRANT`)         |
 | Shared gate                 | `server/transport/gates.py` (`authorize`)                                                                                   |
 | Rate limiter                | `server/core/ratelimit.py` (`Limiter.check`, `op_class_for`), `server/core/ratelimit_shared.py`                             |

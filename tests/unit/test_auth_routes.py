@@ -16,6 +16,7 @@ from server.auth import keyring, routes
 from server.auth.jwt import AuthUnavailable, RevocationUnavailable, mint_token
 from server.settings import settings
 from tests import end_user_issuer
+from tests.unit.delegation_tokens import CONSENT, delegation_token
 
 
 def _client() -> TestClient:
@@ -151,7 +152,7 @@ def test_whoami_with_a_valid_token_returns_its_claims(monkeypatch: pytest.Monkey
     assert body["wielded_roles"] == ["WRITER"] and body["delegated"] is False
     assert body["reads_org"] is False
     assert isinstance(body["iat"], int)
-    assert set(body) == _WHOAMI_KEYS
+    assert set(body) == _WHOAMI_KEYS and body["sender_constrained"] is False
     # No acting-for header: the bearer's own subject, acting for no one.
     assert (body["effective_subject"], body["impersonated_by"]) == ("alice", "")
 
@@ -172,6 +173,7 @@ _WHOAMI_KEYS = {
     "effective_subject",
     "impersonated_by",
     "bot_flags",
+    "sender_constrained",
 }
 
 
@@ -280,6 +282,28 @@ def test_whoami_describes_a_strict_bots_call_for_a_person(
     # Without the header the bot reads as itself: its roles bound it, and it acts for nobody.
     alone = _client().get("/v1/whoami", headers={"Authorization": f"Bearer {token}"}).json()
     assert "acting_for_mode" not in alone and alone["ceiling"] == body["ceiling"]
+
+
+def test_whoami_names_a_delegation_tokens_bot_and_consent(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when whoami leaves out the bot a delegation token reads as the person for, or
+    the consent it reads under, or reports the bot as acting for the person under the
+    header's field."""
+    from server.auth import authz, consent
+
+    monkeypatch.setattr(rev, "_loaded", True)
+    monkeypatch.setattr(settings, "auth_delegation_enabled", True)
+    monkeypatch.setattr(authz, "bot_ended", AsyncMock(return_value=False))
+    monkeypatch.setattr(consent, "creator_account_active", AsyncMock(return_value=True))
+    token = delegation_token(org="o", ns_roles={"n": "viewer"})
+    body = _client().get("/v1/whoami", headers={"Authorization": f"Bearer {token}"}).json()
+    assert (body["subject"], body["act"], body["delegation_id"]) == ("ada", "sa:helpdesk", CONSENT)
+    assert (body["effective_subject"], body["impersonated_by"]) == ("ada", "")
+    assert body["ceiling"] == [{"namespace": "n", "role": "viewer"}]
+    person = mint_token(subject="ada", org="o", namespaces=["n"], roles=["viewer"])
+    alone = _client().get("/v1/whoami", headers={"Authorization": f"Bearer {person}"}).json()
+    assert "act" not in alone and "delegation_id" not in alone
 
 
 def test_whoami_from_an_untrusted_bearer_ignores_the_header(

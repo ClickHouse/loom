@@ -330,11 +330,11 @@ operation.
   and its [attribution opt-out](namespaces-and-sharing.md#attribution-opt-out).
 - `person.alias_add` ([reference](../reference/operations/person.md#personalias_add)):
   in the dashboard, Users → a person → Aliases, where an org admin enters an alias;
-  `loom call person.alias_add`; over MCP, through `loom_op`
-  ([a person's email aliases](#a-persons-email-aliases)).
+  `loom call person.alias_add` ([a person's email aliases](#a-persons-email-aliases)).
+  Not served over MCP: an org admin decides who a person is, outside the chat.
 - `person.alias_remove` ([reference](../reference/operations/person.md#personalias_remove)):
-  in the dashboard, Users → a person → Aliases; `loom call person.alias_remove`; over
-  MCP, through `loom_op`.
+  in the dashboard, Users → a person → Aliases; `loom call person.alias_remove`. Not
+  served over MCP, as the add.
 - `person.alias_confirm` ([reference](../reference/operations/person.md#personalias_confirm)):
   in the dashboard, Settings → Connected accounts → Your email aliases, where the person
   presses **Confirm** and signs in with the alias. `loom call person.alias_confirm`
@@ -517,6 +517,33 @@ form it would send is the one that passed. A refused check or add shows the serv
 error as it came back. A shared credential is typed into a password field, sent with the
 request and never shown again; changing the kind or the account clears it, so it only
 goes to the store it was typed for.
+
+A `gdrive` source's **File types to pull** field holds the `include` it sends as file
+patterns separated by commas, semicolons or spaces, `*.gdoc, *.gslides, *.pdf, *.pptx` by
+default. A pattern may be written `*.pdf`, `.pdf` or `pdf`, in any case, and the
+`include` keys `docs`, `slides` and `sheets` name Google's own types too. Those files have
+no extension, so they take the extensions the Drive desktop client shows for them:
+
+| Pattern                                                 | `include`                    |
+| ------------------------------------------------------- | ---------------------------- |
+| `*.gdoc`                                                | `docs` (Google Docs)         |
+| `*.gslides`                                             | `slides` (Google Slides)     |
+| `*.gsheet`                                              | `sheets` (Google Sheets)     |
+| `*.pdf`, `*.pptx`, `*.docx`, `*.xlsx`, `*.txt`, `*.csv` | the extension, such as `pdf` |
+| `*.md`, `*.markdown`                                    | `md`                         |
+| `*.html`, `*.htm`                                       | `html`                       |
+
+A pattern names the type Drive gives a file, not the file's name: `*.md` reads what
+Drive types as Markdown, and a `.md` upload Drive types `text/x-markdown` is skipped, as
+the `include` paragraph below says. The list is closed: the server lists Drive by MIME
+type, and each type has an extractor. The field names any other extension it holds
+("Loom can't read .zip files from Drive"), refuses a file name, a path or a wildcard
+(`report.pdf`, `**/*.pdf`, `*`) and an empty field, and lists the patterns it takes;
+Check and Add stay off until it names only these. Under the field, a chip per type adds
+its pattern and hands the focus to the field, and **Use the default file types** puts
+the four default patterns back. The form sends the same `include` keys in the server's
+order, whatever order the patterns were typed in. A source's details list its `include`
+under **File types**, and a filter item's `kinds`, as these patterns.
 
 A worker source's row menu holds up to six items, by the source's kind and the caller.
 The server authorizes each call, and a refusal is shown as it came back:
@@ -2386,14 +2413,18 @@ leaves it as it is.
   The words a line shares with the question only order the hits: exact names first, then
   the reciprocal rank fusion of the similarity and the shared words.
 - A hit holds `type`, `name`, `namespace`, `kind`, `description`, `mode`, `state`,
-  `evidence` and `next`. `type` is `source` or `item`. `description` is the first
-  sentence of the card's or the item's; an item a namespace admin sees by name alone
-  carries no description and no mode. A card or an item the reader is not shown is no
-  hit, and is counted nowhere. `evidence` is `discovery`: a hit says where to look, not
-  what is true.
-- `next` reads the whole card: `knowledge.get` (`loom call knowledge.get`; over MCP,
-  `loom_fetch`) with `source_uri` `catalog://<namespace>/<card>`, each part
-  percent-encoded, and `namespace`. An item's hit reads its source's card. The card comes
+  `source_uri`, `ref`, `matched_by`, `evidence` and `next`. `type` is `source` or `item`.
+  `description` is the first sentence of the card's or the item's; an item a namespace
+  admin sees by name alone carries no description and no mode. A card or an item the
+  reader is not shown is no hit, and is counted nowhere. `ref` (`card:` and 24 hex
+  digits) is the same for the card on every search, and `exclude` takes it. `matched_by`
+  is `key` for a card the question names exactly, else `meaning`, with `words` when its
+  line holds a word of the question. `evidence` is `discovery`: a hit says where to look,
+  not what is true.
+- `source_uri` is the card's address, which `next` reads whole: `knowledge.get`
+  (`loom call knowledge.get`; over MCP, `loom_fetch`, where a hit leaves out a `next`
+  that reads its own address) with `source_uri` `catalog://<namespace>/<card>`, each
+  part percent-encoded, and `namespace`. An item's hit reads its source's card. The card comes
   back as Markdown: its description, kind, engine, mode with its ceilings, tier, clocks,
   facets, items, data sets, examples and last probe, as `knowledge.catalog` shows it to
   that reader, and a long card pages by `chars` as a document does. On the address of a
@@ -2410,11 +2441,12 @@ leaves it as it is.
   `namespace` that the reader is shown, as `next` spells it, which reads the card:
   `knowledge.list` with `uri_prefix` `catalog://` finds such documents, and once one is
   written again at another address, `knowledge.delete` removes the old one.
-- A hit carries no `ref`, so `exclude` names a card by the `catalog://` address its
-  `next` reads: a search whose `exclude` holds that address serves no hit that reads it,
-  so a source's address leaves out its items' hits too. Such an entry still counts toward
-  `search_exclude_max` and is compared with memory keys as any other ref is. `dedupe` and
-  `collapse_documents` fold nothing here, since each line is a distinct card.
+- `exclude` names a hit by its `ref`, which leaves out that hit alone, or a card by the
+  `catalog://` address its `next` reads: a search whose `exclude` holds that address
+  serves no hit that reads it, so a source's address leaves out its items' hits too. An
+  address still counts toward `search_exclude_max` and is compared with memory keys as
+  any other ref is. `dedupe` and `collapse_documents` fold nothing here, since each line
+  is a distinct card.
 - The section reads the namespaces the knowledge section reads: under `namespace_scope`
   `all_mine`, the addressed namespace and the caller's namespaces of
   `knowledge_search_fanout_kinds` (memory, collection and personal namespaces by
@@ -2427,18 +2459,27 @@ leaves it as it is.
   fan-out itself left namespaces unread, the leg is `partial` (`fanout_limit`), as the
   knowledge leg is, and names those too.
 - The section runs on the first page of a search that names no `sections`, or names
-  `catalog` among them, and not on a later page or at another time (`known_as_of`,
-  `as_of`). It runs beside the other sections, so it adds time to an answer only when it
-  is the last to finish. `reviewed_only`, a literal filter (`contains`, `match: "all"`,
-  `uri_prefix`), `tags`, `exclude_tags`, `since`, `until`, `sources` and `kinds` skip it
-  (`filtered_out`), then a question with no words (`no_query`), then `order: "recent"`
-  (`order_recent`): a card holds no source's documents, and cards are ranked by
-  relevance alone. `mcp_loom_search_catalog_enabled` (on by default, changeable at
+  `catalog` among them, and not on a later page. At another time (`known_as_of`,
+  `as_of`) it is listed skipped (`not_at_record_time`): a card is read as it is now. It
+  runs beside the other sections, so it adds time to an answer only when it is the last
+  to finish. `reviewed_only`, a literal filter (`contains`, `match: "all"`,
+  `uri_prefix`), `tags`, `exclude_tags`, `since` and `until` skip it (`filtered_out`),
+  then a question with no words (`no_query`), then `order: "recent"` (`order_recent`):
+  cards are ranked by relevance alone. `sources` and `kinds` keep the selected sources'
+  cards and their items, read in the namespaces that hold a selected source.
+  `mcp_loom_search_catalog_enabled` (on by default, changeable at
   runtime) turns it off for the deployment: a search that names no `sections` then
   answers no `catalog` section, and one that names `catalog` gets it skipped
   (`not_configured`). When the question cannot be embedded, the section serves
   the cards it names exactly and its leg is `partial`, with the error's code and the
   namespaces its scope left unread.
+- A reply budget's cut parks a dropped hit by its card; the page reads the card again as
+  the reader is shown it then, and counts one gone or no longer shown in
+  `withheld.changed_since_page`. The caller's own reads of a card can lift it among the
+  first cards it is shown ([catalogue cards](./unified-search.md#catalogue-cards)): a
+  `knowledge.get` of a card's address from its start, by a request that reads as its
+  token's subject alone, leaves a `catalog_card` read receipt, and a later page of the
+  read leaves none.
 - The lines and their vectors are refreshed at once, after any refresh of the namespace
   the governance worker is running, by `knowledge.source.add`, `knowledge.source.remove`
   and a `knowledge.source.update` of a field a line holds (`description`,
@@ -4572,20 +4613,23 @@ The leg is one statement over `loom.chunks` that keeps the chunks holding any of
 nearest the query first, under the request's other filters. It fuses with the other legs
 by reciprocal rank, and its matches rank first, in their fused order, through the
 reranker and the noise section; each carries `literal` in `matched_by`. A query that
-names no identifier runs no such statement. The default, `off`, runs none either, and the
-MCP tool schemas do not list the field.
+names no identifier runs no such statement. `off`, the default of `knowledge.search`, runs
+none either; `search.query` defaults to `auto`
+([unified search](./unified-search.md#literal-filters)). The MCP tool schemas do not list
+the field.
 
 The text index takes from each identifier its whole inner tokens, or the runs of ASCII
 letters and digits at its ends when it has none, so the leg can miss a chunk where a `~` or
 a letter outside ASCII touches the identifier; the other legs still rank that chunk. In
 one mode, ordered by date, or at a record time no literal leg runs, and `applied` names
-`literal` served `off`. Under `namespace_scope: "all_mine"` a search whose literal leg
-runs reads every namespace in one pass rather than private first, so a close private hit
-that holds no identifier never leaves a public document that holds one unread. A literal
-leg that fails, over the documents or over their mirrored copies, leaves the search to the
-other legs, names `knowledge: literal_dropped` in `degraded`, and sets the documents leg's
-`literal` to `dropped` ([read envelope](../reference/read-envelope.md#legs)). A cursor
-carries the field: a page read with it is not continued by the same search without it.
+`literal` served `off` when the request sent `auto`. Under `namespace_scope: "all_mine"` a
+search whose literal leg runs reads every namespace in one pass rather than private first,
+so a close private hit that holds no identifier never leaves a public document that holds
+one unread. A literal leg that fails, over the documents or over their mirrored copies,
+leaves the search to the other legs, names `knowledge: literal_dropped` in `degraded`, and
+sets the documents leg's `literal` to `dropped`
+([read envelope](../reference/read-envelope.md#legs)). A cursor carries the field: a page
+read with it is not continued by the same search without it.
 
 ### Filtering by date
 
@@ -5129,13 +5173,52 @@ sections collapse and the page is cut. `builtin:local` orders at most the first 
 scores fewer when the time left is short, which it names
 `rerank:local: partly_reranked (first K of N scored)` in `degraded`
 ([a short head](../operations/deployment.md#providers)). The rest follow in fused order.
-`reranked_by` on the response names the reranker that produced the order; it is empty
-when no reranker ran, it failed (fail-open), it took longer than
-`LOOM_KNOWLEDGE_SEARCH_RERANK_TIMEOUT_S` (8 s), as a `builtin:local` batch slower than
-expected can, or it kept the fused order. A model call the gateway holds or refuses
-fails the search instead. An LLM-free read (`LOOM_READS_LLM_FREE`) reranks only as its
-request names, never with `builtin:openai`. A rerank is one more model call per search:
-`builtin:openai` adds about two seconds, so it is off unless asked for.
+A hit the request's literal matched
+([identifiers in the query](#identifiers-in-the-query)) leads the page and is not sent;
+the head is the next hits, or the first hits when every hit is one (a `contains`
+search). `reranked_by` on the response names the reranker that produced the order, an
+order that agrees with the fused one included, and each hit it ordered carries
+`ranked_by: "rerank:<name>"` and its `rerank_score`. A rerank that does not run keeps the
+fused order, `reranked_by` is empty, and the coverage's `knowledge` leg names it in
+`rerank` (`endpoint`, `state: "skipped"`, `reason`, `words`):
+
+| `reason`         | When                                                                                                                                                                                                                                          |
+| ---------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `timeout`        | The call outlasted the endpoint's `timeout_s`, else `LOOM_KNOWLEDGE_SEARCH_RERANK_TIMEOUT_S` (8 s), as a `builtin:local` batch slower than expected can, or a `search.query` section had 50 ms or less left, before the call or while it ran. |
+| `error`          | The reranker failed, or answered no order it could read.                                                                                                                                                                                      |
+| `unavailable`    | The reranker took no call: a `builtin:local` model still loading, failed to load, busy or left too little time to start, or a call refused before it was sent (its endpoint's posture, the outbound hosts or the gateway).                    |
+| `too_few`        | Fewer than two hits to order.                                                                                                                                                                                                                 |
+| `not_configured` | No such reranker runs here: Cohere without its key, a `builtin:local` alias this server does not serve, or an endpoint removed from the URL map after the request was checked.                                                                |
+| `order_recent`   | The search is [ordered by date](#ordering-by-date).                                                                                                                                                                                           |
+
+`words` is the one sentence a client prints for the skip, as sent ("Rerank skipped:
+timed out."). A model call the gateway holds or refuses fails the search instead. An
+LLM-free read (`LOOM_READS_LLM_FREE`) reranks only as its request names, never with
+`builtin:openai`. A rerank is one more model call per search: `builtin:openai` adds
+about two seconds, so it is off unless asked for.
+
+**Rerank endpoints.** `LOOM_RERANK_ENDPOINTS_JSON` maps a name to an endpoint's URL
+(http or https, with no credential, query string or fragment). An admin also adds or
+changes it with `loom settings set rerank_endpoints_json`, which the next request
+reads, as each search does `LOOM_RERANK_ENDPOINT_OPTIONS_JSON`: per name, `shape` and
+`timeout_s` (0.05 to 60 seconds). Shape `loom`, the default, posts Loom's own request
+and reads a `ranked` list of keys; shape `common` posts `{"query", "documents",
+"top_n"}` and reads `{"results": [{"index", "relevance_score"}]}`, each index a place in
+the documents sent. The documents go out shortest first, so a model server pads each
+batch less. An endpoint with no `timeout_s` waits the calling op's rerank timeout.
+`LOOM_RERANK_ENDPOINT_TOKENS_JSON` maps an endpoint's URL to its bearer token, sent as
+`Authorization: Bearer <token>`; it is a secret, read at startup, and keyed by URL, a
+trailing `/` aside, so that a live change of the URL map sends no token to another host.
+A live write is refused when it would leave a token's URL, an options name or a
+default's endpoint name (`LOOM_CODE_SEARCH_RERANK_DEFAULT`,
+`LOOM_KNOWLEDGE_SEARCH_RERANK_DEFAULT`) naming no endpoint, so the map keeps the endpoint
+a default names. An entry or a default the environment sets with no matching endpoint is
+not used and is reported as the health finding `rerank_endpoint_unmatched`.
+`loom.rerank.calls`, `loom.rerank.skips` and `loom.rerank.duration` count each endpoint's
+calls, skips by reason and call time ([monitoring](../operations/monitoring.md)). A call
+that a `search.query` section's cut stopped, or that its section had no time left to
+make, counts neither a call nor a skip, and `degraded` names it:
+`rerank: input_order_kept (section cut)`.
 
 **Fan-out and private-first.** Under `all_mine` the namespaces are the caller's
 namespaces of the kinds in `LOOM_KNOWLEDGE_SEARCH_FANOUT_KINDS` (default

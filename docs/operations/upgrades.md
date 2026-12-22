@@ -540,6 +540,23 @@ stored `enforce` out, because its own listing and allowlist do not admit it, rai
 ([a stored mode a process leaves out](../architecture/security.md#a-stored-mode-a-process-leaves-out);
 [rolling upgrades](../architecture/rolling-upgrades.md), rule 600).
 
+## Rerank endpoint credentials
+
+A URL in `LOOM_RERANK_ENDPOINTS_JSON` that carries userinfo, a query string or a fragment
+stops the server at startup, naming the entry and never the URL. Move the credential into
+`LOOM_RERANK_ENDPOINT_TOKENS_JSON` (`{URL: token}`, the endpoint's URL without the
+credential, sent as `Authorization: Bearer <token>`) and strip it from the URL in the
+rollout that deploys this release; an endpoint that reads its key only from the query
+string sits behind a proxy that takes a bearer token. An older replica keeps its
+environment, the credential in the URL included, until it is replaced. The URL map is no
+longer a secret: listings, the dashboard and the setting audit show it. The check refuses
+userinfo, a query string and a fragment, but a key in the URL's path passes it: move such
+a key into `LOOM_RERANK_ENDPOINT_TOKENS_JSON` too, behind a proxy that takes a bearer
+token when the endpoint reads it only from the path. Add an endpoint live
+(`loom settings set rerank_endpoints_json`) only once every replica runs this release: an
+older one does not adopt the override and refuses the name
+([rolling upgrades](../architecture/rolling-upgrades.md), rule 624).
+
 ## Tracker audiences
 
 A restricted tracker namespace reads only the private rows its declared audience reaches,
@@ -2212,6 +2229,23 @@ check: it refuses these bots' tokens with a 503 or refuses a grants-only bot's c
 and a newer replica still serving reads every role of a read-only bot's token that build
 issues at viewer ([rolling upgrades](../architecture/rolling-upgrades.md), rules 598 and
 600).
+
+Before rolling back to a build older than the release that issues delegation tokens, set
+`auth_delegation_enabled` to false and wait 15 minutes, the longest a delegation token
+lives whatever `auth_delegation_token_ttl_s` was when it was minted. With the setting off,
+the newer build refuses every delegation token on each request and mints none, so once the
+last one has expired no older build sees one: it would serve such a token as the person's
+own, without the bot's checks ([rolling upgrades](../architecture/rolling-upgrades.md),
+rule 627). The consents and the bots' refresh grants keep: turn the setting on again once
+the newer build serves alone.
+
+Before rolling back to a build older than the release that binds bot tokens to a proof key,
+set `auth_sender_constrained_tokens` to `off` and wait until the bound tokens have expired:
+the longest `max_access_token_s` of a bot that sends DPoP proofs (at most a day), and
+`auth_delegation_token_ttl_s`. With the setting off, the newer build binds no new token,
+and the older build would serve a bound token as a bearer token, without its proof
+([rolling upgrades](../architecture/rolling-upgrades.md), rule 629). Bots keep working
+across the rollback: they get bearer tokens again.
 
 There are no down-migrations. To return to an earlier schema, restore a backup taken
 before the upgrade ([backup and recovery](./backup-and-recovery.md)).

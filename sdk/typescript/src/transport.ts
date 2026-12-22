@@ -548,7 +548,7 @@ export class Transport {
           refusal,
         );
         bearer = token.bearer;
-        if (token.sent) headers.Authorization = `Bearer ${token.sent}`;
+        if (token.sent) await signedAuthorization(provider, token.sent, "POST", url, headers);
       }
       if (automatic) await boundProtection(requireAutomaticAllowed(roots, true), roots, this.timeoutMs, opts.signal);
       requireAutomaticLocallyAllowed(roots, automatic);
@@ -780,8 +780,11 @@ export class Transport {
     ctx.bearer = token.bearer;
     ctx.refused = undefined;
     // A provider with nothing to send (no stored login, no token file) sends no header.
-    if (token.sent) ctx.headers.Authorization = `Bearer ${token.sent}`;
-    else delete ctx.headers.Authorization;
+    if (token.sent) await signedAuthorization(provider, token.sent, ctx.method, ctx.url, ctx.headers);
+    else {
+      delete ctx.headers.Authorization;
+      delete ctx.headers.DPoP;
+    }
   }
 
   /**
@@ -1076,6 +1079,24 @@ interface AttemptContext {
   refused?: string;
   /** The error for that 401, raised when the provider has no other token. */
   refusal?: LoomError;
+}
+
+/**
+ * `token` on `headers` for a `method` request to `url`: as `Bearer <token>`, or under the
+ * headers the provider signs for this request (a token bound to its key, with a DPoP proof).
+ * A proof from an earlier attempt is never sent again.
+ */
+async function signedAuthorization(
+  provider: TokenProvider,
+  token: string,
+  method: string,
+  url: string,
+  headers: Record<string, string>,
+): Promise<void> {
+  delete headers.DPoP;
+  const signed = await provider.authorization?.(token, method, url);
+  if (signed) Object.assign(headers, signed);
+  else headers.Authorization = `Bearer ${token}`;
 }
 
 /** The statuses that send a client to another address. */

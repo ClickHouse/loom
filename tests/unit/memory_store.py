@@ -357,7 +357,8 @@ def wire_memory_store(monkeypatch: pytest.MonkeyPatch, store: MemoryStore) -> Re
 
     The conflict check answers `clear` (a lifecycle test is about versions and
     status, not similarity), and the entity projection, same-key supersession,
-    usage events and audit rows become no-ops or recorders.
+    usage events and audit rows become no-ops or recorders. The fleet runs this build:
+    a write stores the evidence class it states, with no heartbeat read.
     """
     from server.memory.app import conflicts as cf
     from server.memory.app import handlers as mem
@@ -403,12 +404,16 @@ def wire_memory_store(monkeypatch: pytest.MonkeyPatch, store: MemoryStore) -> Re
     async def _zero(*_: Any, **__: Any) -> int:
         return 0
 
+    async def _stored() -> bool:
+        return True
+
     async def _audit(event_type: str, **kw: Any) -> str:
         recorded.audit.append({"event_type": event_type, **kw})
         return "hash"
 
     monkeypatch.setattr(cf, "check_on_commit", _check)
     monkeypatch.setattr(cf, "mark_peers_conflicted", _none)
+    monkeypatch.setattr("server.memory.app.provenance.evidence_stored", _stored)
     monkeypatch.setattr("server.observability.audit.emit", _audit)
     monkeypatch.setattr("server.observability.audit.emit_strict", _audit)
     monkeypatch.setattr(mr, "record_usage_event", _none)

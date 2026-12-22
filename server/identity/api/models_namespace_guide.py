@@ -11,10 +11,10 @@ from pydantic import BaseModel, Field
 from server.core.content_tag import CONTENT
 from server.core.read_envelope import Coverage
 from server.operations.arguments import PerItemInput
-from server.operations.reply_shape import ReplyChars
+from server.operations.reply_shape import ReplyResume
 
 
-class NamespaceGuideGetInput(ReplyChars, PerItemInput):
+class NamespaceGuideGetInput(ReplyResume, PerItemInput):
     org: str
     namespace: str
     # A past revision to read; 0 (the default) reads the current guide.
@@ -81,7 +81,7 @@ class NamespaceGuideSetOutput(BaseModel):
     current: NamespaceGuideGetOutput | None = None
 
 
-class NamespaceGuideHistoryInput(ReplyChars, PerItemInput):
+class NamespaceGuideHistoryInput(ReplyResume, PerItemInput):
     org: str
     namespace: str
     # Newest revisions to list, at most 200.
