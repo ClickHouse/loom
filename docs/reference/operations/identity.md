@@ -23,6 +23,6 @@ Whether every person in a list is a member of `group`, one of this bot's audienc
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `all_members` | `bool` | True only when every person resolved to a Loom identity in the group. |
-| `unresolved` | `int` | How many persons named no Loom identity or two, as an address two accounts verified does; spellings that differ only in case count once. |
+| `unresolved` | `int` | How many persons named no Loom identity, or more than one (an address two accounts verified); spellings that differ only in case count once. |
 
 <!-- prettier-ignore-end -->

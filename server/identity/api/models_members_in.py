@@ -53,7 +53,7 @@ class IdentityMembersInOutput(BaseModel):
     unresolved: int = Field(
         ge=0,
         description=(
-            "How many persons named no Loom identity or two, as an address two accounts "
-            "verified does; spellings that differ only in case count once."
+            "How many persons named no Loom identity, or more than one (an address two "
+            "accounts verified); spellings that differ only in case count once."
         ),
     )

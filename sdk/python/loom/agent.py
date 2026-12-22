@@ -22,8 +22,8 @@ from loom.account import AccountClient
 from loom.assistant import AssistantClient
 from loom.audience import (
     DEFAULT_MEMBERSHIP_CACHE_S,
+    AudienceCoverage,
     AudienceScope,
-    Coverage,
     MembershipCheck,
 )
 from loom.audit import AuditClient
@@ -185,7 +185,7 @@ class Agent:
         # Checked here, so a bad value raises when the Agent is built.
         self._membership = MembershipCheck(self, membership_cache_s=membership_cache_s)
         #: What a reply's coverage tells the person who asked (`coverage.asker_note`).
-        self.coverage: Coverage = Coverage()
+        self.coverage: AudienceCoverage = AudienceCoverage()
         self._caps: Capabilities | None = None
         self._attach_clients()
         # The ambient run, installed as the transport's

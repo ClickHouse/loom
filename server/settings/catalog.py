@@ -1040,9 +1040,8 @@ class AuthSettings(BaseModel):
     # link, which the bot shows the person, at most half of auth_delegation_max_days;
     # 0 sends none.
     auth_delegation_renew_notice_days: Annotated[int, LIVE] = Field(default=7, ge=0, le=30)
-    # Membership checks (identity.members_in) one caller may make: a burst of this many,
-    # then this many a minute, each server copy holding its share (at least one); past it
-    # 429. An unreadable limiter refuses.
+    # Membership checks one caller may make: a burst of this many, then this many a minute, split
+    # across server copies (at least one each); past it 429. An unreadable limiter refuses.
     identity_members_in_per_minute: Annotated[int, LIVE] = Field(default=60, ge=1, le=6000)
 
     # ---- timeouts, budgets and caches ----

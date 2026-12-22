@@ -44,6 +44,7 @@ import re
 from dataclasses import dataclass
 from typing import Any, cast
 
+from server.core.ascii_case import ascii_lower
 from server.core.ttl_cache import memo
 
 # Python 3.11+: the stdlib regex parser lives at re._parser / re._constants —
@@ -72,11 +73,6 @@ MAX_TERMS = 32
 GREP_FINAL_SETTINGS = (
     "SETTINGS use_skip_indexes_if_final_exact_mode = 0, query_plan_direct_read_from_text_index = 0"
 )
-
-
-def ascii_lower(s: str) -> str:
-    """Fold only ASCII letters, matching ClickHouse ``lower()`` on UTF-8 bytes."""
-    return "".join(chr(ord(c) + 32) if "A" <= c <= "Z" else c for c in s)
 
 
 @dataclass(frozen=True)

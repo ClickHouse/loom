@@ -218,29 +218,29 @@ conversation is answered for an open principal, such as `everyone` inside the or
 private one is answered under a group only when everyone in it is a member: the bot asks
 Loom with `identity.members_in`, which takes the group and the conversation's members and
 answers `all_members` (true only when every person is a Loom identity in the group) and
-`unresolved` (how many named no single Loom identity). The answer names no person and no group.
+`unresolved` (how many named no single Loom identity). It names no person and no group.
 
 The bot is registered for the groups it may check, with
 `loom bot create ... --audience-groups group:support` (repeatable) or `audience_groups`
 on `/v1/admin/bots.create`, and checks with its own token, acting for no one. Any other
-caller, a group the bot is not registered for, and a group that does not exist all get the
-same 403 `AUTH_INSUFFICIENT` (`group_not_registered`), so a check never tells whether a
-group exists. Each caller's checks, refused ones included, are a burst of
+caller, a group the bot is not registered for, and a group that does not exist all get
+the same 403 `AUTH_INSUFFICIENT` (`group_not_registered`), so a check never tells whether
+a group exists. Each caller's checks, refused ones included, are a burst of
 `LOOM_IDENTITY_MEMBERS_IN_PER_MINUTE` (default 60), then that many a minute; past it 429.
 Every server copy holds its share of both, never under one check, so a bot whose checks
 all reach one copy is refused once that copy's share is spent
 ([rate limits](../reference/http-api.md#rate-limits)). A membership, the bot's row or the
 limiter that cannot be read answers 503, never an answer. A person matches under any
-verified spelling of their account: the handle, or any verified email of it. An address that two accounts verified may be either person, so
-it counts as unresolved, even when one of the accounts is in the group. A person's
+verified spelling of their account: the handle, or any verified email of it. An address
+that two accounts verified may be either person, so it counts as unresolved, even when
+one of the accounts is in the group. A person's
 [verified alias](../features/knowledge.md#a-persons-email-aliases) names the person, who
 then matches under those same spellings: a group that lists only the alias's address does
 not hold the person, as the namespace grant check ties a person's accounts alone. A check
 takes 1 to 1,000 persons and reads the directory in at most three statements for the
-whole list, so a long list costs about what a short one does.
-A larger conversation splits its members into several checks and is answered under the
-group only when every check answers `all_members`; else it is answered under the open
-principal.
+whole list, so a long list costs about what a short one does. A larger conversation
+splits its members into several checks and is answered under the group only when every
+check answers `all_members`; else it is answered under the open principal.
 
 The SDKs do the rest:
 

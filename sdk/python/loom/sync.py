@@ -33,7 +33,7 @@ from types import TracebackType
 from typing import Any, Concatenate, ParamSpec, TypeVar
 
 from loom.agent import Agent
-from loom.audience import DEFAULT_MEMBERSHIP_CACHE_S, AudienceScope, Coverage
+from loom.audience import DEFAULT_MEMBERSHIP_CACHE_S, AudienceCoverage, AudienceScope
 from loom.credentials import StoredLogin
 from loom.machine import MachineLogin
 from loom.retry import RetryPolicy
@@ -377,7 +377,7 @@ class SyncAgent:
         return self._agent.mentor_brief
 
     @property
-    def coverage(self) -> Coverage:
+    def coverage(self) -> AudienceCoverage:
         """See `Agent.coverage`."""
         return self._agent.coverage
 

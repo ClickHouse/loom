@@ -189,7 +189,7 @@ def asker_note(reply: Mapping[str, Any]) -> str | None:
     return None
 
 
-class Coverage:
+class AudienceCoverage:
     """What a reply's coverage tells the person who asked (`Agent.coverage`)."""
 
     asker_note = staticmethod(asker_note)
@@ -199,8 +199,8 @@ __all__ = [
     "DEFAULT_MEMBERSHIP_CACHE_S",
     "MAX_MEMBERSHIP_CACHE_S",
     "WITHHELD_FOR_AUDIENCE",
+    "AudienceCoverage",
     "AudienceScope",
-    "Coverage",
     "MembershipCheck",
     "asker_note",
     "choose_audience",
