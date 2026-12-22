@@ -414,11 +414,13 @@ async def park_op_hits(
 
 class OpPage(NamedTuple):
     """The hits of a page an op's cut parked (`park_op_hits`) that the caller reads now,
-    in parked order and shaped as a `memory.search` page shapes its rows, and the page as
-    stored (the op's extra keys among it)."""
+    in parked order and shaped as a `memory.search` page shapes its rows, the page as
+    stored (the op's extra keys among it), and the notes it carried from the answer its
+    hits were ranked in, which a cut of the page parks again."""
 
     hits: list[_MemorySearchHit]
     page: dict[str, Any]
+    notes: list[str]
 
 
 async def read_op_page(
@@ -441,7 +443,9 @@ async def read_op_page(
     if payload.get("op") != op or not payload.get("reply_cut"):
         return None
     # The ranking's notes, and the note of a failed head read for the hits.
-    degradations.restore(payload.get("degraded"))
+    stored = payload.get("degraded")
+    notes = [str(note) for note in stored] if isinstance(stored, list) else []
+    degradations.restore(notes)
     rows = list(payload.get("hits") or [])[offset:]
     served, withheld = await serve_parked_rows(search, rows, read_scope=payload.get(READ_SCOPE_KEY))
     if withheld:
@@ -449,7 +453,7 @@ async def read_op_page(
         degradations.partial(
             op, CHANGED_SINCE_PAGE, f"{said}: written again since the cut, or no longer readable"
         )
-    return OpPage([hit for _, hit in served], payload)
+    return OpPage([hit for _, hit in served], payload, notes)
 
 
 def note_page_expired(op: str) -> None:

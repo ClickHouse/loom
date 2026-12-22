@@ -318,7 +318,7 @@ async def _procedures_page(input: ProcedureMatchInput) -> ProcedureMatchOutput:
         (str(ns), str(key)): float(sim) for ns, key, sim in page.page.get(GOAL_SIMILARITY) or []
     }
     out = await _matched(input, page.hits, goal_sims)
-    out._page_notes = list(page.page.get("degraded") or [])
+    out._page_notes = page.notes
     return out
 
 

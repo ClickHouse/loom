@@ -212,34 +212,6 @@ def _noted(op: str, effect: str) -> list[str]:
 
 
 @pytest.mark.asyncio
-async def test_a_page_cut_again_parks_the_notes_it_carried_and_none_of_its_own(
-    store: PageStore, decisions: list[Any]
-) -> None:
-    """A page carries the notes of the answer its hits were ranked in, and a cut of it
-    parks those again: not the notes of its own request, such as the hits it left out or
-    another provider's fallback while it was read."""
-    degradations.begin()
-    degradations.partial("rerank", "input_order_kept")
-    first = await _precedents()
-    call = await _cut("decision.precedents", first, DecisionPrecedentsInput(**_sent()), 1)
-    _REWRITTEN.add("decision:b")
-    degradations.begin()
-    degradations.partial("memory.search", "page_narrowed", "fan-out unresolved")
-    page = await _precedents(**call.arguments)
-    assert [p.memory_key for p in page.precedents] == ["decision:c", "decision:d"]
-    assert len(_noted("decision.precedents", sp.CHANGED_SINCE_PAGE)) == 1
-    assert "rerank: input_order_kept" in degradations.current()
-    again = await _cut("decision.precedents", page, DecisionPrecedentsInput(**call.arguments), 1)
-    assert _page_of(store)["degraded"] == ["rerank: input_order_kept"]
-    degradations.begin()
-    rest = await _precedents(**again.arguments)
-    assert [p.memory_key for p in rest.precedents] == ["decision:d"]
-    assert _noted("decision.precedents", sp.CHANGED_SINCE_PAGE) == []
-    assert _noted("memory.search", "page_narrowed") == []
-    assert "rerank: input_order_kept" in degradations.current()
-
-
-@pytest.mark.asyncio
 async def test_a_precedent_of_a_named_namespace_is_read_while_the_caller_reads_it(
     monkeypatch: pytest.MonkeyPatch, store: PageStore, decisions: list[Any]
 ) -> None:
@@ -429,7 +401,12 @@ def _procedure(name: str) -> dict[str, Any]:
 def procedures(monkeypatch: pytest.MonkeyPatch) -> dict[str, dict[str, Any]]:
     """The live procedure rows by key, read by key as the match reads them; each goal is
     embedded once per match that names one."""
-    rows = {f"procedure:{n}": _procedure(n) for n in ("deploy", "rollback", "canary")}
+    return _procedure_rows(monkeypatch, ["deploy", "rollback", "canary"])
+
+
+def _procedure_rows(monkeypatch: pytest.MonkeyPatch, names: list[str]) -> dict[str, Any]:
+    """The live rows of the procedures `names`, which the search answers in key order."""
+    rows = {f"procedure:{n}": _procedure(n) for n in names}
     hits = [_hit(key, 0.9 - i / 10, kind=PROCEDURAL_TYPE) for i, key in enumerate(sorted(rows))]
     _searched(monkeypatch, hits)
 
@@ -496,6 +473,74 @@ async def test_a_page_of_a_match_records_no_served_procedure_again(
     assert procedure_keys(ProcedureMatchInput(org="o", namespace="n", situation="s"), first)
     paged = ProcedureMatchInput(org="o", namespace="n", situation="s", page="page/k@0")
     assert procedure_keys(paged, first) == []
+
+
+# ------------------------------------------------------------------- the notes a page carries
+
+
+def _op_case(monkeypatch: pytest.MonkeyPatch, op: str, request: Any) -> Any:
+    """`op` over four items in serve order: its call, its input and the keys it serves."""
+    if op == "decision.precedents":
+        request.getfixturevalue("decisions")
+        return SimpleNamespace(
+            answer=_precedents,
+            input=lambda **over: DecisionPrecedentsInput(**{**_sent(), **over}),
+            keys=lambda out: [p.memory_key for p in out.precedents],
+        )
+    if op == "memory.demonstrate":
+        labels = ("spam", "ham", "spam", "ham")
+        _searched(monkeypatch, [_example(f"e{i}", 0.9 - i / 10, la) for i, la in enumerate(labels)])
+        sent = {"org": "o", "namespace": "n", "query": "is this spam", "k": 4}
+        return SimpleNamespace(
+            answer=_demonstrate,
+            input=lambda **over: MemoryDemonstrateInput(**{**sent, **over}),
+            keys=lambda out: [d.memory_key for d in out.demonstrations],
+        )
+    _procedure_rows(monkeypatch, ["canary", "deploy", "drain", "rollback"])
+    sent = {"org": "o", "namespace": "n", "situation": "ship it", "goal": "safe"}
+    return SimpleNamespace(
+        answer=_match,
+        input=lambda **over: ProcedureMatchInput(**{**sent, **over}),
+        keys=lambda out: [m.memory_key for m in out.matches],
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("noted", [True, False], ids=["first_noted", "first_unnoted"])
+@pytest.mark.parametrize("op", ["decision.precedents", "memory.demonstrate", "procedure.match"])
+async def test_a_page_cut_again_parks_the_notes_it_carried_and_none_of_its_own(
+    monkeypatch: pytest.MonkeyPatch, request: Any, store: PageStore, op: str, noted: bool
+) -> None:
+    """A page carries the notes of the answer its hits were ranked in, and a cut of it
+    parks those again, none when that answer had none: never the notes of the page's own
+    request, such as the hits it left out or another provider's fallback while it was
+    read."""
+    case = _op_case(monkeypatch, op, request)
+    degradations.begin()
+    if noted:
+        degradations.partial("rerank", "input_order_kept")
+    first = await case.answer()
+    keys = case.keys(first)
+    assert len(keys) == 4
+    call = await _cut(op, first, case.input(), 1)
+    _REWRITTEN.add(keys[1])
+    degradations.begin()
+    degradations.partial("memory.search", "page_narrowed", "fan-out unresolved")
+    page = await case.answer(**call.arguments)
+    assert case.keys(page) == keys[2:]
+    assert len(_noted(op, sp.CHANGED_SINCE_PAGE)) == 1
+    again = await _cut(op, page, case.input(**call.arguments), 1)
+    parked = _page_of(store)
+    if noted:
+        assert parked["degraded"] == ["rerank: input_order_kept"]
+    else:
+        assert "degraded" not in parked
+    degradations.begin()
+    rest = await case.answer(**again.arguments)
+    assert case.keys(rest) == keys[3:]
+    assert _noted(op, sp.CHANGED_SINCE_PAGE) == []
+    assert _noted("memory.search", "page_narrowed") == []
+    assert ("rerank: input_order_kept" in degradations.current()) is noted
 
 
 @pytest.mark.asyncio

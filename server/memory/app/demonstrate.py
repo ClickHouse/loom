@@ -144,5 +144,5 @@ async def _demonstrations_page(input: MemoryDemonstrateInput) -> MemoryDemonstra
         labelled=len(demos),
     )
     out._hits = used
-    out._page_notes = list(page.page.get("degraded") or [])
+    out._page_notes = page.notes
     return out
