@@ -179,15 +179,18 @@ function storedScope(t: Turn): Turn {
   return isRecord(scope) ? { ...rest, scope: scopeOf(scope.searched, scope.coverage) } : rest;
 }
 
-/** A stored completion that reads as one, else none: a copy another build wrote, or one
- *  edited by hand, shows no line rather than a wrong one. */
+/** A stored completion that reads as one, rebuilt from its checked fields alone, else
+ *  none: a copy another build wrote, or one edited by hand, shows no line rather than a
+ *  wrong one. */
 function keptCompletion(raw: unknown): Completion | undefined {
-  if (!raw || typeof raw !== "object") return undefined;
-  const c = raw as Record<string, unknown>;
-  if (amountOf(c.durationMs) === null) return undefined;
-  if (c.costStatus === "unknown" && c.costUsd === null) return c as unknown as Completion;
-  if ((c.costStatus === "reported" || c.costStatus === "estimated") && amountOf(c.costUsd) !== null)
-    return c as unknown as Completion;
+  if (!isRecord(raw)) return undefined;
+  const durationMs = amountOf(raw.durationMs);
+  if (durationMs === null) return undefined;
+  const { costStatus } = raw;
+  if (costStatus === "unknown") return raw.costUsd === null ? { costUsd: null, costStatus, durationMs } : undefined;
+  const costUsd = amountOf(raw.costUsd);
+  if ((costStatus === "reported" || costStatus === "estimated") && costUsd !== null)
+    return { costUsd, costStatus, durationMs };
   return undefined;
 }
 

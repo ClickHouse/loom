@@ -135,13 +135,15 @@ describe("stored conversations", () => {
       { costUsd: 0.5, costStatus: "reported" },
       "Cost $0.50",
     ];
-    const turns = [estimated, unknown, ...broken].map((completion, i) => ({
+    // A key no completion has is not kept.
+    const extra = { ...estimated, note: "edited" };
+    const turns = [estimated, unknown, extra, ...broken].map((completion, i) => ({
       ...turn(i),
       completion: completion as Turn["completion"],
     }));
     saveConversation(conv("c1", turns));
     const back = readConversation("c1", alice)?.turns ?? [];
-    expect(back.map((t) => t.completion)).toEqual([estimated, unknown, ...broken.map(() => undefined)]);
+    expect(back.map((t) => t.completion)).toEqual([estimated, unknown, estimated, ...broken.map(() => undefined)]);
     expect(back.every((t, i) => t.answer === `a${i}`)).toBe(true);
   });
 

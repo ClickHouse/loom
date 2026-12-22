@@ -11,7 +11,7 @@ from collections.abc import AsyncGenerator, AsyncIterator
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
-from server.assistant.api.models import AskOptions
+from server.assistant.api.models import NO_OPTIONS, AskOptions
 from server.assistant.app import prompt_cache, service
 from server.assistant.app.search_results import documents
 from server.assistant.app.tools import Receipt, Tools
@@ -53,11 +53,9 @@ class State:
     reasoning_known: bool = True
     # The `perf_counter()` the answer started at, once its slot was taken.
     started: float = 0.0
-    # The model the answer runs on, and whether its price was verified, both fixed when
-    # its loop starts: a live change of the model or its price reference applies from the
-    # next answer's completion.
+    # The model the answer runs on, fixed when its loop starts: a live change of the model
+    # applies from the next answer.
     model: str = ""
-    price_verified: bool = False
     turns: int = 0
     # The (org, namespace) pairs beyond the answer's own whose text its receipts hold:
     # each model turn is judged by them too (`endpoint_posture.carrying`).
@@ -337,14 +335,15 @@ def _arguments(call: models.ToolCall, offered: set[str], seen: set[str]) -> dict
 
 
 def _messages(
-    instructions: str, history: list[dict[str, str]], asker: str, options: AskOptions | None
+    instructions: str, history: list[dict[str, str]], asker: str, options: AskOptions
 ) -> list[dict[str, Any]]:
-    """The prefix every answer shares, which the provider caches: the tools, then the system
-    block of instructions alone. What differs per caller or question follows it, so the
-    asker line opens the question and a length hint ends it."""
+    """The answer's opening messages: the instructions alone as the system block (with the
+    tools, the prefix the provider caches), the history, then the question, which opens
+    with the asker line and ends with any length hint, so neither moves the cached
+    prefix."""
     asked = history[-1]
     content = f"Caller context: {asker}\n\n{asked['content']}"
-    if options is not None and options.answer_chars is not None:
+    if options.answer_chars is not None:
         # Clamped to the output bound, so a large hint never steers the answer past it.
         hint = min(options.answer_chars, settings.assistant_max_output_chars)
         content += f"\n\nWrite about {hint} characters."
@@ -364,7 +363,7 @@ async def run(
     state: State,
     *,
     reads_mirrors: bool = False,
-    options: AskOptions | None = None,
+    options: AskOptions = NO_OPTIONS,
 ) -> AsyncGenerator[dict[str, Any]]:
     """The answer's host context, then its model turns and the tools they ask for. The
     tools of an answer whose token `reads_mirrors` serve the namespace's mirrored
@@ -382,7 +381,7 @@ async def run(
     # One definition for the whole answer: its tool messages are shaped for its route,
     # so a live change of provider or model applies from the next answer.
     definition = service.current_definition()
-    state.model, state.price_verified = definition.model, definition.has_verified_price()
+    state.model = definition.model
     sends_search_results = definition.provider in models.SEARCH_RESULT_PROVIDERS
     messages = _messages(definition.instructions, history, asker, options)
     plan = context.initial([m["content"] for m in history if m["role"] == "user"])

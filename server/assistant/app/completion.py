@@ -21,13 +21,14 @@ def cost(state: State) -> tuple[float | None, CostStatus]:
     """The answer's cost and its status: its model turns as priced, its tool calls as
     their receipts observed them, plus every estimate (a reservation booked for a send
     that reported no usage); `estimated` when an estimate is in it. None and `unknown`
-    when the answer's route had no verified price when it started, or the sum is not
-    finite: an unknown cost is never 0. Not `state.spent`, which counts a reported send at
-    its reservation when that is larger, for the ceiling."""
+    when the sum is not finite: an unknown cost is never 0. A route without a verified
+    price never gets here: its first model turn fails the answer (`model_failed`). Not
+    `state.spent`, which counts a reported send at its reservation when that is larger,
+    for the ceiling."""
     total = math.fsum(
         [state.model_cost_usd, state.estimated_usd, *(r.cost_usd for r in state.receipts)]
     )
-    if not math.isfinite(total) or not state.price_verified:
+    if not math.isfinite(total):
         return None, "unknown"
     return round(total, 6), ("estimated" if state.estimated_usd > 0 else "reported")
 

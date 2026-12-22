@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Annotated, Any, Literal, Self
+from typing import Annotated, Any, Final, Literal, Self
 
 from pydantic import BaseModel, Field, model_validator
 
@@ -41,6 +41,10 @@ class AskOptions(BaseModel):
             "told and never a cut; none by default."
         ),
     )
+
+
+# The options of a request that sets none; shared, so never mutated.
+NO_OPTIONS: Final = AskOptions()
 
 
 class _AskFields(PerItemInput):

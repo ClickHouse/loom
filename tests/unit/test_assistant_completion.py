@@ -166,19 +166,18 @@ def test_an_all_reported_answer_costs_its_turns_as_priced_plus_its_tools_receipt
     assert state.spent > state.model_cost_usd + tool and reserved[0] > tool
 
 
-def test_a_cost_is_unknown_without_a_verified_price_or_a_finite_sum() -> None:
-    state = agent.State(model_cost_usd=0.01, price_verified=True)
+def test_a_cost_is_unknown_when_its_sum_is_not_finite() -> None:
+    state = agent.State(model_cost_usd=0.01)
     assert completion.cost(state) == (0.01, "reported")
     state.receipts.append(SimpleNamespace(cost_usd=math.inf))  # type: ignore[arg-type]
     assert completion.cost(state) == (None, "unknown")
-    assert completion.cost(agent.State(model_cost_usd=0.01)) == (None, "unknown")
 
 
-def test_a_live_route_change_leaves_a_running_answer_its_own_model_and_price(
+def test_a_live_route_change_leaves_a_running_answer_its_own_model(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The completion names the model that answered and the price check its loop started
-    under, not the route the settings name when it ends."""
+    """The completion names the model that answered, and prices the answer on its own
+    route, not the route the settings name when it ends."""
 
     def switched(_name: str, _arguments: dict[str, Any]) -> dict[str, Any]:
         monkeypatch.setattr(settings, "assistant_provider", "openai")
@@ -282,13 +281,13 @@ def test_queue_time_counts_from_arrival_and_duration_from_the_start(
 def test_a_length_hint_ends_the_question_and_is_clamped_to_the_output_bound(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    def asked(options: AskOptions | None, **overrides: Any) -> str:
+    def asked(options: AskOptions, **overrides: Any) -> str:
         run_answer(monkeypatch, "hi", turns=[ABSTAIN], options=options, **overrides)
         played: ScriptedModel = model.model_for("fake", "fake-echo-1")  # the answer's
         return str(played.requests[0][-1]["content"])
 
     assert asked(AskOptions(answer_chars=400)).endswith("hi\n\nWrite about 400 characters.")
-    assert "Write about" not in asked(None) and "Write about" not in asked(AskOptions())
+    assert "Write about" not in asked(AskOptions())
     clamped = asked(AskOptions(answer_chars=10**9), assistant_max_output_chars=2000)
     assert clamped.endswith("Write about 2000 characters.")
 

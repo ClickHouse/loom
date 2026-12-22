@@ -20,7 +20,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
-from server.assistant.api.models import AskOptions
+from server.assistant.api.models import NO_OPTIONS, AskOptions
 from server.assistant.app import routes, runtime, tools
 from server.core.errors import LoomServerError
 from server.llm import agent as model
@@ -126,7 +126,7 @@ def run_answer(
     live: bool = False,
     clock: ManualClock | None = None,
     search_results: bool = False,
-    options: AskOptions | None = None,
+    options: AskOptions = NO_OPTIONS,
     ticket: runtime.Ticket | None = None,
     **overrides: Any,
 ) -> tuple[runtime.Answer, list[Any]]:

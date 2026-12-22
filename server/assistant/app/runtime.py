@@ -22,7 +22,12 @@ from typing import Any
 
 import httpx
 
-from server.assistant.api.models import AskOptions, AssistantCitation, AssistantCompletion
+from server.assistant.api.models import (
+    NO_OPTIONS,
+    AskOptions,
+    AssistantCitation,
+    AssistantCompletion,
+)
 from server.assistant.app import (
     agent,
     citation_rows,
@@ -518,7 +523,7 @@ async def stream(
     answer: Answer,
     *,
     live: bool = False,
-    options: AskOptions | None = None,
+    options: AskOptions = NO_OPTIONS,
 ) -> AsyncIterator[bytes]:
     """Provisional native output, then checked citations, the completion and the terminal
     marker. `options` are the request's (`AskOptions`)."""
@@ -556,7 +561,7 @@ async def _stream(
     answer: Answer,
     *,
     live: bool,
-    options: AskOptions | None,
+    options: AskOptions,
 ) -> AsyncGenerator[bytes]:
     state = agent.State(
         ends=asyncio.get_running_loop().time() + float(settings.assistant_answer_ttl_s)
@@ -719,7 +724,7 @@ async def ask(
     namespace: str,
     messages: Any,
     *,
-    options: AskOptions | None = None,
+    options: AskOptions = NO_OPTIONS,
     request_id: str = "",
 ) -> Answer:
     """One whole answer, for `assistant.ask`, under the request's `options` and id."""
