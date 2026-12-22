@@ -239,10 +239,10 @@ def _release_erased(namespaces: int) -> tuple[str, tuple[tuple[str, str], ...]]:
 
 
 def _catalog_index(namespaces: int) -> tuple[str, tuple[tuple[str, str], ...]]:
-    """The catalogue lines deleted under every erased namespace's index lease, each taken
-    first and released last."""
+    """The catalogue lines deleted, as a lightweight delete, under every erased
+    namespace's index lease, each taken first and released last."""
     return _usage_events(
-        "knowledge_catalog_index.delete", (D, "loom.knowledge_catalog_index"), namespaces
+        "knowledge_catalog_index.delete", (L, "loom.knowledge_catalog_index"), namespaces
     )
 
 
