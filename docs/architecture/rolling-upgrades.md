@@ -14175,8 +14175,8 @@ in ClickHouse as before.
      gate checks the refusal while N-1 serves, N-1's copy, N's decision and the read once
      N-1 stops.
 
-632. **The route format and failure class of an ingest job**
-     (`339_ingestion_failure_class_route_format.sql`; additive columns). N queues each
+633. **The route format and failure class of an ingest job**
+     (`340_ingestion_failure_class_route_format.sql`; additive columns). N queues each
      ingest job with `route_format`, the format its run routes it by
      (`job_routes.route_format`; '' for a job no extractor service takes), as a
      ClickHouse column and a key of the Postgres row, and its ingest queue read leaves
