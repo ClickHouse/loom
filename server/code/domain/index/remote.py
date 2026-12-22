@@ -77,10 +77,10 @@ _HOST_IN_BRACKETS = re.compile(r"\[[^\[\]]*\](?::[0-9]*)?")
 
 class AmbiguousHost(ValueError):
     """`parse_remote`'s refusal of a remote whose scheme and host it takes, for brackets
-    that hold no address or for what its login or its path holds: git may read another
-    host or port from it than the one read here. It carries the provider and the host
-    read here, which an operator's entry with such a remote keeps
-    (`RepoConfig.provider`, `forge_host`), so the entry is not read by its name."""
+    the URL split takes that hold no IPv6 address or for what its login or its path
+    holds: git may read another host or port from it than the one read here. It carries
+    the provider and the host read here, which an operator's entry with such a remote
+    keeps (`RepoConfig.provider`, `forge_host`), so the entry is not read by its name."""
 
     def __init__(self, provider: str, host: str) -> None:
         super().__init__(_NOT_A_REMOTE)
@@ -120,10 +120,11 @@ def parse_remote(value: str) -> RemoteSpec:
     refused, and so is a square bracket anywhere else in a remote, written or
     percent-encoded, and a percent-encoded ``/`` or ``:`` in the login of an SSH URL:
     git reads the host and the port of a remote by those characters, so the host and
-    the port it is handed are the ones the entry names. Those refusals are an
-    ``AmbiguousHost`` and stand after every other one, so each is raised for a remote
-    whose scheme and host are taken. Each refusal is a fixed text, which holds no part
-    of the value.
+    the port it is handed are the ones the entry names. Where the URL split takes the
+    value, those refusals are an ``AmbiguousHost`` and stand after every other one, so
+    each is raised for a remote whose scheme and host are taken; brackets around a
+    plain name the split refuses itself. Each refusal is a fixed text, which holds no
+    part of the value.
     """
     raw = (value or "").strip().rstrip("/")
     if not raw or any(c in raw for c in ("\n", "\r", "\0")):

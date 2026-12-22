@@ -79,8 +79,9 @@ const BRACKET = /[[\]]|%5[bd]/i;
 // A character `readReference` removes from a value.
 const REMOVED = new RegExp(`[${INVISIBLE_CLASS}]`, "u");
 // A URL git hands to its HTTP transport, which takes the host after the user
-// info, whatever the user info holds.
-const HTTP = /^https?:\/\//i;
+// info, whatever brackets the user info holds. git takes the scheme in lower
+// case only.
+const HTTP = /^https?:\/\//;
 // The brackets of the host in a value `readReference` read: after the scheme
 // of a URL, whose user info the reader has cut, and any remote-helper prefixes
 // (`<helper>::`) before it, or after the logins of `login@host:path`, and
@@ -92,28 +93,28 @@ const HOST_IN_BRACKETS =
 /** Whether a git remote holds a square bracket anywhere but around its host,
  *  written or percent-encoded: in the user info of a URL, which
  *  `readReference` cuts, in its path, or beside the host. git reads the host
- *  of a remote it reaches over SSH by its brackets wherever they stand, and
- *  the server adds no remote with a bracket in its path
- *  (`parse_remote` in server/code/domain/index/remote.py), so the lookup
+ *  of a remote it reaches over SSH by the brackets that follow an `@`,
+ *  wherever they stand, and the server adds no remote with a bracket in its
+ *  path (`parse_remote` in server/code/domain/index/remote.py), so the lookup
  *  reads no host from one. An `http` or `https` URL is the exception for its
  *  user info alone: git's HTTP transport takes the host after the user info,
- *  so such a URL is tested as `readReference` read it, without its user
- *  info, and one whose only brackets stand there keeps its host. git reads a
- *  remote as written, and which
- *  brackets it takes as the host turns on the characters before them, so a
- *  remote with a bracket and a character `readReference` removes names no
- *  host here. In a value with no `://`, and no `/` before its first `:`, git
- *  reads the host in the brackets that follow the first `@[`, or in brackets
- *  the value starts with, a login inside them too, and the path after the
- *  next colon; a value that starts with no scheme and holds a `://` later it
- *  refuses as an unknown protocol. So in a value with no scheme, brackets
- *  that an `@` follows are not the host of the `login@host:path` this module
- *  reads, and neither are brackets that no `:` follows or that a `://`
- *  follows, nor the brackets of a value whose ends the reader stripped. This
- *  function reads whether the value has a scheme from what the pattern
- *  matched before the brackets, and not from a `://` later in the value.
- *  Each pattern is anchored at the start of the value or reads it once, and
- *  each repeated run ends at a character it cannot hold (`::` or `@`). */
+ *  so such a URL is tested as `readReference` read it, without its user info,
+ *  and one whose only brackets stand there keeps its host. git reads a remote
+ *  as written, and which brackets it takes as the host turns on the
+ *  characters before them, so a remote with a bracket and a character
+ *  `readReference` removes names no host here. In a value with no `://`, and
+ *  no `/` before its first `:`, git reads the host in the brackets that
+ *  follow the first `@[`, or in brackets the value starts with, a login
+ *  inside them too, and the path after the next colon; a value that starts
+ *  with no scheme and holds a `://` later it refuses as an unknown protocol.
+ *  So in a value with no scheme, brackets that an `@` follows are not the
+ *  host of the `login@host:path` this module reads, and neither are brackets
+ *  that no `:` follows or that a `://` follows, nor the brackets of a value
+ *  whose ends the reader stripped. This function reads whether the value has
+ *  a scheme from what the pattern matched before the brackets, and not from a
+ *  `://` later in the value. Each pattern is anchored at the start of the
+ *  value or reads it once, and each repeated run ends at a character it
+ *  cannot hold (`::` or `@`). */
 function bracketOutsideHost(remoteUrl) {
   const remote = String(remoteUrl || "");
   if (!BRACKET.test(remote)) return false;
@@ -126,7 +127,7 @@ function bracketOutsideHost(remoteUrl) {
   const after = read.slice(host[0].length);
   if (!scheme && (read !== remote || !after.startsWith(":") || /@|:\/\//.test(after))) return true;
   // git decodes an SSH URL before it reads the host, so an escaped bracket
-  // inside the brackets ends the host there.
+  // inside the brackets is one git reads: a closing one ends the host there.
   return BRACKET.test(host[1].slice(1, -1)) || BRACKET.test(written.replace(host[1], ""));
 }
 

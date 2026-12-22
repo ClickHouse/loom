@@ -149,7 +149,7 @@ def coverage_cause(cfg: RepoConfig | None, *, has_head: bool) -> CoverageCause:
 
 def forge_host(cfg: RepoConfig) -> str:
     """The host of the entry's remote, read as `RepoConfig.provider` reads it; '' when
-    neither the remote nor the repository parses."""
+    the parser reads a host from neither the remote nor the repository."""
     for value in (cfg.git_remote, cfg.repo):
         if not value:
             continue

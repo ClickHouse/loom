@@ -161,9 +161,9 @@ class RepoConfig:
     @property
     def provider(self) -> str:
         """Whose repository the entry is: `github`, `gitlab`, `bitbucket` or `git`, as
-        `parse_remote` reads its remote, or its name where the parser takes no host from
-        the remote. A remote the parser refuses after it read the host (`AmbiguousHost`)
-        keeps that host's provider, so the entry is not read by its name."""
+        `parse_remote` reads its remote, or its name beside a remote the parser refuses.
+        A remote it refuses as an `AmbiguousHost` keeps the provider that refusal
+        carries, so the entry is not read by its name."""
         from server.code.domain.index.remote import AmbiguousHost, parse_remote
 
         for value in (self.git_remote, self.repo):

@@ -819,6 +819,9 @@ test("a remote with a square bracket outside the brackets of its host names no h
     // user info behind a remote-helper prefix, which names another transport.
     "https://ci[bot]:made-up@git.example/acme/[api].git",
     "x-proto::https://ci[bot]@git.example/acme/api.git",
+    // In the user info of a URL whose scheme is in upper case, which git hands
+    // to no HTTP transport.
+    "HTTPS://ci[bot]@git.example/acme/api.git",
     // Beside the host.
     "https://git.example[2001:db8::1]/acme/api.git",
     // Escaped inside the brackets of the host: git decodes the URL and ends
@@ -855,7 +858,8 @@ test("a remote with a square bracket outside the brackets of its host names no h
     assert.equal(remoteAt(url), "", url);
     assert.deepEqual(await lookup(url), [[], 0, false, false], url);
   }
-  // The same remotes without the bracket are read, and each finds its own entry.
+  // Remotes with no bracket outside the host, or with one in the user info of an
+  // `http` or `https` URL, are read, and each finds its own entry.
   for (const [url, at] of [
     ["ssh://git@[2001:db8::1]/acme/api.git", "[2001:db8::1]/acme/api"],
     ["ssh://ci@corp@[2001:db8::1]/acme/api.git", "[2001:db8::1]/acme/api"],

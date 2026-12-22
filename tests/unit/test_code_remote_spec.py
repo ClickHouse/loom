@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import ast
+import itertools
 import os
 import re
 import shlex
@@ -19,6 +20,7 @@ from server.code.domain.index.remote import (
     PUBLIC_HOST,
     AmbiguousHost,
     CredentialInUrl,
+    RemoteSpec,
     forgejo_api_repo,
     host_owner_name,
     identity_parts,
@@ -258,18 +260,84 @@ def test_a_refusal_after_the_host_carries_the_host_and_its_provider(
         ("https://git.example/acme/[team].git?x=1", ValueError),
         ("https://git.example:x/acme/[team].git", ValueError),
         ("https://[v1.made-up]:x/acme/api.git", ValueError),
+        ("https://ci:made-up@git.example:x/acme/api.git", CredentialInUrl),
+        ("https://[2001:db8::1%25eth0]/acme/[team].git", ValueError),
+        ("https://git.example/acme/[team]/../api.git", ValueError),
     ],
 )
 def test_another_refusal_stands_before_the_one_that_carries_the_host(
     remote: str, refusal: type[ValueError]
 ) -> None:
-    """Fails when a remote the parser refuses for its scheme, its user info, its query
-    or its port is refused as an `AmbiguousHost`: an entry with such a remote would
-    then read its provider from the remote, and a credential in a URL would lose the
-    refusal a caller words for it."""
+    """Fails when a remote the parser refuses for its scheme, its user info, its query,
+    its host name, its path or its port is refused as an `AmbiguousHost`: an entry with
+    such a remote would then read its provider from the remote, and a credential in a
+    URL would lose the refusal a caller words for it."""
     with pytest.raises(ValueError) as refused:
         parse_remote(remote)
     assert type(refused.value) is refusal
+
+
+def test_the_refusal_that_carries_the_host_stands_where_the_remote_is_otherwise_taken(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when `parse_remote` raises an `AmbiguousHost` for a remote another sentence
+    of the parser refuses, or one that carries another provider or host than the parser
+    would name: with the checks of the brackets, the login and the path turned off, the
+    parser takes exactly the remotes it otherwise takes or refuses as an
+    `AmbiguousHost`, each with the provider and the host that refusal carries, and
+    refuses every other remote with the same kind of refusal."""
+    from server.code.domain.index import remote as parser
+
+    schemes = ["https://", "ssh://", "http://", "git://", "x-proto://", ""]
+    logins = ["", "git@", "ci:made-up@", "g%2Fit@", "g%5Bit%5D@"]
+    hosts = [
+        "git.example",
+        "Git.Example",
+        "github.com",
+        "www.github.com",
+        "gitlab.com",
+        "[2001:db8::1]",
+        "[v1.made-up]",
+        "[2001:db8::1]x",
+        "[made-up]",
+        "[2001:db8::1%25eth0]",
+    ]
+    ports = ["", ":8443", ":x"]
+    paths = [
+        "/acme/api.git",
+        "/acme/[team].git",
+        "/acme/%5Bteam%5D.git",
+        "/acme/./api",
+        "",
+        "/acme/api?x=1",
+    ]
+    remotes = ["".join(parts) for parts in itertools.product(schemes, logins, hosts, ports, paths)]
+    remotes += [
+        f"{login}{host}:{path[1:]}" for login, host, path in itertools.product(logins, hosts, paths)
+    ]
+
+    def read(value: str) -> RemoteSpec | ValueError:
+        try:
+            return parse_remote(value)
+        except ValueError as refused:
+            return refused
+
+    checked = {value: read(value) for value in remotes}
+    monkeypatch.setattr(parser, "_holds", lambda text, marks: False)
+    monkeypatch.setattr(parser, "_address_in_brackets", lambda hostinfo, hostname: True)
+    carried = taken = 0
+    for value, got in checked.items():
+        loose = read(value)
+        if isinstance(got, AmbiguousHost):
+            assert isinstance(loose, RemoteSpec), value
+            assert (got.provider, got.host) == (loose.provider, loose.host), value
+            carried += 1
+        elif isinstance(got, ValueError):
+            assert type(loose) is type(got), value
+        else:
+            assert loose == got, value
+            taken += 1
+    assert carried >= 100 and taken >= 50, (carried, taken)
 
 
 @pytest.mark.parametrize(
@@ -293,9 +361,11 @@ def test_another_refusal_stands_before_the_one_that_carries_the_host(
         ("acme/api", "http://git.example/acme/api.git", "github"),
         ("acme/api", "git://git.example/acme/api.git", "github"),
         ("acme/api", "http://[v1.made-up]/acme/api.git", "github"),
+        # Brackets around a plain name: the URL split refuses them itself.
+        ("acme/api", "https://[made-up]/acme/api.git", "github"),
         ("acme/api", "git@[2001:db8::1]:acme/api.git", "github"),
         ("acme/api", "git.example:acme/api.git", "github"),
-        ("acme/api", "git@work_host:acme/api.git", "github"),
+        ("acme/api", "git@git_example:acme/api.git", "github"),
         ("acme/api", "/srv/git/acme/api.git", "github"),
         ("acme/api", "", "github"),
         ("git.example/acme/api", "/srv/git/acme/api.git", "git"),

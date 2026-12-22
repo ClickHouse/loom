@@ -13532,8 +13532,9 @@ in ClickHouse as before.
      reads no host from a remote with a square bracket outside the brackets of its
      host, and takes it as no candidate, from the plugin version that carries the
      rule. The user info of an `http` or `https` URL is cut before that test, so a
-     bracket there changes no host. The reduction that gives a capture its
-     `repo:<id>` is unchanged, and reads
+     bracket there changes no host, and a remote with a square bracket and a
+     character that renders as nothing is no candidate either. The reduction that
+     gives a capture its `repo:<id>` is unchanged, and reads
      such a remote by the text after its last `@`. No fleet gate. After a rollback N-1
      reads the rows N stored as above and registers no further repository on such a
      host.
