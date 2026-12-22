@@ -66,6 +66,7 @@ KIND_NAMES = {
     "notion": "Notion",
     "linear": "Linear",
     "recording": "Zoom",
+    "github": "GitHub",
 }
 
 RETENTION_UNREADABLE = "retention_unreadable"

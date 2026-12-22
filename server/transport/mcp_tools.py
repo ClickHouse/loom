@@ -70,6 +70,7 @@ from server.operations.toolsets import (
     hidden_from_mcp,
     is_assistant,
     is_curated,
+    namespace_from_connection,
     resolve_toolset,
     toolset_parts,
 )
@@ -982,8 +983,10 @@ async def _tools_descriptor(
             # is developer prose.
             input_schema = strip_model_docstring(input_schema)
         if is_assistant(toolset):
+            dropped = {"namespace"} if namespace_from_connection(op.name) else set()
             input_schema = _without(
-                input_schema, set(ASSISTANT_FORCED_ARGS.get(op.name, {})) | ASSISTANT_DROPPED_ARGS
+                input_schema,
+                set(ASSISTANT_FORCED_ARGS.get(op.name, {})) | ASSISTANT_DROPPED_ARGS | dropped,
             )
             if isinstance(input_schema.get("properties"), dict):
                 input_schema["properties"] = capped_list_properties(

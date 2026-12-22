@@ -21,7 +21,7 @@ from collections import Counter
 from pathlib import Path
 from typing import Any
 
-from scripts.gates.helm_metadata_egress import CHART, REQUIRED, loom_pods, render, sets
+from scripts.gates.helm_metadata_egress import CHART, loom_pods, render, required
 
 PROBLEMS = Path(__file__).resolve().parents[2] / "server" / "observability" / "problems.py"
 CLANG_JOBS = "LOOM_CODE_SCIP_CLANG_JOBS"
@@ -39,7 +39,7 @@ def compiler_tier_switches() -> tuple[str, ...]:
 
 
 def template(*args: str) -> subprocess.CompletedProcess[str]:
-    cmd = ["helm", "template", "loom", str(CHART), *sets(*REQUIRED), *args]
+    cmd = ["helm", "template", "loom", str(CHART), *required(*args), *args]
     return subprocess.run(cmd, capture_output=True, text=True)
 
 

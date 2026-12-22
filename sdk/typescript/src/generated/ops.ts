@@ -294,6 +294,13 @@ export interface ValidBasis {
   first_write?: number;
 }
 
+export interface AssistantNotChecked {
+  /** The op it would have called. */
+  op: string;
+  /** Its step's one-line label, from catalogue names and fixed words, such as 'Searching Wiki'. */
+  label: string;
+}
+
 export interface AssistantCompletion {
   /** What the answer cost in USD: its model turns as priced, its tool calls as they reported, and every estimate; null when not known, never 0 for unknown. */
   cost_usd: number | null;
@@ -306,7 +313,7 @@ export interface AssistantCompletion {
   usage: AssistantUsage;
   /** The answer's model turns. */
   steps: number;
-  /** The tool calls it made, the host's and the model's. */
+  /** The tool calls its tool budget counted: host context and calls refused as the model can correct; not repeats or calls refused after the wrap-up. */
   tool_calls: number;
   /** The answer's id: its tool calls' run_id on the ledger. */
   run_id: string;
@@ -346,6 +353,10 @@ export interface AssistantAskOutput {
   searched?: string[];
   /** The union of the coverage blocks of the answer's searches; null when it made no search that reports one. */
   coverage?: Coverage | null;
+  /** True when the answer was asked to finish from the evidence it held before a hard budget ended it; false by default. */
+  wrapped_up?: boolean;
+  /** The calls the answer asked for after it began wrapping up, which were not sent, in call order, at most 64; empty by default. */
+  not_checked?: AssistantNotChecked[];
   /** How the answer ran: its cost, time, usage, ids and outcome. */
   completion?: AssistantCompletion | null;
 }
@@ -811,6 +822,7 @@ export interface CodeBisectCandidatesInput {
   rescan?: boolean;
   limit?: number;
   marks?: boolean;
+  page?: string;
   include_per_item?: boolean | "own" | null;
 }
 
@@ -5909,6 +5921,7 @@ export interface DecisionPrecedentsInput {
   top_k?: number;
   with_outcome_only?: boolean;
   namespaces?: string[];
+  page?: string;
   include_per_item?: boolean | "own" | null;
 }
 
@@ -11327,6 +11340,8 @@ export interface KnowledgeSourceKindOptions {
   private_channels?: KnowledgeSourcePrivateAccess | null;
   /** slack, add only: a person states that the namespace's readers are the private channels' intended audience; required for private_channels access namespace; refus */
   audience_attested?: boolean | null;
+  /** github: a person states that the namespace's readers are the intended audience of the source's private repositories, required when the probe finds one it does n */
+  private_repositories_attested?: boolean | null;
 }
 
 export interface KnowledgeSourcePrivateAccess {
@@ -11372,9 +11387,9 @@ export interface KnowledgeSourceAddInput {
   namespace: string;
   /** Source name: 2-32 lower-case letters, digits, - or _, starting with a letter; trimmed and lower-cased. */
   name: string;
-  /** The source kind: `gdrive` (a shared-folder store), `linear` (a project tracker's project documents), `notion` (a page store's pages and databases), `recording`  */
+  /** The source kind: `gdrive` (a shared-folder store), `github` (the issues of repositories a read-only GitHub App installation reads), `linear` (a project tracker' */
   kind: string;
-  /** The things the source reads, each an object with a `type`: 1-300 for gdrive, 1-20 for linear, 1-20 for notion and 1-50 for slack; gdrive: {type: folder, id, rec */
+  /** The things the source reads, each an object with a `type`: 1-300 for gdrive and github, for linear 1-20 projects, 1-100 teams or one workspace, 1-20 for notion  */
   items?: Array<Record<string, unknown>> | null;
   /** Links to folders, files, documents, slides, pages, databases, projects or Slack channels, read as items (`knowledge.source.parse_links`); an unreadable link ref */
   links?: string[] | null;
@@ -11386,7 +11401,7 @@ export interface KnowledgeSourceAddInput {
   credential_mode?: "shared" | "connected" | "crawl";
   /** Crawl only: delegation identity and explicit people or groups; default none. */
   crawl_options?: KnowledgeSourceCrawlOptions | null;
-  /** The source's read-only credential (gdrive: a service account's JSON key, with the folders shared to the account read-only; linear: a read-only API key of an acc */
+  /** The source's read-only credential (gdrive: a service account's JSON key, with the folders shared to the account read-only; github: a GitHub App's {app_id, insta */
   credential?: string;
   /** Shared credential only: whether the sync worker mines the source's documents for decisions; false writes the documents and mines none. Default true, and false f */
   mine_decisions?: boolean;
@@ -11444,6 +11459,7 @@ export interface KnowledgeSourceProbe {
   participants?: "" | "available" | "unavailable";
   missing_scope?: string;
   users?: number | null;
+  repositories?: KnowledgeSourceRepository[];
 }
 
 export interface KnowledgeSourceChannel {
@@ -11458,6 +11474,13 @@ export interface KnowledgeSourceChannel {
   followed_since?: string;
   pending_since?: string;
   confirmed_at?: string;
+}
+
+export interface KnowledgeSourceRepository {
+  repository: string;
+  id?: number;
+  private?: boolean;
+  installed?: boolean;
 }
 
 export interface KnowledgeSourceAccessRule {
@@ -11520,6 +11543,7 @@ export interface KnowledgeSourceCheckOutput {
   participants?: "" | "available" | "unavailable";
   missing_scope?: string;
   users?: number | null;
+  repositories?: KnowledgeSourceRepository[];
 }
 
 export interface KnowledgeSourceExcludeInput {
@@ -11827,6 +11851,8 @@ export interface KnowledgeSourceSync {
   checks_held?: DocumentChecksHeld[];
   /** How many files a required regression suite holds, the ones `checks_held` does not list included. 0 when none is held, and for a source whose copies are in a mir */
   checks_held_total?: number;
+  /** github only: each repository the source has read, as the sync passes left it, by name, those removed from its items included, whose copies stay. Empty for other */
+  repositories?: KnowledgeSourceRepositoryState[];
   /** How many credential-shaped values the source's documents hold aside (`hold` secret policy), counted to 201: `knowledge.source.held` lists them. `knowledge.sourc */
   held_now?: number | null;
   /** The dependency the source's sync waits for while it does not answer; null when none is held. */
@@ -11860,6 +11886,16 @@ export interface KnowledgeSourceSyncFields {
   redactions?: Record<string, number>;
   /** Documents not sent: their record does not have the shape the profile needs, so none of it left the worker. */
   refused?: number;
+}
+
+export interface KnowledgeSourceRepositoryState {
+  repository: string;
+  status?: "ok" | "no_access" | "rate_limited" | "";
+  reason?: string;
+  reset_at?: string;
+  last_synced_at?: string;
+  stamp?: string;
+  documents?: number;
 }
 
 export interface DependencyHoldOut {
@@ -11947,6 +11983,16 @@ export interface KnowledgeSourceExclusion {
   source_uri: string;
   document_id?: string;
   title?: string;
+}
+
+export interface KnowledgeSourceTeam {
+  id: string;
+  key?: string;
+  name?: string;
+  status?: string;
+  private?: boolean;
+  withheld?: number | null;
+  documents?: number | null;
 }
 
 export interface KnowledgeSourceFollow {
@@ -12104,6 +12150,8 @@ export interface KnowledgeSourceInspectOutput {
   assignment?: KnowledgeSourceAssignment | null;
   exclusions?: KnowledgeSourceExclusion[];
   channels?: KnowledgeSourceChannel[];
+  teams?: KnowledgeSourceTeam[];
+  teams_total?: number;
   backfill_days?: number | null;
   read_floor_days?: number | null;
   notice?: string;
@@ -12219,6 +12267,8 @@ export interface KnowledgeSourceEntry {
   worker?: KnowledgeSourceWorker | null;
   excluded?: number;
   channels?: KnowledgeSourceChannel[];
+  teams?: KnowledgeSourceTeam[];
+  teams_total?: number;
   backfill_days?: number | null;
   read_floor_days?: number | null;
   notice?: string;
@@ -14461,22 +14511,22 @@ export interface LiveSourceAddInput {
   namespace: string;
   /** The source's name in the namespace. */
   name: string;
-  /** The database engine. */
-  engine?: "clickhouse";
+  /** The database engine; default clickhouse. */
+  engine?: "clickhouse" | "postgres";
   /** Whose credential the source reads with; default service. */
   credential_mode?: "service" | "connected" | "obo" | "none";
   /** The database's host name or IP literal. */
   host?: string | null;
-  /** The HTTP interface port; default 8443. */
+  /** The port: ClickHouse's HTTP interface, default 8443, or Postgres's, default 5432. */
   port?: number | null;
   /** Whether the connection uses TLS; default true. */
   secure?: boolean;
-  /** The default database; default `default`. */
+  /** The database: ClickHouse's default one, default `default`; required for Postgres. */
   database?: string | null;
   /** The database user Loom logs in as. */
   login?: string | null;
   credential?: string | null;
-  /** The `<db>.<table>` tables and views the source may read. */
+  /** The `<db>.<table>` (ClickHouse) or `<schema>.<table>` (Postgres) tables and views the source may read. */
   objects?: string[];
   /** Other hosts of the same database a cancel may reach, vetted like `host`. */
   replica_hosts?: string[];
@@ -16219,6 +16269,7 @@ export interface MemoryDemonstrateInput {
   namespace_scope?: "this" | "all_mine";
   min_margin?: number;
   max_block_chars?: number;
+  page?: string;
   include_per_item?: boolean | "own" | null;
 }
 
@@ -21780,6 +21831,7 @@ export interface ProcedureMatchInput {
   tool_boost?: number;
   utility_weight?: number | null;
   goal?: string | null;
+  page?: string;
   include_per_item?: boolean | "own" | null;
 }
 
@@ -26202,7 +26254,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "code.ask", group: "code", method: "ask", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 8000, audit: false, readOnly: true },
   { name: "code.backport_gap", group: "code", method: "backportGap", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
   { name: "code.backport_gaps", group: "code", method: "backportGaps", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 500, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
-  { name: "code.bisect_candidates", group: "code", method: "bisectCandidates", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: true },
+  { name: "code.bisect_candidates", group: "code", method: "bisectCandidates", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: true, appliedFields: {"page": ""} },
   { name: "code.blame_range", group: "code", method: "blameRange", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 6000, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
   { name: "code.branch.diff", group: "code", method: "branchDiff", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 3000, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
   { name: "code.calibrate", group: "code", method: "calibrate", idempotent: false, role: "admin", maturity: "stable", budgetP99Ms: 30000, audit: true, readOnly: false },
@@ -26316,7 +26368,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "curator.status", group: "curator", method: "status", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: false },
   { name: "decision.outcome", group: "decision", method: "outcome", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 1500, audit: true, readOnly: false },
   { name: "decision.pr_block", group: "decision", method: "prBlock", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 1000, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
-  { name: "decision.precedents", group: "decision", method: "precedents", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 800, audit: false, readOnly: true, everyAgent: true, appliedFields: {"namespaces": ""} },
+  { name: "decision.precedents", group: "decision", method: "precedents", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 800, audit: false, readOnly: true, everyAgent: true, appliedFields: {"namespaces": "", "page": ""} },
   { name: "decision.record", group: "decision", method: "record", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 1500, audit: true, readOnly: false, appliedFields: {"depends_on": "", "supersedes": ""} },
   { name: "decision.review", group: "decision", method: "review", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 2000, audit: true, readOnly: false },
   { name: "decision.review_queue", group: "decision", method: "reviewQueue", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 2000, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
@@ -26517,7 +26569,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "memory.definitions.list", group: "memory", method: "definitionsList", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: false, timeFields: ["known_as_of"], coverageField: "coverage" },
   { name: "memory.delete", group: "memory", method: "delete", idempotent: true, role: "writer", maturity: "stable", budgetP99Ms: 30, audit: true, readOnly: false },
   { name: "memory.delete_version", group: "memory", method: "deleteVersion", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 80, audit: true, readOnly: false },
-  { name: "memory.demonstrate", group: "memory", method: "demonstrate", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: true, everyAgent: true },
+  { name: "memory.demonstrate", group: "memory", method: "demonstrate", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: true, everyAgent: true, appliedFields: {"page": ""} },
   { name: "memory.demote", group: "memory", method: "demote", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 100, audit: true, readOnly: false },
   { name: "memory.digests", group: "memory", method: "digests", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 120, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
   { name: "memory.evidence", group: "memory", method: "evidence", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 150, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
@@ -26670,7 +26722,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "procedure.fork", group: "procedure", method: "fork", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false },
   { name: "procedure.list", group: "procedure", method: "list", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 100, audit: false, readOnly: true, everyAgent: true, appliedFields: {"reply_offset": ""} },
   { name: "procedure.locate", group: "procedure", method: "locate", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 150, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
-  { name: "procedure.match", group: "procedure", method: "match", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 150, audit: false, readOnly: true, everyAgent: true },
+  { name: "procedure.match", group: "procedure", method: "match", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 150, audit: false, readOnly: true, everyAgent: true, appliedFields: {"page": ""} },
   { name: "procedure.record_run", group: "procedure", method: "recordRun", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 150, audit: false, readOnly: false },
   { name: "procedure.revise", group: "procedure", method: "revise", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 300, audit: true, readOnly: false },
   { name: "profile.activity", group: "profile", method: "activity", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 80, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },

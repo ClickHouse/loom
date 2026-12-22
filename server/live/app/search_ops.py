@@ -12,8 +12,8 @@ source_limit`. Each leg reads at most its share of the search's row budget, the 
 `top_k` and `knowledge_live_search_max_hits`, and the rows fill the budget leg by leg;
 the connected sources' search has its own cap and budget. One window, taken before the
 live sources are read, bounds the whole search. The words are every searcher's, so an
-error the target answers with a code is that search's own and never opens the breaker
-that the source's operations share.
+error the target answers with, a code or a SQLSTATE, is that search's own and never opens
+the breaker that the source's operations share.
 
 A row is served only with an id and an http or https URL, within the hit bounds of
 `cards`; any other is dropped and counted in the leg's `withheld.unplaceable`, so no
@@ -73,13 +73,14 @@ def _runner(engine: str) -> Runner | None:
 
 async def _searched(runner: Runner, leg: Leg, ctx: LegContext, /) -> EngineAnswer:
     """`runner`'s answer to a search leg. The search's words, which any searcher sends,
-    can make the target answer with an error code (a needle or a pattern the statement
-    refuses), so such an error is the search's own and frees the breaker's probe, as an
-    ad hoc statement's does; a dropped connection or a stalled read still counts."""
+    can make the target answer with an error of its own (a needle or a pattern the
+    statement refuses), so such an error is the search's own and frees the breaker's
+    probe, as an ad hoc statement's does; a dropped connection or a stalled read still
+    counts."""
     try:
         return await runner(leg, ctx)
     except LegFailure as e:
-        if e.code is not None:
+        if e.answered:
             e.breaker = False
         raise
 

@@ -335,6 +335,14 @@ def _erasure_change(
     )
 
 
+async def record_erasure_again(input: ErasureRequestInput, erasure_id: str, actor: str) -> None:
+    """Write the record of erasure `erasure_id` for a run outside its saga (`loom
+    reconcile` running or requeuing it), before that run's first write: the record
+    `begin_erasure` writes, under the same record id, so an outbox that holds it keeps
+    its one row. GovernanceOutboxUnavailable when it cannot be written."""
+    await governance_journal.record(_erasure_change(input, erasure_id, actor))
+
+
 async def begin_erasure(
     input: ErasureRequestInput, *, erasure_id: str | None = None, detail: str = ""
 ) -> tuple[ErasureRequestInput, RequestRow, str, datetime]:

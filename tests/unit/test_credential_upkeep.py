@@ -138,6 +138,18 @@ async def test_each_pass_keeps_the_audit_key_first_and_counts_when_that_fails(
     assert result.overdue == 3
 
 
+async def test_a_pass_with_no_sealing_root_keeps_no_audit_key(
+    monkeypatch: pytest.MonkeyPatch, world: dict[str, Any]
+) -> None:
+    """Fails when a deployment with no sealing root, which stores nothing, tries the audit
+    key each pass and logs its refusal."""
+    monkeypatch.setattr(settings, "sealing_secret", "")
+    monkeypatch.setattr(settings, "sealing_kms_key", "")
+    monkeypatch.setattr(settings, "credential_max_age_days", 30)
+    result = await upkeep.run_pass()
+    assert world["kept"] == [] and result.overdue == 3
+
+
 def test_a_reading_older_than_two_intervals_stops_reporting() -> None:
     credential_age.set_overdue({"source": 2}, at=100.0)
     assert credential_age.readings(now=100.0 + credential_age.FRESH_FOR_S - 1) == {"source": 2}

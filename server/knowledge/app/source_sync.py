@@ -311,7 +311,7 @@ _PICTURES_CHECKED = "pictures_checked"
 _CHECKS_AT_ONCE = 10  # not a setting: a bound on one turn's requests at once
 # How far behind the listing's start the stamp stays: a file the store stamps just
 # before the listing but indexes just after it is listed again next turn.
-_STAMP_SKEW_S = 60.0  # not a setting: a margin on the store's own indexing delay
+STAMP_SKEW_S = 60.0  # not a setting: a margin on the store's own indexing delay
 # How long before the pass's deadline a document's model reads stop, so its writes,
 # their audit rows and the turn's state write finish inside the pass.
 _MINE_MARGIN_S = 30.0  # not a setting: time for the writes after the last read
@@ -478,6 +478,9 @@ class TurnResult:
     deferred: int = 0
     unconverted: int = 0
     skipped: int = 0
+    # Listed items `sync_item` skipped unfetched: their stored copy has the listed revision
+    # and address. The turn's own count, for a kind's log line; not recorded.
+    unchanged: int = 0
     # Files written with their comments cut at the bound, or without them unread.
     comments_cut: int = 0
     comments_unread: int = 0
@@ -517,7 +520,7 @@ class TurnResult:
     # (`_org_full`); None: no limit to hold back for.
     org_room: int | None | _Unread = _Unread.UNREAD
     # What legal holds cover where the source's documents live, read once a turn when a
-    # retirement first asks (`_turn_holds`); None: they could not be read.
+    # retirement first asks (`turn_holds`); None: they could not be read.
     holds: HeldSet | None | _Unread = _Unread.UNREAD
     # Why files were unconverted: reason -> count.
     reasons: dict[str, int] = field(default_factory=dict)
@@ -552,6 +555,10 @@ class TurnResult:
     # The turn began a walk that lists the source in full over many turns (a Slack
     # channel's): like a full turn, it starts a full listing (`changes_from`).
     walk_began: bool = False
+    # A kind that lists each item whole at its own times (github): this turn ended such a
+    # listing, and every item has had one, so the copies' fields are read as after a full
+    # listing (`catalog_probe.record_fields`).
+    listed_whole: bool = False
     # A kind's own bookkeeping, written into the sync state as it is.
     kind_state: dict[str, Any] = field(default_factory=dict)
     # A mirrored source's mirror, once its turn knows it: the state the turn derived
@@ -1516,7 +1523,7 @@ async def _sync_turn(
         if turn.status != "ok":
             _mirror_failure(src, result)
         return turn
-    if turn.full and turn.complete and turn.status == "ok":
+    if (turn.full or turn.listed_whole) and turn.complete and turn.status == "ok":
         # Past the turn's lease, read beside the pass: the fields of the copies a whole
         # listing left.
         catalog_probe.record_fields(src, read=turn.documents_seen)
@@ -1821,6 +1828,10 @@ def _turn_of(src: KnowledgeSource) -> Callable[..., Awaitable[TurnResult]]:
         # `_syncable` keeps such a source out; reaching here is a bug, never a folder turn.
         raise ValueError(f"this build does not sync a {src.access} {src.kind!r} source")
     kind = src.kind
+    if kind == "github":
+        from server.knowledge.app import source_sync_github
+
+        return source_sync_github.turn
     if kind == "linear":
         from server.knowledge.app import source_sync_linear
 
@@ -2178,7 +2189,7 @@ async def purge_replaced(src: KnowledgeSource, turn: TurnResult) -> None:
     ready = [u for u, (revision, _) in queue.items() if revision != _HEAD_UNREAD]
     if not ready:
         return
-    held = await _turn_holds(src, turn)
+    held = await turn_holds(src, turn)
     if held is None:
         return
     for uri in [u for u in ready if held.covers(src.name, u)]:
@@ -2302,9 +2313,11 @@ def newest_first(
 ) -> list[Any]:
     """Listed items by their revision time, newest first: the `modifiedTime` of each item,
     or of the listed metadata `key` gives for it, an item without one last and ties in
-    listing order. Every kind's turn handles its items in this order: a turn cut at its
-    document bound has written the newest, and its next turn, which lists again, starts at
-    the newest it did not write, so an item edited meanwhile moves to the front."""
+    listing order. Every kind's turn handles its items in this order (a github turn lists
+    each repository from its stamp, oldest change first, and resumes at its last whole page
+    instead): a turn cut at its document bound has written the newest, and its next turn,
+    which lists again, starts at the newest it did not write, so an item edited meanwhile
+    moves to the front."""
     return sorted(items, key=lambda item: str(key(item).get("modifiedTime") or ""), reverse=True)
 
 
@@ -2433,7 +2446,7 @@ def capped(newest: str, listed_at: datetime) -> str:
     listed again rather than skipped by the next incremental turn."""
     if not newest:
         return ""
-    cap = listed_at - timedelta(seconds=_STAMP_SKEW_S)
+    cap = listed_at - timedelta(seconds=STAMP_SKEW_S)
     try:
         seen = datetime.fromisoformat(newest)
     except ValueError:
@@ -2506,10 +2519,14 @@ async def retire_absent(
     gone: Callable[[str], Awaitable[bool | None]],
     run: Pass,
     turn: TurnResult,
+    *,
+    copies: Sequence[dict[str, str]] | None = None,
 ) -> None:
     """Retire the source's documents whose item a complete listing lacks, or that
     sit at an address that is no longer their item's. `listed` maps each listed
-    item's id to its address. An item missing from the listing is looked up first
+    item's id to its address; `copies` are the documents judged, those of the part of
+    the source the listing covered, every one the turn read (`turn.copies`) when not
+    given. An item missing from the listing is looked up first
     with `gone(id)`: a listing paged while items changed can miss one, so only an
     item the store reports gone counts. `gone` answers False when the lookup fails
     (nothing is retired) and None when the turn must stop (it records why), which ends
@@ -2526,11 +2543,11 @@ async def retire_absent(
     even when the lookups spent the pass's time: each already counted in the pass's
     document bound, which bounds them as it bounds the lookups. A stop asked for ends
     them (`PassStopped`)."""
-    docs = turn.copies
+    docs = turn.copies if copies is None else copies
     if docs is None:
         # A full turn reads every copy before it lists; a keyed read cannot say what is absent.
         raise RuntimeError("retire_absent needs the turn's read of every copy")
-    held = await _turn_holds(src, turn)
+    held = await turn_holds(src, turn)
     if held is None:
         return
     namespace = home(src)[0]
@@ -2661,7 +2678,7 @@ async def _retire_moved(src: KnowledgeSource, uri: str, run: Pass, turn: TurnRes
         uri,
         document_removals.decided_for(src, "lookup"),
         run.pass_id,
-        await _turn_holds(src, turn),
+        await turn_holds(src, turn),
     )
     turn.removed += retired
     turn.deferred += deferred
@@ -2851,6 +2868,7 @@ async def sync_item(
     if _gate_keeps(src, f, uri, prior, turn, unchanged=unchanged, meta=meta):
         return True  # never fetched, never written, none of the pass bound
     if unchanged:
+        turn.unchanged += 1
         turn.waits.pop(file_id, None)
         _forget_held(turn, file_id)
         if prior and prior.get("links_behind"):
@@ -3332,6 +3350,14 @@ def _stopped_disabled(turn: TurnResult) -> bool:
     return True
 
 
+def forget_files(turn: TurnResult, file_ids: Iterable[str]) -> None:
+    """Drop the waits and the records of held writes of files a kind's turn settles
+    without `sync_item`: ones its own rule leaves out, or its listing no longer names."""
+    for file_id in file_ids:
+        turn.waits.pop(file_id, None)
+        _forget_held(turn, file_id)
+
+
 def give_up(f: dict[str, Any], turn: TurnResult, reason: str) -> str:
     """A file refused for good: unconverted now, and recorded as given up on its
     revision, so later passes skip it without a fetch or any of the bound until it
@@ -3633,21 +3659,20 @@ async def write_document(
     suppressor: suppression.Suppressor | None = None,
 ) -> bool:
     """Write one item (`f`: its `id`, `name`, `modifiedTime`, with an original its
-    `mimeType`, and what the upstream says of it: `createdTime`, `author` and
-    `item_type`, each stamped when known (`source_fields.stamped`); a chat item's
-    `channel_name`) at `uri` in the source's home (`domain.home`) with
-    `knowledge.upsert`, as the sync worker: tagged `source-kind:design_doc`,
-    `source:<name>`, in a mirror `source-id:<id>`, and the managed tags of its card and
-    facets (`card_tags.stamp`: a served source's `repo:<id>` among them), class
-    `imported`, with the source's kind and name, the item's id and revision and the
-    conversion in its metadata, and the permission list its turn read (`unread` outside a
-    mirror). The item's link at the store
-    (`webViewLink`) and its change time (`modifiedTime`) are the document's source link
-    and source date when a write would store them (`source_fields`); an item whose link
-    or revision is not one is written without. False, writing nothing, when another
-    writer took the address, or the source's exclusion list came to name it, while the
-    item was fetched: the check before the fetch is seconds old by now. `hidden`: the
-    passages an extracted file hid, stored with the text; its description is taken from
+    `mimeType`, and what the upstream says of it: `createdTime`, `author` and `item_type`,
+    each stamped when known (`source_fields.stamped`); a chat item's `channel_name`) at
+    `uri` in the source's home (`domain.home`) with `knowledge.upsert`, as the sync worker:
+    tagged `source-kind:design_doc`, `source:<name>`, in a mirror `source-id:<id>`, its
+    kind's own tags (`kind_tags`), and the managed tags of its card and facets
+    (`card_tags.stamp`: a served source's `repo:<id>` among them), class `imported`, with
+    the source's kind and name, the item's id and revision and the conversion in its
+    metadata, and the permission list its turn read (`unread` outside a mirror). The item's
+    link at the store (`webViewLink`) and its change time (`modifiedTime`) are the
+    document's source link and source date when a write would store them (`source_fields`);
+    an item whose link or revision is not one is written without. False, writing nothing,
+    when another writer took the address, or the source's exclusion list came to name it,
+    while the item was fetched: the check before the fetch is seconds old by now. `hidden`:
+    the passages an extracted file hid, stored with the text; its description is taken from
     the text without them. `turn_map`: a meeting or chat item's, stored after its row
     (`discussion_writes.write_item`). `source_date`: the item's time, stored as the source
     date instead of `modifiedTime`. `description`: stored as given instead of one taken
@@ -3673,6 +3698,7 @@ async def write_document(
     tags = ["source-kind:design_doc", source_tag(src.name)]
     if not served(src):
         tags.append(tag)  # its `source-id:<id>`
+    tags.extend(kind_tags)
     # A rolling source's copy says so, and when it was derived: its window counts from then.
     window = rolling.rolling_of(src)
     metadata: dict[str, Any] = {
@@ -3775,7 +3801,7 @@ async def _held_or_none(src: KnowledgeSource) -> HeldSet | None:
         return None
 
 
-async def _turn_holds(src: KnowledgeSource, turn: TurnResult) -> HeldSet | None:
+async def turn_holds(src: KnowledgeSource, turn: TurnResult) -> HeldSet | None:
     """The gate's held set in a gated turn, else `_held_or_none`, read once a turn."""
     if (gate := source_gate.current()) is not None:
         return gate.held
@@ -4816,6 +4842,7 @@ async def _write_mined(
 __all__ = [
     "CHECKS_HELD_REASON",
     "REQUEST_WORKER",
+    "STAMP_SKEW_S",
     "WORKER",
     "NoPromptTurn",
     "Pass",
@@ -4826,6 +4853,7 @@ __all__ = [
     "client_error",
     "counted",
     "file_gone",
+    "forget_files",
     "full_due",
     "give_up",
     "hold_for_checks",
@@ -4844,6 +4872,7 @@ __all__ = [
     "stored_copies_with_room",
     "sync_file",
     "sync_item",
+    "turn_holds",
     "valid_stamp",
     "vendor_failure",
     "wait",

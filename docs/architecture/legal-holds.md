@@ -198,9 +198,34 @@ today's statement where none is active:
   user's own originals of the namespace that no stored version of a held document names
   ([erasures and legal holds](#erasures-and-legal-holds)).
 
+The privacy purge of documents (`document_purge.purge_documents`) is a fourth reader,
+whoever calls it: the `knowledge_document_purge` worker, a person's erasure and its
+release runner, the attribution opt-out, the held-value purge, a source's purges and its
+rolling documents' older versions. Its originals step deletes an original or extraction
+artifact of the versions it purged only when no live document, open upload or open job
+needs it and no stored version of a document under an active hold of the namespace names
+it: the head, an older version whose row is stored, or the head of a deleted document
+(`legal_holds.held_originals`). A purge in a mirror reads the holds of the namespace the
+mirror belongs to, after its registry row. The read sits next to the delete and is made
+only for the originals nothing else needs: one keyed read of the holds where none is
+active, with no read of documents, and one statement over the namespace's stored versions
+where one is. An original no held document names goes in a held namespace too. A kept
+original keeps its catalog row, its upload records and its bytes, and nothing is written
+for it.
+
+A released hold keeps no original at this step, which reads active holds only. Where a
+person's erasure waits on the held document, its release runner purges the document's
+versions through the same step, which deletes the original unless something still needs
+it or a document under another active hold names it. An original no erasure waits on
+stays while a live head names it, and is otherwise the original-blob GC's once the
+namespace has no active hold.
+
 When the holds can't be read, the org's namespaces of that batch purge nothing and the
 pass notes a failure. The old-tombstone purge and blob GC read them again at their next
 pass; the retired-version purge walks past them and reads them again at its next sweep.
+The privacy purge of documents raises before the delete of an original it could not
+check and before it reaches `loom.documents`, so it answers no address of the slice done
+and its caller runs the slice again.
 
 ## The release leg
 
@@ -220,6 +245,7 @@ records that no active hold covers any more:
    | `slack`, `optout`             | remove while the source's opt-out reaction is set, or when the source is gone or no longer active; cancel once the reaction was cleared; keep when the source's controls cannot be read.                                                                                                                                                                         |
    | `slack`, `credential_revoked` | remove while the revoked-token clock that wrote the record still runs (it began no later than the record's `changed_at`), or when the source is gone or no longer active; cancel once that clock stopped, whether a newer one runs or none, since a newer one's purge hands the document again once it is due; keep when the source's sync state cannot be read. |
    | `slack`, `excluded_author`    | remove while the source's `exclude_authors` still names every entry that left the copy's messages out (the entries the record's `rule_id` holds, a member or bot id as its sha256), or when the source is gone or no longer active; cancel once the list drops one of them; keep when the source's controls cannot be read.                                      |
+   | `linear`, `channel_change`    | remove: the record was written when the document's team, or the team its issue moved into, is private or no longer seen by the key, or when its customer requests left a namespace that is no longer restricted; a later full listing writes the document again if the source may read it by then.                                                               |
 
 2. A restorable remove retires only what the sync worker wrote: a head that carries the
    source's tag, was written by the sync and is older than the deferral. A head a person
@@ -563,9 +589,11 @@ then holds what the user wrote after the erasure, so the step erases no original
 and stamps no document. Under the filter by address the replay of a user erasure keeps
 the user's upload records of the originals the held documents name, as the erasure's own
 run does, and the catalog rows of a held namespace.
+A replay after a ClickHouse restore deletes no original's object, so a held document's
+original stays as the bucket holds it.
 
 The step and the census read the kept originals with one statement
-(`_originals_sql(held=True, stored=True)`). Under the Postgres authority each statement
+(`originals_sql(held=True, stored=True)`). Under the Postgres authority each statement
 on the user's upload records binds a list of its own:
 
 | Statement                                           | Binds                                                                             | Takes or counts                                                                          |

@@ -37,7 +37,7 @@ from server.auth import aliases, authz, machines
 from server.auth.jwt import AuthInfo
 from server.auth.org_view import admits_org_wide, org_wide_view
 from server.code.app import person_rows
-from server.core import leases, pg
+from server.core import governance_journal, leases, pg
 from server.core.background import bounded_gather
 from server.core.ch import decision_reads, get_client
 from server.core.datetimes import naive_utc_now
@@ -1024,13 +1024,16 @@ def in_reach(scope: SpeakerScope, key: MemoryKey) -> bool:
 
 
 async def _drop_answer_caches(org: str, namespaces: Collection[str]) -> None:
-    """The cached answers that may quote the purged decisions, of every namespace named."""
+    """The cached answers that may quote the purged decisions, of every namespace named:
+    deleted inside the removal path `erasure.request`, as quorum writes, on every route
+    that calls it, with no record of its own. The write-mark bumps run outside it."""
     names = sorted(set(namespaces))
     if not names:
         return
-    await graph_steps.delete_llm_response_cache_by_namespace(org, names)
-    await graph_steps.delete_ask_precedents_by_namespace(org, names)
-    await graph_steps.delete_code_answers_by_namespace(org, names)
+    with governance_journal.journalled_by("erasure.request"):
+        await graph_steps.delete_llm_response_cache_by_namespace(org, names)
+        await graph_steps.delete_ask_precedents_by_namespace(org, names)
+        await graph_steps.delete_code_answers_by_namespace(org, names)
     from server.core import namespace_write_marks
 
     for ns in names:

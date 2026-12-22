@@ -1,4 +1,5 @@
 import { useRef, type ReactNode } from "react";
+import { Checkbox } from "@clickhouse/click-ui/Checkbox";
 import { Link } from "@clickhouse/click-ui/Link";
 import { NumberField } from "@clickhouse/click-ui/NumberField";
 import { PasswordField } from "@clickhouse/click-ui/PasswordField";
@@ -25,6 +26,9 @@ import {
   isRolling,
   keptWithoutRetention,
   KIND_OPTIONS,
+  LINEAR_DATA_SETS,
+  LINEAR_SCOPE_OPTIONS,
+  linearTeams,
   MAX_BACKFILL_DAYS,
   MAX_GDRIVE_ITEMS,
   MINE_DECISIONS_HELP,
@@ -39,6 +43,7 @@ import {
   sharedOnlyKind,
   slackChannelCap,
   STORE_WORDS,
+  toggleLinearInclude,
   WAITING_HEADING,
   type PlaceNoun,
   type SourceForm,
@@ -122,8 +127,45 @@ function SourceFileTypes({ form, set }: { form: SourceForm; set: SetField }) {
   );
 }
 
+/** A tracker source's teams (unless it reads the whole workspace) and the data sets each
+ *  reads; customer requests only on a restricted namespace (`restricted`). */
+function LinearTeamFields({ form, set, restricted }: { form: SourceForm; set: SetField; restricted: boolean }) {
+  return (
+    <>
+      {form.linearScope === "teams" && (
+        <TextAreaField
+          id="ksrc-teams"
+          label="Teams (keys such as ENG, or team ids, one per line)"
+          rows={3}
+          className="font-mono"
+          value={form.teams}
+          onChange={(v) => set("teams", v)}
+        />
+      )}
+      <fieldset>
+        <legend className="mb-1.5 block text-xs font-medium text-text-muted">Data sets to read</legend>
+        <div className="flex flex-wrap gap-4">
+          {LINEAR_DATA_SETS.filter((o) => restricted || o.value !== "customer_requests").map((o) => (
+            <Checkbox
+              key={o.value}
+              label={o.label}
+              checked={form.linearInclude.includes(o.value)}
+              onCheckedChange={() => set("linearInclude", toggleLinearInclude(form.linearInclude, o.value))}
+            />
+          ))}
+        </div>
+        <p className="mt-1 text-xs text-text-muted">
+          A private team's issues are left out.
+          {restricted ? "" : " Customer requests are offered on a restricted namespace only."}
+        </p>
+      </fieldset>
+    </>
+  );
+}
+
 /** The chosen kind's ids and filters, as the server's config for that kind takes them. */
-function SourceFields({ form, set }: { form: SourceForm; set: SetField }) {
+function SourceFields({ form, set, restricted }: { form: SourceForm; set: SetField; restricted: boolean }) {
+  if (linearTeams(form)) return <LinearTeamFields form={form} set={set} restricted={restricted} />;
   switch (form.kind) {
     case "gdrive":
       return (
@@ -371,6 +413,7 @@ export function SourceRegistrationFields({
   destination,
   repos,
   slackPrivate,
+  restricted = false,
 }: {
   form: SourceForm;
   set: SetField;
@@ -386,6 +429,8 @@ export function SourceRegistrationFields({
   repos: readonly CodeRepoSummary[];
   /** A shared slack source's Private channels section, under its channels. */
   slackPrivate?: ReactNode;
+  /** The namespace is restricted: a tracker source may read customer requests. */
+  restricted?: boolean;
 }) {
   const whoami = useStore((s) => s.whoami);
   const connected = form.credentialMode === "connected";
@@ -490,7 +535,15 @@ export function SourceRegistrationFields({
                 ? "Who can read the copies depends on the provider and on this account. Check states it."
                 : accessRuleWords({ reader_policy: "collection_wide" }, noun).policy}
             </p>
-            {!sharedOnlyKind(form.kind) && (
+            {form.kind === "linear" && form.credentialMode === "shared" && (
+              <ChoiceGroup
+                label="Read"
+                value={form.linearScope}
+                onChange={(value) => set("linearScope", value)}
+                options={LINEAR_SCOPE_OPTIONS}
+              />
+            )}
+            {!sharedOnlyKind(form.kind) && !linearTeams(form) && (
               <ChoiceGroup
                 label="Select content"
                 value={form.inputMode}
@@ -501,7 +554,7 @@ export function SourceRegistrationFields({
                 ]}
               />
             )}
-            {form.inputMode === "links" && !sharedOnlyKind(form.kind) ? (
+            {form.inputMode === "links" && !sharedOnlyKind(form.kind) && !linearTeams(form) ? (
               <>
                 <TextAreaField
                   id="ksrc-links"
@@ -521,7 +574,7 @@ export function SourceRegistrationFields({
                 {form.kind === "gdrive" && <SourceFileTypes form={form} set={set} />}
               </>
             ) : (
-              <SourceFields form={form} set={set} />
+              <SourceFields form={form} set={set} restricted={restricted} />
             )}
             {form.kind === "slack" && form.credentialMode === "shared" && slackPrivate}
             {/* A connected account's copies are mirrored, which are never mined: no switch.

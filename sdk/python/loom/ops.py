@@ -8337,6 +8337,7 @@ PAST_TIME_OPS: dict[str, tuple[tuple[str, ...], str]] = {
 # of each `entries` item is written `entries[].<name>`.
 APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "audit.list": {"document": "", "document_day": "", "document_source": "", "reply_offset": ""},
+    "code.bisect_candidates": {"page": ""},
     "code.review_brief": {"order": "", "reply_offset": ""},
     "code.repo.set_documents": {
         "auto_anchor_exclude": "",
@@ -8354,7 +8355,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     },
     "conversation.search": {"page": ""},
     "cost.summary": {"measures": "", "reply_offset": ""},
-    "decision.precedents": {"namespaces": ""},
+    "decision.precedents": {"namespaces": "", "page": ""},
     "decision.record": {"depends_on": "", "supersedes": ""},
     "erasure.list": {"person_email": "", "reply_offset": ""},
     "facts.traverse": {"closure": "", "reply_offset": ""},
@@ -8529,6 +8530,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "replaces": "",
     },
     "memory.export_evidence": {"own": "own", "reply_offset": ""},
+    "memory.demonstrate": {"page": ""},
     "memory.for_file": {"include_documents": "", "reply_offset": ""},
     "memory.search": {"exclude_tags": "", "since": "", "tags_every": "", "until": ""},
     "memory.search_trace": {"exclude_tags": "", "tags_every": "", "reply_offset": ""},
@@ -8536,6 +8538,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "memory.set_from_messages": {"source_class": ""},
     "namespace.worklist": {"upstream_key": "", "reply_offset": ""},
     "ops.capabilities": {"cursor": ""},
+    "procedure.match": {"page": ""},
     "run.active": {"my_repos": "", "pr_number": "", "reply_offset": ""},
     "search.query": {
         "block_types": "",
@@ -8901,6 +8904,8 @@ class AssistantAskOutput(TypedDict, total=False):
     unknown_names: NotRequired[list[str]]
     searched: NotRequired[list[str]]
     coverage: NotRequired[Optional["Coverage"]]
+    wrapped_up: NotRequired[bool]
+    not_checked: NotRequired[list["AssistantNotChecked"]]
     completion: NotRequired[Optional["AssistantCompletion"]]
 
 
@@ -9136,6 +9141,13 @@ class ValidBasis(TypedDict, total=False):
     stated: NotRequired[int]
     anchor: NotRequired[int]
     first_write: NotRequired[int]
+
+
+class AssistantNotChecked(TypedDict, total=False):
+    "A call an answer asked for after it began wrapping up, which was not sent."
+
+    op: Required[str]
+    label: Required[str]
 
 
 class AssistantCompletion(TypedDict, total=False):
@@ -9740,6 +9752,7 @@ class CodeBisectCandidatesInput(TypedDict, total=False):
     rescan: NotRequired[bool]
     limit: NotRequired[int]
     marks: NotRequired[bool]
+    page: NotRequired[str]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -9770,6 +9783,7 @@ class CodeBisectCandidatesBody(TypedDict, total=False):
     rescan: NotRequired[bool]
     limit: NotRequired[int]
     marks: NotRequired[bool]
+    page: NotRequired[str]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -17052,6 +17066,7 @@ class DecisionPrecedentsInput(TypedDict, total=False):
     top_k: NotRequired[int]
     with_outcome_only: NotRequired[bool]
     namespaces: NotRequired[list[str]]
+    page: NotRequired[str]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -17065,6 +17080,7 @@ class DecisionPrecedentsBody(TypedDict, total=False):
     top_k: NotRequired[int]
     with_outcome_only: NotRequired[bool]
     namespaces: NotRequired[list[str]]
+    page: NotRequired[str]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -24354,6 +24370,7 @@ class KnowledgeSourceKindOptions(TypedDict, total=False):
     rolling_rederive: NotRequired[Optional[bool]]
     private_channels: NotRequired[Optional["KnowledgeSourcePrivateAccess"]]
     audience_attested: NotRequired[Optional[bool]]
+    private_repositories_attested: NotRequired[Optional[bool]]
 
 
 class KnowledgeSourcePrivateAccess(TypedDict, total=False):
@@ -24481,6 +24498,7 @@ class KnowledgeSourceProbe(TypedDict, total=False):
     participants: NotRequired[Literal["", "available", "unavailable"]]
     missing_scope: NotRequired[str]
     users: NotRequired[Optional[int]]
+    repositories: NotRequired[list["KnowledgeSourceRepository"]]
 
 
 class KnowledgeSourceChannel(TypedDict, total=False):
@@ -24497,6 +24515,15 @@ class KnowledgeSourceChannel(TypedDict, total=False):
     followed_since: NotRequired[str]
     pending_since: NotRequired[str]
     confirmed_at: NotRequired[str]
+
+
+class KnowledgeSourceRepository(TypedDict, total=False):
+    "One repository of a github source, as a probe found it."
+
+    repository: Required[str]
+    id: NotRequired[int]
+    private: NotRequired[bool]
+    installed: NotRequired[bool]
 
 
 class KnowledgeSourceAccessRule(TypedDict, total=False):
@@ -24543,6 +24570,7 @@ class KnowledgeSourceCheckOutput(TypedDict, total=False):
     participants: NotRequired[Literal["", "available", "unavailable"]]
     missing_scope: NotRequired[str]
     users: NotRequired[Optional[int]]
+    repositories: NotRequired[list["KnowledgeSourceRepository"]]
 
 
 class KnowledgeSourceExcludeInput(TypedDict, total=False):
@@ -24763,6 +24791,8 @@ class KnowledgeSourceInspectOutput(TypedDict, total=False):
     assignment: NotRequired[Optional["KnowledgeSourceAssignment"]]
     exclusions: NotRequired[list["KnowledgeSourceExclusion"]]
     channels: NotRequired[list["KnowledgeSourceChannel"]]
+    teams: NotRequired[list["KnowledgeSourceTeam"]]
+    teams_total: NotRequired[int]
     backfill_days: NotRequired[Optional[int]]
     read_floor_days: NotRequired[Optional[int]]
     notice: NotRequired[str]
@@ -24865,6 +24895,7 @@ class KnowledgeSourceSync(TypedDict, total=False):
     error: NotRequired[str]
     checks_held: NotRequired[list["DocumentChecksHeld"]]
     checks_held_total: NotRequired[int]
+    repositories: NotRequired[list["KnowledgeSourceRepositoryState"]]
     held_now: NotRequired[Optional[int]]
     dependency_hold: NotRequired[Optional["DependencyHoldOut"]]
     disabled: NotRequired[Optional["KnowledgeSourceDisabled"]]
@@ -24888,6 +24919,18 @@ class KnowledgeSourceSyncFields(TypedDict, total=False):
     dropped: NotRequired[int]
     redactions: NotRequired[dict[str, int]]
     refused: NotRequired[int]
+
+
+class KnowledgeSourceRepositoryState(TypedDict, total=False):
+    "One repository of a github source as its sync passes left it: ids, times and counts."
+
+    repository: Required[str]
+    status: NotRequired[Literal["ok", "no_access", "rate_limited", ""]]
+    reason: NotRequired[str]
+    reset_at: NotRequired[str]
+    last_synced_at: NotRequired[str]
+    stamp: NotRequired[str]
+    documents: NotRequired[int]
 
 
 class DependencyHoldOut(TypedDict, total=False):
@@ -24972,6 +25015,18 @@ class KnowledgeSourceExclusion(TypedDict, total=False):
     source_uri: Required[str]
     document_id: NotRequired[str]
     title: NotRequired[str]
+
+
+class KnowledgeSourceTeam(TypedDict, total=False):
+    "One team of a tracker source of team or workspace items, as its sync turns left it."
+
+    id: Required[str]
+    key: NotRequired[str]
+    name: NotRequired[str]
+    status: NotRequired[str]
+    private: NotRequired[bool]
+    withheld: NotRequired[Optional[int]]
+    documents: NotRequired[Optional[int]]
 
 
 class KnowledgeSourceFollow(TypedDict, total=False):
@@ -25141,6 +25196,8 @@ class KnowledgeSourceEntry(TypedDict, total=False):
     worker: NotRequired[Optional["KnowledgeSourceWorker"]]
     excluded: NotRequired[int]
     channels: NotRequired[list["KnowledgeSourceChannel"]]
+    teams: NotRequired[list["KnowledgeSourceTeam"]]
+    teams_total: NotRequired[int]
     backfill_days: NotRequired[Optional[int]]
     read_floor_days: NotRequired[Optional[int]]
     notice: NotRequired[str]
@@ -27737,12 +27794,12 @@ class LiveReceipt(TypedDict, total=False):
 
 
 class LiveSourceAddInput(TypedDict, total=False):
-    "Register a ClickHouse database for live reads, or re-add one to change it. Loom runs"
+    "Register a ClickHouse or Postgres database for live reads, or re-add one to change"
 
     org: Required[str]
     namespace: Required[str]
     name: Required[str]
-    engine: NotRequired[Literal["clickhouse"]]
+    engine: NotRequired[Literal["clickhouse", "postgres"]]
     credential_mode: NotRequired[Literal["service", "connected", "obo", "none"]]
     host: NotRequired[Optional[str]]
     port: NotRequired[Optional[int]]
@@ -27775,12 +27832,12 @@ class LiveLimits(TypedDict, total=False):
 
 
 class LiveSourceAddBody(TypedDict, total=False):
-    "Register a ClickHouse database for live reads, or re-add one to change it. Loom runs"
+    "Register a ClickHouse or Postgres database for live reads, or re-add one to change"
 
     org: NotRequired[str]
     namespace: NotRequired[str]
     name: Required[str]
-    engine: NotRequired[Literal["clickhouse"]]
+    engine: NotRequired[Literal["clickhouse", "postgres"]]
     credential_mode: NotRequired[Literal["service", "connected", "obo", "none"]]
     host: NotRequired[Optional[str]]
     port: NotRequired[Optional[int]]
@@ -30223,6 +30280,7 @@ class MemoryDemonstrateInput(TypedDict, total=False):
     namespace_scope: NotRequired[Literal["this", "all_mine"]]
     min_margin: NotRequired[float]
     max_block_chars: NotRequired[int]
+    page: NotRequired[str]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -30238,6 +30296,7 @@ class MemoryDemonstrateBody(TypedDict, total=False):
     namespace_scope: NotRequired[Literal["this", "all_mine"]]
     min_margin: NotRequired[float]
     max_block_chars: NotRequired[int]
+    page: NotRequired[str]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -38260,6 +38319,7 @@ class ProcedureMatchInput(TypedDict, total=False):
     tool_boost: NotRequired[float]
     utility_weight: NotRequired[Optional[float]]
     goal: NotRequired[Optional[str]]
+    page: NotRequired[str]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -38281,6 +38341,7 @@ class ProcedureMatchBody(TypedDict, total=False):
     tool_boost: NotRequired[float]
     utility_weight: NotRequired[Optional[float]]
     goal: NotRequired[Optional[str]]
+    page: NotRequired[str]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 

@@ -110,6 +110,9 @@ async def handle_search(input: SearchInput) -> SearchOutput:
         if version == parked.PAGE_VERSION_RECENT:
             page = await parked.search_query_recent_page(input, found)
             return page if page is not None else _page_expired(input)
+        if found[2].get("op"):
+            # Another op's cut parked it: its hits are that op's items, which only it serves.
+            return _page_expired(input)
         # The pages above run on their first call's stored arguments, which a setting
         # lowered since must not refuse; a memory page searches with this call's own.
         check_search_limits(
