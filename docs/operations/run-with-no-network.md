@@ -68,9 +68,9 @@ Fill the directory on a machine that has the network:
 
   Each command fetches the alias's files at their pinned revision, checks them, runs the
   model once and prints its directory. `fetch` takes `bge-small` (the model
-  `LOOM_EMBEDDING_MODEL=local` names), `bge-base` or `minilm`; `fetch-reranker` takes
-  `jina-v1-tiny` or `jina-v1-turbo`. Without the variable the files go to `var/models`
-  under the working directory.
+  `LOOM_EMBEDDING_MODEL=local` names), `bge-base`, `minilm`, `arctic-m-v2` or
+  `qwen3-0.6b`; `fetch-reranker` takes `jina-v1-tiny` or `jina-v1-turbo`. Without the
+  variable the files go to `var/models` under the working directory.
 
 - **On Loom Lite**, one start with the network fetches the embedding model before the
   server starts. A reranker is fetched by the first search that names `builtin:local`
