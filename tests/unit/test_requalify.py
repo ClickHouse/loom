@@ -211,6 +211,42 @@ def test_a_lost_word_is_owed_until_one_run_proves_every_word_owed() -> None:
     assert conformance.REQUALIFY_KEY not in fixed
 
 
+@pytest.mark.parametrize(
+    "unjudged",
+    [
+        "live:reader:rate_limited",
+        "reader:timeout",
+        "live:deadline",
+        "deadline",
+        "live:harness_error",
+        "harness_error",
+        "fixtures_missing",
+    ],
+)
+@pytest.mark.parametrize("verdict", ["live:duplicate_id", "live:deadline:lookup", "count"])
+def test_a_run_that_could_not_judge_a_word_owes_nothing_and_keeps_its_proof(
+    unjudged: str, verdict: str
+) -> None:
+    """Fails when a run that could not judge a word an earlier run proved, such as one cut
+    by an upstream rate limit or its deadline, owes the word, so one transient failure
+    raises the requalify incident; erases the earlier proof, so a later verdict that
+    fails the word owes nothing; or when a verdict is read as a run that could not
+    judge."""
+    proven = _run({}, _report(**_BOTH), NOW)
+    kept = _BOTH["removal_evidence"]
+    cut = _run(proven, _report(listing=("failed", unjudged), removal_evidence=kept), NOW + DAY)
+    assert _words(cut)["listing"] == ("failed", unjudged)
+    assert conformance.REQUALIFY_KEY not in cut
+    assert cut[conformance.PROVEN_KEY]["words"] == ["listing", "removal_evidence"]
+    failed = _run(cut, _report(listing=("failed", verdict), removal_evidence=kept), NOW + 2 * DAY)
+    assert conformance.requalify_of(failed, DIGEST)["words"] == ["listing"]  # type: ignore[index]
+    # A word a verdict owes stays owed through a run that could not judge it.
+    still = _run(
+        failed, _report(listing=("failed", unjudged), removal_evidence=kept), NOW + 3 * DAY
+    )
+    assert conformance.requalify_of(still, DIGEST)["words"] == ["listing"]  # type: ignore[index]
+
+
 def test_a_lost_word_drops_the_computed_rung_at_once() -> None:
     """Fails when a report that no longer proves `removal_evidence` leaves the data set
     at `index`, which that word holds up, rather than `rolling`."""

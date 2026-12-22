@@ -168,14 +168,20 @@ async def test_a_probe_the_server_did_not_store_is_said_so_and_the_turn_goes_on(
 
 @pytest.mark.parametrize(
     ("answer", "error"),
-    [(RateLimited("RATE_LIMITED", 30), ""), (LoomError("UNAVAILABLE"), "internal")],
+    [
+        (RateLimited("RATE_LIMITED", 30), ""),
+        (LoomError("UNAVAILABLE"), "internal"),
+        # A server of the release before counts the probe toward the source's room.
+        ({"status": "over_cap"}, ""),
+    ],
 )
 async def test_a_probe_put_that_may_pass_when_asked_again_sends_no_report(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, answer: LoomError, error: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, answer: Any, error: str
 ) -> None:
     """Fails when a put of the probe that a later turn may store, such as one the server
-    paced or did not answer, ends the turn with a report the server would read as a
-    probe the worker did not put, so a word an earlier run proved would be owed."""
+    paced or did not answer, or one a server of the release before kept out at the
+    source's cap, ends the turn with a report the server would read as a probe the
+    worker did not put, so a word an earlier run proved would be owed."""
     monkeypatch.setattr(sync.harness, "qualify", _report())
     loom, backend, digest = _server(tmp_path)
     loom.probe_answer = answer

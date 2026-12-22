@@ -683,7 +683,8 @@ class _Turn:
         refusal of this one put is logged and the last commit says it was not stored;
         what ends a turn at any put ends it here, and the last commit then carries no
         report, so the next turn qualifies again rather than fail the word on a put
-        that may pass when asked again."""
+        that may pass when asked again. So does `over_cap`, which only a server of the
+        release before answers for the probe, counting it toward the source's room."""
         document = SyncDocument(
             id=canary["document_id"],
             title="Loom access probe",
@@ -706,13 +707,12 @@ class _Turn:
                 raise
             log.warning("source access probe not stored: source=%r code=%s", self.source, e.code)
             return
-        self._canary_put = answer.get("status") == "stored"
+        status = answer.get("status")
+        self._canary_put = status == "stored"
         if not self._canary_put:
-            log.warning(
-                "source access probe not stored: source=%r status=%s",
-                self.source,
-                answer.get("status"),
-            )
+            log.warning("source access probe not stored: source=%r status=%s", self.source, status)
+        if status == "over_cap":
+            self._qualification = None
 
     def _scope(self) -> dict[str, Any]:
         binding = self._binding

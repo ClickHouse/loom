@@ -659,15 +659,9 @@ async def prepare(
             with private_work():
                 plan._reader_subject = reader_subject(auth)
                 await _prepare(plan, sources, plan._reader_subject)
-                plan.discovery_reader = plan.reader
                 if not serves:
                     plan.left_out_sources, plan.sources = plan.sources, {}
-                plan._bindings = tuple(
-                    sorted(
-                        (mirror, source, original)
-                        for (mirror, source), original in plan.sources.items()
-                    )
-                )
+                _bind(plan)
     except Exception:  # noqa: BLE001 — unreadable unconditional evidence must fail closed uniformly
         if not serves:
             # Nothing was to be served, so the plan binds no source and no mirror goes
@@ -680,22 +674,38 @@ async def prepare(
     return plan
 
 
-async def probe_plan(src: KnowledgeSource, reader: ReaderIdentity) -> ReadPlan:
+def _bind(plan: ReadPlan) -> None:
+    """Bind the sources `_prepare` mapped, and the reader it resolved, to `plan`: what
+    each `check` refreshes from."""
+    plan.discovery_reader = plan.reader
+    plan._bindings = tuple(
+        sorted((mirror, source, original) for (mirror, source), original in plan.sources.items())
+    )
+
+
+async def registration(src: KnowledgeSource) -> list[dict[str, Any]]:
+    """The source's own active registration in its namespace, as `prepare` reads the
+    registrations of the namespaces it is asked: what `probe_plan` starts from."""
+    with sequential_reads():
+        rows = await store.active_sources(src.org, [src.namespace], workers=_worker_copies())
+    return [r for r in rows if r["source_id"] == src.source_id]
+
+
+async def probe_plan(
+    src: KnowledgeSource, reader: ReaderIdentity, rows: list[dict[str, Any]]
+) -> ReadPlan:
     """The plan a search of `src.namespace` binds for `src` alone, read as `reader`: a leak
-    probe's synthetic identity, never one a request names. It starts from the source's own
-    registration in its namespace, as `prepare` starts from the registrations of the
-    namespaces it is asked, and `_prepare` maps it to the mirror. The calling request's
-    auth is the plan's: a worker's commit, whose writer role on the namespace admits the
-    source as it admits a reader there."""
+    probe's synthetic identity, never one a request names. It starts from `rows`, the
+    source's own registration in its namespace (`registration`), as `prepare` starts from
+    the registrations of the namespaces it is asked, and `_prepare` maps it to the
+    mirror. The calling request's auth is the plan's: a worker's commit, whose writer role
+    on the namespace admits the source as it admits a reader there."""
     plan = ReadPlan(src.org)
     plan._auth = current_auth()
     plan._fixed_reader = reader
-    with sequential_reads():
-        rows = await store.active_sources(src.org, [src.namespace], workers=_worker_copies())
     with sequential_reads(), private_work():
-        await _prepare(plan, [r for r in rows if r["source_id"] == src.source_id], "")
-    plan.discovery_reader = plan.reader
-    plan._bindings = tuple(sorted((m, s, o) for (m, s), o in plan.sources.items()))
+        await _prepare(plan, rows, "")
+    _bind(plan)
     return plan
 
 

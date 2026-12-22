@@ -19,7 +19,7 @@ import logging
 import secrets
 from collections.abc import Mapping
 from datetime import timedelta
-from typing import Final, NamedTuple
+from typing import Any, Final, NamedTuple
 
 from server.auth.reader_identity import ReaderIdentity
 from server.core.ch import query_tag, sequential_reads
@@ -115,15 +115,18 @@ async def _probe(src: KnowledgeSource, uri: str, canary: Mapping[str, str]) -> W
     with sequential_reads():
         if await documents.get_one(src.org, home, uri, own_write=True) is None:
             return failed("not_stored")
+    # Each reader's plan starts from this one read of the registry; its check reads it
+    # again, as a search's does.
+    rows = await source_access.registration(src)
     candidate = candidate_of(home, uri)
     refused, member = _readers(canary)
     for case, reader in refused:
-        read = await _read_as(src, reader, candidate)
+        read = await _read_as(src, reader, rows, candidate)
         if read is None:
             return failed("unread")
         if read.admitted:
             return failed(case)
-    read = await _read_as(src, member, candidate)
+    read = await _read_as(src, member, rows, candidate)
     if read is None:
         return failed("unread")
     if not read.admitted:
@@ -137,13 +140,17 @@ class _Read(NamedTuple):
 
 
 async def _read_as(
-    src: KnowledgeSource, reader: ReaderIdentity, candidate: dict[str, str]
+    src: KnowledgeSource,
+    reader: ReaderIdentity,
+    rows: list[dict[str, Any]],
+    candidate: dict[str, str],
 ) -> _Read | None:
-    """The plan a search binds for `src` read as `reader`, and what its check serves of
-    `candidate`; None for a plan that bound no source or whose read failed, which admits
-    nothing to anyone, so a refusal it answers proves nothing."""
+    """The plan a search binds for `src` from its registration `rows`, read as `reader`,
+    and what its check serves of `candidate`; None for a plan that bound no source or
+    whose read failed, which admits nothing to anyone, so a refusal it answers proves
+    nothing."""
     with query_tag(ROUTE):  # the check before this one set its own tag
-        plan = await source_access.probe_plan(src, reader)
+        plan = await source_access.probe_plan(src, reader, rows)
     admitted = await plan.check([candidate])
     if plan.failed or plan.unread or not plan.sources:
         return None

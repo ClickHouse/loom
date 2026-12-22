@@ -3862,13 +3862,10 @@ async def _request_qualification(
             raise _paused(fresh)
         state = await _read_state(fresh)
         stamp = _request_stamp()
-        asked: dict[str, Any] = {
-            schedule.QUALIFY_REQUESTED_KEY: stamp,
-            conformance.UNREPORTED_KEY: None,
-        }
+        asked: dict[str, Any] = {schedule.QUALIFY_REQUESTED_KEY: stamp}
         if not domain.json_object(state.get("detail", "")).get("requested_at"):
             asked |= {"requested_at": stamp, "full": False}
-        await _update_state(fresh, state, asked)
+        await _update_state(fresh, state, asked, dropped=(conformance.UNREPORTED_KEY,))
     return KnowledgeSourceSyncNowOutput(name=src.name, enabled=True, starts_after="", copies="kept")
 
 
@@ -4015,11 +4012,17 @@ async def _read_state(src: KnowledgeSource) -> dict[str, str]:
 
 
 async def _update_state(
-    src: KnowledgeSource, state: dict[str, str], changes: dict[str, Any]
+    src: KnowledgeSource,
+    state: dict[str, str],
+    changes: dict[str, Any],
+    *,
+    dropped: Sequence[str] = (),
 ) -> None:
-    """Merge `changes` into the sync state `state` read under the lease, keeping its
-    stamp."""
+    """Merge `changes` into the sync state `state` read under the lease, without the keys
+    `dropped`, keeping its stamp."""
     detail = domain.json_object(state.get("detail", ""))
+    for key in dropped:
+        detail.pop(key, None)
     detail.update(changes)
     await store.write_state(
         src.org,

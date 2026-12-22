@@ -194,8 +194,11 @@ maps, so no reader holds either. The worker puts that document after the harness
 before the listing, its access list naming the member and the group, keeps its id out of
 the listing's absence check, and says on the turn's last commit whether the put was
 stored (`canary_put`). The probe takes none of the source's room: the put stores it at
-the cap, and the source's own documents are counted without it. When that commit's
-report passes `document_permissions`, the server reads the copy as three readers:
+the cap, and the source's own documents are counted without it. A server of the release
+before counts it, so at the cap it answers the probe's put `over_cap`; the worker reads
+that as a put a later turn may store, as one that was paced, and its last commit carries
+no report. When that commit's report passes `document_permissions` under the assigned
+digest, the server reads the copy as three readers:
 
 | Case         | Reader                                      | Served |
 | ------------ | ------------------------------------------- | ------ |
@@ -222,7 +225,8 @@ The claim records the canary in the sync state (`qualify_turn`), one write under
 namespace's sources lease. A spec that runs no qualification sends no report, so while
 the digest has no stored report, two turns in a row that named a canary and ended with
 no report stop the claims naming one (`qualify_unreported`); the second turn retries a
-put that was paced or not answered. Once the digest has a stored report, claims name
+put that was paced, not answered or kept out at the cap. Once the digest has a stored
+report, claims name
 one again, and a namespace admin's request clears the count, so the turns it asks name
 one for up to two more turns.
 
@@ -236,11 +240,16 @@ access list.
 
 A stored report that no longer proves a word an earlier live run under the same digest
 proved sets `requalify` in the source's sync state: the digest, the words owed, when and
-the run's reason. A `document_permissions` pass no probe judged says nothing of the
-upstream: a probe that read nothing (`unread`), or none that ran (`leak_probe_pending`),
-as for a source whose access was widened to the namespace or a turn whose claim an
-older build answered. It stores the word unproven and owes nothing for it, but the
-earlier proof stands (`qualify_proven`), so a later run that fails the word owes it. A
+the run's reason. A run that could not judge a word says nothing of the upstream: a
+reader's error, an upstream rate limit included (`reader:<code>`,
+`live:reader:<code>`), the run's deadline (`deadline`, `live:deadline`), a harness that
+could not run (`harness_error`, `live:harness_error`), fixtures it could not read
+(`fixtures_<rule>`), and a `document_permissions` pass no probe judged: a probe that
+read nothing (`unread`), or none that ran (`leak_probe_pending`), as for a source whose
+access was widened to the namespace or a turn whose claim an older build answered. It
+stores the word unproven and owes nothing for it, but the earlier proof stands
+(`qualify_proven`), so a later run whose verdict fails the word (a live check's
+`live:<rule>`, a criterion's rule or a probe's case) owes it. A
 later report keeps `requalify`, adding any word it lost too, until one proves every owed
 word, which clears it; a report of another digest owes nothing. A source read
 namespace-wide owes no `document_permissions`, even after a probe failed it while the

@@ -686,7 +686,6 @@ async def _qualify_noted(
                 "holder": _holder(claim),
                 "reason": qualify.reason,
                 "canary": qualify.canary.model_dump(),
-                "issued_at": utc_now().replace(microsecond=0).isoformat(),
             }
         await store.write_state(
             src.org,
@@ -1056,17 +1055,22 @@ async def _canary_probed(
 ) -> tuple[Mapping[str, Any], WordResult | None]:
     """The access probe the turn's claim recorded, read on its last commit (`{}` for any
     other commit, and for a turn whose claim recorded none), and the leak probe of it,
-    run when the report that commit carries passes `document_permissions`: failed
-    `not_put` when the worker did not store it. No probe for a report that does not
-    pass the word. The copy is retired once the commit's state write lands
-    (`_probe_retired`).
+    run when the report that commit carries, of the assigned digest, passes
+    `document_permissions`: failed `not_put` when the worker did not store it. No probe
+    for a report that does not pass the word, nor for another digest's, which is not
+    stored. The copy is retired once the commit's state write lands (`_probe_retired`).
     It runs under the commit's sources lease, which every source write of the namespace
     waits for: three read plans and their checks, once a day for each mirrored source,
     so the probe's outcome lands in the same state write as the report it judges."""
     qualified = _claimed_qualification(turn.detail, turn.holder) if input.done else {}
     document_id = _canary_id(qualified)
     report = input.qualification
-    if not document_id or report is None or not conformance.proves_permissions(report):
+    if (
+        not document_id
+        or report is None
+        or report.spec_digest != turn.config.profile_digest
+        or not conformance.proves_permissions(report)
+    ):
         return qualified, None
     if not input.canary_put:
         return qualified, leak_probe.failed("not_put")
@@ -1126,7 +1130,7 @@ def _record_qualification(
     after = conformance.contract_recorded(
         after, input.contract, profile_digest=digest, done=input.done
     )
-    if qualified:
+    if _canary_id(qualified):
         after[conformance.TURN_KEY] = {"canary": qualified["canary"]}
         if input.qualification is None:
             after = conformance.unreported(after, digest)

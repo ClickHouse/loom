@@ -77,8 +77,9 @@ def test_a_copy_only_its_member_reads_proves_the_word(
 ) -> None:
     """Fails when a copy whose list names the member and the group alone is not proven,
     when one of the probe's own reads runs under another query tag than the probe's, as
-    one after a `check` would under the check's, or when the commit's tag is not its
-    own again once the probe ends."""
+    one after a `check` would under the check's, when the probe reads the registry for
+    each reader's plan rather than once, or when the commit's tag is not its own again
+    once the probe ends."""
     tags: list[tuple[str, str]] = []
     registry, copy_row = world.active_sources, leak_probe.documents.get_one
 
@@ -101,9 +102,10 @@ def test_a_copy_only_its_member_reads_proves_the_word(
         return result.outcome, current_query_tag()
 
     assert asyncio.run(run()) == ("proven", "knowledge.source.worker.commit")
-    # Each plan's own refresh in its check keeps the check's tag.
-    planned = [("registry", leak_probe.ROUTE), ("registry", "knowledge.mirror.check")]
-    assert tags == [("copy", leak_probe.ROUTE), *planned * 3]
+    # One read starts the three plans; each plan's own refresh in its check keeps the
+    # check's tag.
+    checked = [("registry", "knowledge.mirror.check")] * 3
+    assert tags == [("copy", leak_probe.ROUTE), ("registry", leak_probe.ROUTE), *checked]
     # The member is read as a mirror reader reads, with no listing.
     assert world.listing_reads == [[]] * len(world.listing_reads)
 

@@ -95,7 +95,6 @@ def test_a_mirrored_turn_names_an_access_probe_and_records_it(
         "holder": turns._holder(answer.claim),
         "reason": "first",
         "canary": canary.model_dump(),
-        "issued_at": world.now.isoformat(),
     }
     assert answer.claim not in str(recorded)  # the claim is a secret; its holder is not
     assert src.access == "mirrored"
@@ -148,6 +147,7 @@ def test_the_last_commit_probes_the_access_probe_and_retires_it(
         (False, "passing", ("failed", "leak_probe:not_put")),
         (True, "failing", ("failed", "grant_missing")),
         (True, "none", None),
+        (True, "other_digest", None),
     ],
 )
 def test_a_probe_runs_only_on_a_put_probe_and_a_passing_report(
@@ -159,7 +159,8 @@ def test_a_probe_runs_only_on_a_put_probe_and_a_passing_report(
     stored: tuple[str, str] | None,
 ) -> None:
     """Fails when a probe the worker did not store is read as proven, when a probe runs
-    for a report that does not pass the word, or when the probe is left in the mirror."""
+    for a report that does not pass the word, or for one of another digest, which is not
+    stored, or when the probe is left in the mirror."""
     _mirrored(world)
     answer = ops._claim(features=CANARY)
     sent: dict[str, Any] = {"canary_put": put}
@@ -173,6 +174,8 @@ def test_a_probe_runs_only_on_a_put_probe_and_a_passing_report(
             "reason": "grant_missing",
         }
         sent["qualification"] = failing
+    elif report == "other_digest":
+        sent["qualification"] = _passing(spec_digest="cd" * 32)
     ops._done(answer.claim, **sent)
     assert probe.probed == []
     assert len(probe.retired) == 1
@@ -366,13 +369,15 @@ def test_an_admins_request_names_the_probe_again_after_turns_with_no_report(
 ) -> None:
     """Fails when a namespace admin's request leaves the access probe off after two
     probed turns ended with no report, as two puts in a row that were paced would, so the
-    requested run holds `document_permissions` pending until a nightly run; or when a
-    spec that still sends no report gets a probe on more turns than the count allows."""
+    requested run holds `document_permissions` pending until a nightly run; when it
+    leaves the count's key in the sync state rather than remove it; or when a spec that
+    still sends no report gets a probe on more turns than the count allows."""
     _mirrored(world)
     for _ in range(conformance.UNREPORTED_TURNS):
         ops._done(ops._claim(features=CANARY).claim)
         world.tick(ops.INTERVAL)
     _ask(qualify=True)
+    assert conformance.UNREPORTED_KEY not in world.detail()
     for _ in range(conformance.UNREPORTED_TURNS):
         asked = ops._claim(features=CANARY)
         qualify = asked.source.qualify
@@ -539,6 +544,22 @@ def test_a_commit_of_another_claims_turn_probes_nothing(
     assert probe.probed == [] and probe.retired == []
     assert _permissions(world) == ("failed", conformance.LEAK_PROBE_PENDING)
     assert world.detail()[conformance.TURN_KEY] == other
+
+
+def test_a_record_of_this_claim_that_names_no_probe_probes_nothing(
+    world: ops._World, mirror: Any, probe: _Probe
+) -> None:
+    """Fails when a last commit fails, so the turn can never end, on a record of its own
+    claim that names no access probe, as a later build might write one."""
+    _mirrored(world)
+    answer = ops._claim(features=CANARY)
+    detail = world.detail()
+    bare = {k: v for k, v in detail[conformance.TURN_KEY].items() if k != "canary"}
+    world.states["notes"]["detail"] = json.dumps({**detail, conformance.TURN_KEY: bare})
+    ops._done(answer.claim, qualification=_passing(), canary_put=True)
+    assert probe.probed == [] and probe.retired == []
+    assert _permissions(world) == ("failed", conformance.LEAK_PROBE_PENDING)
+    assert world.detail()[conformance.TURN_KEY] == bare
 
 
 @pytest.mark.parametrize(

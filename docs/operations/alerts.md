@@ -414,11 +414,15 @@ Causes and remedies:
   `source access probe not stored` with the server's code or status for each refused
   put.
 
-A pass no probe judged stores the word unproven and owes nothing, so it raises no
-incident of its own: a probe that read nothing (`leak_probe:unread`: its registry, lease
+A run that could not judge a word stores it unproven and owes nothing, so it raises no
+incident of its own: a reader's error, an upstream rate limit included
+(`reader:<code>`, `live:reader:<code>`), the run's deadline (`deadline`,
+`live:deadline`), a harness or fixtures that could not run (`harness_error`,
+`fixtures_<rule>`), a probe that read nothing (`leak_probe:unread`: its registry, lease
 or copy read failed), and a run with no probe (`leak_probe_pending`: the source reads
 namespace-wide, its worker puts no probe, or a replica of the release before answered
-the claim). A later run that fails the word where an earlier run proved it owes it. A
+the claim). A later run whose verdict fails the word where an earlier run proved it
+owes it. A
 source whose access is widened to the namespace owes `document_permissions` no longer,
 so the next report it stores clears an incident that word alone held. Each probe
 failure logs `source leak probe failed` with its case.

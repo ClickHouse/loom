@@ -12,9 +12,11 @@ A turn qualifies on a namespace admin's request, then while no report holds for 
 digest, and once a day after a live one (`qualify_due`). A `document_permissions` pass is
 held until the server's leak probe of the turn's access probe confirms it
 (`leak_probe`). A run that no longer proves a word the last run that read it under the
-same digest proved sets `requalify` until a later run proves it again; a pass no probe
-judged reads nothing of the upstream and owes nothing, and a source read namespace-wide,
-which no probe judges, owes no `document_permissions`.
+same digest proved sets `requalify` until a later run proves it again. A run that could
+not judge a word (a reader's error such as an upstream rate limit, the deadline, a
+harness or fixtures that could not run, a pass no probe judged) says nothing of the
+upstream and owes nothing, and a source read namespace-wide, which no probe judges, owes
+no `document_permissions`.
 
 A worker's done commit also carries the contract its spec declares (data sets, lag bounds,
 terms, credential mode), stored for the assigned digest beside the report. A contract of
@@ -84,12 +86,11 @@ MAX_REPORT_BYTES: Final = 8192
 # not a setting: a digest a turn reported on is not asked for again sooner, so a report
 # that was not stored, or failed on what a later run may not meet, costs one run a day.
 RETRY_AFTER_S: Final = 86_400
-# The failures a later run of the same spec may not meet: a live check's, which read the
-# upstream as it was then, a reader's error, fixtures as the worker found them mounted,
-# the run's deadline and a harness that could not run. A criterion's verdict on the
-# recording stands until the spec changes, `live_ops`'s `deadline:<op>` included.
-_RETRIED_PREFIXES: Final = ("live:", "reader:", "fixtures_")
-_RETRIED: Final = frozenset({"deadline", "harness_error"})
+# The failures of a run that could not judge its word, a criterion's or its live check's
+# (`live:<failure>`): a reader's error, fixtures as the worker found them mounted, the
+# run's deadline and a harness that could not run. None says anything of the upstream.
+_UNJUDGED_PREFIXES: Final = ("reader:", "fixtures_")
+_UNJUDGED_FAILURES: Final = frozenset({"deadline", "harness_error"})
 # The failures of a run whose time ran out. A reader that waits longer between requests
 # than the run's bound allows meets them on every run.
 _TIMED_OUT: Final = frozenset(
@@ -108,16 +109,16 @@ LEAK_PROBE_PENDING: Final = "leak_probe_pending"
 PROBE_UNREAD: Final = "leak_probe:unread"
 # The reasons of a `document_permissions` result no leak probe judged: none ran, or its
 # own reads failed. Neither says anything of the upstream.
-_UNJUDGED: Final = frozenset({LEAK_PROBE_PENDING, PROBE_UNREAD})
-# {holder, reason, canary, issued_at}: the qualification a claim handed out, until that
-# turn's last commit, which keeps only {canary}; the source's next claim retires the
-# canary a record names and drops it.
+_UNPROBED: Final = frozenset({LEAK_PROBE_PENDING, PROBE_UNREAD})
+# {holder, reason, canary}: the qualification a claim handed out, until that turn's last
+# commit, which keeps only {canary}; the source's next claim retires the canary a record
+# names and drops it.
 TURN_KEY: Final = "qualify_turn"
 # {digest, words, at, reason}: the words the stored report no longer proves that an
 # earlier report under the same digest proved.
 REQUALIFY_KEY: Final = "requalify"
 # {digest, words}: the words the last run that read them proved under the digest, kept
-# through a report no leak probe judged, so a later run that fails one owes it.
+# through a report whose run could not judge them, so a later run that fails one owes it.
 PROVEN_KEY: Final = "qualify_proven"
 # {digest, turns}: how many turns of the digest in a row named an access probe and ended
 # with no report, as every turn of a spec that runs no qualification does.
@@ -138,10 +139,19 @@ Status = Literal["stored", "other_digest", "not_last_commit"]
 Reason = Literal["first", "retry", "request", "nightly"]
 
 
+def _unjudged_failure(reason: str) -> bool:
+    """Whether a failure's `reason` says its run could not judge the word."""
+    failure = reason.removeprefix("live:")
+    return failure in _UNJUDGED_FAILURES or failure.startswith(_UNJUDGED_PREFIXES)
+
+
 def _retried(report: QualificationReport) -> bool:
-    """Whether the report failed a word on what a later run may not meet."""
+    """Whether the report failed a word on what a later run may not meet: a live check's
+    verdict, which read the upstream as it was then, or a run that could not judge the
+    word. A criterion's verdict on the recording stands until the spec changes,
+    `live_ops`'s `deadline:<op>` included."""
     return any(
-        r.outcome == "failed" and (r.reason in _RETRIED or r.reason.startswith(_RETRIED_PREFIXES))
+        r.outcome == "failed" and (r.reason.startswith("live:") or _unjudged_failure(r.reason))
         for r in report.results
     )
 
@@ -275,14 +285,17 @@ def requalify_of(detail: Mapping[str, Any], profile_digest: str) -> Mapping[str,
 
 
 def _unjudged(stored: Mapping[str, Any]) -> frozenset[str]:
-    """`document_permissions` when the stored report holds it as no leak probe judged it:
-    none ran, as for a source read namespace-wide or a turn whose claim a build without
-    the probe answered, or the probe's own reads failed. Either says nothing of the
-    upstream, so the word is stored unproven and owes nothing."""
+    """The words the stored report holds failed by a run that could not judge them: a
+    reader's error, an upstream rate limit included, the deadline, a harness that could
+    not run or fixtures it could not read (`_unjudged_failure`), and a
+    `document_permissions` pass no leak probe judged, none having run, as for a source
+    read namespace-wide or a turn whose claim a build without the probe answered, or its
+    own reads having failed. None says anything of the upstream, so the word is stored
+    unproven and owes nothing."""
     return frozenset(
         r["word"]
         for r in stored["results"]
-        if r["word"] == PERMISSIONS and r["reason"] in _UNJUDGED
+        if r["outcome"] == "failed" and (r["reason"] in _UNPROBED or _unjudged_failure(r["reason"]))
     )
 
 
@@ -309,11 +322,12 @@ def _requalified(
     mirrored: bool,
 ) -> None:
     """Set `after`'s `requalify` to the words the new report does not prove that the last
-    run that read them proved (`_last_proven`), but for one no leak probe judged
+    run that read them proved (`_last_proven`), but for one the new run could not judge
     (`_unjudged`), or that a `requalify` of the digest still owed; drop it once the new
     report proves them all. A source not `mirrored` owes no `document_permissions`: no
     probe judges a copy read namespace-wide. A `requalify` that still owes a word keeps
-    when it was set and why. A word no probe judged stays among the words last proven."""
+    when it was set and why. A word the run could not judge stays among the words last
+    proven."""
     held = requalify_of(before, profile_digest)
     owed = set(held.get("words") or ()) if held is not None else set()
     proven = proven_words(after[REPORT_KEY], profile_digest)
@@ -391,7 +405,7 @@ def permissions_state(
             continue
         if result.outcome == "proven":
             return "proven"
-        if result.reason.startswith("leak_probe:") and result.reason != PROBE_UNREAD:
+        if result.reason.startswith(f"{PROBE_REASON}:") and result.reason != PROBE_UNREAD:
             return "probe_failed"
     return "unproven"
 

@@ -52,8 +52,32 @@ def test_a_contract_row_is_written_on_a_change_and_daily_while_set(
     assert catalog_stats.contract_due(newest, body, NOW) is due
 
 
+class _Budget:
+    """A pass budget spent after `reads` namespaces' states are read."""
+
+    def __init__(self, reads: int) -> None:
+        self.left = reads
+
+    def exhausted(self) -> bool:
+        self.left -= 1
+        return self.left < 0
+
+
+@pytest.fixture
+def cursor(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """The governance pass's cursor: what the last pass left, then what this one leaves."""
+    held: dict[str, Any] = {}
+
+    def left(key: str, value: Any) -> None:
+        held[key] = value
+
+    monkeypatch.setattr(catalog_stats.pass_context, "resume_key", held.get)
+    monkeypatch.setattr(catalog_stats.pass_context, "set_cursor_key", left)
+    return held
+
+
 def test_one_insert_writes_the_due_rows_of_the_worker_sources(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, cursor: dict[str, Any]
 ) -> None:
     """Fails when a source no worker subject is assigned gets a row, when a source whose
     row is current is written again, or when a row lands outside the source's own
@@ -64,14 +88,14 @@ def test_one_insert_writes_the_due_rows_of_the_worker_sources(
         org="acme", namespace="team", name="drive", kind="gdrive", source_id="s-drive"
     )
     states = {
-        ("acme", "team", owed.name): {"detail": json.dumps({conformance.REQUALIFY_KEY: OWED})},
-        ("acme", "team", "quiet"): {"detail": "{}"},
+        owed.name: {"detail": json.dumps({conformance.REQUALIFY_KEY: OWED})},
+        "quiet": {"detail": "{}"},
     }
     asked: list[Any] = []
     written: list[list[Any]] = []
 
-    async def read_states_across(sources: dict[Any, str], **_: Any) -> dict[Any, Any]:
-        asked.append(sorted(sources))
+    async def read_states(org: str, namespace: str, names: dict[str, str]) -> dict[str, Any]:
+        asked.append((org, namespace, sorted(names)))
         return states
 
     async def newest_contracts(orgs: list[str], **_: Any) -> dict[Any, Any]:
@@ -80,19 +104,65 @@ def test_one_insert_writes_the_due_rows_of_the_worker_sources(
     async def write_stats(rows: list[Any], **_: Any) -> None:
         written.append(list(rows))
 
-    monkeypatch.setattr(catalog_stats.source_store, "read_states_across", read_states_across)
+    monkeypatch.setattr(catalog_stats.source_store, "read_states", read_states)
     monkeypatch.setattr(catalog_stats.catalog_store, "newest_contracts", newest_contracts)
     monkeypatch.setattr(catalog_stats.catalog_store, "write_stats", write_stats)
-    assert asyncio.run(catalog_stats.write_contracts([owed, quiet, native])) == 1
-    assert asked == [[("acme", "team", owed.name), ("acme", "team", "quiet")]]
+    srcs = [owed, quiet, native]
+    assert asyncio.run(catalog_stats.write_contracts(srcs, budget=_Budget(1))) is True  # type: ignore[arg-type]
+    assert asked == [("acme", "team", sorted([owed.name, "quiet"]))]
     [[row]] = written
     assert (row["kind"], row["namespace"], row["home_namespace"]) == ("contract", "team", "team")
     assert (row["source_id"], row["body"]) == (owed.source_id, SET)
+    assert cursor == {catalog_stats.CONTRACT_CURSOR: None}
+
+
+def test_a_spent_budget_leaves_the_next_namespaces_to_the_next_pass(
+    monkeypatch: pytest.MonkeyPatch, cursor: dict[str, Any]
+) -> None:
+    """Fails when the phase reads a namespace's states once its budget is spent, drops the
+    rows of the namespaces it read, or starts the next pass anywhere but at the first
+    namespace this one left, so a namespace late in the order is never read."""
+    names = ("alpha", "beta", "gamma")
+    srcs = [dataclasses.replace(_assigned(), namespace=ns, source_id=f"s-{ns}") for ns in names]
+    asked: list[str] = []
+    written: list[list[Any]] = []
+
+    async def read_states(org: str, namespace: str, named: dict[str, str]) -> dict[str, Any]:
+        asked.append(namespace)
+        return {n: {"detail": json.dumps({conformance.REQUALIFY_KEY: OWED})} for n in named}
+
+    async def newest_contracts(orgs: list[str], **_: Any) -> dict[Any, Any]:
+        return {}
+
+    async def write_stats(rows: list[Any], **_: Any) -> None:
+        written.append([r["namespace"] for r in rows])
+
+    monkeypatch.setattr(catalog_stats.source_store, "read_states", read_states)
+    monkeypatch.setattr(catalog_stats.catalog_store, "newest_contracts", newest_contracts)
+    monkeypatch.setattr(catalog_stats.catalog_store, "write_stats", write_stats)
+
+    def run(reads: int) -> bool:
+        return asyncio.run(catalog_stats.write_contracts(srcs, budget=_Budget(reads)))  # type: ignore[arg-type]
+
+    assert run(1) is False
+    assert asked == ["alpha"] and written == [["alpha"]]
+    assert cursor == {catalog_stats.CONTRACT_CURSOR: ["acme", "beta"]}
+    assert run(2) is False
+    assert asked == ["alpha", "beta", "gamma"] and written[-1] == ["beta", "gamma"]
+    assert cursor == {catalog_stats.CONTRACT_CURSOR: ["acme", "alpha"]}
+    # A namespace the cursor names that no longer holds such a source starts at the next.
+    cursor[catalog_stats.CONTRACT_CURSOR] = ["acme", "bravo"]
+    assert run(3) is True
+    assert asked[-3:] == ["gamma", "alpha", "beta"]
+    assert cursor == {catalog_stats.CONTRACT_CURSOR: None}
 
 
 def test_the_contract_phase_waits_for_the_fleet_and_a_failure_stops_nothing(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """Fails when the phase reads before every replica runs the stats table's migration,
+    raises a failed read or write into the pass, or leaves a namespace without marking
+    the pass behind."""
     calls: list[str] = []
     noted: list[str] = []
 
@@ -104,8 +174,10 @@ def test_the_contract_phase_waits_for_the_fleet_and_a_failure_stops_nothing(
         calls.append("sources")
         return []
 
-    async def write(srcs: Any) -> int:
-        raise RuntimeError("insert refused")
+    async def write(srcs: Any, *, budget: Any) -> bool:
+        if failing:
+            raise RuntimeError("insert refused")
+        return False
 
     monkeypatch.setattr(catalog_leg.catalog_stats, "require_stats_fleet", fleet)
     monkeypatch.setattr(catalog_leg, "probe_sources", sources)
@@ -113,12 +185,20 @@ def test_the_contract_phase_waits_for_the_fleet_and_a_failure_stops_nothing(
     monkeypatch.setattr(
         catalog_leg.pass_context, "note_failure", lambda e, what: noted.append(what)
     )
-    ready = False
-    asyncio.run(catalog_leg.contract_phase(object(), None))
+
+    def phase() -> catalog_leg.Tally:
+        tally = catalog_leg.Tally()
+        asyncio.run(catalog_leg.contract_phase(object(), None, stop_at=0.0, tally=tally))  # type: ignore[arg-type]
+        return tally
+
+    ready, failing = False, True
+    assert not phase().behind
     assert calls == ["fleet"] and noted == []
     ready = True
-    asyncio.run(catalog_leg.contract_phase(object(), None))
+    assert not phase().behind
     assert calls == ["fleet", "fleet", "sources"] and noted == ["catalog contract"]
+    failing = False
+    assert phase().behind and noted == ["catalog contract"]
 
 
 def test_the_gauge_is_one_unlabelled_census_point(monkeypatch: pytest.MonkeyPatch) -> None:

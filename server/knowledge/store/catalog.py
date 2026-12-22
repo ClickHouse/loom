@@ -831,7 +831,9 @@ async def newest_clocks(
 
 
 async def write_stats(rows: Sequence[StatRow], *, ch: _CHClient | None = None) -> None:
-    """One insert of one generation: every row of one source and one `computed_at`."""
+    """One insert of `rows`: a generation, every row of one source and one `computed_at`,
+    or the `contract` rows of many sources one pass writes (`catalog_stats.write_contracts`),
+    each its own source's newest."""
     if rows:
         await (ch or _default_client()).insert(TABLE_STATS, [dict(r) for r in rows])
 

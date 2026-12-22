@@ -13404,8 +13404,10 @@ in ClickHouse as before.
      `request` or `nightly` turn as any other. A worker of N against N-1 reads no
      `canary` and puts nothing. A claim N answered whose puts or last commit an N-1
      replica serves: N-1 counts the access probe toward the source's cap, so at the cap
-     it answers the probe's put `over_cap` and the commit reads `not_put`; N-1 stores
-     the report with the pass held `leak_probe_pending`, neither probes nor retires the
+     it answers the probe's put `over_cap`, which a worker of N reads as a put a later
+     turn may store, as one that was paced: the last commit carries no report, so no
+     word is owed and the next claim qualifies again. N-1 stores a last commit's
+     report with the pass held `leak_probe_pending`, neither probes nor retires the
      access probe, and leaves `qualify_turn`; N's next claim of the source finds that
      entry stale, retires its access probe and records its own. A last commit of N
      keeps a `qualify_turn` that names only its turn's access probe, which that commit
