@@ -809,17 +809,19 @@ def unreachable_body(name: str, op: Operation | None, writes: bool) -> dict[str,
 
 
 def context_write_refusal(
-    req_id: Any, op: Operation, toolset: str | None, auth: Any
+    req_id: Any, op: Operation | None, toolset: str | None, auth: Any
 ) -> dict[str, Any] | None:
     """The answer to a direct `tools/call` of ``op`` on a connection whose toolset has a
     `context` part and routes reads only, when ``op`` is not a read (every write, and
     `assistant.ask`, which is not idempotent): the refusal `loom_op` answers there,
-    ledgered as its refusal is, before anything of the call runs. None otherwise:
-    `readonly` alone keeps its rule that every op not hidden is callable by tool name,
-    and a union with a part that writes serves by role. ``auth`` is the verified token
-    (None in open mode)."""
+    ledgered as its refusal is. None otherwise: for a call that names no op or a hidden
+    one, which `_call_tool` answers; on `readonly` alone, which keeps its rule that every
+    op not hidden is callable by tool name; and on a union with a part that writes, which
+    serves by role. ``auth`` is the verified token (None in open mode)."""
+    if op is None or op.read_only or is_hidden(op.name):
+        return None
     parts = _resolved_parts(toolset)
-    if op.read_only or CONTEXT_TOOLSET not in parts or not _reads_only(parts):
+    if CONTEXT_TOOLSET not in parts or not _reads_only(parts):
         return None
     emit_token_refusal(op.name, auth, error_code=UNKNOWN_OP)
     return _result(req_id, unreachable_body(op.mcp_tool_name, op, writes=False), error=True)
@@ -951,13 +953,18 @@ def route(
     `tools/call` for a real op; or `(req, response)` for help, and for the refusal of a
     hidden, unknown or unrouted op, a key the call's kind does not read
     (`_envelope_refusal`), a help query that cannot be listed or a non-object `arguments`.
-    `auth` is the verified token (None in open mode) a refusal is ledgered as.
-    ``toolset`` and ``schema_profile`` are the URL's selectors."""
+    A direct call of a tool whose op `loom_op` would not route on a `context` connection
+    gets the same refusal (`context_write_refusal`), so both come before the call's
+    namespace screen. `auth` is the verified token (None in open mode) a refusal is
+    ledgered as. ``toolset`` and ``schema_profile`` are the URL's selectors."""
     if not isinstance(req, dict) or req.get("method") != "tools/call":
         return req, None
     params = req.get("params")
-    if not isinstance(params, dict) or params.get("name") != LOOM_OP_TOOL_NAME:
+    if not isinstance(params, dict):
         return req, None
+    if params.get("name") != LOOM_OP_TOOL_NAME:
+        op = TOOLS_BY_NAME.get(str(params.get("name") or ""))
+        return req, context_write_refusal(req.get("id"), op, toolset, auth)
     args = params.get("arguments") or {}
     if not isinstance(args, dict):
         return req, None  # `_call_tool` answers INVALID_PARAMS

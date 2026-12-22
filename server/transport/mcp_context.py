@@ -5,7 +5,7 @@ a fixed order, each with one sentence (`CONTEXT_FIELD_DESCRIPTIONS`). Every othe
 of the op's input is on the tool's hidden list, documented in docs/reference/mcp.md, and
 served when sent. The schemas are built from the op's input model alone, so the listing
 is the same for every caller, namespace and source (`tests/unit/test_context_fixed_sets.py`
-holds every option to one list). Leaf module: pure, no I/O.
+holds every option to one list). Pure, no I/O.
 """
 
 from __future__ import annotations
@@ -19,10 +19,8 @@ from server.operations.toolsets import _MCP_CONTEXT_OPS, CONTEXT_TOOLSET, toolse
 from server.transport.mcp_descriptions import CONTEXT_FIELD_DESCRIPTIONS
 from server.transport.mcp_op import LOOM_OP_TOOL_NAME
 from server.transport.mcp_schemas import (
-    _shape_schema,
-    _strip_org_from_input_schema,
     _without_unused_defs,
-    model_schema,
+    shaped_input_schema,
     strip_model_docstring,
 )
 
@@ -144,6 +142,11 @@ def has_context(toolset: str) -> bool:
     return CONTEXT_TOOLSET in toolset_parts(toolset)
 
 
+def context_alone(toolset: str) -> bool:
+    """Whether a resolved toolset is `context` with no other part."""
+    return toolset_parts(toolset) == (CONTEXT_TOOLSET,)
+
+
 def context_input_schema(op: Operation) -> dict[str, Any]:
     """The input schema of ``op``'s tool on a `context` listing: the options of its fixed
     set the op's input holds, in that order, each with its context description and
@@ -151,7 +154,7 @@ def context_input_schema(op: Operation) -> dict[str, Any]:
     required ones among them, and the definitions they reference, without the model
     docstrings the options' descriptions already say."""
     tool = op.mcp_tool_name
-    full = _strip_org_from_input_schema(_shape_schema(model_schema(op.input_model)), op.name)
+    full = shaped_input_schema(op)
     props = full["properties"]
     listed = {
         name: {

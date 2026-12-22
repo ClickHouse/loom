@@ -3,8 +3,9 @@
 With a writer's token: the listing is `loom_search`, `loom_fetch` and `loom_op`; `loom_op`
 serves a read the listing leaves out and refuses a write and `assistant.ask`, and a direct
 call of the write tool is refused the same way, none of them writing anything, while the
-same token writes over HTTP. On `?toolset=core+context` the write through `loom_op` lands
-for the writer and is refused for a viewer. A viewer of one namespace reads, through
+same token writes over HTTP. An admin's `grants.revoke` through `loom_op` is refused and
+the grant stays. On `?toolset=core+context` the write through `loom_op` lands for the
+writer and is refused for a viewer by role. A viewer of one namespace reads, through
 `loom_fetch`, nothing of a document in a namespace it holds no grant on.
 """
 
@@ -67,6 +68,7 @@ async def test_a_context_connection_reads_and_writes_nothing(
     ns = f"ctx-{uuid.uuid4().hex[:6]}"
     writer = mint_test_token(org=ORG, namespaces=[ns], roles=["writer"], subject="writer")
     viewer = mint_test_token(org=ORG, namespaces=[ns], roles=["viewer"], subject="viewer")
+    admin = mint_test_token(org=ORG, namespaces=[ns], roles=["admin"], subject="owner")
     ident = {"org": ORG, "namespace": ns, "agent": "writer"}
     async with httpx.AsyncClient(base_url=control_plane_url, timeout=30) as c:
         body = {**ident, "memory_key": "deploy/window", "value": "Tuesdays"}
@@ -99,10 +101,21 @@ async def test_a_context_connection_reads_and_writes_nothing(
         r = await _post(c, writer, "memory.get", {**ident, "memory_key": "planted"})
         assert r.status_code == 200 and not r.json().get("found"), r.text[:400]
 
+        grant = {"org": ORG, "namespace": ns, "subject": "reader"}
+        r = await _post(c, admin, "grants.create", {**grant, "role": "viewer"})
+        assert r.status_code == 200, r.text[:400]
+        revoked = await _op(c, admin, "grants.revoke", {"namespace": ns, "subject": "reader"})
+        assert revoked["isError"] is True
+        assert revoked["structuredContent"]["code"] == "UNKNOWN_OP", revoked
+        r = await _post(c, admin, "grants.list", {"org": ORG, "namespace": ns})
+        assert r.status_code == 200, r.text[:400]
+        assert "reader" in {row["subject"] for row in r.json()["rows"]}, r.text[:400]
+
         # A connection that joins `context` to `core` routes writes by role.
         joined = {"namespace": ns, "agent": "writer", "memory_key": "joined", "value": "y"}
         denied = await _op(c, viewer, "memory.set", joined, toolset="core+context")
         assert denied["isError"] is True, denied
+        assert denied["structuredContent"]["code"] == "AUTH_INSUFFICIENT", denied
         r = await _post(c, writer, "memory.get", {**ident, "memory_key": "joined"})
         assert r.status_code == 200 and not r.json().get("found"), r.text[:400]
         written = await _op(c, writer, "memory.set", joined, toolset="core+context")

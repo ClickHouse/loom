@@ -62,7 +62,6 @@ from server.operations.toolsets import (
     ASSISTANT_DROPPED_ARGS,
     ASSISTANT_FORCED_ARGS,
     ASSISTANT_NAMED_AGENT_OPS,
-    CONTEXT_TOOLSET,
     PLUGIN_HOOK_OPS,
     SYNTHETIC_TOOL_OPS,
     assistant_ops,
@@ -82,6 +81,7 @@ from server.transport.mcp_config import (
     _READ_SHAPED_VERBS,
 )
 from server.transport.mcp_context import (
+    context_alone,
     context_input_schema,
     has_context,
     in_context_order,
@@ -119,7 +119,6 @@ from server.transport.mcp_runs import CallerSession
 from server.transport.mcp_schemas import (
     _shape_schema,
     _strip_blob_fields_from_knowledge,
-    _strip_org_from_input_schema,
     apply_schema_profile,
     compact_shapes,
     loads_on_demand,
@@ -127,6 +126,7 @@ from server.transport.mcp_schemas import (
     names_plugin_profile,
     plugin_plane,
     resolve_schema_profile,
+    shaped_input_schema,
     strip_model_docstring,
 )
 
@@ -196,10 +196,10 @@ def _synthetic_tool_descriptors(
             d["inputSchema"]["properties"] = {k: v for k, v in props.items() if k not in unlisted}
             if "tags_every" in unlisted:
                 d["description"] = every_tag_to_document_search(d["description"])
-        if d["name"] == _LOOM_SEARCH_TOOL_NAME and CONTEXT_TOOLSET in parts:
+        if d["name"] == _LOOM_SEARCH_TOOL_NAME and has_context(toolset):
             # `context` lists its fixed set; a union, that set plus the other part's fields.
             context = context_input_schema(OPERATIONS_BY_NAME["search.query"])
-            alone = parts == (CONTEXT_TOOLSET,)
+            alone = context_alone(toolset)
             d["inputSchema"] = context if alone else union_input_schema(context, d["inputSchema"])
     return out
 
@@ -686,7 +686,7 @@ def _listing(resolved: str, *, plane: str, plugin: bool) -> tuple[list[Operation
     if plane == "memory":
         ops = [op for op in ops if not op.name.startswith("code.")]
     names = _tool_names(ops, resolved)
-    if plugin or toolset_parts(resolved) == (CONTEXT_TOOLSET,):
+    if plugin or context_alone(resolved):
         return ops, names - {_LOOM_ACTIVATE_TOOL_NAME}
     return ops, names
 
@@ -903,8 +903,7 @@ def _base_input_schema(op: Operation, *, context: bool) -> dict[str, Any]:
     if context and op.name in _MCP_CONTEXT_OPS:
         return context_input_schema(op)
     input_schema: dict[str, Any] = _strip_blob_fields_from_knowledge(
-        op.name,
-        _strip_org_from_input_schema(_shape_schema(model_schema(op.input_model)), op.name),
+        op.name, shaped_input_schema(op)
     )
     if op.name == "code.read":
         for choice in input_schema["properties"]["ranges"]["anyOf"]:
@@ -998,7 +997,7 @@ async def _tools_descriptor(
         descriptors.append(descriptor)
     if not is_assistant(toolset) and not code_only:
         descriptors.extend(_synthetic_tool_descriptors(toolset, listed, writes=writes))
-    if toolset_parts(toolset) == (CONTEXT_TOOLSET,):
+    if context_alone(toolset):
         descriptors = in_context_order(descriptors)
     _with_loading_hints(
         descriptors, _upfront_tools(settings.mcp_always_load_tools, toolset, profile)

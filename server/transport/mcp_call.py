@@ -128,7 +128,6 @@ from server.transport.mcp_ledger import batch_allows_row, emit_token_refusal
 from server.transport.mcp_op import (
     TOOLS_BY_NAME,
     UNKNOWN_OP,
-    context_write_refusal,
     hidden_refusal,
     is_hidden,
     person_field_refusal,
@@ -889,17 +888,11 @@ async def _resolve_connection_tool(
     then its forced arguments and consumer stamped over the model's own and the arguments
     it drops (`run_id`) removed (in place), so the model cannot argue any of them away. A
     token whose `consumer` claim names another consumer keeps its claim
-    (`resolve_consumer_and_source`). On a `context` connection that routes reads only, a
-    tool whose op is not a read is refused as `loom_op` refuses it there: the listing and
-    `loom_op` alone do not bind the connection, since any registry tool resolves by name."""
+    (`resolve_consumer_and_source`)."""
     on_assistant = assistant_connection(toolset)
     set_assistant_call(on_assistant)
     if not on_assistant:
-        tool = await _resolve_tool(req_id, name, auth, client_name, toolset, schema_profile)
-        if isinstance(tool, dict):
-            return tool
-        refused = context_write_refusal(req_id, tool, toolset, auth)
-        return tool if refused is None else refused
+        return await _resolve_tool(req_id, name, auth, client_name, toolset, schema_profile)
     refused = _assistant_refusal(req_id, name, auth)
     if refused is not None:
         return refused

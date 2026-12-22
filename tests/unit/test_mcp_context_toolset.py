@@ -2,8 +2,8 @@
 
 The listing is `loom_search`, `loom_fetch` and `loom_op`, in that order, the same bytes
 for every caller and whatever sources exist. `loom_op` there routes read ops only, and a
-write or `assistant.ask` called by its tool name is refused the same way before anything
-of the call runs. `core+context` and `coding+context` keep their other part's tools and
+write or `assistant.ask` called by its tool name is refused the same way, at the same
+point: before the call's namespace screen, and nothing of the call runs. `core+context` and `coding+context` keep their other part's tools and
 fields and route writes by role.
 """
 
@@ -179,10 +179,27 @@ def test_core_context_serves_the_same_writes_by_role(op_name: str) -> None:
     assert early is None and rewritten["params"]["name"] == op.mcp_tool_name
 
 
+def _direct(tool: str, arguments: dict[str, Any] | None = None) -> dict[str, Any]:
+    params = {"name": tool, "arguments": arguments or {}}
+    return {"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": params}
+
+
+@pytest.mark.parametrize("op_name", _REFUSED)
+def test_a_direct_write_tool_call_on_context_is_refused_as_loom_op_refuses_it(
+    op_name: str,
+) -> None:
+    op = OPERATIONS_BY_NAME[op_name]
+    _, early = mcp_op.route(_direct(op.mcp_tool_name), toolset="context", auth=None)
+    assert early is not None and early["result"]["isError"] is True
+    body = early["result"]["structuredContent"]
+    _refusal_text_holds(body)
+    assert body == classified(mcp_op.unreachable_body(op.mcp_tool_name, op, False), 0)
+    assert f"'{op.mcp_tool_name}'" in body["error"]
+
+
 @pytest.fixture
 def ran(monkeypatch: pytest.MonkeyPatch) -> list[str]:
-    """Each refused op's handler, and every phase of a call after its tool resolves, is a
-    spy: the list names any that ran."""
+    """Each refused op's handler is a spy: the list names any that ran."""
     ran: list[str] = []
     for name in _REFUSED:
         op = OPERATIONS_BY_NAME[name]
@@ -192,59 +209,71 @@ def ran(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 
         replaced = dataclasses.replace(op, handler=_handler)
         monkeypatch.setitem(mcp_call.TOOLS_BY_NAME, op.mcp_tool_name, replaced)
-
-    async def _phase(*_a: Any, **_k: Any) -> Any:
-        ran.append("a later phase")
-
-    for later in ("_session_content_refusal", "_another_cells_org", "_bind_caller_identity"):
-        monkeypatch.setattr(mcp_call, later, _phase)
     return ran
 
 
 @pytest.mark.parametrize("op_name", _REFUSED)
-def test_a_direct_write_tool_call_on_context_is_refused(
+def test_a_direct_write_on_context_is_refused_before_the_screen(
     op_name: str, ran: list[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The read-only rule binds the connection whatever the token's role: a writer's
-    call of a write tool by name is refused as `loom_op` refuses it, ledgered, and
-    nothing of the call runs."""
+    """The read-only rule binds the connection whatever the token's role: an org admin's
+    call of a write tool by name is refused at the point `loom_op` refuses it, before the
+    namespace screen, which would answer ORG_MISMATCH for the other org the call names,
+    ledgered as `loom_op`'s refusal, and nothing of the call runs. On `core+context` the
+    same call meets the screen."""
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from server.auth.jwt import mint_token
+    from server.transport import mcp
+
     ledgered: list[tuple[str, str]] = []
     monkeypatch.setattr(
         mcp_op,
         "emit_token_refusal",
         lambda name, _auth, error_code: ledgered.append((name, error_code)),
     )
+    monkeypatch.setattr(settings, "auth_required", True)
+    monkeypatch.setattr(settings, "identity_provider", "")
+    monkeypatch.setattr(settings, "mcp_auth_mode", "required")
+    app = FastAPI()
+    mcp.attach(app)
+    client = TestClient(app)
+    token = mint_token(
+        subject="ann@example.com", org="acme", namespaces=["team"], roles=["org_admin"]
+    )
     op = OPERATIONS_BY_NAME[op_name]
-    writer = principal(Role.ORG_ADMIN, org="acme", namespaces=("team",))
-    params = {"name": op.mcp_tool_name, "arguments": {"namespace": "team"}}
-    result = asyncio.run(mcp_call._call_tool(1, params, writer, None, "", "context"))["result"]
+
+    def call(toolset: str) -> dict[str, Any]:
+        sent = _direct(op.mcp_tool_name, {"org": "globex", "namespace": "team"})
+        headers = {"Authorization": f"Bearer {token}"}
+        return client.post(f"/mcp?toolset={toolset}", json=sent, headers=headers).json()["result"]
+
+    result = call("context")
     assert result["isError"] is True
     body = result["structuredContent"]
-    _refusal_text_holds(body)
     assert body == classified(mcp_op.unreachable_body(op.mcp_tool_name, op, False), 0)
-    assert f"'{op.mcp_tool_name}'" in body["error"]
     assert ran == [] and ledgered == [(op_name, "UNKNOWN_OP")]
+    assert call("core+context")["structuredContent"]["code"] == "ORG_MISMATCH"
+    assert ran == []
 
 
 @pytest.mark.parametrize("toolset", ["readonly", "core+context", "coding+context", "core"])
 @pytest.mark.parametrize("op_name", _REFUSED)
 def test_direct_calls_keep_their_rule_elsewhere(toolset: str, op_name: str) -> None:
     """`readonly` keeps its rule that a tool not hidden is callable by name, and a union
-    with a part that writes leaves the call to the role check: the tool resolves."""
-    op = OPERATIONS_BY_NAME[op_name]
-    resolved = asyncio.run(
-        mcp_call._resolve_connection_tool(1, op.mcp_tool_name, {}, None, None, toolset)
-    )
-    assert resolved is mcp_call.TOOLS_BY_NAME[op.mcp_tool_name]
+    with a part that writes leaves the call to the role check: the call goes on."""
+    sent = _direct(OPERATIONS_BY_NAME[op_name].mcp_tool_name)
+    assert mcp_op.route(sent, toolset=toolset, auth=None) == (sent, None)
 
 
-def test_a_read_called_by_name_on_context_resolves() -> None:
-    for op_name in ("knowledge.get", "insights.query", "live.query", "memory.get"):
-        op = OPERATIONS_BY_NAME[op_name]
-        resolved = asyncio.run(
-            mcp_call._resolve_connection_tool(1, op.mcp_tool_name, {}, None, None, "context")
-        )
-        assert resolved is op, op_name
+def test_a_read_or_a_hidden_op_called_by_name_on_context_goes_on() -> None:
+    """A read is served on `context`, and a hidden op keeps the answer every connection
+    gives it (OP_NOT_ON_MCP, from the call's tool lookup)."""
+    hidden = next(op for op in ALL_OPERATIONS if mcp_op.is_hidden(op.name) and not op.read_only)
+    for op_name in ("knowledge.get", "insights.query", "live.query", "memory.get", hidden.name):
+        sent = _direct(OPERATIONS_BY_NAME[op_name].mcp_tool_name)
+        assert mcp_op.route(sent, toolset="context", auth=None) == (sent, None), op_name
 
 
 def test_help_on_context_lists_reads_only() -> None:
@@ -278,3 +307,29 @@ def test_a_hidden_search_option_is_served_on_context(monkeypatch: pytest.MonkeyP
     assert result["isError"] is False, result
     assert "ignored_args" not in result["structuredContent"]
     assert len(state["asked"]) == 1
+
+
+def test_a_hidden_fetch_option_is_served_on_context(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A `loom_fetch` on `context` sending an option its listing hides reaches the handler
+    with it, and names none of them in `ignored_args`."""
+    from tests.unit.mcp_probe import serve_probe
+
+    probe = serve_probe(monkeypatch)
+    base = OPERATIONS_BY_NAME["knowledge.get"]
+    seen: list[Any] = []
+
+    async def _handler(inp: Any) -> Any:
+        seen.append(inp)
+        return base.output_model.model_construct()
+
+    served = dataclasses.replace(base, handler=_handler)
+    monkeypatch.setitem(mcp_call.TOOLS_BY_NAME, base.mcp_tool_name, served)
+    arguments = {"namespace": "n", "source_uri": "doc://a", "include_superseded": True}
+    params = {"name": base.mcp_tool_name, "arguments": {"org": "acme", **arguments}}
+    alice = probe["tokens"]["alice"]
+    result = asyncio.run(
+        mcp_call._call_tool(1, params, alice, mcp_session_id="c", toolset="context")
+    )["result"]
+    assert result["isError"] is False, result
+    assert "ignored_args" not in result["structuredContent"]
+    assert [inp.include_superseded for inp in seen] == [True]
