@@ -1620,7 +1620,7 @@ the provider's cache. That build ignores an override of `assistant_prompt_cache`
 `assistant_prompt_cache_ttl` or `assistant_prompt_cache_wait_s`, and its ledger rows
 carry no cache counts. The gate between answers is per process.
 
-Fitted history changes no stored shape ([rule 660](rolling-upgrades.md)). A replica of
+Fitted history changes no stored shape ([rule 665](rolling-upgrades.md)). A replica of
 the build before it names `history_budget_chars` in `ignored_args` (as
 `loom.history_budget_chars` on the chat route), drops `name` and `speaker`, sends the
 history as role turns and refuses one over its context bound. A client tells the builds

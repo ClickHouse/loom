@@ -15127,7 +15127,7 @@ in ClickHouse as before.
      check N's side, and the mixed-version gate checks the listing and the former name
      (`context_listing_across`).
 
-660. **Fitted, labelled caller history** (no migration, no stored form; wire change:
+665. **Fitted, labelled caller history** (no migration, no stored form; wire change:
      `name` and `speaker` on each earlier message, `history_budget_chars` on
      `assistant.ask` and in the chat route's `loom` object, `history_used` on the answer).
      N fits the caller's earlier messages into a budget of UTF-8 bytes and sends them to
