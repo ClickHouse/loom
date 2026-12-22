@@ -277,6 +277,26 @@ def test_python_dotenv_disabled_copies_nothing(
     assert "ZZ_DOTENV_A" not in os.environ
 
 
+@pytest.mark.parametrize("flag", ["1", "TRUE", "t", "Yes", "y", "0", "false", "no", "on", ""])
+def test_python_dotenv_disabled_reads_as_load_dotenv_reads_it(
+    cwd: Path, monkeypatch: pytest.MonkeyPatch, flag: str
+) -> None:
+    """The copy takes each PYTHON_DOTENV_DISABLED value as python-dotenv's `load_dotenv`
+    does, a false one copying the file's line: fails when the two part on any value."""
+    import os
+
+    from dotenv import load_dotenv
+
+    from server.core.env_file import dotenv_copies
+
+    (cwd / ".env").write_text("ZZ_DOTENV_A=file\n")
+    monkeypatch.setenv("PYTHON_DOTENV_DISABLED", flag)
+    copied = "ZZ_DOTENV_A" in dotenv_copies(str(cwd / ".env"))
+    load_dotenv(cwd / ".env", override=False)
+    assert copied == ("ZZ_DOTENV_A" in os.environ)
+    assert copied == (flag.casefold() not in {"1", "true", "t", "yes", "y"})
+
+
 def test_a_value_the_file_fills_from_another_takes_the_environments_first(
     cwd: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -290,34 +310,44 @@ def test_a_value_the_file_fills_from_another_takes_the_environments_first(
     assert os.environ["ZZ_DOTENV_B"] == "shell"
 
 
-def test_a_name_the_file_repeats_in_another_case_keeps_its_first_spelling_on_windows_and_a_loom_name_every_one(
+def test_a_name_the_file_repeats_in_another_case_keeps_its_first_spelling_on_windows(
     cwd: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Where the environment reads a name in any letter case, `load_dotenv` sets its first
-    spelling and skips a later one, and a LOOM_* name keeps every spelling, as `Settings`
-    reads the file: fails when the copy takes a later spelling of another name, or drops
-    one of a LOOM_* name."""
+    spelling and skips a later one: fails when the copy takes a later spelling."""
     from server.core import env_file
 
-    names = ("ZZ_DOTENV_A", "ZZ_DOTENV_B", "ZZ_DOTENV_C", "LOOM_ZZ_DOTENV")
-    for k in names:
+    for k in ("ZZ_DOTENV_A", "ZZ_DOTENV_B", "ZZ_DOTENV_C"):
         monkeypatch.delenv(k, raising=False)
         monkeypatch.delenv(k.lower(), raising=False)
     (cwd / ".env").write_text(
         "ZZ_DOTENV_A=file\nzz_dotenv_a=\nZZ_DOTENV_B=b\n"
         # A bare name sets nothing, so the later spelling is the first one set.
         "ZZ_DOTENV_C\nzz_dotenv_c=c\n"
-        # Every spelling of a LOOM_* name goes in: the last one set wins, as in `Settings`.
-        "LOOM_ZZ_DOTENV=first\nloom_zz_dotenv=last\n"
     )
     monkeypatch.setattr(env_file, "_CASE_BLIND", True)
-    copies = env_file.dotenv_copies(str(cwd / ".env"))
-    assert copies == {
+    assert env_file.dotenv_copies(str(cwd / ".env")) == {
         "ZZ_DOTENV_A": "file",
         "ZZ_DOTENV_B": "b",
         "zz_dotenv_c": "c",
-        "LOOM_ZZ_DOTENV": "first",
-        "loom_zz_dotenv": "last",
     }
     monkeypatch.setattr(env_file, "_CASE_BLIND", False)
     assert env_file.dotenv_copies(str(cwd / ".env"))["zz_dotenv_a"] == ""
+
+
+def test_every_spelling_of_a_loom_name_is_copied_on_windows(
+    cwd: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`Settings` reads every spelling of a LOOM_* name in the file, the last one set
+    winning, so the copy keeps them all where the environment ignores letter case: fails
+    when it drops one."""
+    from server.core import env_file
+
+    for k in ("LOOM_ZZ_DOTENV", "loom_zz_dotenv"):
+        monkeypatch.delenv(k, raising=False)
+    (cwd / ".env").write_text("LOOM_ZZ_DOTENV=first\nloom_zz_dotenv=last\n")
+    monkeypatch.setattr(env_file, "_CASE_BLIND", True)
+    assert env_file.dotenv_copies(str(cwd / ".env")) == {
+        "LOOM_ZZ_DOTENV": "first",
+        "loom_zz_dotenv": "last",
+    }
