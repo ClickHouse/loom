@@ -75,9 +75,13 @@ class Revocation:
     deferred: int = 0
     hold_ids: tuple[int, ...] = ()
     done_at: datetime | None = None
-    # Once done with copies a hold defers: from when the records a hold's release took out
-    # of `deferred` have their copies' read receipts left to delete.
+    # From when the records a hold's release takes out of `deferred` have their copies'
+    # read receipts left to delete: set as the finish begins, or taken from the done entry
+    # a new one replaced.
     released_since: datetime | None = None
+    # Set when the entry replaced a done one whose copies a hold still deferred: the
+    # learned time of that earlier revocation, from which its deferred records count.
+    deferred_since: datetime | None = None
 
     @property
     def key(self) -> str:
@@ -88,7 +92,7 @@ def state_key(source_id: str) -> str:
     return PREFIX + source_id
 
 
-_TIMES: Final = ("learned_at", "due_by", "done_at", "released_since")
+_TIMES: Final = ("learned_at", "due_by", "done_at", "released_since", "deferred_since")
 
 
 def _detail(item: Revocation) -> str:
@@ -133,10 +137,11 @@ def _parsed(row: dict[str, Any]) -> Revocation | None:
         learned, due = parse_iso_aware(d["learned_at"]), parse_iso_aware(d["due_by"])
         done = parse_iso_aware(d["done_at"]) if d["done_at"] else None
         released = parse_iso_aware(d["released_since"]) if d["released_since"] else None
+        held = parse_iso_aware(d["deferred_since"]) if d["deferred_since"] else None
         state, cause = str(row["state_value"]), str(d["cause"])
         if learned is None or due is None or (d["done_at"] and done is None):
             raise ValueError("unreadable time")
-        if d["released_since"] and released is None:
+        if (d["released_since"] and released is None) or (d["deferred_since"] and held is None):
             raise ValueError("unreadable time")
         if state not in _STATES or cause not in CAUSES:
             raise ValueError("unreadable entry")
@@ -165,6 +170,7 @@ def _parsed(row: dict[str, Any]) -> Revocation | None:
             hold_ids=tuple(int(h) for h in d["hold_ids"]),
             done_at=done,
             released_since=released,
+            deferred_since=held,
         )
     except (KeyError, TypeError, ValueError):
         return None

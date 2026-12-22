@@ -818,6 +818,15 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         limit=10,
         ch=c,  # type: ignore[arg-type]
     ),
+    # The probe that sends a done entry's counts and receipt deletes after a release.
+    "revocation release probe": lambda c: document_removals.changed_since(
+        "acme",
+        ["docs"],
+        cause="credential_revoked",
+        source_name="notes",
+        since=_REVOCATION.learned_at,
+        ch=c,  # type: ignore[arg-type]
+    ),
     "retirement switches": lambda c: switched_in(  # type: ignore[arg-type]
         "acme", ["docs", "wiki"], limit=5, ch=c
     ),

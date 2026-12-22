@@ -112,6 +112,7 @@ class World:
         self.state_unread = False
         self.lease = asyncio.Lock()
         self.journals: list[tuple[str, dict[str, Any]]] = []  # (namespace, body) of each record
+        self.count_reads = 0  # reads of the records' state counts
         monkeypatch.setattr(settings, "rolling_revocation_purge_s", 3600)
         monkeypatch.setattr(rp, "is_rolling", self.is_rolling)
         monkeypatch.setattr(rp, "_copies_of", self.copies_of)
@@ -142,6 +143,7 @@ class World:
         monkeypatch.setattr(s, "records_of_cause", self.records_of_cause)
         monkeypatch.setattr(s, "removals_where", self.removals_where)
         monkeypatch.setattr(s, "state_counts", self.state_counts)
+        monkeypatch.setattr(s, "changed_since", self.changed_since)
         monkeypatch.setattr(s, "deferring_holds", self.deferring_holds)
         monkeypatch.setattr(s, "source_addresses", self.source_addresses)
         monkeypatch.setattr(rp.receipts, "delete_for_source", self.delete_receipts)
@@ -331,7 +333,13 @@ class World:
     async def state_counts(
         self, org: str, ns: str, *, cause: str, since: datetime, **_: Any
     ) -> dict[str, int]:
+        self.count_reads += 1
         return dict(Counter(r.state for r in self._since(ns, cause, since)))
+
+    async def changed_since(
+        self, org: str, namespaces: Sequence[str], *, cause: str, since: datetime, **_: Any
+    ) -> bool:
+        return any(self._since(ns, cause, since) for ns in namespaces)
 
     async def deferring_holds(
         self, org: str, ns: str, *, cause: str, since: datetime, **_: Any
@@ -397,6 +405,19 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
 async def _queued(world: World, *copies: str, cause: Any = "credential_revoked") -> None:
     world.copies = {NS: list(copies)}
     assert await rp.queue(_src(), cause=cause, learned_at=LEARNED)
+
+
+def _finish_after_purge(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Move the clock a second past each write of purged records: a finish reads the time
+    after the purge it follows, so its records changed before the finish began."""
+    record = world.record_purged
+
+    async def recorded(batch: Any, pass_id: str) -> tuple[int, int, int]:
+        answer = await record(batch, pass_id)
+        world.now += timedelta(seconds=1)
+        return answer
+
+    monkeypatch.setattr(document_removals, "record_purged", recorded)
 
 
 def _receipt(**changed: Any) -> dict[str, Any]:
@@ -741,6 +762,7 @@ async def test_a_receipts_delete_past_the_share_resumes_where_it_stopped(
     the pass behind, or when a later pass, or a retry after the write of the finished
     entry failed, deletes a page again."""
     monkeypatch.setattr(document_removals, "MAX_ADDRESSES", 2)
+    _finish_after_purge(world, monkeypatch)
     copies = ["drive/a", "drive/b", "drive/c", "drive/d", "drive/e"]
     await _queued(world, *copies)
     delete = world.delete_receipts_at
@@ -773,23 +795,18 @@ async def test_a_release_has_the_receipts_of_the_copies_it_removed_deleted_once(
     the read receipts filed while the hold kept it, when one the release kept or returned
     to its source has them deleted, when a failed delete is not retried by the next pass,
     or when a pass deletes them again once the entry has caught up with the release."""
-    record = world.record_purged
-
-    async def recorded(batch: Any, pass_id: str) -> tuple[int, int, int]:
-        answer = await record(batch, pass_id)
-        world.now += timedelta(seconds=1)  # the finish comes after the purge
-        return answer
-
-    monkeypatch.setattr(document_removals, "record_purged", recorded)
+    _finish_after_purge(world, monkeypatch)
     await _queued(world, "drive/a", "drive/b", "drive/c", "drive/d")
     world.held = {"drive/b", "drive/c", "drive/d"}
     await rp.run_leg(stop_at=1000.0)
     entry = world.entry()
     assert (entry.state, entry.deferred, entry.released_since) == ("done", 3, world.now)
     world.receipts_at.clear()
-    # Nothing released: a pass reads the counts and deletes nothing.
+    # Nothing released: a pass probes the records, reads no count and deletes nothing.
+    reads = world.count_reads
     await rp.run_leg(stop_at=1000.0)
     assert world.receipts_at == [] and world.entry() == entry
+    assert world.count_reads == reads
     released = world.now + timedelta(hours=2)
     for uri, state in (("drive/b", "removed"), ("drive/c", "cancelled")):
         world.records[NS, uri] = dataclasses.replace(
@@ -818,6 +835,81 @@ async def test_a_release_has_the_receipts_of_the_copies_it_removed_deleted_once(
     assert len(world.receipts()) == 1  # the purge's own, filed once
     await rp.run_leg(stop_at=1000.0)
     assert world.receipts_at == [(NS, ["drive/b"], False)]
+
+
+async def test_a_copy_released_while_its_finish_waits_has_its_receipts_deleted(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a held copy whose receipts a finish cut by the share deleted keeps the
+    receipts filed between that delete and its release, once a later pass finishes the
+    entry from the delete's saved position: the finished entry no longer counts the copy
+    deferred, so no later pass follows its release."""
+    monkeypatch.setattr(document_removals, "MAX_ADDRESSES", 2)
+    _finish_after_purge(world, monkeypatch)
+    copies = ["drive/a", "drive/b", "drive/c", "drive/d", "drive/e"]
+    await _queued(world, *copies)
+    held = sorted(copies, key=address_sha256)[0]  # in the first page the finish deletes
+    world.held = {held}
+    delete = world.delete_receipts_at
+
+    async def slow(*args: Any, **kw: Any) -> None:
+        world.clock += 10.0
+        await delete(*args, **kw)
+
+    monkeypatch.setattr(rp.receipts, "delete_for_addresses", slow)
+    tally = await rp.run_leg(stop_at=10.0)
+    assert (tally.done, tally.pending, world.entry().deferred) == (0, 1, 0)
+    assert [held] == world.receipts_at[0][1][:1]
+    released = world.now + timedelta(hours=1)
+    world.records[NS, held] = dataclasses.replace(
+        world.records[NS, held], state="purged", changed_at=released
+    )
+    world.now = released + timedelta(minutes=5)
+    before = len(world.receipts_at)
+    await rp.run_leg(stop_at=1000.0)
+    entry = world.entry()
+    assert (entry.state, entry.deferred, entry.released_since) == ("done", 0, world.now)
+    # The pages the cut delete left, then the released copy's again.
+    later = [u for _, uris, _ in world.receipts_at[before:] for u in uris]
+    assert later == [*sorted(copies, key=address_sha256)[2:], held]
+
+
+async def test_a_revocation_over_a_done_entry_takes_over_its_held_copies(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a revocation queued over a done entry whose copies a hold defers loses
+    their release: a copy released before the new entry keeps the receipts filed while the
+    hold kept it, or one released after the new entry is done is not followed, as the new
+    entry counts no record from before its own learned time."""
+    _finish_after_purge(world, monkeypatch)
+    await _queued(world, "drive/a", "drive/b", "drive/c")
+    world.held = {"drive/b", "drive/c"}
+    await rp.run_leg(stop_at=1000.0)
+    done = world.entry()
+    assert (done.state, done.deferred) == ("done", 2)
+    world.records[NS, "drive/b"] = dataclasses.replace(
+        world.records[NS, "drive/b"], state="purged", changed_at=world.now + timedelta(hours=1)
+    )
+    later = world.now + timedelta(hours=2)
+    world.now = later
+    world.copies[NS].append("drive/d")  # synced after the source's access came back
+    assert await rp.queue(_src(), cause="access_revoked", learned_at=later)
+    entry = world.entry()
+    assert (entry.state, entry.learned_at, entry.homes) == ("pending", later, (NS,))
+    assert (entry.deferred_since, entry.released_since) == (LEARNED, done.released_since)
+    world.receipts_at.clear()
+    await rp.run_leg(stop_at=1000.0)
+    entry = world.entry()
+    assert (entry.state, entry.purged, entry.deferred, entry.hold_ids) == ("done", 1, 1, (HOLD,))
+    assert "drive/b" in [u for _, uris, _ in world.receipts_at for u in uris]
+    world.records[NS, "drive/c"] = dataclasses.replace(
+        world.records[NS, "drive/c"], state="purged", changed_at=world.now + timedelta(hours=1)
+    )
+    world.now += timedelta(hours=2)
+    world.receipts_at.clear()
+    await rp.run_leg(stop_at=1000.0)
+    assert world.receipts_at == [(NS, ["drive/c"], False)]
+    assert (world.entry().state, world.entry().deferred) == ("done", 0)
 
 
 async def test_a_release_cleanup_leaves_an_entry_a_newer_revocation_wrote(

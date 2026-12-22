@@ -71,6 +71,7 @@ async def test_an_entry_reads_back_with_every_field(tmp_path: Path) -> None:
         hold_ids=(3, 7),
         done_at=LEARNED + timedelta(minutes=20),
         released_since=LEARNED + timedelta(minutes=19, microseconds=5),
+        deferred_since=LEARNED - timedelta(days=2),
     )
     await queue.write(_entry(), ch=ch)
     await queue.write(done, ch=ch)
@@ -101,6 +102,8 @@ async def test_an_entry_reads_back_with_every_field(tmp_path: Path) -> None:
         ({"done_at": "yesterday"}, "s-1"),
         ({"released_since": "yesterday"}, "s-1"),
         ({"released_since": _DROP}, "s-1"),
+        ({"deferred_since": "yesterday"}, "s-1"),
+        ({"deferred_since": _DROP}, "s-1"),
         ({}, "s-2"),
     ],
 )
@@ -417,6 +420,53 @@ async def test_the_deferring_holds_are_those_of_the_records_counted(tmp_path: Pa
         ORG, NS, cause="credential_revoked", source_name="gone", since=since, ch=ch
     )
     assert none == ()
+
+
+async def test_a_record_moved_since_is_found_by_one_probe_of_the_homes(tmp_path: Path) -> None:
+    """Fails when the probe of a done entry misses a record of the source at any of its
+    homes that changed state since, or answers one that changed before, another cause's,
+    another source's or another namespace's, which would send the counts every pass."""
+    ch = KeptCH(tmp_path, ddl("document_removals"))
+    since = LEARNED
+    rows = [
+        (MIRROR, "a", "credential_revoked", "notes", since - timedelta(days=1)),
+        (NS, "b", "source_removed", "notes", since + timedelta(minutes=1)),
+        (NS, "c", "credential_revoked", "other", since + timedelta(minutes=1)),
+        ("wiki", "d", "credential_revoked", "notes", since + timedelta(minutes=1)),
+    ]
+
+    async def insert(ns: str, h: str, cause: str, name: str, at: datetime) -> None:
+        await ch.insert(
+            removals_store.TABLE,
+            [
+                {
+                    "org": ORG,
+                    "namespace": ns,
+                    "address_sha256": h * 64,
+                    "removal_id": f"r-{h}",
+                    "source_uri": f"drive/{h}",
+                    "doc_id": "00000000-0000-0000-0000-000000000000",
+                    "kind": "privacy",
+                    "cause": cause,
+                    "state": "purged",
+                    "source_name": name,
+                    "item_type": "other_document",
+                    "changed_at": at.strftime("%Y-%m-%d %H:%M:%S"),
+                    "version": 1,
+                }
+            ],
+        )
+
+    async def moved() -> bool:
+        return await removals_store.changed_since(
+            ORG, [NS, MIRROR], cause="credential_revoked", source_name="notes", since=since, ch=ch
+        )
+
+    for row in rows:
+        await insert(*row)
+    assert not await moved()
+    await insert(MIRROR, "e", "credential_revoked", "notes", since)
+    assert await moved()
 
 
 async def test_the_source_addresses_are_those_its_records_name_since(tmp_path: Path) -> None:

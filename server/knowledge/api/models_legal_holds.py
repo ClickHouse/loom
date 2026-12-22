@@ -104,8 +104,8 @@ class HoldConflicts(BaseModel):
     # Documents the hold keeps whose deletion an exclusion rule still active asked for,
     # deferred until no hold covers them.
     rule_matched: int = 0
-    # Documents the hold keeps whose purge the revoked credential of their rolling source
-    # asked for, in the namespace or its mirror, deferred until no hold covers them.
+    # Documents the hold keeps whose purge a revoked credential asked for, in the
+    # namespace or its mirror, deferred until no hold covers them.
     revocation_purge: int = 0
 
 

@@ -40,9 +40,11 @@ bound, as the document purge worker can have purged its records first. Then it f
 `knowledge.source.copies_purged` audit row, the receipt, naming the source, its counts and
 the holds that keep the rest, and the entry is `done`, unless a home was added since its
 walk. A hold's release removes what it kept (`revoked_verdicts`); each pass then reads the
-done entries a hold defers copies of, and for each whose deferred count changed deletes the
-read receipts filed for the copies a release removed while the hold kept them
-(`_clean_released`).
+done entries a hold defers copies of, and for each one some of whose records changed state
+since it last looked, deletes the read receipts filed for the copies a release removed
+while the hold kept them (`_clean_released`). A finish a later pass resumes deletes those
+of a copy released meanwhile, and a new entry over a done one whose copies a hold defers
+takes over following their release (`queue`).
 
 Every write is idempotent: `privacy_remove` writes its records before its tombstones, the
 next pass reads the records it wrote and purges again those still `removed`, and a receipt
@@ -99,10 +101,11 @@ class Tally:
     """One pass of the leg: entries finished, left for a later pass (of those, the ones
     whose mode or legal holds were unread and the ones that raised), found no longer
     rolling, cancelled and unreadable, and the records it removed, purged and saw a hold
-    defer; and the done entries whose released copies' read receipts it deleted. `behind`
-    only for work the next pass can do at once: its share spent, records a purge left to
-    purge again (not those whose write failed), or a home added after a walk ended. What
-    waits on a read or on another writer is left to the overdue gauge."""
+    defer; and the done entries some of whose deferred records a release moved, their
+    released copies' read receipts deleted. `behind` only for work the next pass can do
+    at once: its share spent, records a purge left to purge again (not those whose write
+    failed), or a home added after a walk ended. What waits on a read or on another
+    writer is left to the overdue gauge."""
 
     done: int = 0
     pending: int = 0
@@ -196,7 +199,10 @@ async def queue(src: KnowledgeSource, *, cause: Cause, learned_at: datetime) -> 
     actor. True when an entry was written. An entry already pending keeps its earlier
     time and its walk, and takes `src`'s row and the homes it reaches when the row is
     newer: an access switch since can have synced copies to a home the entry does not
-    name. A source that is not rolling is left to the restorable retirement its trigger
+    name. A new entry over a done one whose copies a hold still defers takes over the
+    following of their release (`_clean_released`): its homes, the time its deferred
+    records count from and the time its released copies' receipts are owed from. A
+    source that is not rolling is left to the restorable retirement its trigger
     queued."""
     rolling = await is_rolling(src)
     if rolling is False:
@@ -220,6 +226,9 @@ async def queue(src: KnowledgeSource, *, cause: Cause, learned_at: datetime) -> 
     if copies is None:
         return False
     homes, tag, prefix = copies
+    held = existing if existing and existing.state == "done" and existing.deferred else None
+    if held is not None:
+        homes = _merged_homes(held, homes)
     # To the second, so every answer and the receipt name the same times.
     learned = (as_aware_utc(learned_at) or utc_now()).replace(microsecond=0)
     entry = Revocation(
@@ -236,6 +245,8 @@ async def queue(src: KnowledgeSource, *, cause: Cause, learned_at: datetime) -> 
         due_by=learned + timedelta(seconds=int(settings.rolling_revocation_purge_s)),
         mode_read=rolling is True,
         row_version=src.version,
+        released_since=(held.released_since or held.learned_at) if held else None,
+        deferred_since=(held.deferred_since or held.learned_at) if held else None,
     )
     await queue_store.write(entry)
     await audit.emit(
@@ -452,7 +463,7 @@ async def _rolling(entry: Revocation, src: KnowledgeSource | None) -> bool | Non
     name's tag also marks a later registration's copies."""
     if src is not None:
         return await is_rolling(src)
-    return entry.mode_read and (src is not None or _keyed_by_id(entry))
+    return entry.mode_read and _keyed_by_id(entry)
 
 
 def _registered(entry: Revocation, src: KnowledgeSource | None) -> datetime:
@@ -600,8 +611,10 @@ async def _purge_left(entry: Revocation, home: str, purges: _PassPurges, tally: 
 
 async def _finish(entry: Revocation, tally: Tally, *, stop_at: float, written: bool) -> None:
     """Once no record of the source is left `removed` at any home: the read receipts of
-    its copies deleted (`_delete_receipts`), each home's vector purge window pulled in to
-    the entry's `due_by` (`_close_windows`), then under the sources lease the receipt filed
+    its copies deleted (`_delete_receipts`), and when an earlier pass began the finish
+    (or a done entry it replaced left copies a hold defers), those of each copy a release
+    removed since (`_delete_released`); each home's vector purge window pulled in to the
+    entry's `due_by` (`_close_windows`), then under the sources lease the receipt filed
     unless an earlier pass filed it and the entry written `done`, unless a revocation from
     a newer row added a home since the walk ended (`_with_newer_row`), which leaves the
     entry pending and the pass behind, as a receipts delete cut by `stop_at` does. Else
@@ -609,18 +622,25 @@ async def _finish(entry: Revocation, tally: Tally, *, stop_at: float, written: b
     (`written`): one whose write failed waits the failure's retry, not the shorter
     interval, for as long as the write keeps failing."""
     set_query_tag("knowledge.revocation_purge")
+    began = utc_now()
     by_home = {home: await _state_counts(entry, home) for home in entry.homes}
     counts = sum(by_home.values(), Counter[str]())
     if counts["removed"]:
         _left(tally, entry, "residue left", behind=written)
         return
-    # A copy a hold's release removes once its receipts are deleted here is left to the
-    # done entry's later passes (`_clean_released`), from this time on.
-    entry = dataclasses.replace(entry, released_since=entry.released_since or utc_now())
+    # The receipts of a copy a hold's release removes after `began` are the done entry's
+    # later passes' to delete (`_clean_released`). Those of one released since an earlier
+    # pass began the finish (or since the replaced done entry last looked) go here: the
+    # counts above no longer count it deferred.
+    resumed = entry.released_since
+    entry = dataclasses.replace(entry, released_since=resumed or began)
     if (deleted := await _delete_receipts(entry, stop_at)) is None:
         _left(tally, entry, "pass share spent deleting read receipts", behind=True)
         return
     entry = deleted
+    if resumed is not None:
+        await _delete_released(entry, resumed)
+        entry = dataclasses.replace(entry, released_since=began)
     holds = await _deferring_holds(entry) if counts["deferred"] else ()
     await _close_windows(entry, by_home)
     async with _lease(entry):
@@ -646,12 +666,24 @@ async def _finish(entry: Revocation, tally: Tally, *, stop_at: float, written: b
 
 async def _state_counts(entry: Revocation, home: str) -> Counter[str]:
     """How many of the source's records at `home` changed since Loom learned of the
-    revocation are in each state."""
-    return Counter(
+    revocation are in each state; the deferred ones since `deferred_since` for an entry
+    that took over an earlier revocation's deferrals (`queue`)."""
+    counts = Counter(
         await removals_store.state_counts(
             entry.org, home, cause=REMOVAL_CAUSE, source_name=entry.name, since=entry.learned_at
         )
     )
+    if entry.deferred_since is not None:
+        earlier = await removals_store.state_counts(
+            entry.org, home, cause=REMOVAL_CAUSE, source_name=entry.name, since=entry.deferred_since
+        )
+        counts["deferred"] = earlier.get("deferred", 0)
+    return counts
+
+
+async def _counts(entry: Revocation) -> Counter[str]:
+    """The entry's records in each state at all its homes (`_state_counts`)."""
+    return sum([await _state_counts(entry, home) for home in entry.homes], Counter[str]())
 
 
 async def _deferring_holds(entry: Revocation) -> tuple[int, ...]:
@@ -664,7 +696,7 @@ async def _deferring_holds(entry: Revocation) -> tuple[int, ...]:
                 home,
                 cause=REMOVAL_CAUSE,
                 source_name=entry.name,
-                since=entry.learned_at,
+                since=entry.deferred_since or entry.learned_at,
             )
         )
     return tuple(sorted(holds))
@@ -687,7 +719,8 @@ async def _clean_released(stop_at: float, tally: Tally) -> None:
     released copies' read receipts deleted (`_released_receipts`), none started past
     `stop_at`, which leaves the rest for the next pass and the pass behind. A failed page
     or entry is noted on the pass: the entry stays as it was, so the next pass deletes
-    what this one did not."""
+    what this one did not. While no hold lets a copy go, a pass reads one page of the
+    queue and one probe of each entry's records."""
     after = ("", "", "")
     while True:
         try:
@@ -714,19 +747,47 @@ async def _clean_released(stop_at: float, tally: Tally) -> None:
 
 
 async def _released_receipts(entry: Revocation, tally: Tally) -> None:
-    """For a done entry whose count of deferred records changed, a hold's release having
-    removed or kept some of its copies: the read receipts of each copy whose record left
-    `deferred` for `removed` or `purged` since `released_since` deleted by address
-    (`_delete_at`), as the finish deleted those of the copies it reached, since the held
-    copy stayed live and was read; then, under the sources lease, the entry's counts and
-    holds written again with `released_since` moved to when this began, unless a
-    revocation queued since wrote a new entry. Nothing while the count stands."""
+    """For a done entry one of whose records changed state since `released_since`, a
+    hold's release having removed, purged or kept a copy it deferred: the read receipts of
+    each copy `removed` or `purged` since then deleted (`_delete_released`); then, under
+    the sources lease, the entry's counts and holds written again with `released_since`
+    moved to when this began, unless a revocation queued since wrote a new entry. Nothing,
+    and no count read, while no record moved (`changed_since`: one probe of its homes)."""
     set_query_tag("knowledge.revocation_purge")
     began = utc_now()
-    counts = sum([await _state_counts(entry, home) for home in entry.homes], Counter[str]())
-    if counts["deferred"] == entry.deferred:
-        return
     since = entry.released_since or entry.learned_at
+    if not await removals_store.changed_since(
+        entry.org, entry.homes, cause=REMOVAL_CAUSE, source_name=entry.name, since=since
+    ):
+        return
+    # Counted before the delete: an entry counting none deferred leaves the held page with
+    # no copy left for a release to remove, and a release after the count is past `began`,
+    # where the next pass's probe finds it.
+    counts = await _counts(entry)
+    await _delete_released(entry, since)
+    holds = await _deferring_holds(entry) if counts["deferred"] else ()
+    async with _lease(entry):
+        found = await queue_store.of_sources(entry.org, entry.namespace, [entry.source_id])
+        stored = found.get(entry.source_id)
+        if stored is None or (stored.state, stored.learned_at) != ("done", entry.learned_at):
+            return
+        released = dataclasses.replace(
+            stored,
+            removed=counts["purged"] + counts["removed"] + counts["deferred"],
+            purged=counts["purged"],
+            deferred=counts["deferred"],
+            hold_ids=holds,
+            released_since=began,
+        )
+        await queue_store.write(released)
+    tally.released += 1
+    _logged("released copies' read receipts deleted", released)
+
+
+async def _delete_released(entry: Revocation, since: datetime) -> None:
+    """The read receipts of each copy whose record is `removed` or `purged` since `since`
+    deleted by address at each home (`_delete_at`), as the finish deleted those of the
+    copies it reached: a copy a hold kept stayed live and was read until its release."""
     limit = document_removals.MAX_ADDRESSES
     source = {"source_id": entry.source_id}
     for home in entry.homes:
@@ -745,23 +806,6 @@ async def _released_receipts(entry: Revocation, tally: Tally) -> None:
             if len(page) < limit:
                 break
             after = page[-1][0]
-    holds = await _deferring_holds(entry) if counts["deferred"] else ()
-    async with _lease(entry):
-        found = await queue_store.of_sources(entry.org, entry.namespace, [entry.source_id])
-        stored = found.get(entry.source_id)
-        if stored is None or (stored.state, stored.learned_at) != ("done", entry.learned_at):
-            return
-        released = dataclasses.replace(
-            stored,
-            removed=counts["purged"] + counts["removed"] + counts["deferred"],
-            purged=counts["purged"],
-            deferred=counts["deferred"],
-            hold_ids=holds,
-            released_since=began,
-        )
-        await queue_store.write(released)
-    tally.released += 1
-    _logged("released copies' read receipts deleted", released)
 
 
 async def _delete_receipts(entry: Revocation, stop_at: float) -> Revocation | None:

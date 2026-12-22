@@ -2,12 +2,13 @@
 (docs/architecture/decision-lineage.md, "Purge").
 
 Each read is `FINAL` under the `(org, namespace)` prefix, except the purge worker's and
-the hold release's org-wide walks, carries a `LIMIT` and binds every value. A list of
-address hashes or of record keys is bound a slice at a time, each within one form field
-(`ch_params`): a hash renders 68 bytes, so a thousand of them never go whole. A record is
-rewritten by a new version of its key carrying every stored column; finished records go
-by key, every version, once 120 days old (no TTL: a TTL merge could leave an older
-version of a key the `FINAL` winner)."""
+the hold release's org-wide walks and the probe any version answers (`changed_since`),
+carries a `LIMIT` and binds every value. A list of address hashes or of record keys is
+bound a slice at a time, each within one form field (`ch_params`): a hash renders 68
+bytes, so a thousand of them never go whole. A record is rewritten by a new version of
+its key carrying every stored column; finished records go by key, every version, once
+120 days old (no TTL: a TTL merge could leave an older version of a key the `FINAL`
+winner)."""
 
 from __future__ import annotations
 
@@ -312,6 +313,37 @@ async def deferring_holds(
             {"org": org, "ns": namespace, "cause": cause, "name": source_name, "since": since},
         )
     return tuple(int(h) for h in (row or {}).get("holds") or ())
+
+
+async def changed_since(
+    org: str,
+    namespaces: Sequence[str],
+    *,
+    cause: str,
+    source_name: str,
+    since: datetime,
+    ch: _CHClient | None = None,
+) -> bool:
+    """Whether a record of the source's of `cause` at any of `namespaces` entered its
+    state at or after `since`: what tells a revocation entry that a hold's release moved
+    one of its deferred records. No FINAL: `changed_at` moves only with the state, so a
+    superseded version since `since` has a newer one since too. A decision statement: a
+    move it misses keeps a released copy's read receipts."""
+    with own_write_reads(), decision_reads():
+        row = await (ch or _default_client()).query_one(
+            f"SELECT 1 AS moved FROM {TABLE} WHERE org = {{org:String}}"
+            " AND namespace IN {homes:Array(String)} AND cause = {cause:String}"
+            " AND source_name = {name:String} AND changed_at >= {since:DateTime64(3, 'UTC')}"
+            " LIMIT 1",
+            {
+                "org": org,
+                "homes": list(namespaces),
+                "cause": cause,
+                "name": source_name,
+                "since": since,
+            },
+        )
+    return row is not None
 
 
 async def source_addresses(

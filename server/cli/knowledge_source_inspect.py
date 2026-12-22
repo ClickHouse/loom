@@ -165,25 +165,25 @@ def _worded(value: Any, block: str, key: str) -> str:
 
 
 def _revocation(held: dict[str, Any]) -> str:
-    """A revocation purge in words: `purging, due <time>`, `purged <time>`, `cancelled`
-    or `not rolling` (a state a newer server sends, as it sent it), then the copies a
-    legal hold defers and, to an admin, the holds."""
+    """A revocation purge in words: `purging, due <time>`, `purged <time>`, `cancelled`,
+    `not rolling`, or a state a newer server sends, as it sent it (nothing for none), then
+    the copies a legal hold defers and, to an admin, the holds."""
     state = held.get("state")
     if state == "pending":
-        text = f"purging, due {_one_line(str(held.get('due_by') or ''))}"
+        words = [f"purging, due {_one_line(str(held.get('due_by') or ''))}"]
     elif state == "done":
-        text = f"purged {_one_line(str(held.get('done_at') or ''))}"
+        words = [f"purged {_one_line(str(held.get('done_at') or ''))}"]
     elif state == "cancelled":
-        text = "cancelled"
-    elif state in ("not_rolling", None):
-        text = "not rolling"
+        words = ["cancelled"]
+    elif state == "not_rolling":
+        words = ["not rolling"]
     else:
-        text = _one_line(str(state))
+        words = [_one_line(str(state))] if state is not None else []
     deferred = held.get("deferred")
     if type(deferred) is int and deferred > 0:
         holds = [_one_line(str(h)) for h in held.get("hold_ids") or ()]
-        text += f", {deferred} deferred" + (f" by {', '.join(holds)}" if holds else "")
-    return text
+        words.append(f"{deferred} deferred" + (f" by {', '.join(holds)}" if holds else ""))
+    return ", ".join(words)
 
 
 def _pairs(held: dict[str, Any], block: str, unprinted: Collection[str]) -> list[str]:
