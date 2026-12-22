@@ -290,7 +290,9 @@ only on the owner's request.
 
 A bench on fake providers measures nothing
 ([why](./methodology.md#fake-providers-make-scores-meaningless)). The stock `.env` pins
-the fake LLM and the local embedder, so swap the provider block first:
+the fake LLM and the local embedder at 384 dimensions, so swap the provider block in
+before the first boot, or start from an empty ClickHouse (`make down-all`, or a fresh
+`dev/ci_start_clickhouse.sh` container): the tables keep the width they were created at.
 
 ```bash
 # .env — the provider block the published results ran under

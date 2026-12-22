@@ -150,7 +150,8 @@ Replace existing entries instead of appending duplicate keys. These settings are
 startup baseline. Saved dashboard overrides take precedence. After editing the file,
 [apply the changes](#apply-changes-and-check-the-result). For an existing stack, keep
 its vector width when the model supports it. For example, `text-embedding-3-large`
-accepts `LOOM_EMBEDDING_DIM=384` on the released stack as well as the 3072 below.
+accepts the `LOOM_EMBEDDING_DIM=384` of a stock `.env` (the released stack's or a
+checkout's) as well as the 3072 below.
 
 ### OpenAI for both roles
 
