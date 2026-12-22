@@ -4026,10 +4026,11 @@ def test_sources_moved_under_the_rewrite_reads_through_a_link_an_alias_that_find
     and the compiler goes on to that link where the alias in effect finds no file. The
     rewrite writes no alias where one `app` sets, or its `extends` chain gives it, matches
     the specifier, such as `@x/*`, whatever it resolves to; and the alias `src/import.ts`
-    it writes, after the `import` export, is tried only as `src/import.native.ts` where
-    `app`'s suffixes hold no empty entry. Either way adding `src/index.native.ts`, which
-    the `require` export `./src/index.js` takes through the link, moves the import; not
-    where `src/import.native.ts` is there at both ends, which the alias takes."""
+    it writes, after the `import` export, is tried only under `.native` where `app`'s
+    suffixes hold no empty entry, and finds no file. Either way adding
+    `src/index.native.ts`, which the `require` export `./src/index.js` takes through the
+    link, moves the import; not where `src/import.native.ts` is there at both ends, which
+    the alias takes."""
     app = {**configs, "tsconfig.json": {**configs["tsconfig.json"], "include": ["src"]}}
     _suffixed_workspace(tmp_path, {"exports": _CONDITIONS}, app)
     if held:
@@ -4039,6 +4040,61 @@ def test_sources_moved_under_the_rewrite_reads_through_a_link_an_alias_that_find
     _commit(tmp_path, "head")
     added = ["packages/lib/src/index.native.ts"]
     assert _MOD.sources_moved(tmp_path, base, added, [], [], paths=True) is moved
+
+
+@pytest.mark.parametrize(
+    ("added", "moved"),
+    [("src/index.native.tsx", True), ("src/index.native.d.ts", True), ("src/index.web.tsx", False)],
+    ids=["tsx", "declaration", "other-suffix"],
+)
+def test_sources_moved_under_the_rewrite_compares_each_extension_an_alias_with_no_bare_suffix_takes(
+    tmp_path: Path, added: str, moved: bool
+) -> None:
+    """`app`'s `moduleSuffixes` hold no empty entry, so the compiler tries the alias
+    `src/index.ts` the rewrite writes for `./dist/index.js` as `src/index.native.ts`, and
+    where that is no file, `src/index.native` with each extension it tries, `.tsx` and
+    `.d.ts` among them, before the link, which reads the export as written, `dist/`.
+    Adding `src/index.native.tsx` or `src/index.native.d.ts` moves the import; a file of a
+    suffix `app` does not set moves nothing."""
+    options = {**_NATIVE, "moduleSuffixes": [".native"]}
+    app = {"tsconfig.json": {"compilerOptions": options, "include": ["src"]}}
+    _suffixed_workspace(tmp_path, {"exports": {".": "./dist/index.js"}}, app)
+    base = _commit(tmp_path, "base")
+    _write(tmp_path, f"packages/lib/{added}", "export declare const b: number;\n")
+    _commit(tmp_path, "head")
+    changed = [f"packages/lib/{added}"]
+    assert _MOD.sources_moved(tmp_path, base, changed, [], [], paths=True) is moved
+
+
+def test_a_window_s_base_names_each_path_as_the_walk_through_its_links_does(
+    tmp_path: Path,
+) -> None:
+    """`_FilesAtBase` names a path below directories the walk from the root passes no link
+    to, itself none, without the walk: by its own name, and by the first directory on the
+    way the tree lacks. Each name is the one `_reported_names` gives, for a file, a missing
+    file or directory, and a path through a directory link, a file link, a dangling link,
+    a file on the way, `..` and a name outside the tree."""
+    root = tmp_path.resolve()
+    _write(root, "pkg/src/index.ts", "")
+    (root / "pkg/linked").symlink_to("src")
+    (root / "pkg/src/alias.ts").symlink_to("index.ts")
+    (root / "pkg/src/gone.ts").symlink_to("missing.ts")
+    at_base = _MOD._FilesAtBase(root, frozenset(), frozenset())
+    for rel in (
+        "pkg/src/index.ts",
+        "pkg/src/index.d.ts",
+        "pkg/dist/index.js",
+        "pkg/dist/deep/index.js",
+        "pkg/linked/index.ts",
+        "pkg/linked/missing/index.ts",
+        "pkg/src/alias.ts",
+        "pkg/src/gone.ts",
+        "pkg/src/index.ts/index.ts",
+        "pkg/linked/../src/index.ts",
+        "../elsewhere/index.ts",
+    ):
+        path = root / rel
+        assert at_base._names(path) == _MOD._reported_names(path, root, root), rel
 
 
 @pytest.mark.parametrize("aliased", [False, True], ids=["unlinked-alias", "linked-alias"])

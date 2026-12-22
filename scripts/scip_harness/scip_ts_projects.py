@@ -2172,16 +2172,19 @@ def sources_moved(
     leaves as it is, as it does a project a config references (`_references`) that is not
     one it patches, so the compiler resolves a package such a config reaches through a
     link from its own directory as it does without the rewrite. So does a config the
-    rewrite patches, for an entry it can resolve through a link (`_unaliased`): one with
-    no source at an end of the window, or a subpath below an entry of a pattern export,
-    which it never aliases; one an alias the config sets takes, which it leaves as it is
-    and which is not resolved here, so it counts whether it finds a file or not; or one
-    whose alias names a file no module suffix of the config finds, as where they hold no
-    empty entry. The alias of any other entry resolves before a link. With the rewrite or
-    without it, the compiler tries each `moduleSuffixes` entry of each such config, and of
-    each config the rewrite patches, on each name, `src/index.native.ts` before the
-    `src/index.ts` an alias names under `.native`, so a file it adds or deletes of such a
-    name moves the import too (`_suffixed`). The rewrite patches the config of each of
+    rewrite patches, for an entry it can resolve through a link (`_through_link`): one
+    with no source at an end of the window, or a subpath below an entry of a pattern
+    export, which it never aliases; one an alias in effect for the config takes, its own
+    or one its `extends` chain gives it, which the rewrite leaves as it is and which is
+    not resolved here, so it counts whether it finds a file or not; or one whose alias
+    names a file no module suffix of the config finds, as where they hold no empty entry.
+    The alias of any other entry resolves before a link. With the rewrite or without it,
+    the compiler tries each `moduleSuffixes` entry of each such config, and of each config
+    the rewrite patches, on each name, `src/index.native.ts` before the `src/index.ts` an
+    alias names under `.native`, and under suffixes with no empty entry, where none finds
+    the file, the alias's name with each extension it adds, `src/index.native.tsx` among
+    them, so a file it adds or deletes of such a name moves the import too (`_suffixed`,
+    `_each_extension`). The rewrite patches the config of each of
     `projects`, or without them each package's `tsconfig.json`, so a package no other
     config takes the aliases of, such as
     the one package of a checkout, moves none. It reads the packages with the stub
@@ -2217,14 +2220,17 @@ def sources_moved(
     aliased: dict[Path, tuple[str, Path, dict[str, Any]]] = {}
     # of those, the packages the compiler resolves itself, through a link: from a config the
     # rewrite leaves as it is, each entry (None), or from one it patches, the entries it
-    # can resolve through a link (`_unaliased`), with the directory and the options in
+    # can resolve through a link (`_through_link`), with the directory and the options in
     # effect of each config it patches
     linked: dict[Path, frozenset[str] | None] = {}
     patching: dict[Path, list[tuple[Path, Any]]] = {}
-    # the module suffixes of the configs that take each package, and the packages a config
-    # whose suffixes are unknown takes
+    # the module suffixes of the configs that take each package, the packages a config
+    # whose suffixes are unknown takes, and those a config it patches takes under suffixes
+    # with no empty entry
     suffixes: dict[Path, set[str]] = {}
     unknown: set[Path] = set()
+    bare: set[Path] = set()
+    held: dict[str, frozenset[str] | None] = {}  # what each `node_modules` lists (`_linked`)
     patched = {config_file for _config, config_file in configs}
     # each of `configs`, and each config a reference of one reaches, which the indexer
     # builds under its own options and the rewrite patches only where it is one of them
@@ -2242,13 +2248,15 @@ def sources_moved(
         for pkg in rewrite.received(config, seen):
             if pkg[1] not in real:  # a stub exports nothing
                 continue
-            if left and not _linked(root, config, pkg[0], pkg[1]):
+            if left and not _linked(root, config, pkg[0], pkg[1], held):
                 continue
             aliased[pkg[1]] = pkg
             if left:
                 linked[pkg[1]] = None
             else:
                 patching.setdefault(pkg[1], []).append((config, options))
+                if "" not in options.tried:
+                    bare.add(pkg[1])
             suffixes.setdefault(pkg[1], {""}).update(own or ())
             if own is None:
                 unknown.add(pkg[1])
@@ -2269,16 +2277,12 @@ def sources_moved(
         for name, pkg_dir, data in aliased.values()
     }
     for pkg_dir, takers in patching.items():
-        name, _pkg_dir, data = aliased[pkg_dir]
-        if pkg_dir in linked:
-            continue
-        missed: set[str] = set()
-        for config, options in takers:
-            keys = _unaliased(rewrite, name, data, *mapped[pkg_dir], options)
-            if keys - missed and _linked(root, config, name, pkg_dir):
-                missed |= keys
-        if missed:
-            linked[pkg_dir] = frozenset(missed)
+        if pkg_dir not in linked and (
+            keys := _taken_through_links(
+                root, rewrite, aliased[pkg_dir], mapped[pkg_dir], takers, held
+            )
+        ):
+            linked[pkg_dir] = keys
     reached = [(aliased[pkg_dir], keys) for pkg_dir, keys in linked.items()]
     if reached and _resolution_moved(
         root, rewrite, reached, at_base, added | deleted, relinked, suffixes, unknown
@@ -2288,8 +2292,12 @@ def sources_moved(
         sources, at_start = mapped[pkg_dir]
         if sources != at_start:
             return True
-        # the compiler tries each module suffix of a config on the file an alias names
-        taken = _suffixed(sources.values(), suffixes[pkg_dir])
+        # the compiler tries each module suffix of a config on the file an alias names, and
+        # where none finds it, on that name with each extension it tries
+        names = [*sources.values()]
+        if pkg_dir in bare:
+            names += _each_extension(sources.values(), rewrite.RESOLVED_EXTS)
+        taken = _suffixed(names, suffixes[pkg_dir])
         if any(path.is_file() != at_base.is_file(path) for path in taken):
             return True
     return False
@@ -2323,7 +2331,37 @@ def _suffixed(paths: Iterable[Path], suffixes: Iterable[str]) -> list[Path]:
     return out
 
 
-def _unaliased(
+def _taken_through_links(
+    root: Path,
+    rewrite: Any,
+    package: tuple[str, Path, dict[str, Any]],
+    mapped: tuple[dict[str, Path], dict[str, Path]],
+    takers: list[tuple[Path, Any]],
+    held: dict[str, frozenset[str] | None],
+) -> frozenset[str]:
+    """The keys of the entries of `package` (`scip_ts_paths.export_entries`, of the module
+    `rewrite`), which `mapped` maps at the head and at the base of a window
+    (`package_sources`), that one of `takers`, the directories and the options in effect
+    of the configs the rewrite patches that take it, resolves through a link
+    (`_through_link`) that leads it there (`_linked`, reading `node_modules` by `held`).
+    The configs that share a base read alike: one whose aliases' keys and suffixes another
+    had adds no key, and one whose keys add none needs no link read."""
+    name, pkg_dir, data = package
+    every = {key for key, _target in rewrite.export_entries(data)}
+    found: dict[tuple[frozenset[str], tuple[str, ...]], frozenset[str]] = {}
+    keys: set[str] = set()
+    for config, options in takers:
+        alike = (frozenset(options.paths or ()), options.tried)
+        if alike not in found:
+            found[alike] = _through_link(rewrite, name, data, *mapped, options)
+        if found[alike] - keys and _linked(root, config, name, pkg_dir, held):
+            keys |= found[alike]
+            if keys >= every:
+                break
+    return frozenset(keys)
+
+
+def _through_link(
     rewrite: Any,
     name: str,
     data: dict[str, Any],
@@ -2337,13 +2375,15 @@ def _unaliased(
     through a link in a window that maps the package to `head` at its head and to `base`
     at its base (`package_sources`): each pattern key, as the rewrite maps no subpath
     below an entry it lists; each other key it maps no source for at an end; each key an
-    alias the config sets takes (`InEffect.takes`), which the rewrite leaves as it is, and
-    which is not resolved here, so it counts whether it finds a file or not; and each key
-    whose alias names a file no module suffix of the config finds at the head
-    (`_suffixed`), as where they hold no empty entry. A file of those names the window
-    adds or deletes moves the alias itself (`sources_moved`). The compiler resolves an
-    import of such an entry through a link once the alias finds no file, as it does with
-    no alias, and any other through the alias, before a link."""
+    alias in effect for the config takes, its own or one its `extends` chain gives it
+    (`InEffect.takes`), which the rewrite leaves as it is, and which is not resolved
+    here, so it counts whether it finds a file or not; and each key whose alias names a
+    file no module suffix of the config finds at the head (`_suffixed`), as where they
+    hold no empty entry. The compiler then tries that name with each extension it adds
+    before it goes on to the link; a file of those names the window adds or deletes moves
+    the alias itself (`sources_moved`, `_each_extension`). The compiler resolves an import
+    of such an entry through a link once the alias finds no file, as it does with no
+    alias, and any other through the alias, before a link."""
     both = head.keys() & base.keys()
     keys: set[str] = set()
     for key, _target in rewrite.export_entries(data):
@@ -2359,6 +2399,20 @@ def _unaliased(
         ):
             keys.add(key)
     return frozenset(keys)
+
+
+def _each_extension(paths: Iterable[Path], exts: Iterable[str]) -> list[Path]:
+    """Each of `paths` with each of the extensions `exts` in place of its own
+    (`_SUFFIXED_EXT`): where no module suffix finds the file an alias names, the compiler
+    tries its name with each extension it adds (`tryAddingExtensions`), `src/index.tsx`
+    and `src/index.d.ts` for `src/index.ts`, before a link."""
+    exts = tuple(exts)
+    out: list[Path] = []
+    for path in paths:
+        own = found.group(0) if (found := _SUFFIXED_EXT.search(path.name)) else ""
+        stem = path.name[: len(path.name) - len(own)]
+        out += [Path(f"{path.parent}/{stem}{ext}") for ext in exts]
+    return out
 
 
 def _resolution_moved(
@@ -2420,20 +2474,48 @@ def _linked_below(root: Path, tops: Iterable[Path]) -> set[str]:
     return names
 
 
-def _linked(root: Path, config: Path, name: str, pkg_dir: Path) -> bool:
+def _linked(
+    root: Path,
+    config: Path,
+    name: str,
+    pkg_dir: Path,
+    held: dict[str, frozenset[str] | None] | None = None,
+) -> bool:
     """Whether the compiler can resolve the package `name` from a file of the config in
     `config` to `pkg_dir` with no `paths` alias: a `node_modules/<name>` in that
     directory or one above it, up to the checkout `root`, leads there. A nearer entry can
     take the import first, as one that holds the package's types does, while the compiler
     passes over one that holds none; reading any entry on the way up rebuilds more, never
-    less."""
-    at = pkg_dir.resolve()
-    for directory in (config, *config.parents):
-        if (directory / "node_modules" / name).resolve() == at:
-            return True
-        if directory == root:
-            break
-    return False
+    less. `held` keeps what each directory on the way lists (`_listed`), so a name one does
+    not list, which leads nowhere, is passed over unresolved."""
+    at: Path | None = None
+    plain = all(part not in ("", ".", "..") for part in name.split("/"))
+    holder, _, leaf = f"node_modules/{name}".rpartition("/")
+    directory, top = str(config), str(root)
+    while True:
+        listed = None
+        if held is not None and plain:
+            listed = _listed(os.path.join(directory, holder), held)
+        if listed is None or leaf in listed:
+            at = at or pkg_dir.resolve()
+            if Path(directory, "node_modules", name).resolve() == at:
+                return True
+        if directory == top or (parent := os.path.dirname(directory)) == directory:
+            return False
+        directory = parent
+
+
+def _listed(directory: str, held: dict[str, frozenset[str] | None]) -> frozenset[str] | None:
+    """The names `directory` lists, read once into `held`: none where it does not exist,
+    None where it cannot be listed otherwise, so each name in it is resolved."""
+    if directory not in held:
+        try:
+            held[directory] = frozenset(os.listdir(directory))
+        except (FileNotFoundError, NotADirectoryError):
+            held[directory] = frozenset()
+        except OSError:
+            held[directory] = None
+    return held[directory]
 
 
 def _stubbed(member: Path) -> bool:
@@ -2533,9 +2615,37 @@ class _FilesAtBase:
         self._deleted = deleted
         self._adding = _directories(added)
         self._held = _directories(deleted)
+        self._top = str(root)
+        self._walked: dict[str, tuple[bool, str | None]] = {self._top: (True, None)}
 
     def _names(self, path: Path) -> set[str]:
+        # a path below a directory the walk from the root reaches through no link, itself
+        # none, has its own name, and the first directory on the way the tree lacks, alone:
+        # the walk (`_reported_names`) passes no link to it, and it resolves there
+        text = str(path)
+        if text.startswith(self._top + "/") and "/../" not in text and not text.endswith("/.."):
+            plain, missing = self._walk(os.path.dirname(text))
+            if plain and missing is not None:
+                return {text[len(self._top) + 1 :], missing}
+            if plain and not os.path.islink(text):
+                return {text[len(self._top) + 1 :]}
         return _reported_names(path, self._root, self._root)
+
+    def _walk(self, directory: str) -> tuple[bool, str | None]:
+        """Whether the walk from the tree's root to `directory` passes no link and no file,
+        and the root-relative name of the first directory on the way the tree lacks."""
+        if (known := self._walked.get(directory)) is None:
+            plain, missing = (False, None)
+            if directory.startswith(self._top + "/"):
+                plain, missing = self._walk(os.path.dirname(directory))
+            if plain and missing is None:
+                if os.path.islink(directory) or os.path.isfile(directory):
+                    plain = False
+                elif not os.path.isdir(directory):
+                    plain = not os.path.lexists(directory)
+                    missing = directory[len(self._top) + 1 :]
+            known = self._walked[directory] = (plain, missing if plain else None)
+        return known
 
     def _own(self, path: Path) -> set[str]:
         """`path`'s own names in the tree: as the rewrite reaches it, and its real path."""

@@ -1019,17 +1019,18 @@ memory the workers process has. The full index of such a tree takes about an hou
   directory counts as it does without the rewrite. So does a package a config the rewrite
   patches reaches through a link, for an entry the compiler can resolve through that link:
   one with no source at an end of the window, or a subpath below an entry of a pattern
-  export, which the rewrite never aliases; one an alias the config sets takes, which the
-  rewrite leaves as it is and the check does not resolve, so it counts whether that alias
-  finds a file or not; or one whose alias names a file no `moduleSuffixes` entry of the
-  config finds, as where they hold no empty entry. Each counts by its target as written,
-  `dist/` for `./dist/*.js`; the alias of any other entry resolves before the link. With
-  the
-  rewrite or without it, the compiler tries each `moduleSuffixes` entry of the config
-  that takes the package on each of those names and on the file an alias names, as text
-  joined before the extension: `src/index.native.ts` under `.native`, or
-  `src/index/native.ts` under `/native`, before `src/index.ts`, so a file of such a
-  name counts too; where a config or
+  export, which the rewrite never aliases; one an alias in effect for the config takes,
+  its own or one its `extends` chain gives it, which the rewrite leaves as it is and the
+  check does not resolve, so it counts whether that alias finds a file or not; or one
+  whose alias names a file no `moduleSuffixes` entry of the config finds, as where they
+  hold no empty entry. Each counts by its target as written, `dist/` for `./dist/*.js`;
+  the alias of any other entry resolves before the link. With the rewrite or without it,
+  the compiler tries each `moduleSuffixes` entry of the config that takes the package on
+  each of those names and on the file an alias names, as text joined before the
+  extension: `src/index.native.ts` under `.native`, or `src/index/native.ts` under
+  `/native`, before `src/index.ts`, and under suffixes with no empty entry, where none
+  finds that file, the alias's name with each extension it adds, `src/index.native.tsx`
+  among them, so a file of such a name counts too; where a config or
   its `extends` chain cannot be read, the suffixes are unknown, and where the compiler
   resolves the package itself, any module the window adds or deletes in it counts. A window that adds or deletes only files no export reaches, or under the
   rewrite reaches after the file it takes, converts the files it changed. Such a rebuild lists as deleted each tracked file it no longer

@@ -551,7 +551,7 @@ def _patch(
     existing, existing_dir, base_url = options.paths, options.paths_dir, options.base_url
     paths = paths_for(cfg_dir, received(cfg_dir, packages), base_url)
     # a specifier an alias in effect matches keeps that alias
-    paths = {k: v for k, v in paths.items() if not _matched(k, existing or {})}
+    paths = {k: v for k, v in paths.items() if not options.takes(k)}
     if not paths:
         return False
     if existing and base_url is None:

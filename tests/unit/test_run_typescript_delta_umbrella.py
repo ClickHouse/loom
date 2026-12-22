@@ -455,8 +455,8 @@ def test_an_added_suffixed_source_rebuilds_a_member_whose_alias_resolves_to_no_f
     alias in effect resolves to no file. Its own `paths` entry `@x/*` matches `@x/lib`, so
     the paths rewrite writes no alias, and `./generated/*` names no file. Or its
     `moduleSuffixes` hold no empty entry, so the compiler tries the alias
-    `src/import.ts` the rewrite writes, after the `import` export, only as
-    `src/import.native.ts`. Adding `src/index.native.ts` moves `app`'s import, though no
+    `src/import.ts` the rewrite writes, after the `import` export, only under `.native`,
+    and finds no file. Adding `src/index.native.ts` moves `app`'s import, though no
     file of `app` and no manifest changed: the window rebuilds every member. An added
     file of a suffix `app` does not set rebuilds `lib` alone."""
     sources = {"import.ts": "export const b = 1;\n", "index.ts": "export const b = 1;\n"}
