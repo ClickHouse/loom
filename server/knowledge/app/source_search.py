@@ -324,15 +324,16 @@ async def hydrate(
     model: str,
     discovery: bool,
     embedded_only: bool = True,
+    live: bool = True,
 ) -> dict[store.Leg, list[Hydrated]]:
     """Keep text private until its exact key passes the post-fetch permission check;
-    `discovery` as `recheck` takes it."""
+    `discovery` and `live` as `recheck` takes them."""
     if plan.failed or plan.unread:
         return {}
     set_query_tag("knowledge.mirror.hydrate")
     try:
         with private_work(), sequential_reads():
-            checked = await recheck(plan, pools, discovery=discovery)
+            checked = await recheck(plan, pools, discovery=discovery, live=live)
             keys = list(
                 dict.fromkeys(
                     store.chunk_key(item.candidate) for pool in checked.values() for item in pool
@@ -349,7 +350,7 @@ async def hydrate(
                     if key not in wanted or key in rows:
                         raise ValueError("ambiguous hydrated chunk")
                     rows[key] = row
-            checked = await recheck(plan, checked, discovery=discovery)
+            checked = await recheck(plan, checked, discovery=discovery, live=live)
             return {
                 leg: [
                     Hydrated(item, rows[store.chunk_key(item.candidate)])
@@ -364,13 +365,15 @@ async def hydrate(
 
 
 async def recheck(
-    plan: ReadPlan, pools: dict[store.Leg, list[Admitted]], *, discovery: bool
+    plan: ReadPlan, pools: dict[store.Leg, list[Admitted]], *, discovery: bool, live: bool = True
 ) -> dict[store.Leg, list[Admitted]]:
     """Re-read retained permissions before content use, keeping each leg's own scores.
     `discovery` for a search, which also drops a copy search leaves out (`discoverable`),
-    as `collect_leg` does; a read by address keeps it. The sources of the copies kept are
-    asked then about those past their recheck age (`ReadPlan.confirm`), in one call
-    outside the batches' lock, so a search asks about no copy it leaves out."""
+    as `collect_leg` does; a read by address keeps it. With `live`, the sources of the
+    copies kept are asked then about those past their recheck age (`ReadPlan.confirm`),
+    in one call outside the batches' lock: a search asks about each leg's pool before
+    fusion cuts it to the page, and about no copy it leaves out. A read that holds a
+    stream passes False and asks once the stream is closed."""
     set_query_tag("knowledge.mirror.recheck")
     unique = {
         store.chunk_key(item.candidate): item.candidate for pool in pools.values() for item in pool
@@ -389,9 +392,11 @@ async def recheck(
         for item in admitted.values()
         if plan.current(item) and (not discovery or plan.discoverable(item))
     ]
-    admitted = {store.chunk_key(item.candidate): item for item in await plan.confirm(kept)}
-    if plan.failed:
-        return {}
+    if live:
+        kept = await plan.confirm(kept)
+        if plan.failed:
+            return {}
+    admitted = {store.chunk_key(item.candidate): item for item in kept}
     return {
         leg: [
             replace(

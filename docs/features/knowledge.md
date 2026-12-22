@@ -5241,22 +5241,29 @@ shared or connected credential that the sync writes into the namespace's mirror.
 for every read path: search, fetch and listing. A copy's list is as old as the source's
 last listing. Once that is older than the age, the read asks the source whether the caller
 may still open the item, through the same live re-read as `recheck_permissions`, within
-the read's deadline. It asks about the copies it keeps, in one call, once it has closed
-its reads of the mirror: search and listing ask only about the copies they would show.
+the read's deadline. It asks in one call, once it has closed its reads of the mirror.
+Search and listing never ask about a copy they would leave out for the caller anyway, such
+as an org-wide copy its source does not show in search. A search asks about the copies
+each of its legs keeps, up to the leg's pool, before the legs are fused into the page. A
+listing asks about its page and the one copy past it, which tells it whether a next page
+exists. When the source leaves out copies of a full page, the listing reads on below the
+page for as many more, each further pass reading twice as many, so a revoked copy
+shortens no page.
 
 - **Admitted.** The copy is served.
 - **Revoked.** The copy is left out and counted nowhere.
-- **No answer.** The copy is withheld and counted in `coverage.withheld.recheck_unavailable`.
-  It is not served as last synced, as `recheck_permissions` serves a hit it could not
-  recheck.
+- **No answer.** The copy is withheld. A search counts it in
+  `coverage.withheld.recheck_unavailable`; a fetch answers as for a missing document, and
+  a listing leaves the copy out, as neither answer carries a coverage block. It is not
+  served as last synced, as `recheck_permissions` serves a hit it could not recheck.
 
 A recheck stores nothing: the copy's list moves only at the source's next listing, so a
 later read past the age asks again. Each copy is asked once per request and reader, and a
 `recheck_permissions` render of the same request reuses the answer. Two reads never get an
 answer, so past the age their copies are withheld until the next listing:
 
-1. A read cut to an audience other than the caller alone, such as a delegated or acting-for
-   read for the person it reads as: the live re-read answers for no audience. A group
+1. Any read made for an audience, even one that is only the person an agent reads as, such
+   as a delegated or acting-for read: the live re-read answers for no audience. A group
    audience reads no mirrored copy at all.
 2. A read of a connected account's copies by anyone but the account's owner: only the
    owner's own session reads the account live.
@@ -5274,7 +5281,8 @@ loom knowledge source update --namespace team --name handbook --recheck-after-s 
 
 Each recheck is one upstream call on the budget the source's sync draws on, so a short age
 on a large source spends that budget on reads, and a copy the budget cannot cover is
-withheld. A source assigned to a worker takes no
+withheld. The copy past a listing's page is asked about again by the request for the next
+page. A source assigned to a worker takes no
 recheck age: its copies are bounded by its own `permission_lag_bound_s`. While an upgrade
 is in progress, an age is refused with 503 `rollout_incomplete` until every replica runs
 the build that keeps it ([rolling upgrades](../architecture/rolling-upgrades.md)).

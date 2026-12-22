@@ -84,10 +84,13 @@ def _matches(item: Admitted, input: KnowledgeListInput, cursor: Position | None)
 
 @dataclass
 class _Selection:
+    """One pass of the mirror's stream: the first `size` families after `cursor`."""
+
     plan: ReadPlan
     input: KnowledgeListInput
     cursor: Position | None
     sources: dict[tuple[str, str], str]
+    size: int
     source_id: str | None = None
     covered: Covered | None = None
     heap: list[tuple[Position, Admitted]] = field(default_factory=list)
@@ -126,7 +129,7 @@ class _Selection:
             for item in batch:
                 if _family(item) not in shadows:
                     heapq.heappush(self.heap, (_position(item, self.input.order), item))
-                    if len(self.heap) > self.input.limit + 1:
+                    if len(self.heap) > self.size:
                         heapq.heappop(self.heap)
         except Exception:  # noqa: BLE001 — a failed property or shadow read invalidates the mirror leg
             self.plan.failed = True
@@ -148,8 +151,8 @@ class _Selection:
         if not self.plan.failed and not self.plan.unread:
             try:
                 # A copy search and listing leave out is never staged; a fetch by address
-                # still serves it. The staged copies' sources are asked once the stream is
-                # closed (`select`).
+                # still serves it. The sources of the copies picked are asked once the
+                # stream is closed (`select`).
                 checked = await self.plan.check(batch, live=False)
                 selected = [p for p in checked if self.plan.discoverable(p)]
                 wanted = {(row["namespace"], row["source_uri"]) for row in batch}
@@ -192,6 +195,30 @@ class _Selection:
             except Exception:  # noqa: BLE001 — invalid admitted metadata cannot affect unread status
                 self.plan.failed = True
 
+    async def read(self, coarse: list[str] | None) -> list[Admitted]:
+        """The winning copies of the first `size` families after `cursor`, in the list's
+        order, from one pass of the stream; none when the pass fails, which fails the
+        plan."""
+        try:
+            async with store.list_candidates(self.plan.org, self.sources, coarse) as stream:
+                batch = []
+                async for row in stream:
+                    batch.append(row)
+                    if len(batch) == 64:
+                        await self.take(batch)
+                        batch = []
+                if batch:
+                    await self.take(batch)
+            await self.stage(self.winner)
+            await self.flush()
+        except Exception:  # noqa: BLE001 — fixed metadata discovery failure discloses no partial list
+            degradations.partial("knowledge", "mirror_unread")
+            self.plan.failed = self.plan.unread = True
+            request_work.mark_mirrored()
+        if self.plan.failed or self.plan.unread:
+            return []
+        return [item for _, item in sorted(self.heap, reverse=True)]
+
 
 async def select(
     plan: ReadPlan,
@@ -203,7 +230,11 @@ async def select(
     covered: Covered | None = None,
 ) -> list[Admitted]:
     """Select metadata families; a source inspection selects only its own copies, and
-    `covered`, when given, keeps a copy by its served address."""
+    `covered`, when given, keeps a copy by its served address. The copies picked past
+    their source's recheck age are asked about once each pass's stream is closed
+    (`ReadPlan.confirm`); when that leaves a full pass short, another pass reads on below
+    its last copy for the copies it lacks, so the page and the copy past it are filled
+    while the mirror holds more."""
     set_query_tag("knowledge.mirror.select")
     sources = {
         key: original for key, original in plan.discovery_sources.items() if original in namespaces
@@ -212,29 +243,25 @@ async def select(
         sources = {key: value for key, value in sources.items() if key[1] == source_id}
     if not sources:
         return []
-    selected = _Selection(plan, input, cursor, sources, source_id=source_id, covered=covered)
     coarse = None if pg.enabled() else plan.discovery_keys()
-    try:
-        async with store.list_candidates(plan.org, sources, coarse) as stream:
-            batch = []
-            async for row in stream:
-                batch.append(row)
-                if len(batch) == 64:
-                    await selected.take(batch)
-                    batch = []
-            if batch:
-                await selected.take(batch)
-        await selected.stage(selected.winner)
-        await selected.flush()
-    except Exception:  # noqa: BLE001 — fixed metadata discovery failure discloses no partial list
-        degradations.partial("knowledge", "mirror_unread")
-        plan.failed = plan.unread = True
-        request_work.mark_mirrored()
-    if plan.failed or plan.unread:
-        return []
-    # A copy past its source's recheck age is asked about only now, with the stream
-    # closed, and only when listing shows it.
-    return await plan.confirm([item for _, item in sorted(selected.heap, reverse=True)])
+    want = size = input.limit + 1
+    kept: list[Admitted] = []
+    refilled = False
+    while True:
+        picked = await _Selection(
+            plan, input, cursor, sources, size, source_id=source_id, covered=covered
+        ).read(coarse)
+        kept += await plan.confirm(picked)
+        if plan.failed or plan.unread:
+            return []
+        if len(kept) >= want or len(picked) < size:
+            return kept[:want]
+        # Read on below the last copy picked for the copies the page lacks. A refill that
+        # loses copies too doubles the next, so a source that answers for none of its
+        # copies costs a few passes of the stream, not one for every page's worth.
+        cursor = _position(picked[-1], input.order)
+        size = max(want - len(kept), 2 * size if refilled else 0)
+        refilled = True
 
 
 async def renew(plan: ReadPlan, items: list[Admitted]) -> list[Admitted] | None:

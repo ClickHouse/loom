@@ -18,7 +18,7 @@ URI = "gdrive:file#11111111-1111-4111-8111-111111111111"
 
 @pytest.fixture
 def world(monkeypatch):
-    state = {"size": 2, "stream_error": False, "expired": False}
+    state = {"size": 2, "stream_error": False, "expired": False, "open": False}
     rows = [
         {"namespace": NS, "source_uri": URI, "chunk_idx": i, "doc_version": 10, "revision": 0}
         for i in range(129)
@@ -43,7 +43,11 @@ def world(monkeypatch):
             if state["stream_error"]:
                 raise RuntimeError("private stream failure")
 
-        yield stream()
+        state["open"] = True
+        try:
+            yield stream()
+        finally:
+            state["open"] = False
 
     async def chunks(org, model, keys, *, embedded_only=True):
         assert not embedded_only, "Outline text includes chunks awaiting an embedding"
@@ -74,6 +78,19 @@ async def test_outline_hydrates_embedded_and_stub_sections_in_document_order(wor
     assert [r.row["content"] for r in result] == ["embedded", "stub"]
     assert [r.admitted.candidate["chunk_idx"] for r in result] == [0, 1]
     assert not plan.failed and not plan.unread
+
+
+async def test_a_chunk_batch_asks_no_source_while_the_stream_is_open(world):
+    """Fails when a batch read inside the chunk stream asks a copy's source
+    (`ReadPlan.confirm`), which holds the stream's slot for up to the read's deadline: the
+    chunks kept are confirmed once, with the stream closed."""
+    plan, checked, _rows, state = world
+    state["size"] = 65
+    asked = []
+    plan.confirm.side_effect = lambda items: asked.append((state["open"], len(items))) or items
+    result = await app.chunks(plan, checked, model="fixture")
+    assert len(result) == 65
+    assert asked == [(False, 65)]
 
 
 async def test_empty_document_has_a_valid_empty_outline(world):

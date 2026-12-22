@@ -4005,7 +4005,7 @@ export function excludedAuthors(app: boolean, ids: string): string[] {
 /** A source's recheck age, as its place's administrator sets it on the Access section. */
 export const RECHECK_LABEL = "Recheck after (minutes)";
 export const RECHECK_HINT =
-  "Once a copy's access list is older than this, Loom asks the source whether the reader may still open it before showing it, and holds it back when the source does not answer. 0 turns rechecks off. Two reads never get an answer, so past this age their copies are held back until the next sync reads the lists again: a read for an audience other than the reader alone, such as an agent's delegated read for the person it reads as, and a read of a connected account's copies by anyone but its owner. A copy Loom cannot read live is held back past this age too.";
+  "Once a copy's access list is older than this, Loom asks the source whether the reader may still open it before showing it, and holds it back when the source does not answer. 0 turns rechecks off. Two reads never get an answer, so past this age their copies are held back until the next sync reads the lists again: any read made for an audience, even one that is only the person an agent reads as, and a read of a connected account's copies by anyone but its owner. A copy Loom cannot read live is held back past this age too.";
 export const SAVE_RECHECK = "Save recheck age";
 export const RECHECK_SAVED = "Recheck age saved.";
 

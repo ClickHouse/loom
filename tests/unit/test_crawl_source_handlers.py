@@ -451,7 +451,7 @@ async def test_every_source_answer_states_its_access_rule(
         "limits": ["selected_groups_only", "link_shares_not_read"],
         "permission_lag_bound_s": None,
         "capped": False,
-        "recheck_after_s": 0,  # until a namespace admin sets one
+        "recheck_after_s": 0,  # a crawl source takes no recheck age
     }
     assert added.access_rule is not None and added.access_rule.model_dump() == rule
     for operator in (True, False):

@@ -3,8 +3,8 @@ connected source whose copies are read per item, and every read path asks the so
 before serving a copy whose list is older, in one call; a copy the source denies is left
 out uncounted, and one it gives no answer for is withheld and counted
 `recheck_unavailable`. A read asks about the copies it keeps once its mirror stream is
-closed and outside the plan's lock, and search and listing only about the copies they
-show. The age is stored in a native row's options, set alone, at most the list bound, and
+closed and outside the plan's lock, search and listing only about copies they may show,
+and a listing reads on for the copies its page lost. The age is stored in a native row's options, set alone, at most the list bound, and
 only once every live process keeps it. The registry, the mirror, its streams, the clock
 and the source's live answers are fakes."""
 
@@ -609,10 +609,11 @@ def test_a_read_for_the_person_it_reads_as_withholds_a_copy_past_the_age_unasked
 
 class _Stream:
     """A mirror stream of `rows`, as `store.candidates` opens one, that records whether it
-    is open: an open one holds one of the process's stream slots."""
+    is open, an open one holding one of the process's stream slots, and how often it was
+    opened."""
 
     def __init__(self, rows: list[dict[str, Any]]) -> None:
-        self.rows, self.open = rows, False
+        self.rows, self.open, self.opened = rows, False, 0
 
     @contextlib.asynccontextmanager
     async def __call__(self, *_: Any, **__: Any) -> AsyncIterator[AsyncIterator[dict[str, Any]]]:
@@ -621,6 +622,7 @@ class _Stream:
                 yield row
 
         self.open = True
+        self.opened += 1
         try:
             yield rows()
         finally:
@@ -668,29 +670,33 @@ def test_a_fetch_by_address_asks_about_a_copy_search_leaves_out(
     assert upstream.verified == [_uri(2)]
 
 
-def test_listing_asks_with_its_stream_closed_about_the_copies_it_shows(
-    mirror: _Mirror, upstream: _Upstream, reader: None, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    _org_wide(mirror)
-    stream = _Stream(
-        [
-            {
-                "namespace": MIRROR,
-                "source_uri": _uri(n),
-                "public_namespace": NS,
-                "public_uri": _uri(n).rpartition("#")[0],
-            }
-            for n in (1, 2)
-        ]
-    )
+def _listed(monkeypatch: pytest.MonkeyPatch, *numbers: int) -> _Stream:
+    """The listing stream of the copies `numbers`, in its order: by served address."""
+    rows = [
+        {
+            "namespace": MIRROR,
+            "source_uri": _uri(n),
+            "public_namespace": NS,
+            "public_uri": _uri(n).rpartition("#")[0],
+        }
+        for n in numbers
+    ]
+    stream = _Stream(sorted(rows, key=lambda row: row["public_uri"]))
     monkeypatch.setattr(source_listing.store, "list_candidates", stream)
+    return stream
+
+
+def _selected(stream: _Stream, upstream: _Upstream, limit: int) -> tuple[list[str], dict[str, int]]:
+    """The copies a listing of `limit` selects, first listed first, from one plan in one
+    request, and what the request counted withheld; each ask records whether the stream
+    was open and the plan's lock held."""
 
     async def run() -> list[str]:
         plan = await _plan()
         upstream.probe = lambda: (stream.open, plan._checking.locked())
         selected = await source_listing.select(
             plan,
-            KnowledgeListInput(org=ORG, namespace=NS, limit=10),
+            KnowledgeListInput(org=ORG, namespace=NS, limit=limit),
             None,
             namespaces=[NS],
             source_id=SOURCE_ID,
@@ -698,10 +704,48 @@ def test_listing_asks_with_its_stream_closed_about_the_copies_it_shows(
         return [item.candidate["source_uri"] for item in selected]
 
     with request_work.bind(request_work.RequestWork()), coverage_tally.collect() as tally:
-        assert asyncio.run(run()) == [_uri(1)]
-    assert tally.counts() == {}
+        selected = asyncio.run(run())
+    return selected, {k: v for k, v in tally.counts().items()}
+
+
+def test_listing_asks_with_its_stream_closed_about_the_copies_it_shows(
+    mirror: _Mirror, upstream: _Upstream, reader: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _org_wide(mirror)
+    stream = _listed(monkeypatch, 1, 2)
+    assert _selected(stream, upstream, limit=10) == ([_uri(1)], {})
     assert upstream.verified == [_uri(1)]
     assert upstream.seen == [(False, False)]
+
+
+def test_a_listing_reads_on_for_the_copies_its_source_leaves_out(
+    mirror: _Mirror, upstream: _Upstream, reader: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A page of one and the copy past it: copy 3, listed first, is revoked, so a second
+    pass reads on below copy 2 and finds copy 1, the copy past the page. Fails when the
+    page is not refilled: it then holds no copy past the page, so the list ends there and
+    copy 1 is never listed."""
+    upstream.answers[_uri(3)] = _fresh("no_access")
+    stream = _listed(monkeypatch, 1, 2, 3)
+    assert _selected(stream, upstream, limit=1) == ([_uri(2), _uri(1)], {})
+    assert upstream.verified == [_uri(3), _uri(2), _uri(1)]
+    assert upstream.seen == [(False, False)] * 3
+    assert stream.opened == 2
+
+
+def test_a_source_that_answers_for_no_copy_costs_a_few_passes(
+    mirror: _Mirror, upstream: _Upstream, reader: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each refill that loses copies too doubles the next: fifteen copies with no answer
+    on a page of one take passes of 2, 2, 4 and 8 copies, each copy asked once. Fails
+    when a refill reads only as many copies as the last lost, which takes eight."""
+    numbers = range(1, 16)
+    for n in numbers:
+        upstream.answers[_uri(n)] = FreshUnavailable(reason="not_permitted")
+    stream = _listed(monkeypatch, *numbers)
+    assert _selected(stream, upstream, limit=1) == ([], {"recheck_unavailable": 15})
+    assert sorted(upstream.verified) == sorted(_uri(n) for n in numbers)
+    assert stream.opened == 4
 
 
 # ---- a connected source: only its owner's session reads it live ----

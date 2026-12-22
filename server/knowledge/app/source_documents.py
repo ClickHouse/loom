@@ -156,11 +156,16 @@ async def admitted_copies(
 
 
 async def _chunk_batch(plan: ReadPlan, batch: list[dict[str, Any]], model: str) -> list[Hydrated]:
-    # Inside the chunk stream: the document's source was asked when `get` admitted it,
-    # and `hydrate` reuses that answer (`ReadPlan.confirm`).
+    # Inside the chunk stream: no source is asked here. `chunks` asks about the chunks it
+    # keeps once the stream is closed (`ReadPlan.confirm`).
     admitted = await plan.check(batch, chunks=True, live=False)
     hydrated = await source_search.hydrate(
-        plan, {"semantic": admitted}, model=model, discovery=False, embedded_only=False
+        plan,
+        {"semantic": admitted},
+        model=model,
+        discovery=False,
+        embedded_only=False,
+        live=False,
     )
     return hydrated.get("semantic", [])
 

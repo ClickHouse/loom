@@ -4,10 +4,11 @@ A copy the stored list admits whose source's listing is older than the source's 
 age (`recheck_after_s`) is asked of its source before any read path serves it
 (`ReadPlan.confirm`), so search, fetch and listing agree: a copy the source no longer
 lets the reader open is left out uncounted, and one the source gives no answer for is
-withheld and counted `recheck_unavailable`. A read that holds a stream asks about the
-copies it keeps once the stream is closed, a discovery read only those it shows, and no
-read asks under the plan's lock. A recheck stores nothing: the copy's list moves only at
-its source's next listing."""
+withheld, and counted `recheck_unavailable` under an answer's coverage. A read that
+holds a stream asks about the copies it keeps once the stream is closed: search about
+each leg's pool, listing about its page and the copy past it. No read asks under the
+plan's lock. A recheck stores nothing: the copy's list moves only at its source's next
+listing."""
 
 from __future__ import annotations
 
@@ -548,13 +549,16 @@ class ReadPlan:
         denies is left out uncounted, and one it gives no answer for (no reader for the
         copy, a connected account the reader does not own, a read for an audience, an
         upstream failure, the deadline) is withheld and counted `recheck_unavailable`. A
-        discovery read passes only the copies it shows (`discoverable`), so no count covers
-        a copy it leaves out. The copies due are asked in one call, each address once per
-        plan and once per request and reader (`permission_recheck.recheck`), so a later
-        check or render of the same request reuses the answer. A failed row read fails the
-        plan closed, as one of `check` does."""
+        discovery read passes only the copies it may show (`discoverable`), so no count
+        covers a copy it leaves out unasked. The copies due are asked in one call, each
+        address once per plan and once per request and reader
+        (`permission_recheck.recheck`), so a later check or render of the same request
+        reuses the answer. A failed row read fails the plan closed, as one of `check`
+        does."""
         if self.failed or self.unread:
             return []
+        if not self.recheck_ages:
+            return admitted
         at = now()
         due = {_address(item): item for item in admitted if self._recheck_due(item, at)}
         ask = [address for address in due if address not in self._rechecks]
@@ -579,9 +583,8 @@ class ReadPlan:
             # A copy whose row is gone since it was admitted has no answer either.
             gone: RecheckOutcome = "unavailable"
             self._rechecks |= dict.fromkeys(ask, gone) | dict(zip(found, answers, strict=True))
-        coverage_tally.add_withheld(
-            "recheck_unavailable", [a for a in due if self._rechecks[a] == "unavailable"]
-        )
+        if held := [a for a in due if self._rechecks[a] == "unavailable"]:
+            coverage_tally.add_withheld("recheck_unavailable", held)
         return [
             item
             for item in admitted
