@@ -175,8 +175,9 @@ def max_role_of(word: MaxRole) -> Role:
 
 
 def to_row(flags: BotFlags) -> FlagColumns:
-    """The row columns of `flags`, `from_row`'s inverse: what a writer of the bot's row
-    stores, each default in the word the column's default spells."""
+    """The row columns of the flags this build reads, each default in the word the
+    column's default spells. `unknown` is never stored: a `from_row` result passed back
+    through it would drop a word this build cannot read."""
     max_role = flags.grants_only_max_role
     return {
         "read_only": flags.read_only,

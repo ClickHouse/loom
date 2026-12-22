@@ -6,7 +6,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Iterable
 from datetime import datetime
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import Field
@@ -259,11 +259,11 @@ class BotInput(_Input):
     read_only: bool = False
     # Manages persons' grants up to grants_only_max_role and reads nothing.
     grants_only: bool = False
-    grants_only_max_role: Literal["viewer", "writer"] = "viewer"
+    grants_only_max_role: bot_flags.MaxRole = "viewer"
     # strict: acting for a person reads only what that person may read, within its roles.
-    acting_for: Literal["attribution", "strict"] = "attribution"
+    acting_for: bot_flags.ActingFor = "attribution"
     # `consented`: it may ask people for consent to read as them (server/auth/consent.py).
-    delegation: Literal["", "consented"] = ""
+    delegation: bot_flags.Delegation = ""
     # Where a person who answers its consent link is sent back; https, matched exactly.
     redirect_uris: list[str] = Field([], max_length=oauth.MAX_REDIRECT_URIS)
     replace: bool = False

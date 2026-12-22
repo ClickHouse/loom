@@ -342,7 +342,7 @@ def test_a_grants_only_bot_is_refused_every_op_but_the_grant_ops() -> None:
 
 
 @pytest.mark.parametrize("most", [Role.VIEWER, Role.WRITER])
-def test_a_grants_only_bot_is_refused_every_route_outside_the_op_endpoint(most: Role) -> None:
+def test_a_grants_only_bot_refuses_routes_at_either_maximum(most: Role) -> None:
     flags = BotFlags(grants_only=True, grants_only_max_role=most)
     assert bot_flags.refuses(_bot(flags))
 
