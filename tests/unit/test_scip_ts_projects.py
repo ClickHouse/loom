@@ -3161,16 +3161,24 @@ def test_a_package_is_linked_by_any_node_modules_entry_on_the_way_up(tmp_path: P
     app = root / "packages/app"
     _write(lib, "package.json", json.dumps({"name": "@x/lib"}))
     (app / "node_modules/@x").mkdir(parents=True)
-    assert _MOD._linked(root, app, "@x/lib", lib) is False
+    assert _MOD._linked(root, app, "@x/lib", lib, {}) is False
     (root / "node_modules/@x").mkdir(parents=True)
     (root / "node_modules/@x/lib").symlink_to("../../packages/lib")
     (app / "node_modules/@x/lib").symlink_to("../../missing")
-    assert _MOD._linked(root, app, "@x/lib", lib) is True
+    held: dict[str, frozenset[str] | None] = {}
+    assert _MOD._linked(root, app, "@x/lib", lib, held) is True
+    # each `node_modules` scope directory on the way is listed once, none where there is none
+    assert held == {
+        f"{app}/node_modules/@x": {"lib"},
+        f"{root}/packages/node_modules/@x": set(),
+        f"{root}/node_modules/@x": {"lib"},
+    }
+    assert _MOD._linked(root, app, "@x/other", lib, held) is False
     (app / "node_modules/@x/lib").unlink()
     _write(app, "node_modules/@x/lib/package.json", json.dumps({"name": "@x/lib"}))
-    assert _MOD._linked(root, app, "@x/lib", lib) is True
+    assert _MOD._linked(root, app, "@x/lib", lib, {}) is True
     (root / "node_modules/@x/lib").unlink()
-    assert _MOD._linked(root, app, "@x/lib", lib) is False
+    assert _MOD._linked(root, app, "@x/lib", lib, {}) is False
 
 
 def test_the_config_check_counts_a_linked_package_s_earlier_source_without_the_rewrite(
@@ -4066,6 +4074,30 @@ def test_sources_moved_under_the_rewrite_compares_each_extension_an_alias_with_n
     assert _MOD.sources_moved(tmp_path, base, changed, [], [], paths=True) is moved
 
 
+@pytest.mark.parametrize("change", ["retarget", "into-link"])
+def test_sources_moved_under_the_rewrite_reads_a_link_at_each_extension_of_an_alias(
+    tmp_path: Path, change: str
+) -> None:
+    """Under `[".native"]` alone the compiler takes `src/index.native.tsx` for the alias
+    `src/index.ts` of `./dist/index.js` (`tryAddingExtensions`), so a window that
+    retargets a link at that name to a file that is not there, or turns the file there
+    into a link, moves the import."""
+    options = {**_NATIVE, "moduleSuffixes": [".native"]}
+    app = {"tsconfig.json": {"compilerOptions": options, "include": ["src"]}}
+    _suffixed_workspace(tmp_path, {"exports": {".": "./dist/index.js"}}, app)
+    native = tmp_path / "packages/lib/src/index.native.tsx"
+    if change == "retarget":
+        native.symlink_to("a.ts")
+    else:
+        native.write_text("export const b = 1;\n")
+    base = _commit(tmp_path, "base")
+    native.unlink()
+    native.symlink_to("gone.ts" if change == "retarget" else "a.ts")
+    _commit(tmp_path, "head")
+    changed = ["packages/lib/src/index.native.tsx"]
+    assert _MOD.sources_moved(tmp_path, base, changed, [], [], paths=True) is True
+
+
 def test_a_window_s_base_names_each_path_as_the_walk_through_its_links_does(
     tmp_path: Path,
 ) -> None:
@@ -4073,7 +4105,8 @@ def test_a_window_s_base_names_each_path_as_the_walk_through_its_links_does(
     to, itself none, without the walk: by its own name, and by the first directory on the
     way the tree lacks. Each name is the one `_reported_names` gives, for a file, a missing
     file or directory, and a path through a directory link, a file link, a dangling link,
-    a file on the way, `..` and a name outside the tree."""
+    a file on the way, `..`, a name outside the tree, and below more missing directories
+    than the interpreter recurses."""
     root = tmp_path.resolve()
     _write(root, "pkg/src/index.ts", "")
     (root / "pkg/linked").symlink_to("src")
@@ -4092,6 +4125,7 @@ def test_a_window_s_base_names_each_path_as_the_walk_through_its_links_does(
         "pkg/src/index.ts/index.ts",
         "pkg/linked/../src/index.ts",
         "../elsewhere/index.ts",
+        "pkg/" + "a/" * 1200 + "index.ts",  # deeper than the interpreter's recursion
     ):
         path = root / rel
         assert at_base._names(path) == _MOD._reported_names(path, root, root), rel
