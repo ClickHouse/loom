@@ -13938,7 +13938,7 @@ in ClickHouse as before.
      `tests/unit/test_mcp_person_fields.py` check N's refusals; the mixed-version gate
      does not check this rule.
 
-623. **The knowledge section's reranker, and an endpoint's shape, timeout and token** (no
+624. **The knowledge section's reranker, and an endpoint's shape, timeout and token** (no
      migration; wire and configuration change). N's `search.query` takes `rerank`; N-1
      names it in `ignored_args` and reranks the knowledge section with the deployment's
      default. Both builds read `LOOM_RERANK_ENDPOINTS_JSON` in its `{name: url}` form. N-1
