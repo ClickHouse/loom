@@ -156,11 +156,13 @@ def own_address_client(base_url: str, **kwargs: Any) -> httpx.AsyncClient:
     webhook or a tracker could then reach the server itself, so this client admits its one
     origin in place of the allowlist and refuses every other before any byte is sent."""
     origin = httpx.URL(base_url)
+    own = _origin(origin)
 
     async def same_origin(request: httpx.Request) -> None:
-        url = request.url
-        if (url.scheme, url.host, url.port) != (origin.scheme, origin.host, origin.port):
-            raise EgressRefused(f"{url.host} is not this server's own address (public_base_url)")
+        if _origin(request.url) != own:
+            raise EgressRefused(
+                f"{request.url.host} is not this server's own address (public_base_url)"
+            )
 
     return httpx.AsyncClient(
         **kwargs,

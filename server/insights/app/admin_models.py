@@ -672,6 +672,8 @@ class CanaryResultsOutput(BaseModel):
 
 
 class CanaryRemoveOutput(BaseModel):
+    # False when the canary org holds no principal a round made: a member's bot of the
+    # canary's name is left alone.
     principal_disabled: bool
     # Deleted once their erasure completed; empty while it has not.
     namespaces_removed: list[str]

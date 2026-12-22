@@ -195,15 +195,14 @@ Both are runtime settings (`loom settings set`). The first round makes the two n
 principal. A name that already holds another principal's data, or a namespace someone
 else made, is never used: every check of the round is `not_run` with
 `namespace_taken:<name>`, which `security_canary_failed` names; name two other namespaces
-then. The round after a rename makes the new pair and moves the
-principal to its first namespace. The old pair stays: run `loom doctor --security --remove`
-before the rename to erase it. A change of `security_canary_org` moves the principal to
-the new org at the next round; the old org's namespaces stay, so run `--remove` before the
-change to erase them. The canary needs sign-in on and a `public_base_url` the server
-itself can reach. On a cell deployment, the cell that takes `security_canary_org`'s work
-runs the rounds and reads them for Health; another cell answers the
-`/v1/admin/security_canary.*` routes with 409 `PRECONDITION_FAILED`, reason
-`canary_org_elsewhere`.
+then. The round after a rename makes the new pair and moves the principal to its first
+namespace. The old pair stays: run `loom doctor --security --remove` before the rename to
+erase it. A change of `security_canary_org` moves the principal to the new org at the
+next round; the old org's namespaces stay, so run `--remove` before the change to erase
+them. The canary needs sign-in on and a `public_base_url` the server itself can reach. On
+a cell deployment, the cell that takes `security_canary_org`'s work runs the rounds and
+reads them for Health; another cell answers the `/v1/admin/security_canary.*` routes with
+409 `PRECONDITION_FAILED`, reason `canary_org_elsewhere`.
 
 A round shows on Health as `security_canary_failed` (an error, naming each check) and
 fires [`LoomSecurityCanaryFailed`](alerts.md#loomsecuritycanaryfailed);

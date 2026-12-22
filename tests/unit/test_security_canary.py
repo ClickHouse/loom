@@ -874,7 +874,11 @@ def ensure_env(monkeypatch) -> dict[str, Any]:
             return None
         return bot
 
-    async def create_bot(bot, *, by, replace):
+    async def create_bot(bot, *, by, replace, clear_flags=False):
+        # The save's own refusal of a replace that drops a flag the saved bot carries.
+        held = env["bot"]
+        if held is not None and not clear_flags:
+            app.account_admin._refuse_dropping_flags(held, bot, active=held.get("active", True))
         env["bots"].append((bot, by, replace))
 
     monkeypatch.setattr(app, "account_change", held)
@@ -958,11 +962,14 @@ async def test_a_members_bot_of_the_canarys_name_is_never_taken(ensure_env) -> N
         ensure_env["bot"] = {**bot, "org": ORG}
         assert await app.ensure(ORG) == "principal_taken"
     assert ensure_env["bots"] == []
-    # Disabled there, it becomes the principal, keyless (the alerts runbook's way out).
-    ensure_env["bot"] = {**keyed, "org": ORG, "active": False}
+    # Disabled there, it becomes the principal, keyless and with none of its flags (the
+    # alerts runbook's way out).
+    flagged = {"read_only": True, "require_audience": True, "audience_groups": ["eng"]}
+    ensure_env["bot"] = {**keyed, **flagged, "org": ORG, "active": False}
     assert await app.ensure(ORG) == ""
     ((bot, _, replace),) = ensure_env["bots"]
     assert canary.own_principal(bot) and bot["ns_roles"] == [(A, "viewer")] and replace is True
+    assert not (bot["read_only"] or bot["require_audience"] or bot["audience_groups"])
 
 
 async def test_renamed_namespaces_move_the_principal_to_the_new_first(ensure_env) -> None:

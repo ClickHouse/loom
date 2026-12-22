@@ -68484,7 +68484,7 @@
        "nargs": 0,
        "type": null,
        "required": false,
-       "help": "Emit the checks and the problem list as JSON.",
+       "help": "Emit the checks and the problem list as JSON; with --security, the round (or the removal) as one object.",
        "metavar": null
       },
       {

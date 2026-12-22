@@ -1659,7 +1659,10 @@ def _add_doctor_flags(p_doc: argparse.ArgumentParser) -> None:
     p_doc.add_argument(
         "--json",
         action="store_true",
-        help="Emit the checks and the problem list as JSON.",
+        help=(
+            "Emit the checks and the problem list as JSON; with --security, the round "
+            "(or the removal) as one object."
+        ),
     )
     p_doc.add_argument(
         "--client",

@@ -138,6 +138,16 @@ def test_remove_with_yes_prints_what_it_removed(server, capsys) -> None:
     assert server.routes() == ["remove"]
 
 
+def test_a_removal_that_disabled_no_principal_names_none_as_the_canarys(server, capsys) -> None:
+    # The canary org may hold a member's bot of the canary's name, which stays: never "not
+    # found" there.
+    server.answers["remove"] = [(200, {"principal_disabled": False, "namespaces_removed": []})]
+    assert doctor._cmd_doctor(_args(remove=True, yes=True)) == 0
+    assert capsys.readouterr().out.splitlines() == [
+        "principal sa:loom-canary: not disabled, as the canary org holds no principal a round made"
+    ]
+
+
 def test_a_removal_whose_erasure_did_not_complete_exits_1_and_says_so(server, capsys) -> None:
     left = {
         "principal_disabled": True,

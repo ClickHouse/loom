@@ -45,10 +45,10 @@ the same timestamp, so two exports of the same rows differ only in the manifest'
 `canaries.jsonl` lists each check of the rounds that started in the window in the
 deployment's `security_canary_org`, whatever org the pack is of, to a platform admin
 alone: an org admin's pack holds none. The rows are read from the store of the server
-that exports the pack. On a cell deployment they live
-only on the cell that takes `security_canary_org`'s work, where the rounds run: a pack
-exported there holds the same rows for every org and platform admin of a window, and a
-pack exported on another cell holds none.
+that exports the pack. On a cell deployment they live only on the cell that takes
+`security_canary_org`'s work, where the rounds run: a pack exported there holds the same
+rows for every org and platform admin of a window, and a pack exported on another cell
+holds none.
 
 ### What the caller's reads leave out
 

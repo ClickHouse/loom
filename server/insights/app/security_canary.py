@@ -240,25 +240,33 @@ async def ensure(org: str) -> str:
     missing; else why no round may run: `namespace_taken:<ns>`, or, for a bot of the
     canary's name that a round did not make (`canary.own_principal`),
     `principal_in_other_org` when it is in another org and `principal_taken` when it is
-    active in `org`. A disabled one in `org` becomes the principal, and the principal a
-    round made in another org, before security_canary_org named this one, moves here. An
-    active principal in `org` is rewritten only when its one role is viewer on the
-    canary's old first namespace (`_moved`); any other change to it is what
-    `canary_reach` reports."""
+    active in `org`. A disabled one in `org` becomes the principal, whatever flags it
+    carried, and the principal a round made in another org, before security_canary_org
+    named this one, moves here. An active principal in `org` is rewritten only when its
+    one role is viewer on the canary's old first namespace (`_moved`); any other change to
+    it is what `canary_reach` reports."""
     a, b = namespaces()
     for ns in (a, b):
         if not await _claim(org, ns):
             return f"{canary.NAMESPACE_TAKEN}:{ns}"
     found = await machines.get(canary.BOT_NAME, active_only=False)
-    if found is not None and found["org"] == org:
-        if await machines.get(canary.BOT_NAME) is not None:
-            if not canary.own_principal(found):
-                return canary.PRINCIPAL_TAKEN
-            if not await _moved(org, found, a):
-                return ""
-    elif found is not None and not canary.own_principal(found):
+    if found is None:
+        save = True
+    elif found["org"] != org and not canary.own_principal(found):
         return canary.PRINCIPAL_ELSEWHERE
-    await account_admin.create_bot(_principal(org, a), by=canary.ACTOR, replace=found is not None)
+    elif found["org"] != org:
+        save = True  # the principal a round made in an earlier canary org
+    elif await machines.get(canary.BOT_NAME) is None:
+        save = True  # disabled, whoever made it
+    elif not canary.own_principal(found):
+        return canary.PRINCIPAL_TAKEN
+    else:
+        save = await _moved(org, found, a)
+    if save:
+        # `_principal` is the bot's whole shape: a disabled bot's flags are dropped.
+        await account_admin.create_bot(
+            _principal(org, a), by=canary.ACTOR, replace=found is not None, clear_flags=True
+        )
     return ""
 
 

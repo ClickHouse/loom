@@ -172,7 +172,11 @@ def _remove(base: str, token: str, args: argparse.Namespace) -> int:
     if args.json:
         print(json.dumps(out, indent=2))
         return code
-    disabled = "disabled" if out.get("principal_disabled") else "not found in the canary org"
+    disabled = (
+        "disabled"
+        if out.get("principal_disabled")
+        else "not disabled, as the canary org holds no principal a round made"
+    )
     print(f"principal sa:loom-canary: {disabled}")
     if out.get("erasure_id"):
         print(f"erasure {out['erasure_id']}: {status}")
