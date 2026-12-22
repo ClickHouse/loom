@@ -422,19 +422,19 @@ async def _provisioning_decision(client: _SettingsRecorder) -> None:
 
 async def _receipt_marking(client: _SettingsRecorder) -> None:
     """The statements that decide which receipts an erasure marks before it deletes them:
-    the receipt stream's start, the months holding such receipts and each month's insert
-    of their markers."""
+    the receipt stream's start, the months holding such receipts, each month's insert of
+    their markers and the check that finds none of them unmarked."""
 
-    async def start(sql: str, params: Any = None, settings: Any = None, **_: Any) -> Any:
-        client._record(sql, settings)
-        return {"applied_at": datetime(2026, 1, 1)}
+    async def one(sql: str, params: Any = None, settings: Any = None, **_: Any) -> Any:
+        client._record(sql, settings)  # the stream's start; no receipt unmarked
+        return _Counts(applied_at=datetime(2026, 1, 1))
 
     async def months(sql: str, params: Any = None, settings: Any = None, **_: Any) -> Any:
         client._record(sql, settings)
         return [_Counts(m=202601)]
 
     with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(client, "query_one", start)
+        patch.setattr(client, "query_one", one)
         patch.setattr(client, "query_all", months)
         await removal_markers.mark_erased(
             "loom.read_receipts",
@@ -442,7 +442,8 @@ async def _receipt_marking(client: _SettingsRecorder) -> None:
             {"org": "acme"},
             ch=client,  # type: ignore[arg-type]
         )
-    assert client.sent[-1][0].startswith("INSERT INTO loom.audit_removal_markers")
+    assert client.sent[-2][0].startswith("INSERT INTO loom.audit_removal_markers")
+    assert client.sent[-1][0].startswith("SELECT count() AS unmarked FROM loom.read_receipts")
 
 
 async def _scim_deactivation(client: _SettingsRecorder) -> None:

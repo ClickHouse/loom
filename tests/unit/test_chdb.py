@@ -1295,3 +1295,45 @@ def test_the_integrity_census_walks_every_org_on_the_engine(
         for table in _CENSUS_TABLES:
             client.command(f"DROP TABLE IF EXISTS loom.{table} SYNC")
         client.close()
+
+
+@_REAL_ENGINE
+async def test_a_receipt_step_marks_what_it_deletes_through_the_servers_client(
+    engine: Path,
+) -> None:
+    """Loom Lite runs an erasure's receipt step through `CHClient` on the engine, whose
+    summary of a command counts no rows written: the step marks every receipt it deletes,
+    checked by a read of the markers, and deletes them."""
+    from server.erasure.store import steps_ledgers
+    from server.insights.domain.audit_chain import AUDIT_CHAIN_MIGRATION, MARKERS, RECEIPT_TABLES
+    from tests.unit.clickhouse_local import ddl, migration
+
+    chdb.sync_client().command("CREATE DATABASE IF NOT EXISTS loom")
+    client = ch.CHClient()
+    await client.connect()
+    tables = [*RECEIPT_TABLES, MARKERS, "loom._migrations", "loom._migration_lease"]
+    try:
+        for table in (*RECEIPT_TABLES, MARKERS):
+            await client.execute(ddl(table.removeprefix("loom.")))
+        for statement in migration("000_migrations.sql"):
+            await client.execute(statement)
+        await client.execute(
+            "INSERT INTO loom._migrations (filename, checksum) VALUES ({f:String}, {c:String})",
+            {"f": f"{AUDIT_CHAIN_MIGRATION}_audit_chain_receipts.sql", "c": "0" * 64},
+        )
+        for table in RECEIPT_TABLES:
+            await client.execute(
+                f"INSERT INTO {table} (ts, org, namespace, kind, item_key, operation) "
+                "SELECT now() + number, 'acme', 'team', 'memory', concat({t:String}, "
+                "toString(number)), 'memory.get' FROM numbers(3)",
+                {"t": table},
+            )
+        assert await steps_ledgers.delete_read_receipts_by_namespace("acme", "team", ch=client) == 6
+        marks = await client.query_one(f"SELECT uniqExact(record_hash) AS n FROM {MARKERS}")
+        assert marks == {"n": 6}
+        for table in RECEIPT_TABLES:
+            assert await client.query_one(f"SELECT count() AS n FROM {table}") == {"n": 0}
+    finally:
+        for table in tables:
+            await client.execute(f"DROP TABLE IF EXISTS {table} SYNC")
+        await client.disconnect()

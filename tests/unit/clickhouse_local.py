@@ -195,10 +195,6 @@ def _unwrap(column_type: str) -> str:
     return column_type
 
 
-# The rows a clickhouse-local process inserted, its views' copies included.
-_INSERTED_ROWS = "SELECT sum(value) AS n FROM system.events WHERE event = 'InsertedRows'"
-
-
 class KeptCH:
     """A ClickHouse client over clickhouse-local whose database is kept under `path`, so
     each statement sees what the earlier ones wrote. An insert into one of the `_UNREAD`
@@ -233,9 +229,8 @@ class KeptCH:
         settings: Any = None,
         dedup: bool = True,
     ) -> int:
-        """Run `sql`; the rows it wrote, its views' copies included, as the server's
-        summary counts them (the process's `InsertedRows`). Each run is one attempt, so
-        `dedup` changes nothing here."""
+        """Run `sql`; 0 rows written, as clickhouse-local answers no summary. Each run is
+        one attempt, so `dedup` changes nothing here."""
         # A local process cannot keep mutating after it exits. Await the mutation here;
         # the store's next poll still reads its real system.mutations receipt.
         sql = re.sub(
@@ -243,8 +238,8 @@ class KeptCH:
             r"\g<1>2",
             sql,
         )
-        [written] = run([sql], _INSERTED_ROWS, params, path=self.path)
-        return int(written["n"])
+        run([sql], "SELECT 1", params, path=self.path)
+        return 0
 
     async def insert(
         self,

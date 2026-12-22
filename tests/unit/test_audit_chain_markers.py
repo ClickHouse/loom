@@ -74,39 +74,40 @@ def test_every_receipt_delete_goes_through_the_marking_helper() -> None:
 
 class _Recorder:
     """Records each statement; the step's count finds `rows`, the ledger names the
-    receipt stream's start (`start`) and two months hold `rows` of the scope's receipts
-    each. A marker insert raises when `fail` is set, and writes `short` rows fewer than
-    its month holds, as a retry whose first blocks were dropped as a cut attempt's would;
-    `dedup` holds whether each was sent with a deduplication token."""
+    receipt stream's start (`start`) and two months hold the scope's receipts. A marker
+    insert raises when `fail` is set, and the check after it finds `unmarked` receipts
+    of its month with no marker, as a retry whose first blocks were dropped as a cut
+    attempt's would leave them; `dedup` holds whether each insert was sent with a
+    deduplication token."""
 
     def __init__(
-        self, *, fail: bool = False, rows: int = 1, start: Any = APPLIED, short: int = 0
+        self, *, fail: bool = False, rows: int = 1, start: Any = APPLIED, unmarked: int = 0
     ) -> None:
-        self.fail, self.rows, self.start, self.short = fail, rows, start, short
+        self.fail, self.rows, self.start, self.unmarked = fail, rows, start, unmarked
         self.commands: list[str] = []
         self.reads: list[str] = []
         self.dedup: list[bool] = []
 
-    async def execute(self, sql: str, params: Any = None, **kw: Any) -> int:
+    async def execute(self, sql: str, params: Any = None, **kw: Any) -> None:
         marker = "audit_removal_markers" in sql
         if self.fail and marker:
             raise RuntimeError("insert failed")
         self.commands.append(" ".join(sql.split()))
-        if not marker:
-            return 0
-        self.dedup.append(kw.get("dedup", True))
-        return self.rows - self.short
+        if marker:
+            self.dedup.append(kw.get("dedup", True))
 
     async def query_one(self, sql: str, params: Any = None, **_: Any) -> Any:
         self.reads.append(sql)
         if "loom._migrations" in sql:
             return {"applied_at": self.start}
+        if " AS unmarked " in sql:
+            return {"unmarked": self.unmarked}
         return {"n": self.rows}
 
     async def query_all(self, sql: str, params: Any = None, **_: Any) -> Any:
         self.reads.append(sql)
         if "toYYYYMM(ts) AS m" in sql:
-            return [{"m": 202611, "n": self.rows}, {"m": 202612, "n": self.rows}]
+            return [{"m": 202611}, {"m": 202612}]
         return [{"mutation_id": "m", "is_done": 1, "parts_to_do": 0, "latest_fail_reason": ""}]
 
 
@@ -130,14 +131,15 @@ def test_an_unknown_stream_start_stops_the_delete() -> None:
     assert ch.commands == []
 
 
-def test_a_marker_insert_short_of_its_month_stops_the_delete() -> None:
-    """A month's insert that writes fewer markers than the month holds receipts, as a
-    retry whose first blocks were dropped as a cut attempt's would, stops the step before
-    the delete: none of the receipts left unmarked is removed."""
-    ch = _Recorder(rows=3, short=1)
+def test_a_receipt_left_unmarked_stops_the_delete() -> None:
+    """The check after a month's insert that finds one of its receipts with no marker, as
+    a retry whose first blocks were dropped as a cut attempt's would leave it, stops the
+    step before the delete: none of the receipts left unmarked is removed."""
+    ch = _Recorder(rows=3, unmarked=1)
     with pytest.raises(removal_markers.MarkersShort):
         asyncio.run(ledger_steps.delete_read_receipts_by_namespace("acme", "team", ch=ch))
     assert len(_inserts(ch)) == 1 and ch.commands == _inserts(ch)
+    assert " AS unmarked " in ch.reads[-1]
 
 
 def test_a_step_that_deletes_nothing_reads_no_receipt_to_mark() -> None:
@@ -303,6 +305,34 @@ async def test_a_readers_erasure_marks_only_their_receipts(tmp_path: Path) -> No
     assert await ledger_steps.delete_read_receipts_by_user("acme", ["u1"], ch=ch) == 1
     marks = await _markers(ch)
     assert [m["record_ts"] for m in marks] == [T0 + timedelta(minutes=5)]
+
+
+@needs_ch
+@pytest.mark.asyncio
+async def test_a_receipt_no_marker_names_stays_until_a_run_marks_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The check reads the receipts and the markers themselves: an insert that writes one
+    marker of its month's two leaves both receipts in place, and the step run again writes
+    the month's markers once more, the duplicate beside them, and deletes both."""
+    ch = _kept(tmp_path)
+    await ch.insert("loom.read_receipts", [_receipt(5), _receipt(6)])
+    execute = ch.execute
+
+    async def _one_marker(sql: str, params: Any = None, **kw: Any) -> int:
+        if sql.startswith(f"INSERT INTO {chain.MARKERS}"):
+            sql += " ORDER BY ts LIMIT 1"
+        return await execute(sql, params, **kw)
+
+    monkeypatch.setattr(ch, "execute", _one_marker)
+    with pytest.raises(removal_markers.MarkersShort, match="in 202612: 1$"):
+        await ledger_steps.delete_read_receipts_by_namespace("acme", "team", ch=ch)
+    left = await ch.query_all("SELECT count() AS n FROM loom.read_receipts")
+    assert left == [{"n": 2}] and len(await _markers(ch)) == 1
+    monkeypatch.undo()
+    assert await ledger_steps.delete_read_receipts_by_namespace("acme", "team", ch=ch) == 2
+    marks = await _markers(ch)
+    assert len(marks) == 3 and len({m["record_hash"] for m in marks}) == 2
 
 
 @needs_ch

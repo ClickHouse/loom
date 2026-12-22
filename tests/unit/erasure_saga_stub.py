@@ -84,6 +84,8 @@ class _TraceCH:
             return {"engine": "KeeperMap"}
         if "loom._migrations" in sql:  # the receipt stream's start, which the markers need
             return {"applied_at": datetime(2026, 1, 1)}
+        if " AS unmarked " in sql:  # every receipt the step deletes is marked
+            return {"unmarked": 0}
         if "groupArray((token, started_at, finished))" in sql:  # no graph projection in flight
             return {"now": datetime(2026, 12, 1), "keys": []}
         if " AS keys" in sql:
@@ -146,8 +148,8 @@ class _TraceCH:
         if (m := _KEY_READ.search(sql)) and m.group(1) in _KEYS:
             key = _KEYS[m.group(1)]
             return [{"k": [1 if t.startswith("UInt") else "x" for t in key.types]}]
-        if "toYYYYMM(ts) AS m" in sql:  # one month holds the receipt to mark
-            return [{"m": 202612, "n": 1}]
+        if "toYYYYMM(ts) AS m" in sql:  # one month holds the receipts to mark
+            return [{"m": 202612}]
         if sql.startswith(("SELECT DISTINCT", "SELECT namespace,", "SELECT cityHash64")):
             return [_AnyRow()]
         if sql.startswith("SELECT _partition_id"):  # one partition holds the scope's rows
@@ -164,7 +166,7 @@ class _TraceCH:
             self.versions += rows
             self.trace.setdefault(_STEP.get(), []).append(("INSERT", table))
 
-    async def execute(self, sql: str, params: Any = None, **kw: Any) -> int:
+    async def execute(self, sql: str, params: Any = None, **kw: Any) -> None:
         if m := _ALTER.search(sql):
             entry = (m.group(2), m.group(1))
             # An update in place (`run_mutation`'s form) is done at the first poll: the rows
@@ -184,7 +186,6 @@ class _TraceCH:
                 self.rewritten.add((_STEP.get(), sql.split()[2], where))
         self.trace.setdefault(_STEP.get(), []).append(entry)
         self.executed.append(sql)
-        return 1  # a marker insert writes the one receipt its month holds (`query_all`)
 
 
 def saga_runner(monkeypatch: pytest.MonkeyPatch) -> Any:
