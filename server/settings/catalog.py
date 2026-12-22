@@ -5702,8 +5702,9 @@ class MemorySearchSettings(BaseModel):
     memory_search_floor_mode: Annotated[
         Literal["readmit", "ids_only", "drop"], CaseFolded, LIVE
     ] = "readmit"
-    # Per-attempt bound (seconds) on every embed a memory search makes and on a knowledge
-    # search's query embed. After the retries a query embed answers 503 EMBED_TIMEOUT
+    # Per-attempt bound (seconds) on every embed a memory search makes, on a knowledge
+    # search's query and rewrite embeds and on the query embed of `loom_search`'s catalogue
+    # section. After the retries a query embed answers 503 EMBED_TIMEOUT
     # (memory.ask drops its knowledge read), a side leg's embed (sub-query, set-expansion
     # phrase, date-difference operand) drops its leg, and an entity's embed drops that
     # entity's boost. `local:qwen3-0.6b`'s query lane keeps a cancelled try's inference,

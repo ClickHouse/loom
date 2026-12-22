@@ -1257,12 +1257,11 @@ the square of the input.
   conversations and profile sections of `loom_search`, `context.pack` and `memory.stack`,
   `conversation.search`, `memory.ask`, `procedure.match`'s goal and
   `namespace.search_categories`; `local:arctic-m-v2` has no lane, so they send its query
-  whole, up to the input limit. They share one vector where
-  `memory.search` embeds the bare query: across the org's requests, or, under private work
-  on a model with a query lane (`local:qwen3-0.6b`), within the request while its
-  inference is queued or running, or, if a caller left without the vector, until one
-  search bound after the inference's last caller left (a caller that takes the kept vector
-  does not extend that).
+  whole, up to the input limit. They share one vector where `memory.search` embeds the
+  bare query: across the org's requests, or, under private work on a model with a query
+  lane (`local:qwen3-0.6b`), within the request while its inference is queued or running,
+  or, if a caller left without the vector, until one search bound after the inference's
+  last caller left (a caller that takes the kept vector does not extend that).
 - **Queries up to the input limit.** Other callers embed a query up to the input limit:
   `code.ask`'s question, `code.search`'s query (an issue body it searches by its first
   512 words) and hypothetical passage, `tracker.similar`'s pasted text, the duplicate
