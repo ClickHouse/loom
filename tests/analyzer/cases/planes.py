@@ -1387,7 +1387,7 @@ async def _services(ch: RecordingCH, c: dict[str, Any]) -> None:
     await CF.nearest_peer_rows(ch, dict(_peer), one_user, write_scope=ew)
     await CF._foreign_pinned_rows(ch, dict(_peer), one_user, write_scope=ew)
     # Its candidates all inside the reach with places left: its pinned rows past them.
-    await CF._pinned_past(ch, dict(_peer), one_user, set())
+    await CF._pinned_past(ch, dict(_peer), one_user, set(), label)
     # A move's destination write: the same reads, the key it renames left out.
     renamed = {**_peer, "renamed_key": "k0"}
     await CF.nearest_peer_rows(ch, dict(renamed), write_scope=ew)

@@ -343,7 +343,7 @@ async def nearest_peer_rows(
     out = [{**live[_ident(c)], "dist": float(c["dist"])} for c in inside if _ident(c) in live]
     out = fact_scope.peers_for(out, write_scope)
     if pinned and len(out) < limit and len(inside) == k:
-        out += await _pinned_past(ch, params, scope, {_ident(c) for c in inside})
+        out += await _pinned_past(ch, params, scope, {_ident(c) for c in inside}, label)
     out.sort(key=lambda r: (r["dist"], str(r.get("memory_key") or "")))
     return out[:limit]
 
@@ -354,15 +354,19 @@ _Ident = tuple[str, str, str, str, str]
 
 
 async def _pinned_past(
-    ch: Any, params: dict[str, Any], scope: ReadFilters, seen: set[_Ident]
+    ch: Any,
+    params: dict[str, Any],
+    scope: ReadFilters,
+    seen: set[_Ident],
+    label: label_scope.LabelScope,
 ) -> list[dict[str, Any]]:
     """The scope's pinned peers inside `max_dist` past the candidates (`seen`), for a read
     whose candidates were all inside `max_dist` and left places empty: a live peer may sit
     past them, and a pinned one must still refuse the write (pinned is a write-time
     invariant). `pinned_peers_sql` bounded to the scope, so its rows are disjoint from the
-    foreign pinned arm's (`_foreign_pinned_rows`)."""
+    foreign pinned arm's (`_foreign_pinned_rows`), and under `label`, the label scope the
+    candidates were read under."""
     bound = scope_and(scope, params, "m") + not_renamed_key(params, "m")
-    label = await label_scope.scope(params["org"], [params["ns"]])
     rows = await ch.query_all(with_label(pinned_peers_sql(bound), label, params), params=params)
     return [dict(r) for r in rows if _ident(r) not in seen]
 

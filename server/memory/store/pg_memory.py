@@ -3119,10 +3119,13 @@ async def head_by_key(
     """The head of one key, or None. An agent of '*' reads the key under any agent, of a
     named user and session, a served head first and then the newest
     (`WILDCARD_KEY_ORDER`), as `memory_repo.get_by_key` does. A head `label` leaves out
-    is not read."""
+    is not read. `label` is a scope of the key's namespace alone, whose condition names
+    it: a scope of another namespace raises ValueError rather than read that one."""
+    org, namespace, agent, uid, sid, memory_key = key
+    if label.targets != (namespace,):
+        raise ValueError(f"a label scope of {label.targets} reads no key of {namespace!r}")
     if pg.unstorable(key):
         return None  # Postgres holds no such text, so no such key
-    org, _namespace, agent, uid, sid, memory_key = key  # `label` names the namespace
     args: list[Any] = [org, memory_key]
     where = "org = $1 AND memory_key = $2"
     if agent != "*":

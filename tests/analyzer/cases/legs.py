@@ -7,6 +7,7 @@ leg's stages, the lexical union fallback, the key-match arm, graph / triple
 from __future__ import annotations
 
 import itertools
+from dataclasses import replace
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
@@ -906,6 +907,38 @@ async def _live_revisions(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
 
 
+# A request whose scope of the namespace leaves rows out: a removal entry lapsed and the
+# reader does not hold it, or the removals could not be read and it holds one namespace.
+_NARROWING = {
+    "unheld": LabelScope(targets=(NS,), unheld={NS: ("finance#0:default_label",)}),
+    "summary_unread": LabelScope(
+        targets=(NS,), summary_unread=True, allowed=frozenset({"finance#0"})
+    ),
+}
+
+
+async def _narrowed_by_id(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The reads by id that resolve versions with argMax, under a scope that leaves rows
+    out: they select the newest version's label columns and test them in the HAVING."""
+    from server.core import label_scope
+    from server.memory.store import conflicts, reads
+
+    narrowing = _NARROWING[c["narrowed"]]
+
+    async def load(_org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return replace(narrowing, targets=targets)
+
+    ids = ["00000000-0000-0000-0000-000000000001"]
+    saved, label_scope._loader = label_scope._loader, load
+    try:
+        await reads.statuses_by_ids(ORG, NS, ids, scope=WHOLE_NAMESPACE, ch=ch)
+        await reads.versions_by_ids(ORG, NS, ids, scope=WHOLE_NAMESPACE, ch=ch)
+        await conflicts.ids_in_scope(ch, ORG, NS, ids, WHOLE_NAMESPACE)
+        await reads.live_heads(ORG, ids, [NS], strong=True, ch=ch)
+    finally:
+        label_scope._loader = saved
+
+
 async def _proposal_decision_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.memory.store.reads import pending_heads_by_keys, whole_rows
 
@@ -1466,6 +1499,12 @@ def cases() -> list[Case]:
             _live_revisions,
             {"named": ("id", "identity", "both")},
             rows=_CITED_ROWS,
+        ),
+        Case(
+            "memory_repo.narrowed_by_id",
+            MR,
+            _narrowed_by_id,
+            {"narrowed": tuple(_NARROWING)},
         ),
         Case("memory_repo.proposal_decision_reads", MR, _proposal_decision_reads, {}),
         Case("deep_evidence", DE, _deep_evidence, {}),

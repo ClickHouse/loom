@@ -535,12 +535,14 @@ def _sequential() -> str:
 
 
 async def _head_still_embedded(input: Any, *, ch: Any) -> bool:
-    """The key's live head, read strongly, is a row search may serve."""
+    """The key's live head, read strongly, is a row search may serve: read whatever the
+    caller's label scope leaves out, since the write may have gone above a head its caller
+    cannot read."""
     import server.memory.store as memory_repo
     from server.identity.domain.read_scope import WHOLE_NAMESPACE
     from server.memory.domain.memory_types import is_embedded
 
-    head = await memory_repo.get_by_key(
+    head = await memory_repo.get_by_key_for_write(
         memory_repo.Identity(
             org=input.org,
             namespace=input.namespace,

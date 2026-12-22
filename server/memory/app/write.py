@@ -12,7 +12,7 @@ from typing import Any
 from fastapi import HTTPException
 
 from server.code.app.member_writes import assert_own_row
-from server.core import org_quota, pg
+from server.core import label_scope, org_quota, pg
 from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now
 from server.core.errors import ChecksRequiredError, ValidationError
@@ -509,7 +509,8 @@ async def _set_check_if_match(w: _SetWrite) -> None:
     Under Postgres a hash is checked against the strong head the guards checked, which the
     commit holds the write to (`commit_set_rows`); on ClickHouse it re-reads strongly under
     the key lock. Absence uses the head the guards checked, keeping an expired physical row
-    for exact commit admission.
+    for exact commit admission. A live head the caller's label scope leaves out meets no
+    precondition, since the write would go above it, and its refusal names no hash.
     """
     input, existing = w.input, w.existing
     if not input.if_match_sha256:
@@ -537,6 +538,10 @@ async def _set_check_if_match(w: _SetWrite) -> None:
             strong=True,
             scope=request_scope(),
         )
+    if existing is not None and not label_scope.admits(
+        existing, await label_scope.scope(input.org, [input.namespace])
+    ):
+        raise stale_hash_refusal(existing, "", readable=False)
     current_sha = served_sha256(existing)
     if current_sha != input.if_match_sha256:
         raise stale_hash_refusal(existing, current_sha)

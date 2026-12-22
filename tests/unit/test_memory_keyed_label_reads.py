@@ -342,12 +342,133 @@ async def test_the_peer_heads_leave_out_what_the_scope_hides(
     monkeypatch.setattr(pg_memory, "heads_by_keys", heads_by_keys)
     monkeypatch.setattr(conflicts, "_live_peer", lambda _h: True)
     candidates = [
-        {"agent": "bot", "user_id": "-", "session_id": "-", "memory_key": key}
+        {"namespace": NS, "agent": "bot", "user_id": "-", "session_id": "-", "memory_key": key}
         for key in ("hidden", "shown")
     ]
     params = {"org": ORG, "ns": NS, "mt": "semantic"}
     rows = await conflicts._peer_heads(params, candidates, HIDING)
     assert [r["memory_key"] for r in rows] == ["shown"]
+
+
+SHADOW = naming.shadow_of(NS)
+
+
+def _peer(namespace: str, **more: Any) -> dict[str, Any]:
+    """A live peer row of key `k`, its value naming its namespace."""
+    return {
+        "org": ORG,
+        "namespace": namespace,
+        "agent": "bot",
+        "user_id": "-",
+        "session_id": "-",
+        "memory_key": "k",
+        "memory_id": f"id-{namespace}",
+        "memory_type": "semantic",
+        "status": "active",
+        "value": f"v {namespace}",
+        "pinned": 0,
+        "run_id": "-",
+        "valid_at": None,
+        "tags": [],
+        "scope_tags": [],
+        "sensitivity": "",
+        "redacted_at": None,
+        "tombstoned_at": None,
+        "label_set_id": 7 if namespace == SHADOW else 0,
+        "reach_removed": [],
+        **more,
+    }
+
+
+class _PeerCH:
+    """Stage A finds key `k` in the target and in its shadow; stage B answers each
+    identity it is asked for with that namespace's row."""
+
+    async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        if "{ids:Array(Tuple" in sql:
+            return [_peer(n) for n, *_rest in params["ids"]]
+        if "loom.memory_embeddings" in sql:
+            ident = {"agent": "bot", "user_id": "-", "session_id": "-", "memory_key": "k"}
+            return [
+                {"namespace": NS, **ident, "dist": 0.1},
+                {"namespace": SHADOW, **ident, "dist": 0.2},
+            ]
+        raise AssertionError(f"unexpected statement: {sql[:80]}")
+
+
+@pytest.mark.parametrize("from_heads", [False, True])
+async def test_a_peer_pairs_only_with_the_row_of_its_own_namespace(
+    monkeypatch: pytest.MonkeyPatch, from_heads: bool
+) -> None:
+    """Fails when the conflict check pairs a candidate with its row by agent, user, session
+    and key alone: once the scope admits a readable shadow beside the target, the shadow's
+    row of the same identity would stand for the target's, or the other way round."""
+    from server.memory.domain.fact_scope import EVERYWHERE_KEY
+
+    async def load(_org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(targets=targets, shadows={SHADOW: (7,)})
+
+    async def heads_by_keys(keys: list[tuple[str, ...]]) -> dict[Any, dict[str, Any]]:
+        return {k: _peer(k[1]) for k in keys}
+
+    async def serving(*_a: Any) -> str:
+        return "exact"
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    monkeypatch.setattr(pg_memory, "heads_by_keys", heads_by_keys)
+    monkeypatch.setattr(conflicts, "_serving_method", serving)
+    params = {"org": ORG, "ns": NS, "mt": "semantic", "self_key": "me"}
+    params |= {"emb": [0.1, 0.2], "max_dist": 0.3, "dim": 2}
+    rows = await conflicts.nearest_peer_rows(
+        _PeerCH(), params, write_scope=EVERYWHERE_KEY, from_heads=from_heads
+    )
+    assert [(r["namespace"], r["value"], r["dist"]) for r in rows] == [
+        (NS, f"v {NS}", 0.1),
+        (SHADOW, f"v {SHADOW}", 0.2),
+    ]
+
+
+async def test_a_gap_revision_the_scope_hides_joins_no_verdict(
+    hiding: list[tuple[str, tuple[str, ...]]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a Postgres write's verdict, reached again over the revisions committed
+    since its peers were read, takes a revision the caller's label scope leaves out as a
+    peer, which the peer read itself would have left out."""
+    from server.memory.app import pg_admission
+    from server.memory.domain.fact_scope import EVERYWHERE_KEY
+    from server.memory.store.rows import identity_key
+
+    gap = [
+        _peer(NS, memory_key=key, memory_id=str(uuid.uuid4()), version=3, reach_removed=removed)
+        for key, removed in (("hidden", [ENTRY]), ("shown", []))
+    ]
+    for row in gap:
+        pg_admission.remember(identity_key(row), 3, [1.0, 0.0])
+
+    async def committed(*_a: Any) -> tuple[int, list[dict[str, Any]]]:
+        return 7, gap
+
+    async def measure(*args: Any, **_k: Any) -> list[list[float] | None]:
+        return [[1.0, 0.0] for _ in args[3]]
+
+    monkeypatch.setattr(pg_admission, "_gap", committed)
+    monkeypatch.setattr(pg_admission, "_measure", measure)
+    out = await pg_admission.absorb(
+        captured={},
+        moved={},
+        org=ORG,
+        namespace=NS,
+        memory_type="semantic",
+        memory_key="mine",
+        embedding=[1.0, 0.0],
+        max_distance=0.3,
+        peers=[],
+        user_id="-",
+        write_scope=EVERYWHERE_KEY,
+        deadline=1234.5,
+    )
+    assert out is not None and [r["memory_key"] for r in out[1]] == ["shown"]
+    assert hiding == [(ORG, (NS,))]
 
 
 async def test_a_postgres_key_read_binds_the_condition_beside_its_terms(
@@ -371,6 +492,14 @@ async def test_a_postgres_key_read_binds_the_condition_beside_its_terms(
     for sql, args in calls:
         assert "?|" in sql and "namespace = $" not in sql.replace("namespace = ANY", "")
         assert [ENTRY] in args and [NS] in args
+
+
+async def test_a_postgres_key_read_takes_no_scope_of_another_namespace() -> None:
+    """Fails when a key's head is read under a label scope built for another namespace,
+    which would read that namespace's head of the key."""
+    other = LabelScope(targets=("other",))
+    with pytest.raises(ValueError, match="other"):
+        await pg_memory.head_by_key((ORG, NS, "bot", "-", "-", "k"), label=other, scope=None)
 
 
 async def test_a_write_reads_the_head_whatever_its_caller_may_read(
@@ -493,6 +622,93 @@ async def test_a_set_goes_above_a_head_its_caller_cannot_read(
         pg_memory.write_recheck(read, row)(head)  # the head it read: the write lands
         with pytest.raises(pg_memory.HeadMoved):
             pg_memory.write_recheck(None, row)(head)
+
+
+@pytest.mark.parametrize("authority", ["clickhouse", "postgres"])
+@pytest.mark.parametrize("sent", ["absent", "other", "its own"])
+async def test_a_set_held_to_a_hash_names_none_of_a_hidden_head(
+    hiding: list[tuple[str, tuple[str, ...]]],
+    monkeypatch: pytest.MonkeyPatch,
+    authority: str,
+    sent: str,
+) -> None:
+    """Fails when `memory.set`'s `if_match_sha256` check over a head the caller cannot
+    read answers with that head's content hash, or lets a matching hash confirm it: a read
+    by key answers the head as missing, and the write would go above it."""
+    from server.memory.app import set_commit, write
+
+    read, _sql = await _set_reads(monkeypatch, authority, _hidden_head())
+    held = write.served_sha256(read)
+    if_match = {"absent": "absent", "other": "0" * 64, "its own": held}[sent]
+    w = set_commit._SetWrite(
+        input=_set_input(if_match_sha256=if_match),
+        version=1,
+        retyped_from="",
+        existing=read,
+        expires_at=None,
+    )
+    with pytest.raises(HTTPException) as refused:
+        await write._set_check_if_match(w)
+    detail = refused.value.detail
+    assert refused.value.status_code == 409 and detail["code"] == "PRECONDITION_FAILED"
+    assert detail["current_sha256"] == "" and held not in detail["message"]
+
+
+async def test_a_set_held_to_a_hash_names_a_readable_heads_hash(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.memory.app import set_commit, write
+
+    read, _sql = await _set_reads(monkeypatch, "postgres", _hidden_head(reach_removed=[]))
+    w = set_commit._SetWrite(
+        input=_set_input(if_match_sha256="0" * 64),
+        version=1,
+        retyped_from="",
+        existing=read,
+        expires_at=None,
+    )
+    with pytest.raises(HTTPException) as refused:
+        await write._set_check_if_match(w)
+    assert refused.value.detail["current_sha256"] == write.served_sha256(read) != ""
+
+
+async def test_a_sets_chunks_carry_its_label_and_stand_over_a_hidden_head(
+    hiding: list[tuple[str, tuple[str, ...]]],
+) -> None:
+    """Fails when a set's chunks lack its row's label columns, which a read of the chunks
+    alone applies, or when the writer's check that the key's head still serves reads
+    through the caller's label scope: the head the set wrote above would read as absent,
+    and the set would retire the chunks it just wrote."""
+    from server.memory.app import set_chunks
+
+    head = _hidden_head(memory_type="semantic")
+    ch = RecordingCH(strict=False).on(
+        "FROM loom.memory FINAL",
+        lambda sql, _p: [] if "hasAny(reach_removed" in sql else [head],
+    )
+
+    class Embedder:
+        model_name, dim = "fake", 2
+
+        async def embed_many(self, texts: list[str]) -> list[list[float]]:
+            return [[0.6, 0.8] for _ in texts]
+
+    write = SimpleNamespace(
+        org=ORG,
+        namespace=NS,
+        agent="bot",
+        user_id="-",
+        session_id="-",
+        memory_key="k",
+        value="Plain notes about the release plan. " * 60,
+    )
+    written = await set_chunks.write_set_chunks(
+        write, head=head, memory_type="semantic", limit=100, ch=ch, embedder=Embedder()
+    )
+    rows = ch.inserted("loom.memory_chunks")
+    assert written == len(rows) > 0
+    assert all((r["reach_removed"], r["label_set_id"]) == ([ENTRY], 0) for r in rows)
+    assert hiding == []
 
 
 @pytest.mark.parametrize("authority", ["clickhouse", "postgres"])
