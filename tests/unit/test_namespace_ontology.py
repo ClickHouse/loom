@@ -2058,6 +2058,23 @@ async def test_a_name_refusal_names_a_relation_this_build_cannot_read_before_a_r
     assert refused.value.extra == {**detail, "other": "rates", "other_kind": "relation_verb"}
 
 
+async def test_a_name_a_readable_term_holds_as_its_name_names_the_unreadable_relation(
+    table: Ontology, fleet: list[int], clock: list[datetime]
+) -> None:
+    """`rates` holds `cites` as an alias, so the refusal is `alias_taken` on it, not
+    `name_taken` on the entity type `Cites`, whose retire would leave the name held."""
+    await _register(kind="entity_type", name="Cites")
+    await table.ch.insert("loom.namespace_ontology", [UNREADABLE_RATES])
+    with pytest.raises(ValidationError) as refused:
+        await _register(kind="entity_type", name="CITES")
+    assert refused.value.extra == {
+        "reason": "alias_taken",
+        "field": "name",
+        "other": "rates",
+        "other_kind": "relation_verb",
+    }
+
+
 async def test_the_list_the_names_filter_and_a_register_read_the_same_aliases(
     table: Ontology, fleet: list[int], clock: list[datetime]
 ) -> None:

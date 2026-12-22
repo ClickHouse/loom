@@ -437,7 +437,8 @@ def _check_names(
     # many of its words fold to it: retiring that term frees them all, and `_frees` says
     # whether removing one alias does.
     holders: Counter[str] = Counter()
-    # The first relation this build cannot read holding each key, as `held` gives a holder.
+    # The (alias or None, row) of the first relation this build cannot read that holds each
+    # key, in the shape of `held`.
     unreadable: dict[str, tuple[str | None, Mapping[str, Any]]] = {}
     for r in rows:
         if r["status"] != "accepted" or (r["kind"], r["name"]) == (input.kind, input.name):
@@ -445,15 +446,15 @@ def _check_names(
         name = key_text(r["name"])
         names.setdefault(name, r)
         # Each key `r` holds, with the alias that holds it (None for the name).
-        words: dict[str, str | None] = {name: None}
+        row_keys: dict[str, str | None] = {name: None}
         for alias in _row_aliases(r):
             folded = key_text(alias)
             aliases.setdefault(folded, (alias, r))
-            words.setdefault(folded, alias)
-        holders.update(words.keys())
+            row_keys.setdefault(folded, alias)
+        holders.update(row_keys.keys())
         if _unreadable(r):
-            for key, theirs in words.items():
-                unreadable.setdefault(key, (theirs, r))
+            for k, holding in row_keys.items():
+                unreadable.setdefault(k, (holding, r))
     # The term holding each word, by its name (None, row) before its alias (alias, row).
     held: dict[str, tuple[str | None, Mapping[str, Any]]] = {
         **aliases,
@@ -483,8 +484,8 @@ def _check_names(
     if not named:
         return
     key = key_text(input.name)
-    # No retire on this server frees a word a relation it cannot read holds, so that holder
-    # is named first.
+    # Retiring a readable holder leaves the word held by a relation this build cannot read,
+    # so that relation is named first.
     hit = unreadable.get(key) or held.get(key)
     if hit is None:
         return
