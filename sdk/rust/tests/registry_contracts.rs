@@ -12825,6 +12825,11 @@ fn ops_capabilities() {
         serde_json::from_str::<serde_json::Value>("\"unsupported\"").unwrap(),
         "ops.capabilities:assistant_audience"
     );
+    assert_eq!(
+        encoded["write_labels"],
+        serde_json::from_str::<serde_json::Value>("\"pending\"").unwrap(),
+        "ops.capabilities:write_labels"
+    );
 }
 #[test]
 fn ops_health() {

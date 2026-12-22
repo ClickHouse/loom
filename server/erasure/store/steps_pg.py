@@ -1545,6 +1545,49 @@ async def delete_pg_curation_by_namespace(org: str, namespace: str | Sequence[st
     return await _erase_in_pages(org, _DELETE_PAIRS, "namespace = $2", names, None)
 
 
+# The label state under the Postgres authority (docs/architecture/labels.md): a shadow's
+# label sets and a target's removal entries, as on ClickHouse (`steps_labels`). A user's
+# sets are those that hold the user's person entry; a removal entry names no person.
+_DELETE_LABEL_SETS = """
+WITH gone AS (
+    DELETE FROM loom.label_sets
+    WHERE (org, namespace, label_set_id) IN (
+        SELECT org, namespace, label_set_id FROM loom.label_sets WHERE org = $1 AND {pred} LIMIT $3
+    )
+    RETURNING 1
+)
+SELECT count(*) FROM gone
+"""
+_DELETE_LABEL_REMOVALS = """
+WITH gone AS (
+    DELETE FROM loom.label_removals
+    WHERE (org, namespace, removed_namespace, incarnation, rule) IN (
+        SELECT org, namespace, removed_namespace, incarnation, rule
+        FROM loom.label_removals WHERE org = $1 AND {pred} LIMIT $3
+    )
+    RETURNING 1
+)
+SELECT count(*) FROM gone
+"""
+_LABEL_SET_OF_USER = "('user:' || $2) = ANY(input_namespaces)"
+
+
+async def delete_pg_label_state_by_namespace(org: str, namespace: str | Sequence[str]) -> int:
+    """The namespaces' removal entries, then their label sets."""
+    names = sorted(set(_storable(namespace)))
+    if pg.unstorable(org) or not names:
+        return 0
+    removed = await _erase_in_pages(org, _DELETE_LABEL_REMOVALS, "namespace = $2", names, None)
+    return removed + await _erase_in_pages(org, _DELETE_LABEL_SETS, "namespace = $2", names, None)
+
+
+async def delete_pg_label_sets_by_user(org: str, user_id: str) -> int:
+    """The label sets that hold the user's person entry, in every shadow of the org."""
+    if pg.unstorable((org, user_id)):
+        return 0  # no row holds what Postgres cannot store
+    return await _erase_in_pages(org, _DELETE_LABEL_SETS, _LABEL_SET_OF_USER, [user_id], user_id)
+
+
 # The document catalog under the Postgres authority (server/knowledge/store/pg_blobs.py):
 # one row per original saying where its bytes are, and one per end user and object they
 # uploaded. `documents.tombstone` reads them where it reads the ClickHouse catalog and
@@ -4065,6 +4108,10 @@ PG_CENSUS: dict[str, str] = {
     # Likewise the corrections that name the user: the step deletes those that rest on the
     # user and clears the user from those they only decided.
     f"pg:{_CORRECTIONS}": "pg_corrections.delete",
+    # A shadow's label sets (a user scope counts those that hold the user's person entry)
+    # and a target's removal entries; namespace names, set ids and person entries.
+    "pg:loom.label_sets": "pg_label_state.delete",
+    "pg:loom.label_removals": "pg_label_state.delete",
 }
 # Substrates of PG_CENSUS a user scope holds no row of, so counts only in a namespace's.
 PG_NAMESPACE_ONLY = frozenset(
@@ -4076,6 +4123,7 @@ PG_NAMESPACE_ONLY = frozenset(
         _CATALOG,
         "loom.conflict_allowlist",
         _PUSH,
+        "loom.label_removals",
     )
 )
 # The substrates of PG_CENSUS a session scope counts: its thread head, its message heads
@@ -5059,6 +5107,7 @@ async def pg_residue(
         else:
             tasks = len(await _person_tasks(conn, org, names or [str(scope_value).lower()]))
         out["pg:loom.tasks"] = int(tasks or 0)
+        out |= await _scope_label_state(conn, org, scope_type, arg)
         out["pg:loom.idempotency"] = int(
             await conn.fetchval(
                 # Answers claimed before the step last ran (a takeover restarts
@@ -5070,6 +5119,24 @@ async def pg_residue(
             )
             or 0
         )
+    return out
+
+
+async def _scope_label_state(conn: Any, org: str, scope_type: str, arg: Any) -> dict[str, int]:
+    """A scope's label sets and, in a namespace scope, its removal entries."""
+    if scope_type == "namespace":
+        pred = "namespace = ANY($2::text[])"
+        removals = await conn.fetchval(
+            f"SELECT count(*) FROM loom.label_removals WHERE org = $1 AND {pred}", org, arg
+        )
+    else:
+        pred, removals = _LABEL_SET_OF_USER, None
+    sets = await conn.fetchval(
+        f"SELECT count(*) FROM loom.label_sets WHERE org = $1 AND {pred}", org, arg
+    )
+    out = {"pg:loom.label_sets": int(sets or 0)}
+    if removals is not None:
+        out["pg:loom.label_removals"] = int(removals or 0)
     return out
 
 
@@ -5111,6 +5178,8 @@ _WRITE_TIMES = {
     # Every write of a report or a correction sets it; the erasure's clear keeps it.
     _REPORTS: "updated_at",
     _CORRECTIONS: "updated_at",
+    "loom.label_sets": "first_at",
+    "loom.label_removals": "counted_at",
 }
 # A journal row a drop's carry-forward (a late delivery's among them) or migration 137
 # copied is stamped with the copy's now(). A revision with a journal row dated by the cut
@@ -5260,7 +5329,11 @@ async def pg_written_after(
         pred, arg = "user_id = $2", scope_value
         held = not pg.unstorable(scope_value)
     census = pg_census(scope_type)
-    of_scope = {} if scope_type == "namespace" else {"loom.conversation_states": _STATES_OF_USER}
+    of_scope = (
+        {}
+        if scope_type == "namespace"
+        else {"loom.conversation_states": _STATES_OF_USER, "loom.label_sets": _LABEL_SET_OF_USER}
+    )
     # A candidate has no user column: a user scope counts its curator drafts below.
     skip = set() if scope_type == "namespace" else {"loom.learning_candidates"}
     counted, named_tables = [], []

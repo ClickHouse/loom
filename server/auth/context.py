@@ -15,7 +15,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
-from server.auth import reach
+from server.auth import namespace_labels, reach
 from server.auth.answer_tokens import is_answer_token
 from server.auth.directory import ClassificationUnavailable, directory
 from server.auth.fail_closed import note_answered_unverified, refused_unverified, reset
@@ -680,8 +680,9 @@ async def every_namespace_scope(org: str, *, column: str = "namespace") -> OrgSc
     (`reads_every_namespace`): all of them EXCEPT the restricted namespaces
     it holds no grant + claim for and the repositories an org admin's reach
     leaves out (`org_wide_read_hidden`), the namespaces its claim names that the
-    gate refuses (a claim capped at a revoked grant), the collections it
-    cannot read, and every mirror and code store."""
+    gate refuses (a claim capped at a revoked grant), the namespaces the gate reads as
+    missing for their label settings (`namespace_labels.hidden_names`), the collections it
+    cannot read, and every mirror, code store and derived shadow."""
     hidden = await org_wide_read_hidden(org)
     if hidden == ["*"]:
         return OrgScopeFilter(accessible=False, where="", params={})
@@ -690,6 +691,8 @@ async def every_namespace_scope(org: str, *, column: str = "namespace") -> OrgSc
         named = named_claims(auth, org)
         refused = set(named) - set(await readable_named_claims(auth, org))
         hidden = sorted(set(hidden) | refused)
+    if labelled := await namespace_labels.hidden_names(org):
+        hidden = sorted(set(hidden) | set(labelled))
     where, params = await collection_clause(org, column)
     where += _not_reserved_sql(column)
     if hidden:
@@ -749,8 +752,9 @@ def reads_every_namespace(auth: AuthInfo, org: str) -> bool:
 async def resolve_org_scope(org: str, *, column: str = "namespace") -> OrgScopeFilter:
     """WHERE fragment scoping an org-wide read to the namespaces the caller
     may see. A caller that reads the org whole (`reads_every_namespace`) gets
-    `every_namespace_scope`'s exclusions, the auth-off path every namespace
-    but the mirrors and code stores; everyone else is constrained to `resolve_my_namespaces`,
+    `every_namespace_scope`'s exclusions, the auth-off path every namespace but the
+    reserved names and those with a default label (`namespace_labels.hidden_names`);
+    everyone else is constrained to `resolve_my_namespaces`,
     and a caller with no accessible namespaces yields ``accessible=False`` to
     short-circuit.
 
@@ -763,9 +767,17 @@ async def resolve_org_scope(org: str, *, column: str = "namespace") -> OrgScopeF
     (``aud_ns``).
     """
     auth = current_auth()
-    # Unscoped only where no context is bound; a bound one takes the role or member branch below.
+    # Unscoped only where no context is bound; a bound one takes the role or member branch
+    # below. The gate refuses a namespace with a default label with auth off too, so the
+    # scope leaves it out by name, as `every_namespace_scope` leaves out its own.
     if auth is None:
-        unscoped = OrgScopeFilter(accessible=True, where=_not_reserved_sql(column), params={})
+        hidden = await namespace_labels.hidden_names(org)
+        where, params = _not_reserved_sql(column), {}
+        if hidden:
+            term, bound = _hidden_sql(column, hidden)
+            where += term
+            params.update(bound)
+        unscoped = OrgScopeFilter(accessible=True, where=where, params=params, hidden=tuple(hidden))
         return await _for_audience(org, unscoped, column)
     if reads_every_namespace(auth, org):
         return await every_namespace_scope(org, column=column)

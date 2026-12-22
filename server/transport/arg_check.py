@@ -16,7 +16,9 @@ or above, audited, or marked ``writes``) refuses a key that is a close match
 for one of its fields (`refusal`): the caller meant that field, and the write
 it would have made is not the one it asked for. Its message writes the key as a
 quoted name (`quoted_name`), or as `(name not shown)` when the quoted form is past
-the bound on a listed name. Every other unknown key is
+the bound on a listed name. It also refuses ``dry_run`` and ``preview_sha256`` when it
+has no field for them (`DRY_RUN_KEYS`): the caller asked for nothing to change, which
+an op that does not know the key would ignore. Every other unknown key is
 served and reported — a client a release behind the server keeps working.
 
 The names a call may carry (`known_fields`, `TRANSPORT_KEYS`, `IDENTITY_KEYS`) are
@@ -42,7 +44,7 @@ import difflib
 import re
 from collections.abc import Iterator
 from contextvars import ContextVar
-from typing import Any
+from typing import Any, Final
 from urllib.parse import quote
 
 from pydantic import BaseModel, TypeAdapter
@@ -245,13 +247,31 @@ def search_ignored_block(op: Any, args: Any) -> dict[str, Any]:
     return {**block, "ignored_args": ["namespace", *block.get("ignored_args", [])]}
 
 
+# Keys that ask a state-changing op to change nothing (a preview, or a check of one). An op
+# with no field for one cannot honour it, so it refuses the call rather than serve it for
+# real: a client of a newer release may send one to a replica of this one.
+DRY_RUN_KEYS: Final = frozenset({"dry_run", "preview_sha256"})
+
+
 def refusal(op: Any, block: dict[str, Any]) -> dict[str, Any] | None:
-    """The 422 detail for a write whose unknown key is a close match for a
-    field it has, else None (the call is served and the block reported). The message
-    writes each such key as a quoted name (`quoted_name`); `ignored_args` and
-    `did_you_mean` hold the keys as sent."""
+    """The 422 detail for a write sent a key of `DRY_RUN_KEYS` it has no field for, or
+    whose unknown key is a close match for a field it has, else None (the call is served
+    and the block reported). The message writes each such key as a quoted name
+    (`quoted_name`); `ignored_args` and `did_you_mean` hold the keys as sent."""
+    if op.read_only:
+        return None
+    if unread := sorted(DRY_RUN_KEYS & set(block.get("ignored_args") or ())):
+        return {
+            "code": "UNKNOWN_ARGUMENT",
+            "message": (
+                f"This server does not know {', '.join(quoted_name(k) for k in unread)} on "
+                f"{op.name}; nothing was changed. Retry once every replica runs the same "
+                "release."
+            ),
+            "ignored_args": block["ignored_args"],
+        }
     guesses = block.get("did_you_mean") or {}
-    if not guesses or op.read_only:
+    if not guesses:
         return None
     pairs = ", ".join(f"{quoted_name(k)} → {v!r}" for k, v in sorted(guesses.items()))
     return {

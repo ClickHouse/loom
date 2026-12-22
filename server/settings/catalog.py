@@ -363,9 +363,9 @@ class AuthSettings(BaseModel):
             )
         elif is_reserved_name(v):
             error = (
-                f"LOOM_DEFAULT_NAMESPACE={v!r} has the form 'acl-' or 'crs-' and 24 hex "
-                "digits, which is reserved for mirrors and code stores and refused on every "
-                "request. Pick another name."
+                f"LOOM_DEFAULT_NAMESPACE={v!r} has a reserved form ('acl-' or 'crs-' and 24 "
+                "hex digits, or a name ending in '~derived'), which is reserved for mirrors, "
+                "code stores and derived rows and refused on every request. Pick another name."
             )
         else:
             try:

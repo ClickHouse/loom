@@ -29,7 +29,7 @@ from contextlib import contextmanager
 from enum import Enum
 from typing import TYPE_CHECKING, Any, ClassVar, cast
 
-from server.auth import org_host, reach, sharing
+from server.auth import namespace_labels, org_host, reach, sharing
 from server.auth.directory import ClassificationUnavailable, directory
 from server.auth.fail_closed import (
     marks_unverified,
@@ -569,11 +569,13 @@ async def _check_authorized_claims(
     **kw: Any,
 ) -> None:
     """The one decision on `auth`'s access to (org, namespace) at `required_role`: the
-    caller's own (`_check_caller`), then the request's audience (`_audience_step`). Every
-    request form reaches it; an authority Loom keeps (`claims_reach`) takes the caller's
-    alone."""
+    caller's own (`_check_caller`), then the request's audience (`_audience_step`), then
+    the namespace's label settings (`namespace_labels.filter_reach`), always last. Every
+    request form reaches it, auth off too; an authority Loom keeps (`claims_reach`) takes
+    the caller's alone."""
     await _check_caller(auth, required_role, org, namespace, **kw)
     await _audience_step(auth, required_role, org, namespace)
+    await namespace_labels.filter_reach(auth, org, namespace, required_role)
 
 
 async def _audience_step(

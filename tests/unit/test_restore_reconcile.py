@@ -604,7 +604,9 @@ def test_later_writes_counts_from_the_second_after_an_erasure_completed(
     monkeypatch.setattr(steps_pg, "pg_written_after", written_after)
     found = asyncio.run(_LATER_WRITES(_now()))
     assert found == [(entries[0], 4)]
-    kind, scope = ("user_id", "u1") if scope_type == "user_id" else ("namespace", ["ns-a", "ns-b"])
+    # A namespace scope counts each namespace's derived shadow too.
+    shadowed = ["ns-a", "ns-a~derived", "ns-b", "ns-b~derived"]
+    kind, scope = ("user_id", "u1") if scope_type == "user_id" else ("namespace", shadowed)
     after = done.replace(tzinfo=UTC) + timedelta(seconds=1)
     left = (PG_ONLY_STEPS & _names(steps)) - {"pg_memory.delete"}
     # A user's schema checks are found by who wrote them, so the user scope passes the
@@ -1400,8 +1402,8 @@ def test_clickhouse_only_asks_no_index_to_be_built_again(monkeypatch: pytest.Mon
 def test_each_erasure_copies_back_the_scopes_its_captures_recorded(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A user's scope, and each namespace of a namespace scope with its mirrors, as the
-    saga's captures ran over them; a session erasure captures nothing. An erasure abandoned
+    """A user's scope, and each namespace of a namespace scope with its mirrors and its
+    derived shadow, as the saga's captures ran over them; a session erasure captures nothing. An erasure abandoned
     since the point or left pending by a replay is copied too: this reconcile neither lists
     nor runs it, and its captures may have recorded refusals after the point."""
     from server.erasure.store import ledger, refusals
@@ -1433,13 +1435,16 @@ def test_each_erasure_copies_back_the_scopes_its_captures_recorded(
             "scope_value": '{"namespace": "n", "session_id": "s"}',
         },
     ]
-    assert asyncio.run(replay.copy_refusals(entries, point)) == 6
+    assert asyncio.run(replay.copy_refusals(entries, point)) == 9
     assert copied == [
         ("o", "user_id", "u"),
         ("o", "namespace", "n"),
+        ("o", "namespace", "n~derived"),
         ("p", "namespace", "a"),
+        ("p", "namespace", "a~derived"),
         ("p", "namespace", "b"),
         ("p", "namespace", "b-mirror"),
+        ("p", "namespace", "b~derived"),
         ("q", "user_id", "abandoned"),
     ]
 
@@ -2968,8 +2973,9 @@ def test_a_clickhouse_replay_whose_step_fails_stays_pending_and_names_the_step(
     "scope_type, scope_value, scope",
     [
         ("user_id", "u", "u"),
-        ("namespace", "n", "n"),
-        ("namespace_list", '{"namespaces":["a","b"]}', ["a", "b"]),
+        # A namespace scope names each namespace's derived shadow beside it.
+        ("namespace", "n", ["n", "n~derived"]),
+        ("namespace_list", '{"namespaces":["a","b"]}', ["a", "b", "a~derived", "b~derived"]),
     ],
 )
 def test_the_replay_runs_each_step_over_the_scope_its_saga_did(

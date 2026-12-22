@@ -118,11 +118,18 @@ def mirror_name_sql(column: str = "namespace") -> str:
 # `reserved_for_sso`, which keeps a different prefix for the accounts single sign-on makes.)
 _STORE_FORM = "crs-[0-9a-f]{24}"
 _STORE_NAME = re.compile(_STORE_FORM)
-_RESERVED_FORM = "(acl|crs)-[0-9a-f]{24}"
+# A namespace's derived shadow, `<namespace>~derived`, holds the rows written from reads of
+# other namespaces, each served only to a reader of all of them (docs/architecture/labels.md).
+# It is internal as a mirror is; no namespace name holds `~`, so no name is taken from anyone.
+SHADOW_SUFFIX = "~derived"
+_SHADOW_FORM = "[^~]+~derived"
+_SHADOW_NAME = re.compile(_SHADOW_FORM)
+_RESERVED_FORM = f"((acl|crs)-[0-9a-f]{{24}}|{_SHADOW_FORM})"
 _RESERVED_NAME = re.compile(_RESERVED_FORM)
 STORE_REFUSED = "names of the form crs-<24 hex> are reserved for code stores"
 RESERVED_REFUSED = (
-    "names of the form acl-<24 hex> and crs-<24 hex> are reserved for mirrors and code stores"
+    "names of the form acl-<24 hex>, crs-<24 hex> and <namespace>~derived are reserved "
+    "for mirrors, code stores and derived rows"
 )
 # A token's `*` claim reaches every namespace; no write, registration or saved default
 # names a namespace `*`.
@@ -141,9 +148,24 @@ def store_name_sql(column: str = "namespace") -> str:
     return f"match({column}, '^{_STORE_FORM}$')"
 
 
+def shadow_of(namespace: str) -> str:
+    """The derived shadow of `namespace`. Never validated as a name a caller may send."""
+    return namespace + SHADOW_SUFFIX
+
+
+def is_shadow(namespace: str) -> bool:
+    """Whether `namespace` is a derived shadow: a target's name with `SHADOW_SUFFIX`."""
+    return _SHADOW_NAME.fullmatch(namespace) is not None
+
+
+def target_of(namespace: str) -> str:
+    """The namespace a shadow derives from; any other name is its own target."""
+    return namespace[: -len(SHADOW_SUFFIX)] if is_shadow(namespace) else namespace
+
+
 def is_reserved_name(namespace: str) -> bool:
-    """Whether `namespace` has a mirror's or a code store's name: a name the gate admits no
-    token to, and no org-wide read or export shows."""
+    """Whether `namespace` has a mirror's, a code store's or a derived shadow's name: a name
+    the gate admits no token to, and no org-wide read or export shows."""
     return _RESERVED_NAME.fullmatch(namespace) is not None
 
 

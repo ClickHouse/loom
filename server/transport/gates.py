@@ -528,8 +528,9 @@ async def authorize(
 ) -> None:
     """The role + namespace gate for an authenticated call, fail closed, then
     what an admitted call leaves (restricted-access audit, first-write
-    registration). No-op without a principal (auth off), but for `@me`, a mirror's name
-    and, on a cell, the tenancy check."""
+    registration). No-op without a principal (auth off), but for `@me`, a mirror's name,
+    on a cell the tenancy check, and a namespace with a default label
+    (`namespace_labels.filter_reach`)."""
     from server.auth.sharing import PERSONAL_ALIAS
 
     # HTTP maps `@me` to the end user's personal collection before this gate;
@@ -546,6 +547,11 @@ async def authorize(
     # or writes for the call (docs/architecture/cells.md).
     await tenancy.acted_for_and_held(target.org, auth)
     if auth is None:
+        from server.auth import namespace_labels
+
+        # Auth off checks no claim or grant, but a namespace with a default label is still
+        # answered as missing: the label step is the gate's last on every path.
+        await namespace_labels.filter_reach(None, target.org, target.namespace, op.required_role)
         _note_admitted(target)
         return
     bot_flags_gate(op, auth, target, transport=transport)

@@ -1917,6 +1917,10 @@ class BackendUnavailableError(LoomServerError):
     bound. The write is read before the call is sent again. An op that answers a claim's
     expiry with an error of its own carries that error's fields instead.
 
+    Any request answers it with `reason: "label_state_unavailable"` and a 5 s wait when its
+    org's namespace label settings could not be read, or hold more rows than one read takes
+    (docs/architecture/labels.md): nothing was decided, so resend the call.
+
     A removal (a delete, a clear, a redaction, a source or namespace removal, an erasure)
     answers it with `reason: "governance_outbox_unavailable"` when its governance record
     could not be written first (`GovernanceOutboxUnavailable`): nothing was removed, and the

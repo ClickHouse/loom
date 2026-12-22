@@ -19,7 +19,7 @@ from fastapi import HTTPException
 
 from server.auth.machines import fleet_at
 from server.code.app.member_writes import assert_own_row
-from server.core import idempotency, pg, pg_lease, request_work
+from server.core import idempotency, label_scope, pg, pg_lease, request_work
 from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now
 from server.core.error_summary import error_summary
@@ -558,6 +558,7 @@ def _update_embedding_row(
         ),
         # The conflict resolver's owed mark when the check asks it to look.
         conflict_checked_at=conflict_checked_at,
+        **label_scope.carried(memory_row, label_scope.DEPENDENT_COLUMNS),
         content_sha256=str(memory_row["content_sha256"] or ""),
     )
 
