@@ -10,13 +10,13 @@ sends the shipment and follows it.
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Callable, Mapping, Sequence
+from collections.abc import AsyncIterator, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
 from server import __version__
 from server.code.app.index import gitrepo
-from server.code.app.index.denylist import load_denylist, takes_path
+from server.code.app.index.denylist import scope_at
 from server.code.app.index.round_reads import TIER
 from server.code.domain.extract.extractor_stamp import (
     extractor_stamp,
@@ -27,7 +27,12 @@ from server.code.domain.index import path_snapshot
 from server.code.domain.index.compiler_tiers import state_value
 from server.code.domain.index.path_snapshot import PathSnapshot
 from server.code.domain.index.repos import RepoConfig
-from server.code.domain.index.state import IndexState, heal_recorded
+from server.code.domain.index.state import (
+    IndexState,
+    heal_recorded,
+    language_stamp_key,
+    stage_stamp_key,
+)
 
 # How many paths one round of row reads covers.
 PATHS_PER_READ = 100  # not a setting: the store's batched reads take 100 paths a statement
@@ -79,8 +84,8 @@ def unsettled(state: IndexState) -> str:
     if not state_value(state, "git_head"):
         return "this instance has not indexed the entry yet"
     held = {"extractor_stamp": extractor_stamp()}
-    held |= {f"extractor_stamp_{s}": v for s, v in stage_stamps().items()}
-    held |= {f"extractor_stamp_lang_{f}": v for f, v in language_stamps().items()}
+    held |= {stage_stamp_key(s): v for s, v in stage_stamps().items()}
+    held |= {language_stamp_key(f): v for f, v in language_stamps().items()}
     if heal_recorded(state) or any(state_value(state, k) != v for k, v in held.items()):
         return "this instance is re-extracting the entry's rows at its own extractor stamps"
     return ""
@@ -127,43 +132,46 @@ class Plan:
     why: str = ""
 
 
-async def scope(cfg: RepoConfig, head: str) -> Callable[[str], bool]:
-    """The entry's scope at `head` as a path predicate, as the ingest pass reads it:
-    under its prefixes and not refused by the path layers of its denylist."""
-    denylist = await load_denylist(cfg, head, gitrepo.show_file)
-    return lambda path: takes_path(cfg.path_prefixes, denylist, path, declared=True)
-
-
 async def plan(
+    repo: Any,
     cfg: RepoConfig,
+    model: str,
     git_dir: str,
     head: str,
     serving: Mapping[str, Any],
     *,
     forced: bool,
+    since: int | None,
     listed: Sequence[str] = (),
 ) -> Plan | None:
-    """The shipment the serving entry needs to reach this instance's `head`, None when
-    it is there and no listed path is in the entry's scope. A delta holds the paths
-    `git diff` names between the serving head and `head`, and the `listed` paths, each
-    within the entry's scope; with equal heads it is a delta of the listed paths at the
-    same commit."""
+    """The shipment the serving entry needs to reach this instance's `head`; None when it is
+    there and nothing changed since. `since` is the row version that the rows of the last
+    batch the sender saw applied at the serving head were read after, so the serving entry
+    holds every row written before it; None when the sender records no such batch.
+
+    A delta holds the paths `git diff` names between the serving head and `head` and the
+    `listed` paths, each within the entry's scope, and every path with a row written after
+    `since`, in scope or not: the indexer also rewrites rows of paths no commit names (a
+    dependent re-extracted, a path its rules now refuse retired, a heal). With equal heads
+    it is a delta at the same commit."""
     if why := complete_reason(serving, forced=forced):
         return Plan(complete=True, why=why)
+    if since is None:
+        return Plan(complete=True, why="the spool records no batch applied at the serving head")
     base = str(serving["git_head"])
     if not await gitrepo.first_parent_ancestor(git_dir, base, head):
         why = f"the serving head {base[:12]} is not on this instance's history of {head[:12]}"
         return Plan(complete=True, why=why)
-    if base == head and not listed:
-        return None
     changed = set(listed)
     if base != head:
         changed.update(e.path for e in await gitrepo.diff_files(git_dir, base, head))
-    in_scope = await scope(cfg, head)
-    paths = tuple(sorted(p for p in changed if in_scope(p)))
+    paths = set(await repo.paths_written_since(cfg.org, cfg.namespace, since, model, TIER))
+    if changed:
+        in_scope = await scope_at(cfg, head)
+        paths.update(p for p in changed if in_scope(p))
     if base == head and not paths:
         return None
-    return Plan(complete=False, base=base, paths=paths)
+    return Plan(complete=False, base=base, paths=tuple(sorted(paths)))
 
 
 async def records(repo: Any, cfg: RepoConfig, model: str, paths: list[str]) -> list[PathSnapshot]:

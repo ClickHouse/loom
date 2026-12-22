@@ -25,10 +25,12 @@ loom code ship --org acme --namespace code-widgets --to https://loom.example.com
 | `--to`                 | the serving deployment's address                                                                                                                      |
 | `--complete`           | send a complete snapshot even when a delta would do                                                                                                   |
 | `--paths-file`         | repo-relative paths, one a line, sent beside the ones git names changed; with the serving entry at this instance's head, a delta of these paths alone |
-| `--spool`              | where a batch's parts are kept until it is applied (default `var/code_ship`)                                                                          |
+| `--spool`              | where a batch's parts are kept until it is applied, and the record of the last applied batch that a delta follows on from (default `var/code_ship`)   |
 
 Schedule it after the ingest pass, for example every few minutes from a timer. Runs for
 one entry and one serving deployment take the spool's lock in turn; a second run exits 75.
+Keep the spool between runs: besides a batch on its way, it records the last batch the
+serving deployment applied, which a delta follows on from.
 
 ## What one run does
 
@@ -47,7 +49,8 @@ one entry and one serving deployment take the spool's lock in turn; a second run
    then exits 75.
 4. Cuts the shipment into parts of up to 4 MiB, outside the lease, uploads them part 0
    first with `code.paths_ingest`, and reads the batch's status every 15 seconds until it
-   is applied or failed, for up to an hour.
+   is applied or failed, for up to an hour. Once it is applied, the spool records its commit
+   and the time its rows were read.
 
 A delta that the serving deployment fails is followed in the same run by one complete
 snapshot. A complete snapshot that fails ends the run with exit 2.
@@ -62,14 +65,20 @@ A run sends a complete snapshot when one of these holds, and a delta otherwise:
   instance builds with: a delta applies only at the recorded ones
   ([the apply](../../operations/code-index-operations.md#the-apply-of-a-shipped-index));
 - the serving entry's newest batch failed;
+- the spool records no batch applied at the serving head: the first run, a new spool, or a
+  batch from another sender applied since;
 - the serving head is not this instance's head or one of its first-parent ancestors, such
   as a commit of a merged side branch or a commit this instance does not have.
 
 A delta holds the paths `git diff --name-status` names between the serving head and this
 instance's head and the paths of `--paths-file`, each inside the entry's prefixes and
-excludes. A path this instance no longer holds is sent as deleted. With the serving
-entry at this instance's head and no path of `--paths-file` in that scope, nothing is sent
-and the run exits 0.
+excludes. It also holds every path with a row written since the recorded batch's rows were
+read: the ingest pass rewrites rows that no commit names, such as a dependent file it
+re-extracts, a path the rules at the head now refuse, or a heal. A row's write time is taken
+before its insert lands, so a path written in the five minutes before a read is sent again
+by the next delta. A path this instance no longer holds is sent as deleted. With the serving
+entry at this instance's head and nothing written or listed since, nothing is sent and the
+run exits 0.
 
 ## Exit codes and output
 
@@ -82,15 +91,20 @@ and the run exits 0.
 A run exits 75 while this instance's entry is not settled (it has no head yet, a heal of
 its rows is recorded, or its extractor stamps are not this build's), while another process
 holds the entry's refresh lease, while a batch it did not send holds every part and waits
-to be applied on the serving entry, when the serving deployment stays busy or unreachable
-after five sends of one call, on `BATCH_CONFLICT` (the spool is cleared), and when a batch
-is not applied within the hour. A 503 is sent again
-after the `retry_after_s` it names, up to 300 seconds.
+to be applied on the serving entry, and when this instance's ClickHouse or git fails. It
+exits 75 too when the serving deployment stays busy or unreachable after five sends of one
+call, when its batch is gone or takes no more parts (a 404, `BATCH_CONFLICT` or
+`BATCH_NOT_STARTED`; the spool is cleared and the next run cuts a new batch), and when a
+batch is not applied within the hour. A 5xx, a 408, a 429 and a 409 `ERASURE_RUNNING` are
+sent again after the `retry_after_s` they name, up to 300 seconds, or after 5 seconds.
 
 A run exits 2 when the token is missing or refused, when `--to` is not an address the CLI
-sends to, when the entry's mirror is not on this host, on a shape or format difference, on
-`INDEXER_MISMATCH` at part 0 (the spool is cleared), when the shipment needs more than
-16,384 parts and when a complete snapshot fails.
+sends to, when a line of `--paths-file` is not a repository-relative path (no leading `./`
+or `/`, no empty, `.` or `..` segment), when the entry is not configured here or its mirror
+is not on this host, when the spool cannot be written, on a shape or format difference, on
+`INDEXER_MISMATCH` at part 0 (the spool is cleared), on any other refusal of the serving
+deployment, when the shipment needs more than 16,384 parts and when a complete snapshot
+fails.
 
 Each step and each change of a batch's state is one JSON line on standard output:
 

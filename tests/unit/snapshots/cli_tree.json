@@ -48552,7 +48552,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "where a batch's parts are kept until it is applied (default: var/code_ship)",
+           "help": "where a batch's parts are kept until it is applied, and the record of the last applied batch that a delta follows on from (default: var/code_ship)",
            "metavar": null
           }
          ]

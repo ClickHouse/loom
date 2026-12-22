@@ -4,7 +4,8 @@ when it refuses or waits, and how it finishes a batch from its spool.
 
 The indexer's rows are a store in memory, its mirror a real git repository of three
 commits, and the serving deployment a fake that keeps the uploaded parts and applies a
-batch once every part is stored, when the run waits between two status reads."""
+batch once every part is stored, when the run waits between two status reads. The spool
+records the serving head as the last batch it applied, so a delta may follow it."""
 
 from __future__ import annotations
 
@@ -12,7 +13,9 @@ import base64
 import contextlib
 import gzip
 import json
+import os
 import subprocess
+import time
 from collections.abc import AsyncIterator
 from pathlib import Path
 from types import SimpleNamespace
@@ -21,7 +24,7 @@ from typing import Any
 import pytest
 
 from server.cli import code_ship
-from server.cli.code_ship import Answer, Run
+from server.cli.code_ship import Answer, Run, Shipped, Spool, Stop
 from server.code.app.index import gitrepo
 from server.code.domain.extract.extractor_stamp import (
     extractor_stamp,
@@ -29,7 +32,9 @@ from server.code.domain.extract.extractor_stamp import (
     stage_stamps,
 )
 from server.code.domain.index import path_snapshot as fmt
+from server.code.domain.index.state import language_stamp_key, stage_stamp_key
 from server.core import leases
+from server.core.errors import BackendUnavailableError
 from tests.unit import code_paths_kit as kit
 
 INDEXER = "indexer-org"
@@ -65,28 +70,46 @@ def _commit(work: Path, files: dict[str, str | None]) -> str:
 
 class _Indexer:
     """This instance's index in memory: the rows of `kit.STORE_ROWS` at each live path,
-    and the entry's state rows, settled at `head` unless a test says otherwise."""
+    the version each path's rows were last written at, and the entry's state rows,
+    settled at `head` unless a test says otherwise."""
 
     def __init__(self, head: str, paths: set[str]) -> None:
         self.paths = paths
+        self.written: dict[str, int] = {}
         self.state: dict[str, dict[str, Any]] = {}
-        self.heads: list[str] = []  # the heads later `git_head` reads answer, in turn
+        self.moves: list[str] = []  # the heads a pass publishes, one at each head check
+        self.reads = 0  # the shipments read: one state read each
         self.settle(head)
 
     def settle(self, head: str) -> None:
         values = {"git_head": head, "extractor_stamp": extractor_stamp()}
-        values |= {f"extractor_stamp_{s}": v for s, v in stage_stamps().items()}
-        values |= {f"extractor_stamp_lang_{f}": v for f, v in language_stamps().items()}
+        values |= {stage_stamp_key(s): v for s, v in stage_stamps().items()}
+        values |= {language_stamp_key(f): v for f, v in language_stamps().items()}
         self.state = {k: {"value": v, "detail": ""} for k, v in values.items()}
+
+    def write(self, path: str, *, live: bool) -> None:
+        """A pass rewrites `path`'s rows now, or retires it."""
+        self.written[path] = time.time_ns()
+        if live:
+            self.paths.add(path)
+        else:
+            self.paths.discard(path)
 
     async def all_state(self, org: str, ns: str) -> dict[str, dict[str, Any]]:
         assert (org, ns) == (INDEXER, kit.NS)
+        self.reads += 1
         return {k: dict(v) for k, v in self.state.items()}
 
     async def get_state(self, org: str, ns: str, key: str) -> str:
-        if key == "git_head" and self.heads:
-            return self.heads.pop(0)
+        if key == "git_head" and self.moves:
+            self.settle(self.moves.pop(0))
         return str(self.state.get(key, {}).get("value") or "")
+
+    async def paths_written_since(
+        self, org: str, ns: str, version: int, model: str, tier: str
+    ) -> list[str]:
+        assert (model, tier) == (kit.MODEL, "treesitter")
+        return sorted(p for p, v in self.written.items() if v > version)
 
     async def live_paths_page(self, org: str, ns: str, after: str, limit: int) -> list[str]:
         return sorted(p for p in self.paths if p > after)[:limit]
@@ -242,15 +265,19 @@ def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
         yield None
 
     monkeypatch.setattr(leases, "cluster_lease", lease)
+    spool = Spool.of(tmp_path / "spool", cfg, "https://serving.example", SERVING)
+    spool.root.mkdir(parents=True)
+    spool.record(Shipped(second, 0))
     run = Run(
         cfg=cfg,
         git_dir=str(work / ".git"),
         repo=indexer,
         serving=serving,
-        to="https://serving.example",
-        spool_root=tmp_path / "spool",
+        org=SERVING,
+        spool=spool,
         model=kit.MODEL,
         part_chars=fmt.MIN_PART_CHARS,
+        read_slack_s=0,
         sleep=serving.apply,
     )
     return SimpleNamespace(
@@ -309,6 +336,8 @@ async def test_a_delta_ships_what_git_changed_in_the_entrys_scope(
         "other stamps",
         "other settings",
         "newest failed",
+        "no batch recorded",
+        "another head recorded",
         "asked",
     ],
 )
@@ -316,7 +345,11 @@ async def test_each_reason_for_a_complete_snapshot_gives_one(
     world: Any, capsys: pytest.CaptureFixture[str], reason: str
 ) -> None:
     entry = world.serving.entry
-    if reason == "no serving head":
+    if reason == "no batch recorded":
+        world.run.spool = Spool(world.run.spool.root.parent / "new")
+    elif reason == "another head recorded":  # another sender's batch moved the serving head
+        world.run.spool.record(Shipped(world.commits.first, 0))
+    elif reason == "no serving head":
         entry["git_head"] = ""
     elif reason == "off the first-parent line":
         entry["git_head"] = world.commits.side
@@ -351,6 +384,7 @@ async def test_equal_heads_send_nothing_and_a_paths_file_sends_its_paths(
     world: Any, capsys: pytest.CaptureFixture[str]
 ) -> None:
     world.serving.entry["git_head"] = world.commits.third
+    world.run.spool.record(Shipped(world.commits.third, 0))
     assert await code_ship.ship(world.run) == code_ship.SENT
     assert [e["event"] for e in _events(capsys.readouterr().out)] == ["current"]
     assert world.serving.batches == {}
@@ -389,7 +423,7 @@ async def test_a_shape_or_format_that_differs_is_refused_before_a_part_is_cut(
     ) in err
     assert "(code.repo.add index_namespace)" in err
     assert world.serving.batches == {}
-    assert not list(world.run.spool_root.rglob("part-*"))
+    assert not list(world.run.spool.root.rglob("part-*"))
 
 
 @pytest.mark.parametrize("why", ["lease held", "heal recorded", "other stamps here", "no head"])
@@ -416,13 +450,24 @@ async def test_an_entry_that_is_not_settled_here_waits(
     assert "loom code ship:" in capsys.readouterr().err
 
 
-async def test_a_head_that_moves_while_it_is_read_is_read_again_once(world: Any) -> None:
-    # moved once: read again at the head the state then names
-    world.indexer.heads = ["f" * 40]
+async def test_a_head_that_moves_while_it_is_read_is_read_again_once(
+    world: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    c, indexer = world.commits, world.indexer
+    # the pass publishes `third` while the rows at `merged` are read: they are read again
+    indexer.settle(c.merged)
+    indexer.moves = [c.third]
     assert await code_ship.ship(world.run) == code_ship.SENT
-    world.serving.entry["git_head"] = world.commits.second
-    world.indexer.heads = ["f" * 40, "f" * 40]
+    cut = _cut(capsys.readouterr().out)
+    assert (cut["commit_sha"], cut["paths"], indexer.reads) == (c.third, 3, 2)
+    assert world.serving.entry["git_head"] == c.third
+
+    # moved again after the second read: nothing is cut
+    world.run.forced = True
+    indexer.moves = [c.merged, c.third]
     assert await code_ship.ship(world.run) == code_ship.RETRY
+    assert "moved twice" in capsys.readouterr().err
+    assert indexer.reads == 4 and len(world.serving.batches) == 1
 
 
 async def test_a_resumed_batch_uploads_only_its_missing_parts(
@@ -466,26 +511,44 @@ async def test_a_failed_delta_is_followed_by_one_complete_snapshot(
     assert (cuts[1]["batch_id"], "applied") in states
 
 
-async def test_a_mismatch_at_part_0_is_refused_and_the_batch_dropped(
-    world: Any, capsys: pytest.CaptureFixture[str]
+@pytest.mark.parametrize(
+    ("status", "code", "exit"),
+    [
+        (422, "INDEXER_MISMATCH", code_ship.REFUSED),
+        (422, "BATCH_CONFLICT", code_ship.RETRY),
+        (422, "BATCH_NOT_STARTED", code_ship.RETRY),
+        (404, "RESOURCE_NOT_FOUND", code_ship.RETRY),
+    ],
+)
+async def test_a_batch_that_cannot_be_finished_is_dropped(
+    world: Any, capsys: pytest.CaptureFixture[str], status: int, code: str, exit: int
 ) -> None:
-    world.serving.part0 = Answer(
-        422, {"detail": {"code": "INDEXER_MISMATCH", "message": "index shipment refused"}}
-    )
-    assert await code_ship.ship(world.run) == code_ship.REFUSED
-    assert "HTTP 422 INDEXER_MISMATCH: index shipment refused" in capsys.readouterr().err
+    """A mismatch refuses the run; a batch that is gone or takes no more parts, as after
+    an erasure cancelled it, is for the next run to cut anew."""
+    world.serving.part0 = Answer(status, {"detail": {"code": code, "message": "not taken"}})
+    assert await code_ship.ship(world.run) == exit
+    assert f"HTTP {status} {code}: not taken" in capsys.readouterr().err
     assert world.run.spool.pending() is None
 
 
-async def test_a_busy_deployment_is_asked_again_after_the_wait_it_names(world: Any) -> None:
+@pytest.mark.parametrize(
+    "busy",
+    [
+        Answer(503, {"detail": {"code": "OVERLOADED", "retry_after_s": 60}}),
+        Answer(409, {"detail": {"code": "ERASURE_RUNNING", "retry_after_s": 60}}),
+    ],
+)
+async def test_a_busy_deployment_is_asked_again_after_the_wait_it_names(
+    world: Any, busy: Answer
+) -> None:
     waits: list[float] = []
-    busy = [Answer(503, {"detail": {"code": "OVERLOADED", "retry_after_s": 60}})] * 2
+    answers = [busy] * 2
     serving = world.serving
     call = serving.call
 
     async def answered(op: str, body: dict[str, Any], *, timeout_s: float) -> Answer:
-        if op == "code.paths_ingest" and busy:
-            return busy.pop()
+        if op == "code.paths_ingest" and answers:
+            return answers.pop()
         return await call(op, body, timeout_s=timeout_s)
 
     async def sleep(seconds: float) -> None:
@@ -497,15 +560,120 @@ async def test_a_busy_deployment_is_asked_again_after_the_wait_it_names(world: A
     assert waits[:2] == [60.0, 60.0]
 
 
-async def test_a_token_the_deployment_refuses_is_a_refusal(
+async def test_a_conflict_that_is_no_erasure_is_refused_at_once(
     world: Any, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    world.serving.part0 = Answer(409, {"detail": {"code": "QUOTA_EXCEEDED", "message": "full"}})
+    assert await code_ship.ship(world.run) == code_ship.REFUSED
+    assert "HTTP 409 QUOTA_EXCEEDED: full" in capsys.readouterr().err
+    assert world.serving.batches == {}
+
+
+async def test_a_token_the_deployment_refuses_is_a_refusal(world: Any) -> None:
     async def refused() -> Answer:
         return Answer(200, {"authenticated": False, "reason": "token expired"})
 
     world.serving.whoami = refused
+    with pytest.raises(Stop) as stop:
+        await code_ship.serving_org(world.serving)
+    assert stop.value.code == code_ship.REFUSED
+    assert "does not take LOOM_SHIP_TOKEN: token expired" in stop.value.message
+    assert await code_ship.serving_org(_Serving({})) == SERVING
+
+
+async def test_a_delta_sends_the_paths_rewritten_since_the_last_applied_batch(
+    world: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """At the same head, a pass re-extracts a dependent and retires a path the rules now
+    refuse: no commit names either, and the next delta sends both."""
+    assert await code_ship.ship(world.run) == code_ship.SENT
+    capsys.readouterr()
+    world.indexer.write("src/a.py", live=True)
+    world.indexer.write("src/side.py", live=False)
+    assert await code_ship.ship(world.run) == code_ship.SENT
+    cut = _cut(capsys.readouterr().out)
+    third = world.commits.third
+    assert (cut["base_sha"], cut["commit_sha"]) == (third, third)
+    body = world.serving.body(cut["batch_id"])
+    assert [(r["path"], r.get("deleted", False)) for r in body] == [
+        ("src/a.py", False),
+        ("src/side.py", True),
+    ]
+    # nothing written since that batch was read
+    assert await code_ship.ship(world.run) == code_ship.SENT
+    assert [e["event"] for e in _events(capsys.readouterr().out)] == ["current"]
+
+
+async def test_a_path_written_just_before_a_read_is_sent_again_by_the_next_delta(
+    world: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A row's version is taken before its insert lands: what was written within the
+    slack before a read may not have been read, so the next delta sends it again."""
+    world.serving.entry["git_head"] = world.commits.third
+    world.run.spool.record(Shipped(world.commits.third, 0))
+    world.indexer.written["src/a.py"] = time.time_ns() - 60 * 10**9
+    world.run.read_slack_s = code_ship.READ_SLACK_S
+    for _ in range(2):
+        assert await code_ship.ship(world.run) == code_ship.SENT
+        assert _cut(capsys.readouterr().out)["paths"] == 1
+    world.run.read_slack_s = 0
+    assert await code_ship.ship(world.run) == code_ship.SENT
+    assert _cut(capsys.readouterr().out)["paths"] == 1
+    assert await code_ship.ship(world.run) == code_ship.SENT
+    assert [e["event"] for e in _events(capsys.readouterr().out)] == ["current"]
+
+
+async def test_a_failure_of_this_instances_store_git_or_spool_has_its_exit_code(
+    world: Any, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    async def unavailable(org: str, ns: str) -> Any:
+        raise BackendUnavailableError("ClickHouse is unavailable")
+
+    async def git_fails(*_a: Any) -> Any:
+        raise gitrepo.GitError("git rev-list failed")
+
+    indexer = world.indexer
+    with monkeypatch.context() as m:
+        m.setattr(indexer, "all_state", unavailable)
+        assert await code_ship.ship(world.run) == code_ship.RETRY
+    assert "BackendUnavailableError: ClickHouse is unavailable" in capsys.readouterr().err
+    with monkeypatch.context() as m:
+        m.setattr(gitrepo, "first_parent_ancestor", git_fails)
+        assert await code_ship.ship(world.run) == code_ship.RETRY
+    assert "GitError: git rev-list failed" in capsys.readouterr().err
+    # a spool that cannot be written is refused, and not taken for one in use
+    world.run.spool = Spool(world.run.spool.root.parent / "unwritable")
+    world.run.spool.root.mkdir()
+    (world.run.spool.root / "lock").mkdir()
     assert await code_ship.ship(world.run) == code_ship.REFUSED
-    assert "does not take LOOM_SHIP_TOKEN: token expired" in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert "IsADirectoryError" in err and "another run" not in err
+
+
+async def test_a_spool_another_run_holds_waits(
+    world: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    fd = world.run.spool.lock()
+    assert fd is not None
+    try:
+        assert await code_ship.ship(world.run) == code_ship.RETRY
+    finally:
+        os.close(fd)
+    assert "another run ships this entry" in capsys.readouterr().err
+    assert world.serving.batches == {}
+
+
+@pytest.mark.parametrize("line", ["./src/a.py", "src//a.py", "/etc/passwd", "src/../x.py"])
+def test_a_paths_file_line_that_is_no_repository_path_refuses_the_run(
+    tmp_path: Path, line: str
+) -> None:
+    listed = tmp_path / "paths.txt"
+    listed.write_text(f"src/a.py\n\n{line}\n")
+    with pytest.raises(Stop) as stop:
+        code_ship._listed(str(listed))
+    assert stop.value.code == code_ship.REFUSED and "--paths-file" in stop.value.message
+    listed.write_text("src/a.py\n src/b.py \nsrc/a.py\n")
+    assert code_ship._listed(str(listed)) == ("src/a.py", "src/b.py")
 
 
 async def test_the_first_parent_check_reads_the_main_line(world: Any) -> None:

@@ -15,6 +15,11 @@ org. One run:
    them part 0 first and follows the batch until it is applied or failed. A delta that
    fails is followed by one complete snapshot.
 
+The spool also records the last batch the serving deployment applied: its commit and the row
+version its rows were read after. A delta holds every path with a row written since, so a
+row the indexer rewrites without a commit naming its path (a dependent re-extracted, a path
+its rules now refuse retired, a heal) is sent too.
+
 Exit codes: 0 sent or nothing to send, 75 retry later (a batch left in the spool is
 finished by the next run), 2 refused. Each step and each change of a batch's state is a
 JSON line on standard output.
@@ -31,19 +36,22 @@ import sys
 import time
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
 from urllib.parse import quote
 
 from server.cli import _client
 from server.cli.code_run import _local_entry, _repo_cfg, _run
-from server.code.app.index import paths_ship
+from server.code.app.index import gitrepo, paths_ship
+from server.code.app.index.repo_modes import lock_file_mode
 from server.code.domain.index import path_snapshot
 from server.code.domain.index.compiler_tiers import state_value
 from server.code.domain.index.path_snapshot import PathsHeader
 from server.code.domain.index.repos import RepoConfig
 from server.core.ch import sequential_reads
+from server.core.errors import BackendUnavailableError, OverloadedError
+from server.core.file_lock import lock_exclusive
 
 # The variable that holds the serving deployment's token; never an argument.
 SHIP_TOKEN_ENV = "LOOM_SHIP_TOKEN"
@@ -56,11 +64,15 @@ FOLLOW_S = 3600.0  # not a setting: a scheduler runs the command again
 SENDS = 5  # not a setting: a retry after the wait the deployment names
 # The longest wait taken before a call is sent again.
 _LONGEST_WAIT_S = 300.0  # not a setting: a bound on the wait the deployment names
+# How long before a shipment's read the row version it records sits: a row's version is
+# taken before its insert lands, so the next delta sends the paths written this long before
+# the read again.
+READ_SLACK_S = 300.0  # not a setting: longer than an insert, retried once, takes to land
 # The default spool, under the instance's var directory.
 DEFAULT_SPOOL = "var/code_ship"
-# The statuses after which a call may be sent again: no answer, an erasure under way, a
-# busy deployment.
-_RETRYABLE = frozenset({0, 408, 409, 429})
+# The statuses after which a call may be sent again: no answer, a timeout, too many
+# requests. A 409 is sent again only for an erasure under way, and so is any 5xx.
+_RETRYABLE = frozenset({0, 408, 429})
 
 
 class Stop(Exception):
@@ -84,26 +96,30 @@ class Answer:
         return 200 <= self.status < 300
 
     @property
+    def _detail(self) -> dict[str, Any]:
+        detail = self.body.get("detail")
+        return detail if isinstance(detail, dict) else {}
+
+    @property
     def retryable(self) -> bool:
+        if self.status == 409:
+            return self.code == "ERASURE_RUNNING"
         return self.status in _RETRYABLE or self.status >= 500
 
     @property
     def code(self) -> str:
-        detail = self.body.get("detail")
-        return str(detail.get("code") or "") if isinstance(detail, dict) else ""
+        return str(self._detail.get("code") or "")
 
     @property
     def wait_s(self) -> float:
-        detail = self.body.get("detail")
-        hint = detail.get("retry_after_s") if isinstance(detail, dict) else None
+        hint = self._detail.get("retry_after_s")
         if not isinstance(hint, int | float):
             return 5.0  # a busy answer that names no wait
         return min(max(float(hint), 1.0), _LONGEST_WAIT_S)
 
     def line(self) -> str:
-        detail = self.body.get("detail")
         if self.status == 0:
-            return f"no answer from the serving deployment: {detail}"
+            return f"no answer from the serving deployment: {self.body.get('detail')}"
         return _client.detail_line(self.status, "", _client.answered_detail(self.body))
 
     def refusal(self) -> Stop:
@@ -142,35 +158,73 @@ class HttpServing:
 
 @dataclass(frozen=True)
 class Pending:
-    """A batch cut into the spool: its id and its header."""
+    """A batch cut into the spool: its id, its header and the row version its rows were read
+    after."""
 
     batch_id: str
     header: PathsHeader
+    rows_after: int
+
+
+@dataclass(frozen=True)
+class Shipped:
+    """The newest batch of a spool that the serving deployment applied: its commit and the
+    row version its rows were read after."""
+
+    commit_sha: str
+    rows_after: int
 
 
 class Spool:
     """The directory that keeps one batch until the serving deployment applies it:
-    `part-<seq>` files, then `batch.json` (the batch id and the header), written last, so
-    a run that stopped while it cut leaves no batch to finish. A retry of a batch needs
-    the same header and part bytes, which only this directory holds."""
+    `part-<seq>` files, then `batch.json` (the batch id, the header and the row version),
+    written last, so a run that stopped while it cut leaves no batch to finish. A retry of a
+    batch needs the same header and part bytes, which only this directory holds. Once the
+    batch is applied, `shipped.json` records it (`Shipped`), until the next one is."""
 
     def __init__(self, root: Path) -> None:
         self.root = root
         self.body = root / "body.jsonl"
         self.listing = root / "live_paths.jsonl"
         self._batch = root / "batch.json"
+        self._shipped = root / "shipped.json"
+
+    @classmethod
+    def of(cls, spool_root: Path, cfg: RepoConfig, to: str, org: str) -> Spool:
+        """The spool under `spool_root` of `cfg`'s entry for org `org` of the serving
+        deployment at `to`."""
+        digest = hashlib.sha256(f"{to}\n{org}".encode()).hexdigest()[:16]
+        entry = spool_root / quote(cfg.org, safe="") / quote(cfg.namespace, safe="")
+        return cls(entry / digest)
 
     def lock(self) -> int | None:
-        """A descriptor that holds this spool's lock, None while another run holds it."""
-        from server.code.app.index.mirror_locks import try_lock
-
+        """A descriptor that holds this spool's lock, None while another run holds it.
+        OSError when the spool or its lock file cannot be made or opened."""
         self.root.mkdir(parents=True, exist_ok=True)
-        return try_lock(str(self.root / "lock"))
+        path = str(self.root / "lock")
+        fd = os.open(path, os.O_RDWR | os.O_CREAT, lock_file_mode(path))
+        try:
+            lock_exclusive(fd)
+        except BlockingIOError:
+            os.close(fd)
+            return None
+        except OSError:
+            os.close(fd)
+            raise
+        return fd
 
     def pending(self) -> Pending | None:
         try:
             held = json.loads(self._batch.read_text("utf-8"))
-            return Pending(str(held["batch_id"]), PathsHeader.model_validate(held["header"]))
+            header = PathsHeader.model_validate(held["header"])
+            return Pending(str(held["batch_id"]), header, int(held["rows_after"]))
+        except (OSError, ValueError, KeyError, TypeError):
+            return None
+
+    def shipped(self) -> Shipped | None:
+        try:
+            held = json.loads(self._shipped.read_text("utf-8"))
+            return Shipped(str(held["commit_sha"]), int(held["rows_after"]))
         except (OSError, ValueError, KeyError, TypeError):
             return None
 
@@ -178,15 +232,23 @@ class Spool:
         return (self.root / f"part-{seq}").read_text("ascii")
 
     def clear(self) -> None:
-        """Forget the batch first, then its files."""
+        """Forget the batch first, then its files; the record of the last applied batch
+        stays."""
         self._batch.unlink(missing_ok=True)
         for path in self.root.iterdir():
-            if path.name != "lock":
+            if path.name not in ("lock", self._shipped.name):
                 path.unlink(missing_ok=True)
 
-    def cut(self, fields: dict[str, Any], paths: int, part_chars: int) -> Pending:
+    def record(self, shipped: Shipped) -> None:
+        """Keep `shipped` as the newest batch of this spool the serving deployment
+        applied."""
+        self._write(
+            self._shipped, {"commit_sha": shipped.commit_sha, "rows_after": shipped.rows_after}
+        )
+
+    def cut(self, fields: dict[str, Any], paths: int, part_chars: int, rows_after: int) -> Pending:
         """Cut the body into parts and keep the batch: a new batch id, the header of
-        `fields` with the part and path counts."""
+        `fields` with the part and path counts, and `rows_after`."""
         total = 0
         with self.body.open("rb") as body:
             for seq, payload in enumerate(path_snapshot.slice_parts(body, part_chars)):
@@ -195,33 +257,42 @@ class Spool:
                 (self.root / f"part-{seq}").write_text(payload, "ascii")
                 total = seq + 1
         header = PathsHeader(**fields, total_parts=total, paths=paths)
-        pending = Pending(str(uuid.uuid4()), header)
-        held = {"batch_id": pending.batch_id, "header": header.model_dump(mode="json")}
-        (self.root / "batch.json.tmp").write_text(json.dumps(held), "utf-8")
-        os.replace(self.root / "batch.json.tmp", self._batch)
+        pending = Pending(str(uuid.uuid4()), header, rows_after)
+        held = {
+            "batch_id": pending.batch_id,
+            "header": header.model_dump(mode="json"),
+            "rows_after": rows_after,
+        }
+        self._write(self._batch, held)
         self.body.unlink(missing_ok=True)
         self.listing.unlink(missing_ok=True)
         return pending
 
+    @staticmethod
+    def _write(path: Path, held: dict[str, Any]) -> None:
+        """Write `held` to `path` whole, through a file renamed over it."""
+        written = path.with_suffix(".tmp")
+        written.write_text(json.dumps(held), "utf-8")
+        os.replace(written, path)
+
 
 @dataclass
 class Run:
-    """One `loom code ship`: this instance's entry and its mirror, the serving
-    deployment at `to`, and the spool under `spool_root`."""
+    """One `loom code ship`: this instance's entry and its mirror, the serving deployment
+    and the org its token signs for, and the spool kept for that org's entry there."""
 
     cfg: RepoConfig
     git_dir: str
     repo: Any
     serving: Serving
-    to: str
-    spool_root: Path
+    org: str
+    spool: Spool
     model: str
     forced: bool = False
     listed: tuple[str, ...] = ()
     part_chars: int = path_snapshot.MAX_PART_CHARS
+    read_slack_s: float = READ_SLACK_S
     sleep: Callable[[float], Awaitable[None]] = asyncio.sleep
-    org: str = ""  # the serving org, the token's
-    spool: Spool = field(init=False)
 
 
 def _emit(event: str, **fields: Any) -> None:
@@ -230,20 +301,26 @@ def _emit(event: str, **fields: Any) -> None:
 
 async def ship(run: Run) -> int:
     """Run one `loom code ship` to its exit code."""
+    return await exit_code(_ship(run))
+
+
+async def exit_code(steps: Awaitable[int]) -> int:
+    """The exit code `steps` return, or the one of the way they stop, with the reason on
+    standard error: a `Stop`'s; 75 when this instance's ClickHouse or git fails, which a
+    later run may find working; 2 when a file of the run cannot be read or written."""
     try:
-        return await _ship(run)
+        return await steps
     except Stop as e:
-        print(f"loom code ship: {e.message}", file=sys.stderr)
-        return e.code
+        code, why = e.code, e.message
+    except (BackendUnavailableError, OverloadedError, gitrepo.GitError) as e:
+        code, why = RETRY, f"{type(e).__name__}: {e}"
+    except OSError as e:
+        code, why = REFUSED, f"{type(e).__name__}: {e}"
+    print(f"loom code ship: {why}", file=sys.stderr)
+    return code
 
 
 async def _ship(run: Run) -> int:
-    run.org = await _serving_org(run)
-    digest = hashlib.sha256(f"{run.to}\n{run.org}".encode()).hexdigest()[:16]
-    cfg = run.cfg
-    run.spool = Spool(
-        run.spool_root / quote(cfg.org, safe="") / quote(cfg.namespace, safe="") / digest
-    )
     fd = run.spool.lock()
     if fd is None:
         raise Stop(RETRY, "another run ships this entry to the serving deployment")
@@ -253,9 +330,9 @@ async def _ship(run: Run) -> int:
         os.close(fd)
 
 
-async def _serving_org(run: Run) -> str:
+async def serving_org(serving: Serving) -> str:
     """The org the token signs for, as the serving deployment verifies it."""
-    answer = await run.serving.whoami()
+    answer = await serving.whoami()
     if not answer.ok:
         raise answer.refusal()
     org = str(answer.body.get("org") or "")
@@ -346,10 +423,13 @@ async def _send_part(run: Run, pending: Pending, seq: int) -> None:
     answer = await _call(run, "code.paths_ingest", body, timeout_s=300.0)
     if answer.ok:
         return
-    if answer.code in ("INDEXER_MISMATCH", "BATCH_CONFLICT"):
-        # the batch cannot be finished: a mismatch until the entry changes, a conflict ever
+    if answer.code == "INDEXER_MISMATCH":
+        run.spool.clear()  # no batch for this entry is taken until it changes
+        raise Stop(REFUSED, answer.line())
+    if answer.status == 404 or answer.code in ("BATCH_CONFLICT", "BATCH_NOT_STARTED"):
+        # the batch is gone or takes no more parts: the next run cuts a new one
         run.spool.clear()
-        raise Stop(REFUSED if answer.code == "INDEXER_MISMATCH" else RETRY, answer.line())
+        raise Stop(RETRY, answer.line())
     raise answer.refusal()
 
 
@@ -375,8 +455,8 @@ async def _upload(run: Run, pending: Pending) -> None:
 
 async def _follow(run: Run, pending: Pending) -> dict[str, Any]:
     """The batch's status once it is applied or failed, a line at each change; the
-    spool is emptied then. A batch still pending after `FOLLOW_S` is left to the next
-    run."""
+    spool then records an applied batch (`Spool.record`) and is emptied. A batch still
+    pending after `FOLLOW_S` is left to the next run."""
     deadline, seen = time.monotonic() + FOLLOW_S, None
     while True:
         status = await _batch_status(run, pending.batch_id)
@@ -390,6 +470,8 @@ async def _follow(run: Run, pending: Pending) -> dict[str, Any]:
             _emit("batch", batch_id=pending.batch_id, **{k: status.get(k) for k in shown})
             seen = now
         if state in ("applied", "failed"):
+            if state == "applied":
+                run.spool.record(Shipped(pending.header.commit_sha, pending.rows_after))
             run.spool.clear()
             return status
         if time.monotonic() >= deadline:
@@ -409,6 +491,22 @@ async def _head(run: Run) -> str:
         return str(await run.repo.get_state(run.cfg.org, run.cfg.namespace, "git_head") or "")
 
 
+@dataclass(frozen=True)
+class _Read:
+    """A shipment read into the spool's body: its header but the part and path counts, its
+    record count, why it is a complete snapshot, and the row version its rows were read
+    after."""
+
+    fields: dict[str, Any]
+    paths: int
+    why: str
+    rows_after: int
+
+    @property
+    def head(self) -> str:
+        return str(self.fields["commit_sha"])
+
+
 async def _build(run: Run, serving: dict[str, Any], forced: bool) -> Pending | None:
     """The next shipment cut into the spool; None when the serving entry is at this
     instance's head and nothing is listed. Its rows are read under the entry's refresh
@@ -426,7 +524,7 @@ async def _build(run: Run, serving: dict[str, Any], forced: bool) -> Pending | N
                 read = await _read(run, serving, forced)
                 if read is None:
                     return None
-                if await _head(run) == read[0]["commit_sha"]:
+                if await _head(run) == read.head:
                     break
             else:
                 raise Stop(RETRY, "this instance's head moved twice while the shipment was read")
@@ -436,8 +534,9 @@ async def _build(run: Run, serving: dict[str, Any], forced: bool) -> Pending | N
         raise Stop(RETRY, f"the entry's refresh lease cannot be taken: {e}") from None
     except leases.LeaseLost:
         raise Stop(RETRY, "the entry's refresh lease was lost while it was read") from None
-    fields, paths, why = read
-    pending = await asyncio.to_thread(run.spool.cut, fields, paths, run.part_chars)
+    pending = await asyncio.to_thread(
+        run.spool.cut, read.fields, read.paths, run.part_chars, read.rows_after
+    )
     header = pending.header
     _emit(
         "cut",
@@ -447,39 +546,53 @@ async def _build(run: Run, serving: dict[str, Any], forced: bool) -> Pending | N
         base_sha=header.base_sha,
         paths=header.paths,
         parts=header.total_parts,
-        why=why,
+        why=read.why,
     )
     return pending
 
 
-async def _read(
-    run: Run, serving: dict[str, Any], forced: bool
-) -> tuple[dict[str, Any], int, str] | None:
-    """(header fields, record count, why a complete snapshot) of the next shipment, its
-    body written to the spool; None when there is nothing to send."""
+async def _read(run: Run, serving: dict[str, Any], forced: bool) -> _Read | None:
+    """The next shipment, its body written to the spool; None when there is nothing to send.
+    A delta follows the last batch the spool records as applied, while the serving entry is
+    at its commit (`paths_ship.plan`)."""
+    rows_after = time.time_ns() - int(run.read_slack_s * 1e9)
     org, ns = run.cfg.org, run.cfg.namespace
     with sequential_reads():
         state = await run.repo.all_state(org, ns)
     if why := paths_ship.unsettled(state):
         raise Stop(RETRY, why)
     head = state_value(state, "git_head")
-    plan = await paths_ship.plan(
-        run.cfg, run.git_dir, head, serving, forced=forced, listed=run.listed
-    )
+    shipped = run.spool.shipped()
+    if shipped is not None and shipped.commit_sha != serving.get("git_head"):
+        shipped = None  # the serving entry took a batch this spool does not record
+    with sequential_reads():
+        plan = await paths_ship.plan(
+            run.repo,
+            run.cfg,
+            run.model,
+            run.git_dir,
+            head,
+            serving,
+            forced=forced,
+            since=shipped.rows_after if shipped else None,
+            listed=run.listed,
+        )
     if plan is None:
         _emit("current", commit_sha=head)
         return None
     fields = await paths_ship.header_fields(run.cfg, run.git_dir, state, head, plan)
-    return fields, await _write_body(run, plan), plan.why
+    return _Read(fields, await _write_body(run, plan), plan.why, rows_after)
 
 
 async def _write_body(run: Run, plan: paths_ship.Plan) -> int:
     """Write the shipment's records to the spool's body, a complete snapshot's live
     paths last; the number of records."""
     count = 0
-    body = run.spool.body.open("wb")
-    live = run.spool.listing.open("w", encoding="utf-8")
-    with body, live, sequential_reads():
+    with (
+        run.spool.body.open("wb") as body,
+        run.spool.listing.open("w", encoding="utf-8") as live,
+        sequential_reads(),
+    ):
         async for paths in _rounds(run, plan):
             records = await paths_ship.records(run.repo, run.cfg, run.model, paths)
             body.writelines(path_snapshot.encode_lines(records))
@@ -542,7 +655,8 @@ def register_ship_cli(csub: argparse._SubParsersAction[argparse.ArgumentParser])
     p.add_argument(
         "--spool",
         default=DEFAULT_SPOOL,
-        help=f"where a batch's parts are kept until it is applied (default: {DEFAULT_SPOOL})",
+        help="where a batch's parts are kept until it is applied, and the record of the last "
+        f"applied batch that a delta follows on from (default: {DEFAULT_SPOOL})",
     )
     p.set_defaults(func=_cmd_ship)
 
@@ -553,14 +667,27 @@ def _cmd_ship(args: argparse.Namespace) -> int:
 
 
 def _listed(paths_file: str) -> tuple[str, ...]:
+    """The repository-relative paths of `--paths-file`, one a line, blank lines left out;
+    a line that is no such path refuses the run, before any part is cut."""
     if not paths_file:
         return ()
-    text = Path(paths_file).read_text("utf-8")
-    return tuple(dict.fromkeys(ln.strip() for ln in text.splitlines() if ln.strip()))
+    try:
+        text = Path(paths_file).read_text("utf-8")
+    except (OSError, UnicodeDecodeError) as e:
+        raise Stop(REFUSED, f"--paths-file: {e}") from None
+    listed = tuple(dict.fromkeys(ln.strip() for ln in text.splitlines() if ln.strip()))
+    for path in listed:
+        if why := path_snapshot.path_problem(path):
+            raise Stop(REFUSED, f"--paths-file: {why}; list paths as git names them")
+    return listed
 
 
 async def _ship_command(args: argparse.Namespace) -> int:
-    from server.cli._ch import connect_code_plane
+    return await exit_code(_started(args))
+
+
+async def _started(args: argparse.Namespace) -> int:
+    from server.cli._ch import ClickHouseUnreachable, connect_code_plane
     from server.code.app.index import mirrors
     from server.code.store.index import CodeRepo
     from server.core.ch import get_client
@@ -569,33 +696,33 @@ async def _ship_command(args: argparse.Namespace) -> int:
     token = os.environ.get(SHIP_TOKEN_ENV, "").strip()
     to = str(args.to).rstrip("/")
     if not token:
-        print(
-            f"loom code ship: set {SHIP_TOKEN_ENV} to the serving deployment's token",
-            file=sys.stderr,
-        )
-        return REFUSED
+        raise Stop(REFUSED, f"set {SHIP_TOKEN_ENV} to the serving deployment's token")
     if why := _client.address_refusal(to):
-        print(f"loom code ship: --to: {why}", file=sys.stderr)
-        return REFUSED
-    await connect_code_plane(get_client(), args)
-    cfg = _local_entry(_repo_cfg(args))
+        raise Stop(REFUSED, f"--to: {why}")
+    listed = _listed(args.paths_file)
+    try:
+        await connect_code_plane(get_client(), args)
+        cfg = _local_entry(_repo_cfg(args))
+    except ClickHouseUnreachable as e:
+        raise Stop(RETRY, str(e.code)) from None
+    except SystemExit as e:  # an entry this command cannot ship from here
+        raise Stop(REFUSED, str(e.code)) from None
     git_dir = await mirrors.dir_on_disk(cfg)
     if not git_dir:
-        print(
-            f"loom code ship: {cfg.label}'s mirror is not on this host: run it where the "
-            "ingest pass runs",
-            file=sys.stderr,
+        raise Stop(
+            REFUSED, f"{cfg.label}'s mirror is not on this host: run it where the ingest pass runs"
         )
-        return REFUSED
+    serving = HttpServing(to, token)
+    org = await serving_org(serving)
     run = Run(
         cfg=cfg,
         git_dir=git_dir,
         repo=CodeRepo(),
-        serving=HttpServing(to, token),
-        to=to,
-        spool_root=Path(args.spool),
+        serving=serving,
+        org=org,
+        spool=Spool.of(Path(args.spool), cfg, to, org),
         model=get_embedder().model_name,
         forced=bool(args.complete),
-        listed=_listed(args.paths_file),
+        listed=listed,
     )
-    return await ship(run)
+    return await _ship(run)

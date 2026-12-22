@@ -58,6 +58,23 @@ _SECOND = {
     return ledger.balance >= 0
 ''',
 }
+# src/report.py calling a helper that no file defines yet, then the file that defines it
+_CALLS_HELPER = {
+    "src/report.py": b'''from src.helpers import audit_total
+from src.ledger import settle
+
+
+def monthly_report(ledger, amounts):
+    """Settle the month's amounts and describe the balance."""
+    return f"balance {settle(ledger, amounts).balance} of {audit_total(amounts)}"
+''',
+}
+_DEFINES_HELPER = {
+    "src/helpers.py": b'''def audit_total(amounts):
+    """The sum the audit checks a balance against."""
+    return sum(amounts)
+''',
+}
 
 
 def _git(work: Path, *args: str) -> str:
@@ -273,10 +290,11 @@ async def _ship(w: Any, capsys: pytest.CaptureFixture[str], **options: Any) -> t
         git_dir=w.cfg.git_dir,
         repo=w.store,
         serving=w.deployment,
-        to="https://serving.example",
-        spool_root=w.spool,
+        org=w.serving,
+        spool=code_ship.Spool.of(w.spool, w.cfg, "https://serving.example", w.serving),
         model=w.embedder.model_name,
         part_chars=1024,
+        read_slack_s=0,  # this process wrote every row before the read
         sleep=_apply_once,
         **options,
     )
@@ -285,14 +303,18 @@ async def _ship(w: Any, capsys: pytest.CaptureFixture[str], **options: Any) -> t
     return code, [json.loads(line) for line in out.splitlines() if line.startswith("{")]
 
 
-async def _next_commit(w: Any) -> str:
-    """The second commit, pushed and taken by the indexer's ingest pass."""
+async def _next_commit(w: Any, files: dict[str, bytes] = _SECOND) -> str:
+    """A commit of `files`, pushed and taken by the indexer's ingest pass."""
+    sha = _commit(w.work, files, w.mirror)
+    await _index_pass(w)
+    assert await w.store.get_state(w.indexer, w.ns, "git_head") == sha
+    return sha
+
+
+async def _index_pass(w: Any) -> None:
     from server.code.app.index import ingest_pass
 
-    second = _commit(w.work, _SECOND, w.mirror)
     await asyncio.wait_for(ingest_pass.run_pass(w.indexer, w.ns), 120)
-    assert await w.store.get_state(w.indexer, w.ns, "git_head") == second
-    return second
 
 
 async def _answers(w: Any, org: str) -> tuple[list[tuple], list[tuple]]:
@@ -334,10 +356,31 @@ async def _answers(w: Any, org: str) -> tuple[list[tuple], list[tuple]]:
     return hits, defs
 
 
+async def _rows(w: Any, org: str) -> tuple[list[str], dict[str, list], dict[str, list]]:
+    """`org`'s live paths, and each path's parser-tier edges and call misses."""
+    from server.code.app.index.round_reads import TIER
+
+    paths = await w.store.live_paths_page(org, w.ns, "", 1000)
+    edges = await w.store.live_edges_for_paths(org, w.ns, paths, TIER)
+    misses = await w.store.live_call_misses_for_paths(org, w.ns, paths)
+    edge = ("edge_kind", "from_qualified_name", "to_qualified_name", "line", "indexed_commit")
+    miss = ("callee_name", "from_qualified_name", "line", "disposition", "indexed_commit")
+
+    def kept(rows: list[dict[str, Any]], keys: tuple[str, ...]) -> list[tuple]:
+        return sorted(tuple(str(r[k]) for k in keys) for r in rows)
+
+    return (
+        paths,
+        {p: kept(edges[p], edge) for p in paths},
+        {p: kept(misses[p], miss) for p in paths},
+    )
+
+
 async def _same_answers(w: Any) -> None:
     ours = await _answers(w, w.indexer)
     assert ours[0] and ours[1]
     assert await _answers(w, w.serving) == ours
+    assert await _rows(w, w.serving) == await _rows(w, w.indexer)
 
 
 def _events(lines: list[dict], name: str) -> list[dict]:
@@ -416,3 +459,51 @@ async def test_a_delta_refused_on_the_stamps_is_followed_by_a_complete_snapshot(
     failed = next(b for b in _events(lines, "batch") if b["status"] == "failed")
     assert "other extractor stamps" in failed["error"]
     await _same_answers(w)
+
+
+async def test_a_dependent_the_indexer_re_extracts_is_shipped_with_the_commit_that_resolves_it(
+    world: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A commit adds the helper src/report.py calls: the pass re-extracts src/report.py,
+    which the commit does not touch, and the delta sends it beside the new file."""
+    w = world
+    assert (await _ship(w, capsys))[0] == 0
+    await _next_commit(w, _CALLS_HELPER)
+    assert (await _ship(w, capsys))[0] == 0
+    _, _, misses = await _rows(w, w.serving)
+    assert any(m[0] == "audit_total" for m in misses["src/report.py"])
+
+    defined = await _next_commit(w, _DEFINES_HELPER)
+    code, lines = await _ship(w, capsys)
+    assert code == 0, lines
+    (cut,) = _events(lines, "cut")
+    assert (cut["complete"], cut["commit_sha"], cut["paths"]) == (False, defined, 2)
+    await _same_answers(w)
+    _, edges, misses = await _rows(w, w.serving)
+    assert any(e[2].endswith("audit_total") for e in edges["src/report.py"])
+    assert not any(m[0] == "audit_total" for m in misses["src/report.py"])
+
+
+async def test_a_path_the_rules_retire_at_the_shipped_head_is_shipped_as_deleted(
+    world: Any, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The commit that ignores src/report.py is shipped before the retirement scan runs;
+    the scan then retires it at the same head, and the next run sends it as deleted."""
+    from server.settings import settings
+
+    w = world
+    assert (await _ship(w, capsys))[0] == 0
+    ignored = await _next_commit(w, {".loomignore": b"src/report.py\n"})
+    assert (await _ship(w, capsys))[0] == 0
+    assert "src/report.py" in (await _rows(w, w.serving))[0]
+
+    monkeypatch.setattr(settings, "code_reconcile_interval_seconds", 0)
+    await _index_pass(w)
+    assert "src/report.py" not in (await _rows(w, w.indexer))[0]
+    code, lines = await _ship(w, capsys)
+    assert code == 0, lines
+    (cut,) = _events(lines, "cut")
+    assert (cut["complete"], cut["base_sha"], cut["commit_sha"]) == (False, ignored, ignored)
+    await _same_answers(w)
+    code, lines = await _ship(w, capsys)
+    assert (code, [line["event"] for line in lines]) == (0, ["current"])
