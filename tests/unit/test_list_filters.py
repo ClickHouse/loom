@@ -39,6 +39,9 @@ _COMBINES = frozenset(
         "fields",
         "delimiter",
         "reply_chars",
+        # `include_per_item` is the per-item scope the transport binds before the handler
+        # runs; neither listing reads a mirrored copy, so it changes neither page.
+        "include_per_item",
     }
 )
 # A value other than the default of each field of DELIMITER_EXCLUSIVE.
@@ -124,15 +127,17 @@ async def test_an_explicit_default_order_combines_with_delimiter(reads: list[str
     assert out is LISTED and reads == ["folder"]
 
 
+@pytest.mark.parametrize("scope", [{"audience": "everyone"}, {"include_per_item": "own"}])
 @pytest.mark.parametrize(
     ("filters", "listing"), [({"delimiter": "/"}, "folder"), ({"deleted_only": True}, "deleted")]
 )
-async def test_an_audience_combines_with_both_listings(
-    reads: list[str], filters: dict[str, Any], listing: str
+async def test_an_audience_or_a_per_item_scope_combines_with_both_listings(
+    reads: list[str], scope: dict[str, Any], filters: dict[str, Any], listing: str
 ) -> None:
-    """Fails when a folder or a deleted-documents listing refuses `audience`: the gate
-    narrows the request's namespaces by it before either listing reads."""
-    out = await document_reads.handle_knowledge_list(_input(audience="everyone", **filters))
+    """Fails when a folder or a deleted-documents listing refuses `audience` or
+    `include_per_item`: the gate narrows the request's namespaces by the audience, and the
+    transport binds the per-item scope, before either listing reads."""
+    out = await document_reads.handle_knowledge_list(_input(**scope, **filters))
     assert out is LISTED and reads == [listing]
 
 
