@@ -14193,7 +14193,7 @@ in ClickHouse as before.
      no gate check: the gate signs no link, and `tests/unit/test_consent.py` checks that a
      reader of consent links refuses a renewal link's audience.
 
-633. **Required read receipts wait for the whole fleet** (`340_receipt_commit_gate.sql`, no
+634. **Required read receipts wait for the whole fleet** (`340_receipt_commit_gate.sql`, no
      statement; `RECEIPT_COMMIT_MIGRATION` in `server/memory/domain/read_receipts.py`). N
      reads `audit_reads_required`: a read it covers commits its receipts under a majority
      quorum before the reply, and is refused 503 `read_receipts_unavailable` when they are
