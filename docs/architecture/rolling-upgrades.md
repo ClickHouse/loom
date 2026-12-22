@@ -14542,38 +14542,63 @@ in ClickHouse as before.
      above, and does not retry the paths and documents N parked until their file
      changes. N's keys of the org stay unread, and N-1's code-link pass deletes those
      under `seq/` and `rescan/`.
-     An erasure reaches the keys of an org whose name holds neither character as
-     before, whichever build runs it. For an org whose name holds `/` or `%`, the
-     erasure steps read one spelling of its keys in each family, not both: their
-     `seen/` and `retry/` prefixes hold the org's name as it is in both builds, which
-     is N-1's spelling, and their `seq/` and `rescan/` keys are those of the build
-     that runs the erasure. So N's erasure reaches neither N's `seen/` and `retry/`
-     keys of such an org nor N-1's `seq/` and `rescan/` keys of it, and N-1's reaches
-     no key N wrote for it. A key they do not reach keeps what it holds (a link's key
-     with its memory id or a document's address under `seen/`, documents' addresses
-     under `retry/`, a memory's identity under `rescan/`). A pass that rewrites or
-     clears a `seen/` or `retry/` key writes a new version of its row and deletes
-     none, so the older versions keep what they hold until a merge, and nothing
-     rewrites one N wrote once N's passes over its repository stop. A `rescan/` entry
-     N-1 wrote that names no scope is neither read nor deleted while its first part
-     names a live org; one that names another scope goes once an N pass deletes it
-     or reads it to its end.
-     The prefixes that hold the name as it is also reach keys of another org: for
-     `a/b`, those of `a` whose code namespace starts with `b/`, in both builds, and
-     for an org named as in the collision above, those N wrote for the other org.
-     The memory links' step rewrites such a `seen/` cursor only when the link it
-     names is of the erased org. The document anchors' step compares a document's
-     namespace and address alone: a document of the other org in a namespace named
-     as an erased one, or with an erased document's namespace and address, leaves
-     the other org's `retry/` cursor and is not retried.
+     An erasure of either build sends the same statements for an org whose name
+     holds neither character, and reaches the keys the builds share. For an org
+     whose name holds `/` or `%`, N's erasure reads the `seen/`, `retry/` and
+     `rescan/` keys under both spellings of the name, the one N writes and the name
+     as it is, each read sent once for each spelling, so it reaches the keys either
+     build wrote. The memory links' step rewrites a `seen/` cursor or a `rescan/`
+     entry it read only when the link or the memory it names is of the erased org,
+     and deletes the older versions of every key it read. An entry it rewrites
+     reads as one not started: under a key that names another scope to N, as N-1's
+     `rescan/a%2Fb/n` of the org `a%2Fb`, N rescans that scope from its start where
+     its org is live. A namespace erasure deletes N's `seq/` and `rescan/` keys of
+     the namespace, and N-1's where that key names no scope to N, as `seq/50%/n`.
+     Where N-1's key names a scope to N, as `seq/a/b/n` and `seq/a%2Fb/n` do, it
+     stays: deleting it would restart that scope's cursor or lose the rescan it is
+     owed. A `seq/` cursor names no memory, and a `rescan/` entry that names an
+     erased one is rewritten as above.
+     Both spellings also reach keys of another org. The name of `a/b` as it is
+     reaches the keys of `a` whose namespace starts with `b/`, in both builds.
+     Between the orgs of the collision above, each spelling reaches the keys one
+     build wrote for the other org: the name of `a%2Fb` as it is reaches N's keys
+     of `a/b`, and the name of `a/b` as N writes it reaches N-1's keys of `a%2Fb`.
+     The memory links' step leaves such a cursor or entry, by the org of the link or
+     the memory it holds. A document anchors' cursor holds namespaces and addresses
+     and no org, so that step scrubs it as the erased org's, which it can be: a
+     document of the other org in a namespace named as an erased one, or with an
+     erased document's namespace and address, leaves the other org's `retry/` cursor
+     and is not retried, and a `seen/` cursor that stopped at one resumes a few rows
+     before it.
      A focus item's key (`focus/{org}/{kind}/{id}`) is the one N-1 writes, and each
-     build serves the other's items.
+     build serves the other's items. N's erasure takes the items of the erased org
+     alone. N-1's reads every key under `focus/{org}/`, so one in `a` also deletes
+     an item of `a/b` whose namespace is named as an erased one, and takes a
+     document with an erased document's namespace and address from one that lists
+     it.
+     An erasure N-1 runs, while both builds serve or after a rollback, reads the
+     keys N-1 writes and reaches no key N wrote for an org whose name holds `/` or
+     `%`. A key it does not reach keeps what it holds: a link's key with its memory
+     id or a document's address under `seen/`, documents' addresses under `retry/`,
+     a memory's identity under `rescan/`. N-1's code-link pass deletes N's `rescan/`
+     entries with its `seq/` keys, every version. A pass of N that rewrites or
+     clears a `seen/` or `retry/` key writes a new version of its row and deletes
+     none, so the older versions keep what they hold until a merge, and after a
+     rollback nothing rewrites the key. `loom erasure-re-verify` counts no row of
+     these keys, so it runs no step for them. Finish the rollout before an erasure
+     in such an org. Where N-1 ran one, file it again once N serves alone: a
+     namespace erasure then rewrites every cursor and entry that names the
+     namespace, and a user erasure every memory links' `seen/` cursor of the org
+     and each `rescan/` entry that names the user. A user erasure's document
+     anchors' step finds the user's documents through the user's rows, which the
+     first run deleted, so the second rewrites no cursor for them.
      `tests/unit/test_state_keys.py`,
      `tests/unit/test_memory_code_link_cursors_pg.py`,
      `tests/unit/test_anchor_follow_subject.py`, `tests/unit/test_anchor_subject.py`,
-     `tests/unit/test_anchor_pass.py`, `tests/unit/test_anchor_reconcile.py` and
-     `tests/unit/test_anchor_check.py` check N's side; the mixed-version gate does not
-     check this rule.
+     `tests/unit/test_anchor_pass.py`, `tests/unit/test_anchor_reconcile.py`,
+     `tests/unit/test_anchor_check.py`, `tests/unit/test_erasure_code_link_cursors.py`
+     and `tests/unit/test_steps_living_documents.py` check N's side; the
+     mixed-version gate does not check this rule.
 
 ## What checks them
 

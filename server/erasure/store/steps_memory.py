@@ -33,6 +33,7 @@ from server.core.datetimes import naive_utc_now
 from server.core.hashing import hash_text
 from server.core.repo_base import _CHClient, _default_client
 from server.core.schema.preflight import ACCESS_DENIED, lacks
+from server.core.state_keys import scope_key, scope_of
 from server.core.vectors.index import pg_state
 from server.core.vectors.index.state import fill_wait_sql
 from server.erasure.domain.scopes import ERASED
@@ -85,7 +86,15 @@ from server.knowledge.domain.chunk_terms import CHUNK_ROWS, FENCE_SECONDS, TERM_
 from server.knowledge.domain.ingest_states import OPEN_STATES
 from server.knowledge.domain.owed_originals import NEEDS_ORIGINAL, OPEN_JOB, OWED_SHAS
 from server.memory.domain import spelling_rollup_sql
-from server.memory.domain.code_link_keys import IDENTITY, LINK_KEY, REF_KEY, rescan_key, seq_key
+from server.memory.domain.code_link_keys import (
+    IDENTITY,
+    LINK_KEY,
+    REF_KEY,
+    RESCAN_PREFIX,
+    SEQ_PREFIX,
+    rescan_key,
+    seq_key,
+)
 from server.memory.domain.entity_identity import PERSON_KINDS
 from server.memory.domain.link_suggestions import JOBS_TABLE, REJECTIONS_TABLE
 from server.memory.domain.link_suggestions import TABLE as SUGGESTIONS_TABLE
@@ -1771,24 +1780,28 @@ async def _scrub_link_cursors(
 ) -> None:
     """Rewrite the link worker's cursors that name an erased memory, and delete every
     older version of them: one not yet merged away may name it while the current one
-    does not. Of the per-repository checkpoints it reads `org`'s alone: another org's
-    names no memory of this one, and every cursor read costs a synchronous delete."""
+    does not. Of the per-repository checkpoints it reads those under `org`'s name as
+    `state_keys.scope_key` writes it and as it is, where a build that writes names as they
+    are keeps them: a name that holds `/` or `%` has the two spellings, and the read is
+    sent once for each. A checkpoint of another org under one of them is left, by the org
+    of the link it holds. No other checkpoint names a memory of this org, and every cursor
+    read costs a synchronous delete."""
     ch = ch or _default_client()
+    prefixes = dict.fromkeys((scope_key(_SEEN_PREFIX, org, ""), f"{_SEEN_PREFIX}{org}/"))
+    rows: dict[str, dict[str, Any]] = {}
     # The worker writes the `_LINK_CURSOR_KEYS` cursors under the lease this step holds, and
     # only a sequential read is sure to see its last write of them: an older version read
     # here would leave the newest one naming the erased memory.
     with sequential_reads():
-        rows = await ch.query_all(
-            f"SELECT state_key, state_value, version FROM {_CURSORS} FINAL "
-            "WHERE org = '' AND namespace = {ns:String} "
-            "AND (state_key IN {keys:Array(String)} OR startsWith(state_key, {seen:String}))",
-            params={
-                "ns": _LINK_CURSOR_NS,
-                "keys": list(_LINK_CURSOR_KEYS),
-                "seen": f"{_SEEN_PREFIX}{org}/",
-            },
-        )
-    for r in rows:
+        for seen in prefixes:
+            found = await ch.query_all(
+                f"SELECT state_key, state_value, version FROM {_CURSORS} FINAL "
+                "WHERE org = '' AND namespace = {ns:String} "
+                "AND (state_key IN {keys:Array(String)} OR startsWith(state_key, {seen:String}))",
+                params={"ns": _LINK_CURSOR_NS, "keys": list(_LINK_CURSOR_KEYS), "seen": seen},
+            )
+            rows.update((str(r["state_key"]), r) for r in found)
+    for r in rows.values():
         version = int(r["version"])
         value = _scrubbed(str(r["state_key"]), str(r["state_value"]), org, namespaces, user_id)
         if value is not None:
@@ -1807,20 +1820,28 @@ async def _scrub_link_cursors(
 async def _scrub_rescan_entries(
     org: str, namespaces: set[str], user_id: str, ch: _CHClient
 ) -> None:
-    """Under Postgres, the org's rescan entries (`code_link_keys.rescan_key`) whose `after`
-    names an erased memory read their range again from its start, and every older version of
-    the org's entries is deleted: one insert, and one delete for each group of entries a
-    parameter carries, however many entries the org has. An entry's key names a range, never
-    a memory."""
+    """Under Postgres, the rescan entries under the org's name whose `after` names an
+    erased memory read their range again from its start, and every older version of the
+    entries read is deleted: one insert, and one delete for each group of entries a
+    parameter carries, however many entries there are. The name is spelled as
+    `code_link_keys.rescan_key` writes it and as it is, where a build that writes names as
+    they are keeps its entries: the read is sent once for each spelling. An entry of
+    another org under one of them keeps its `after`, by the org of the identity it holds.
+    A rewritten entry whose key names another scope rescans that scope from its start, and
+    the worker reads none whose key names no scope. An entry's key names a range, never a
+    memory."""
+    prefixes = dict.fromkeys((rescan_key(org), f"{RESCAN_PREFIX}{org}/"))
+    rows: list[dict[str, Any]] = []
     # The worker writes the entries under the lease this step holds, and a sequential read
     # sees its last write, so each version read is the newest: the delete keeps it alone.
     with sequential_reads():
-        rows = await ch.query_all(
-            f"SELECT state_key, state_value, version FROM {_CURSORS} FINAL "
-            "WHERE org = '' AND namespace = {ns:String} "
-            "AND startsWith(state_key, {entries:String})",
-            params={"ns": _LINK_CURSOR_NS, "entries": rescan_key(org)},
-        )
+        for entries in prefixes:
+            rows += await ch.query_all(
+                f"SELECT state_key, state_value, version FROM {_CURSORS} FINAL "
+                "WHERE org = '' AND namespace = {ns:String} "
+                "AND startsWith(state_key, {entries:String})",
+                params={"ns": _LINK_CURSOR_NS, "entries": entries},
+            )
     current: list[tuple[str, int]] = []
     rewritten: list[dict[str, Any]] = []
     for r in rows:
@@ -1863,9 +1884,17 @@ async def _delete_namespace_cursors(org: str, namespaces: set[str], ch: _CHClien
     """Under Postgres, the erased namespaces' cursors over their revisions and their rescan
     entries: the next pass reads each namespace from seq 0, past the erased seqs, which
     read empty, and rescans it once its cursor passes a journal floor above zero, which
-    erasure keeps."""
-    keys = sorted(k for ns in namespaces for k in (seq_key(org, ns), rescan_key(org, ns)))
-    for part in chunks(keys):
+    erasure keeps. A build that writes names as they are keeps the two under the org's
+    and the namespace's names joined as they are. Such a key goes too where it names no
+    scope (`state_keys.scope_of`): the worker reads it for none. Where it names a scope it
+    is that scope's and stays, since deleting it would restart that scope's cursor or lose
+    the rescan it is owed; `_scrub_rescan_entries` rewrites such an entry that names an
+    erased memory."""
+    keys = {k for ns in namespaces for k in (seq_key(org, ns), rescan_key(org, ns))}
+    for prefix in (SEQ_PREFIX, RESCAN_PREFIX):
+        as_named = (f"{prefix}{org}/{ns}" for ns in namespaces)
+        keys.update(k for k in as_named if scope_of(k, prefix) is None)
+    for part in chunks(sorted(keys)):
         await ch.execute(
             f"DELETE FROM {_CURSORS} WHERE org = '' AND namespace = {{ns:String}} "
             "AND state_key IN {keys:Array(String)} SETTINGS lightweight_deletes_sync = 2",
