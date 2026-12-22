@@ -31,9 +31,9 @@ def test_code_plane_never_decides_liveness_with_a_null_skipping_argmax() -> None
 
 
 def test_code_repo_liveness_reads_use_the_null_safe_idiom() -> None:
-    # The liveness reads in `server/code/store/index/` that alias the idiom `is_live`, among them
-    # `name_candidates` (over `code_symbol_names`), `live_call_guards_for_path`,
-    # `call_guards_for_hops`, `caller_counts`, the round-wide
+    # Counts the liveness reads in `server/code/store/index/` that alias the idiom `is_live`,
+    # among them `name_candidates` (over `code_symbol_names`), `live_call_guards_for_path`,
+    # `call_guards_for_callers`, `caller_counts`, the round-wide
     # `live_edges_for_paths` / `live_call_misses_for_paths` /
     # `live_call_guards_for_paths`, `has_live_scip_override_edges`, `exact_rerank_by_ids` (the shortlist's live
     # keys, read beside the vectors without FINAL) and `symbol_names_for_paths`
@@ -42,7 +42,7 @@ def test_code_repo_liveness_reads_use_the_null_safe_idiom() -> None:
     # (the live keys its per-name bound counts), `test_files_calling`,
     # `call_edges_among` (the review brief's reading order), `callee_site_counts`
     # (the definitions a drafted module calls most), `type_candidates` (the domain types
-    # `namespace.tune` drafts entity types from) and `use_counts` (the definitions that
+    # `namespace.tune` drafts entity types from) and `use_counts` (how many definitions
     # use each).
     src = "".join(p.read_text(encoding="utf-8") for p in _CODE_REPO)
     assert src.count("argMax(tombstoned_at IS NULL, version) AS is_live") == 27
