@@ -399,9 +399,10 @@ kind, and a search ordered by date lists `words` when its query has words.
 `ranked_by` is `fusion` for a hit in the fused order, `rerank:<reranker>` for one the
 reranker ordered, and `null` on a search ordered by date (`order: "recent"`). A reranker
 orders the first `knowledge_search_rerank_top` hits, and `builtin:local` the first 30 of
-them; the hits after those keep the fused order and read `fusion`. A reranker that scores
-its hits orders the ones it scored, even in the fused order, and a hit its reply leaves
-out follows them in the fused order and reads `fusion`.
+them, or as many of those as its time fits; the hits after those keep the fused order and
+read `fusion`. A reranker that scores its hits orders the ones it scored, even in the
+fused order, and a hit its reply leaves out follows them in the fused order and reads
+`fusion`.
 
 `text_range` counts code points of the default text from 0, `char_end` exclusive, and
 lines from 1, both ends inclusive: `line_end` is the line of the hit's last character.

@@ -188,7 +188,8 @@ OpenAI and Gemini share `server/embedding/_provider.py`:
 web process, since an inference holds every thread the process has, over at most the
 first 30 candidates, and lets one more search wait for it (`_Turns`). A search that gets
 no turn keeps its fused order and names `busy` in `degraded`. None of the refusals below
-counts a provider failure, and none starts an inference. Operator sizing is in
+counts a provider failure, and none starts an inference. What an operator sees, how a
+short head is named and the sizing are in
 [deployment](../operations/deployment.md#providers).
 
 - **The end.** A search's deadline is its rerank timeout counted from the rerank's call,
@@ -198,15 +199,23 @@ counts a provider failure, and none starts an inference. Operator sizing is in
   `partial_reason`. A caller that cancels the search on a timer of its own declares that
   cut (`cut_deadline`). A search stops waiting the reserve, 500 ms (`CUT_RESERVE_S`),
   before its caller's cut, fixed or moving, so the steps after the rerank still finish
-  before the cut. A fixed cut also bounds the end a waiting search is judged by: its end
-  is its deadline, or the fixed cut less the reserve when that comes first. A moving cut
-  bounds only the wait.
+  before the cut. A fixed cut also bounds a search's end: its end is its deadline, or
+  the fixed cut less the reserve when that comes first (`inference_end`). Its head is
+  fitted to that end, its inference stops before it, and a waiting search is judged by
+  it. A moving cut bounds only the wait.
 - **Declared cuts.** Fixed: a `code.search` over several namespaces or a repository
-  group at its fan-out timeout (`LOOM_CODE_SEARCH_FANOUT_TIMEOUT_MS`), a
-  `context.pack`'s sections at three quarters of its `deadline_ms`, memory search's
-  read-your-writes re-read and iterative retry at their wall budget, and an assistant
-  answer's tool calls at the answer's end. Moving: a `search.query` section's deadline,
-  which moves out while the request waits on a provider or a live source.
+  group at its fan-out timeout (`LOOM_CODE_SEARCH_FANOUT_TIMEOUT_MS`) when that ends
+  before the request's `deadline_ms`, a `context.pack`'s sections at three quarters of
+  its `deadline_ms`, memory search's read-your-writes re-read and iterative retry at
+  their wall budget, and an assistant answer's tool calls at the answer's end. Moving: a
+  `search.query` section's deadline, which moves out while the request waits on a
+  provider or a live source.
+- **The fit.** Once an inference of the alias has finished in the process, a search
+  scores only the run of first candidates that the last inference's rate says will end
+  50 ms (`HANDOFF_S`) before its end, counted from when it takes the slot
+  (`_Turns.fits`). The hand-off is the time its scores take to reach it. It keeps the
+  rest after them in fused order. A waiter is fitted again once it holds the slot, at
+  the rate the inference it waited for wrote.
 - **Who waits.** One search waits at a time. A search of another org than the running
   inference's takes the wait from a search of the inference's org (a `search.query`
   section waiting for its other section's inference included), and the search it
@@ -215,38 +224,51 @@ counts a provider failure, and none starts an inference. Operator sizing is in
   searches waiting for one inference at most, and with three orgs reranking at once one
   can still answer `busy`. The org is the one the search addresses, which its caller
   passes.
-- **Before the wait.** The running inference should end at its start plus its text at
-  its alias's last rate; while that alias has no rate there is no such end. A search
-  keeps its order at once when its end comes before then, even when its own alias has no
-  rate yet, so with both aliases served the first search of one can answer `busy` while
-  the other's inference runs. A search of another org also keeps it when its wait,
-  bounded by its deadline and its caller's cut less the reserve, ends before then. A
-  search of the inference's org is judged by its own end alone, since the running
-  inference may be its request's other section's, whose provider wait moves a moving cut
-  out. A search also keeps its order when the rate says its own inference, started when
-  the running one should end, or now once that has passed, would end past its end. These
-  checks are bets: a search that would fit were the running inference faster keeps its
-  order all the same, since seated on that chance it would keep the wait from the next
-  search of the inference's org, which cannot take it back.
+- **Before the wait.** The running inference should end at its start plus its fitted
+  head's text at its alias's last rate; while that alias has no rate there is no such
+  end. A search keeps its order at once when its end comes before then, even when its
+  own alias has no rate yet, so with both aliases served the first search of one can
+  answer `busy` while the other's inference runs. A search of another org also keeps it
+  when its wait, bounded by its deadline and its caller's cut less the reserve, ends
+  before then. A search of the inference's org is judged by its own end alone, since the
+  running inference may be its request's other section's, whose provider wait moves a
+  moving cut out. A search also keeps its order when the rate fits none of its
+  candidates between when the running one should end, or now once that has passed, and
+  its end. These checks are bets: a search that would fit were the running inference
+  faster keeps its order all the same, since seated on that chance it would keep the
+  wait from the next search of the inference's org, which cannot take it back.
 - **During and after the wait.** A waiting search keeps its order as `busy` when its
   deadline passes or its caller's cut comes within the reserve, read again every 250 ms,
-  or when another org takes its seat. Once it holds the slot it starts no inference the
-  rate says would end past its end, which would hold the slot from the next search.
-- **A free slot.** A search that finds the slot free starts its inference whatever the
-  estimate, so the rate stays current, unless its caller's cut is already due (`busy`),
-  or the checks before the inference left less time than the rate needs where the time
-  from the rerank's call to its deadline would have been enough (`Spent`). That refusal,
-  and a search whose deadline passes during those checks, before it asks for the slot,
-  name what set the deadline:
-  `rerank:local: input_order_kept (timeout spent before inference)`, or
-  `deadline spent before inference` when `code.search`'s did.
-- **A cut inference.** No cut stops a started inference. A search whose inference
-  outlasts its rerank timeout stops waiting at it, which memory search and `code.search`
-  count as a provider failure and `knowledge.search` names in `degraded` without one.
-  When its caller cuts the search first (a `code.search` stage or fan-out, a
-  `context.pack` section, memory search's re-read and retry, an assistant tool call),
-  the caller stops waiting with no provider failure. Either way the inference runs on
-  and holds the slot until it ends.
+  or when another org takes its seat. Once it holds the slot it keeps its order as
+  `busy` when none of its candidates fits what is left, which would run past its end and
+  hold the slot from the next search.
+- **A free slot.** A search that finds the slot free scores at least its first candidate
+  whatever the estimate, so the rate stays current: a rate left by a slow inference
+  would otherwise price every later search out and never be measured again. A search
+  whose earlier stages or fixed cut left it less time than its first candidate takes at
+  the rate starts all the same. It starts none when its caller's cut is already due
+  (`busy`), or when the checks before the inference left none fitting where the time
+  from the rerank's call to its end less the hand-off would fit it (`Spent`). A `Spent`
+  search names the end its checks spent:
+  `rerank:local: input_order_kept (timeout spent before inference)` or
+  `cut spent before inference` in `degraded`, as its rerank timeout or its caller's cut
+  set it; in `code.search`, when what `deadline_ms` leaves the stage set it, the stage's
+  cut `rerank scored no candidate in the time left` in `partial_reason`. A search whose
+  deadline passes during those checks, before it asks for the slot, starts none and is
+  named the same way.
+- **The stop.** An inference can run slower than the last rate, as on denser text or a
+  busier CPU, or have no rate, as the first after a load does. It stops between batches
+  before one that would end later than the hand-off before its end, priced at the
+  slowest seconds per character of the batches it ran, and keeps the scores it has,
+  named as a short head is. A long candidate prices only its own batch. A batch that
+  runs past the deadline all the same ends the rerank, and the search keeps its fused
+  order. When its rerank timeout set that deadline, memory search and `code.search`
+  count this as a provider failure, and `knowledge.search` names it in `degraded`
+  without one. The inference stops after that batch.
+- **A caller's cut.** When its caller cuts the search before the inference ends (a
+  `code.search` stage or fan-out, a `context.pack` section, memory search's re-read and
+  retry, an assistant tool call), the caller stops waiting with no provider failure, and
+  the inference runs on and holds the slot until it ends.
 
 ### Changing the embedder
 

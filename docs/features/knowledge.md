@@ -4674,14 +4674,17 @@ knowledge without a rerank call. The legs then fetch at least
 `LOOM_KNOWLEDGE_SEARCH_RERANK_TOP` hits (30), and the reranker reads each one's context
 (title, description, breadcrumb; at most half the excerpt) and text,
 `LOOM_KNOWLEDGE_SEARCH_RERANK_EXCERPT_CHARS` characters (800), and orders them before
-sections collapse and the page is cut; `builtin:local` reads and orders only the first 30,
-and the rest follow them in fused order. `reranked_by` on the response names the reranker
-that produced the order; it is empty when no reranker ran, it failed (fail-open), it took
-longer than `LOOM_KNOWLEDGE_SEARCH_RERANK_TIMEOUT_S` (8 s) or it kept the fused order. A
-model call the gateway holds or refuses fails the search instead. An LLM-free read
-(`LOOM_READS_LLM_FREE`) reranks only as its request names, never with `builtin:openai`.
-A rerank is one more model call per search: `builtin:openai` adds about two seconds, so
-it is off unless asked for.
+sections collapse and the page is cut. `builtin:local` orders at most the first 30, and
+scores fewer when the time left is short, which it names
+`rerank:local: partly_reranked (first K of N scored)` in `degraded`
+([a short head](../operations/deployment.md#providers)). The rest follow in fused order.
+`reranked_by` on the response names the reranker that produced the order; it is empty
+when no reranker ran, it failed (fail-open), it took longer than
+`LOOM_KNOWLEDGE_SEARCH_RERANK_TIMEOUT_S` (8 s), as a `builtin:local` batch slower than
+expected can, or it kept the fused order. A model call the gateway holds or refuses
+fails the search instead. An LLM-free read (`LOOM_READS_LLM_FREE`) reranks only as its
+request names, never with `builtin:openai`. A rerank is one more model call per search:
+`builtin:openai` adds about two seconds, so it is off unless asked for.
 
 **Fan-out and private-first.** Under `all_mine` the namespaces are the caller's
 namespaces of the kinds in `LOOM_KNOWLEDGE_SEARCH_FANOUT_KINDS` (default
