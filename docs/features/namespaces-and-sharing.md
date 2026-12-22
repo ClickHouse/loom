@@ -2223,7 +2223,8 @@ only with `LOOM_CODE_SQL_STATEMENT_RECORDS` on ([code index](code-index/overview
 
 - **Repositories.** The namespace's own repository, the document repository of its anchor
   rules and the repositories its terms' refs point at, those the caller can read, at most
-  8; `code_repos` (at most 8, each as `--repo` takes it) names others instead.
+  8; `code_repos` (at most 8, each as `--repo` takes it) names others instead. Each entry
+  is read without a URL's user info, and a `repository_unknown` skip quotes it as read.
 - **Names.** A name the namespace holds at any status, of any kind, as a name or an alias,
   is never drafted, and neither is a name a draft from memories holds in the same answer:
   the two share their ids. An Accept of a pending name would replace the description and
