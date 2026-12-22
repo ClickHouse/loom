@@ -263,8 +263,13 @@ async def _model(
     descriptors: list[dict[str, Any]],
     turn: models.Turn,
     definition: service.Definition,
+    *,
+    size: int,
 ) -> AsyncGenerator[dict[str, Any]]:
-    reserve = _reserve(state, _size(messages, descriptors), definition)
+    """One model turn of `messages` and `descriptors`, a request of `size` bytes
+    (`_size`), reserved and checked against the hard budgets before it is sent and after
+    it ends."""
+    reserve = _reserve(state, size, definition)
     state.turns += 1
     started = time.monotonic()
     with contextlib.ExitStack() as stack:
@@ -371,15 +376,18 @@ async def _call(
     origin: str,
     wrapped: bool = False,
 ) -> CallRecord:
-    """One call through the tools' checks (`Tools.prepare`), sent when it passes, then
-    kept: a step for each call that was sent or refused as the model can correct, and the
-    other namespaces whose text an answered call's result holds."""
-    prepared = tools.prepare(call_id, name, args, origin=origin, wrapped=wrapped)
-    state.calls_used = tools.calls_used
-    record = (
-        prepared if isinstance(prepared, CallRecord) else await _dispatch(tools, prepared, state)
+    """One call through the tools (`Tools.call`), sent under the answer's spend checks
+    when it passes (`_dispatch`), then kept: a step for each call that was sent or refused
+    as the model can correct, and the other namespaces whose text an answered call's
+    result holds."""
+
+    async def send(prepared: Prepared) -> CallRecord:
+        return await _dispatch(tools, prepared, state)
+
+    record = await tools.call(
+        name, args, origin=origin, call_id=call_id, wrapped=wrapped, send=send
     )
-    tools.commit([record])
+    state.calls_used = tools.calls_used
     if record.outcome in ("ok", "recoverable"):
         ok = record.outcome == "ok"
         state.steps.append(
@@ -503,9 +511,8 @@ async def _tool_turn(
                 "the answer exhausted its tool cost budget", reason="cost_ceiling"
             )
         args = _arguments(call, offered, call_ids)
-        if not (state.wrapped or pending) and budgets.call_crosses(
-            tools.calls_used, settings.assistant_max_tool_calls, share
-        ):
+        one_more = budgets.Budget(tools.calls_used, 1, settings.assistant_max_tool_calls)
+        if not (state.wrapped or pending) and one_more.crosses(share):
             pending = "tool_calls"
         wrapped = state.wrapped or pending is not None
         record = await _call(
@@ -713,20 +720,23 @@ async def run(
     call_ids = {f"host-context-{index}" for index in range(len(plan))}
     # Host-owned retrieval happens before the first model request. No model must
     # choose to load context, and no secondary model is invoked to make the plan.
-    async for event in _host_context(tools, state, plan, messages, sends_search_results):
-        yield event
+    async with contextlib.aclosing(
+        _host_context(tools, state, plan, messages, sends_search_results)
+    ) as events:
+        async for event in events:
+            yield event
     loop = asyncio.get_running_loop()
     share = settings.assistant_wrap_up_share
     for step in range(settings.assistant_max_steps):
+        # Measured once per turn: the projection and the turn's own hard checks read it.
+        size = _size(messages, descriptors)
         # Before a turn would take any hard budget past the share, the answer is asked to
         # finish from what it holds; the hard checks still end a turn that does not fit.
         if not state.wrapped and (
-            trigger := budgets.wrap_up_due(
-                _projection(state, _size(messages, descriptors), definition, loop.time()),
-                share,
-            )
+            trigger := budgets.wrap_up_due(_projection(state, size, definition, loop.time()), share)
         ):
             yield _wrap_up(state, messages, trigger)
+            size = _size(messages, descriptors)
         step_started = loop.time()
         # Calls refused turn after turn switch the tools off for the next; the same tool
         # list is still sent, so the provider's cached prefix stays warm.
@@ -741,7 +751,7 @@ async def run(
         async with gate as started:
             turn.on_stream = started
             async with contextlib.aclosing(
-                _model(state, messages, descriptors, turn, definition)
+                _model(state, messages, descriptors, turn, definition, size=size)
             ) as output:
                 async for frame in output:
                     yield frame
@@ -770,9 +780,10 @@ async def run(
             raise AssistantUpstreamError(
                 "the answer exhausted its model step budget", reason="step_budget"
             )
-        async for event in _tool_turn(
-            tools, state, turn, messages, offered, call_ids, share, sends_search_results
-        ):
-            yield event
+        async with contextlib.aclosing(
+            _tool_turn(tools, state, turn, messages, offered, call_ids, share, sends_search_results)
+        ) as events:
+            async for event in events:
+                yield event
         state.longest_step_s = max(state.longest_step_s, loop.time() - step_started)
     raise AssistantUpstreamError("the answer exhausted its model step budget", reason="step_budget")

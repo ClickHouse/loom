@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import pytest
 
-from server.assistant.domain.budgets import Budget, Projection, call_crosses, wrap_up_due
+from server.assistant.domain.budgets import Budget, Projection, wrap_up_due
 
 UNDER = Budget(0, 1, 100)
 OVER = Budget(90, 1, 100)
@@ -20,7 +20,6 @@ def _projection(**over: Budget) -> Projection:
 def test_a_budget_crosses_once_its_next_step_passes_the_share(used: int, crosses: bool) -> None:
     # 8 calls at 0.8: the sixth call ends at 6, under 6.4; the seventh at 7 crosses.
     assert Budget(used, 1, 8).crosses(0.8) is crosses
-    assert call_crosses(used, 8, 0.8) is crosses
 
 
 def test_a_step_that_lands_on_the_share_does_not_cross() -> None:

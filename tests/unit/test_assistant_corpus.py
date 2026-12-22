@@ -467,7 +467,8 @@ def test_a_withheld_argument_is_refused(offline: Seam, tool: str, args: dict[str
     assert (refused.outcome, refused.code) == ("recoverable", "VALIDATION_FAILED")
     message = refused.result["error"]["message"]
     assert message.startswith("This tool takes only these arguments: ")
-    assert not set(args) - {"query", "source_uri"} & set(message.replace(",", " ").split())
+    withheld = set(args) - {"query", "source_uri"}
+    assert not withheld & set(message.replace(",", " ").split())
     assert offline.calls == []
 
 

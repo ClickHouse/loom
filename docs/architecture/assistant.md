@@ -424,8 +424,8 @@ one the host takes itself when the text starts. Each step carries `op` (`""` for
 step), `ok`, `origin` (`host_context` for a read the host planned, `model_tool` for a call
 the model chose, `host` for the host's own step), `duration_ms`, `phase` and `label`
 (`server/assistant/domain/steps.py`). `loom.step` sends every step so far just before the
-`loom.context` or `loom.tool` event of each call that was sent, listing that call's step,
-and once more just before the first text chunk that is not blank, with the `answering`
+`loom.context` or `loom.tool` event of each call that was sent or refused as the model can
+correct, listing that call's step, and once more just before the first text chunk that is not blank, with the `answering`
 step ("Writing the answer") last: a model turn that goes on to call tools may stream blank
 text first. `loom.citations` carries the same list as the last `loom.step`. A whole answer
 carries no steps. An `insights.query` step also carries `statement`, the statement the
@@ -677,18 +677,21 @@ so it can correct them and call again, or answer without it:
 characters, never the body's other fields (`server/assistant/domain/recoverable.py`). A
 refusal is recoverable when its category is `input`: a field the op refused, a statement
 the database refused, an empty date range, a cursor that is not the search's, a missing
-row, a reply past its budget, and an expired page of a search's hits (`PAGE_EXPIRED`),
-which also frees that search and its pages to run again. The host refuses the same way,
+row, a reply past its budget, and an expired page of a search's hits, which carries no
+error code, so the assistant names it `PAGE_EXPIRED`, and which also frees that search
+and its pages to run again. The host refuses the same way,
 before sending, a call naming an input the tool does not offer and a list over its cap.
 Such a call counts against the tool budget and its step is failed; it leaves no receipt,
 so its text verifies no citation and backs no claim. `loom.assistant.recoverable` counts
-them by code.
+them by code. A tool result over `assistant_max_tool_result_chars` still ends the answer
+with `result_bound`, so an oversized or truncated result never enters the model's
+context.
 
-Every other refusal ends the answer under fixed text: a rate limit as `RATE_LIMITED`,
-model calls switched off as `MODEL_CALLS_DISABLED`, an access refusal as
-`AUTH_INSUFFICIENT` with `subject_refused`, and anything else as `tool_failed`, a body
-with no Loom code or with neither a category nor a status included. A credential the
-transport refuses ends it as `tool_failed` too.
+Every other refusal ends the answer under fixed text: a rate limit (its code or a 429) as
+`RATE_LIMITED`, model calls switched off as `MODEL_CALLS_DISABLED`, an access refusal (an
+`auth` category, the body's own or the class of its code) as `AUTH_INSUFFICIENT` with
+`subject_refused`, and anything else as `tool_failed`. A credential the transport refuses
+ends it as `tool_failed` too.
 
 ### Repeats
 
@@ -698,8 +701,9 @@ compared as casefolded words, null values left out and a search's filters as the
 applies them; a page of a search's hits is keyed by its handle alone. A call whose key an
 earlier call of the answer holds, in an earlier turn or the same one, is not sent and not
 counted: the model reads `{"repeat_of": "<call id>"}`, naming the call that ran, whose
-result it holds. A call refused as the model can correct keeps its key, so sending it
-again repeats the refusal.
+result it holds. A call the op refused as the model can correct keeps its key, so sending
+it again repeats the refusal; one the host refused before sending holds no key, so it is
+refused and counted again.
 
 A `search.query`, `memory.search` or `knowledge.search` call that differs from earlier
 ones only by a larger `top_k` or `limit` runs, and its result holds only the hits no

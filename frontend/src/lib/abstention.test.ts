@@ -3,11 +3,12 @@ import type { AnswerScope } from "../api/assistantChat";
 import { repositoryText } from "../test/opNames";
 import { abstentionLines, isNotSearched, wrapUpLine } from "./abstention";
 
-// The abstention rule, case by case from the shared fixture every client that shows an
-// abstention is tested against. null in a frontend-only checkout, which has no tests tree.
+// The abstention and wrap-up rules, case by case from the shared fixture every client that
+// shows them is tested against. null in a frontend-only checkout, which has no tests tree.
 type Case = { id: string; scope: AnswerScope; lines: { searched: string | null; not_searched: string[] } };
+type WrapUpCase = { id: string; wrapped_up: boolean; not_checked: AnswerScope["notChecked"]; line: string | null };
 const text = await repositoryText("tests/fixtures", "abstention_lines.json");
-const fixture = text === null ? null : (JSON.parse(text) as { cases: Case[] });
+const fixture = text === null ? null : (JSON.parse(text) as { cases: Case[]; wrap_up_cases: WrapUpCase[] });
 
 describe("abstentionLines", () => {
   it.skipIf(fixture === null).each(fixture?.cases ?? [])("$id", ({ scope, lines }) => {
@@ -39,24 +40,8 @@ describe("isNotSearched", () => {
 });
 
 describe("wrapUpLine", () => {
-  const scope = (wrappedUp: boolean, ...labels: string[]): AnswerScope => ({
-    searched: [],
-    coverage: [],
-    wrappedUp,
-    notChecked: labels.map((label) => ({ op: "knowledge.search", label })),
-  });
-
-  it("names each distinct call it did not check, in order", () => {
-    expect(wrapUpLine(scope(true, "Searching Wiki", "Searching memories", "Searching Wiki"))).toBe(
-      "I stopped early; not checked: Searching Wiki; Searching memories.",
-    );
-  });
-
-  it("says only that it stopped early when no call was refused", () => {
-    expect(wrapUpLine(scope(true))).toBe("I stopped early.");
-  });
-
-  it("gives no line for an answer that did not wrap up", () => {
-    expect(wrapUpLine(scope(false, "Searching Wiki"))).toBeNull();
+  it.skipIf(fixture === null).each(fixture?.wrap_up_cases ?? [])("$id", ({ wrapped_up, not_checked, line }) => {
+    const scope: AnswerScope = { searched: [], coverage: [], wrappedUp: wrapped_up, notChecked: not_checked };
+    expect(wrapUpLine(scope)).toBe(line);
   });
 });

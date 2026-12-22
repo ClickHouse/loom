@@ -835,9 +835,10 @@ async def _checked(ticket: Ticket, answer: Answer) -> bytes:
 
 def _not_checked(state: agent.State) -> list[AssistantNotChecked]:
     """The calls the answer asked for after its wrap-up, which were not sent, in call
-    order, at most `NOT_CHECKED_MAX`, each labelled as its step would be. The op never
-    checked the source names such a call named, so only those the answer's catalogue lists
-    are kept: a label holds catalogue names and fixed words, never the model's text."""
+    order, at most `NOT_CHECKED_MAX`, each labelled as its step would be. No check ran on
+    such a call's arguments, so of the source names it sent only the strings the answer's
+    catalogue lists are kept: a label holds catalogue names and fixed words, never the
+    model's text."""
     cards = state.catalogue.cards if state.catalogue else ()
     names = {c.get("name") for c in cards if c.get("type") == "source"}
     listed: list[AssistantNotChecked] = []
@@ -845,7 +846,8 @@ def _not_checked(state: agent.State) -> list[AssistantNotChecked]:
         if record.outcome != "wrapped_up":
             continue
         sources = record.arguments.get("sources")
-        named = [s for s in sources if s in names] if isinstance(sources, list) else []
+        sent = sources if isinstance(sources, list) else []
+        named = [s for s in sent if isinstance(s, str) and s in names]
         step = step_of(
             record.op,
             {**record.arguments, "sources": named},

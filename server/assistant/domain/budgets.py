@@ -63,11 +63,6 @@ def wrap_up_due(p: Projection, share: float) -> WrapTrigger | None:
     return next((trigger for trigger, budget in order if budget.crosses(share)), None)
 
 
-def call_crosses(used: int, limit: int, share: float) -> bool:
-    """Whether one more tool call takes `used` calls past `share` of `limit`."""
-    return used + 1 > share * limit
-
-
 __all__ = [
     "TOOLS_OFF_AFTER",
     "WRAPPED_UP_CODE",
@@ -76,6 +71,5 @@ __all__ = [
     "Budget",
     "Projection",
     "WrapTrigger",
-    "call_crosses",
     "wrap_up_due",
 ]

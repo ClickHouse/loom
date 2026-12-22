@@ -177,3 +177,45 @@ def test_the_same_call_twice_in_one_turn_runs_once(monkeypatch: pytest.MonkeyPat
     assert ledger_facts.facts(answer_.state)["repeats"] == "1"
     # A repeat is no step of its own: the client sees the call that ran.
     assert [s.op for s in answer_.state.steps if s.origin == "model_tool"] == ["knowledge.search"]
+
+
+def test_a_repeat_points_at_the_call_that_ran_whose_result_still_backs_a_citation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Two searches with one query and different filters both run; the first sent again
+    runs nothing, and the answer's citation of what it returned verifies."""
+    hit = {
+        "source_uri": "handbook/rollback.md",
+        "chunk_idx": 0,
+        "content": "Roll back with the deploy tool's revert command.",
+        "section": "Rollback",
+        "title": "Rollback guide",
+    }
+    sent: list[dict[str, Any]] = []
+
+    def answer(name: str, args: dict[str, Any]) -> dict[str, Any]:
+        sent.append(args)
+        found = args.get("query") == "rollback" and not args.get("tags")
+        return {"results": [hit] if found else []}
+
+    first = (SEARCH, {"query": "rollback"})
+    tagged = (SEARCH, {"query": "rollback", "tags": ["ops"]})
+    answered, _ = run_answer(
+        monkeypatch,
+        "How do we roll back?",
+        turns=[
+            Turn(calls=[first, tagged]),
+            Turn(calls=[first]),
+            "Roll back with the deploy tool's revert command [doc:handbook/rollback.md § Rollback].",
+        ],
+        tools_answer=answer,
+    )
+    assert answered.state is not None
+    planned = [c for c in answered.state.calls if c.origin == "host_context"]
+    ran, filtered, repeat = [c for c in answered.state.calls if c.origin == "model_tool"]
+    assert [c.outcome for c in (ran, filtered, repeat)] == ["ok", "ok", "repeat"]
+    assert repeat.result == {"repeat_of": ran.call_id}
+    assert [a.get("query") for a in sent].count("rollback") == 2
+    assert answered.state.calls_used == len(planned) + 2
+    (cited,) = answered.citations
+    assert cited.verified

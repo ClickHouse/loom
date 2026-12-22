@@ -1125,11 +1125,13 @@ def test_zero_input_usage_retains_the_reservation(offline, monkeypatch):
     async def scenario():
         acc = cost_accumulator.begin_op()
         state = agent.State()
+        messages = [{"role": "user", "content": "policy"}]
+        size = agent._size(messages, [])
         with pytest.raises(AssistantUpstreamError, match="without complete usage"):
             _ = [
                 frame
                 async for frame in agent._model(
-                    state, [{"role": "user", "content": "policy"}], [], model.Turn(), definition
+                    state, messages, [], model.Turn(), definition, size=size
                 )
             ]
         assert state.spent == acc.cost_usd > 0 and acc.cost_estimated

@@ -14,7 +14,7 @@ from server.assistant.api.models import AssistantNotChecked
 from server.assistant.app import ledger_facts
 from server.assistant.domain.budgets import WRAP_UP_MESSAGE, WRAPPED_UP_CODE
 from server.llm import agent as model
-from server.observability import metrics
+from server.observability import cost_accumulator, metrics
 from tests.unit import _assistant_script
 from tests.unit._assistant_script import ScriptedModel, Turn, run_answer
 from tests.unit.clock_fake import ManualClock
@@ -29,6 +29,8 @@ HIT = {
     "title": "Deploy handbook",
 }
 ANSWER = f"Deploys freeze from Friday noon {CITED}."
+# A price reference with a rate, so the cost budget is projected.
+PRICED = "claude-haiku-4-5"
 
 
 class _Recording(ScriptedModel):
@@ -96,10 +98,12 @@ def test_a_call_past_the_tool_share_is_refused_and_the_answer_wraps_up(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Eight calls at the default share: the host's two and the model's first four are
-    sent, the seventh is refused unsent, and the model is asked once to finish."""
+    sent, the seventh is refused unsent, and the model is asked once to finish. The
+    refused call's arguments were never checked: its source names, a string the model
+    wrote and an object, name nothing in its label."""
     made, ticks = _recorded(monkeypatch), _wrap_ups(monkeypatch)
     sent: list[tuple[str, dict[str, Any]]] = []
-    refused = {"query": "rollback", "sources": ["text-the-model-wrote"]}
+    refused = {"query": "rollback", "sources": ["text-the-model-wrote", {"name": "Wiki"}]}
     answer, events = run_answer(
         monkeypatch,
         "When do deploys freeze?",
@@ -192,6 +196,28 @@ def test_tokens_past_their_share_wrap_up(monkeypatch: pytest.MonkeyPatch) -> Non
     assert answer.wrapped_up
 
 
+def test_cost_past_its_share_wraps_up(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A first turn that spends the share of the ceiling: the next turn's reservation
+    would take the spend past it, so that turn is asked to finish, and still fits under
+    the ceiling."""
+    ticks = _wrap_ups(monkeypatch)
+    usage = model.Usage(400_000, 10)
+    spent = cost_accumulator.turn_cost_usd(
+        PRICED, input_tokens=usage.input, output_tokens=usage.output
+    )
+    answer, events = run_answer(
+        monkeypatch,
+        "When do deploys freeze?",
+        turns=[Turn(calls=[(SEARCH, {"query": "a"})], usage=usage), ANSWER],
+        tools_answer=_sent([]),
+        assistant_price_model=PRICED,
+        assistant_answer_ceiling_usd=spent / 0.8,
+    )
+    assert ticks == ["cost"]
+    assert answer.wrapped_up and _completion(events)["outcome"] == "ok_partial"
+    assert ledger_facts.facts(answer.state)["wrap_up_trigger"] == "cost"
+
+
 def test_time_past_its_share_wraps_up(monkeypatch: pytest.MonkeyPatch) -> None:
     """A first turn of 50 seconds of a 100-second answer: the next, taken to last as long,
     would end past 80, so it is asked to finish."""
@@ -238,6 +264,7 @@ def test_an_answer_that_fits_its_budgets_never_wraps_up(monkeypatch: pytest.Monk
             "token_budget",
         ),
         ({}, [Turn(text=ANSWER, usage=model.Usage(100, 5000))], "output_token_cap"),
+        ({"assistant_max_output_chars": len(ANSWER) - 1}, [ANSWER], "output_bound"),
         (
             {"assistant_answer_ttl_s": 0.05, "clock": ManualClock(t=1000.0)},
             [Turn(text="ok", stall=30)],

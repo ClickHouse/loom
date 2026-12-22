@@ -1,7 +1,8 @@
-// The lines an answer's scope gives: for one that abstains, what it searched and each leg of
-// its coverage it did not search; for one that wrapped up, what it did not check. Every leg, state and reason word is the coverage vocabulary's
-// (./coverageWords, generated from server/core/read_envelope.py), so this module only
-// chooses legs. tests/fixtures/abstention_lines.json holds every client to the same lines.
+// The lines an answer's scope gives: for one that abstains, what it searched and each leg
+// of its coverage it did not search; for one that wrapped up, what it did not check. Every
+// leg, state and reason word is the coverage vocabulary's (./coverageWords, generated from
+// server/core/read_envelope.py), so this module only chooses legs.
+// tests/fixtures/abstention_lines.json holds every client to the same lines.
 import type { AnswerScope, CoverageLeg } from "../api/assistantChat";
 import { legPhrase, NARROWING_REASONS } from "./coverageWords";
 
@@ -34,8 +35,8 @@ export function abstentionLines(scope: AnswerScope): { searched: string | null; 
 }
 
 /** "I stopped early; not checked: a; b." with each distinct label of the calls the answer was
- *  refused after it wrapped up, "I stopped early." with none, and null for an answer that did
- *  not wrap up. A label holds fixed words and catalogue names only. */
+ *  refused after it wrapped up, once and in call order, "I stopped early." with none, and null
+ *  for an answer that did not wrap up. A label holds fixed words and catalogue names only. */
 export function wrapUpLine(scope: AnswerScope): string | null {
   if (!scope.wrappedUp) return null;
   const labels = [...new Set(scope.notChecked.map((n) => n.label))];

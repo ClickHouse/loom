@@ -6,10 +6,10 @@ import asyncio
 import itertools
 import json
 import time
-from collections.abc import Coroutine, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Coroutine, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from dataclasses import KW_ONLY, dataclass, field
-from typing import Any, Final, Literal
+from typing import Any, Final, Literal, NamedTuple
 
 import httpx
 
@@ -141,18 +141,35 @@ class CallRecord:
     receipt: Receipt | None = None
 
 
+class Sent(NamedTuple):
+    """The call that sent a request first, and the key of the search it runs or
+    continues (its own request's key for any other call)."""
+
+    call_id: str
+    search: str
+
+
+class Widest(NamedTuple):
+    """The widest width a widenable search answered at, the call that asked for it, and
+    every hit the search's calls returned."""
+
+    width: int
+    call_id: str
+    hits: frozenset[str]
+
+
 @dataclass
 class Prepared:
     """A call that passed every check and is ready to send: its record (outcome and
     result filled when it ran), the tool name, the key of the search it runs or
-    continues, its widen key, and the earlier call a wider search widens with the hits
-    that call's search returned."""
+    continues, the search without its width and the width (`repeat.widen_key`), and,
+    for a search wider than every earlier one, the widest of those (`Tools.widths`)."""
 
     record: CallRecord
     tool: str
     search: str
-    widen: tuple[str, int] | None
-    widens: tuple[str, frozenset[str]] | None
+    width_key: tuple[str, int] | None
+    narrower: Widest | None
 
 
 @dataclass(frozen=True)
@@ -182,18 +199,16 @@ class Tools:
         self.receipts: list[Receipt] = []
         # The calls the tool budget counts: those sent, and those the host refused itself.
         self.calls_used = 0
-        # Each request's repeat key, mapped to the id of the call that sent it first and the
-        # key of the search it runs or continues (its own for any other request). A key is
-        # held from the moment its call passes its checks.
-        self.seen: dict[str, tuple[str, str]] = {}
+        # Each request's repeat key, mapped to the call that sent it first. A key is held
+        # from the moment its call passes its checks.
+        self.seen: dict[str, Sent] = {}
         # Each page handle a reply's `cut.next` named, mapped to the key of the search it
         # continues: a page call carries no filters to key that search by.
         self.pages: dict[str, str] = {}
         # The signature of each call a reply's `cut.next` named.
         self.handed: set[str] = set()
-        # Each widenable search without its width, mapped to the widest width it answered
-        # at, that call's id, and every hit its calls returned.
-        self.widths: dict[str, tuple[int, str, frozenset[str]]] = {}
+        # Each widenable search without its width, mapped to the widest call of it.
+        self.widths: dict[str, Widest] = {}
         # The ids of the answer's JSON-RPC requests, and of the calls the host makes without
         # one of its own.
         self._ids = itertools.count(1)
@@ -240,14 +255,26 @@ class Tools:
             return self.org, UNNAMED
 
     async def call(
-        self, name: str, raw: dict[str, Any], *, origin: str, call_id: str = ""
+        self,
+        name: str,
+        raw: dict[str, Any],
+        *,
+        origin: str,
+        call_id: str = "",
+        wrapped: bool = False,
+        send: Callable[[Prepared], Awaitable[CallRecord]] | None = None,
     ) -> CallRecord:
-        """One call, checked, sent and committed: a call of the host's own that no wrap-up
-        refuses."""
+        """One call in turn: checked (`prepare`), sent through `send` when it passes
+        (`dispatch` by default; the answer's loop wraps it in its spend checks), then
+        committed, whether it was sent or not. A call without an id of its own takes one
+        from the request counter."""
         prepared = self.prepare(
-            call_id or f"{origin}-{next(self._ids)}", name, raw, origin=origin, wrapped=False
+            call_id or f"{origin}-{next(self._ids)}", name, raw, origin=origin, wrapped=wrapped
         )
-        record = prepared if isinstance(prepared, CallRecord) else await self.dispatch(prepared)
+        if isinstance(prepared, CallRecord):
+            record = prepared
+        else:
+            record = await (send or self.dispatch)(prepared)
         self.commit([record])
         return record
 
@@ -321,11 +348,11 @@ class Tools:
         record.arguments = args
         key = repeat_key(op.name, args)
         if (first := self.seen.get(key)) is not None:
-            record.outcome, record.result = "repeat", {"repeat_of": first[0]}
+            record.outcome, record.result = "repeat", {"repeat_of": first.call_id}
             return record
-        widen = widen_key(op.name, args)
-        widest = self.widths.get(widen[0]) if widen else None
-        widens = (widest[1], widest[2]) if widen and widest and widest[0] < widen[1] else None
+        width_key = widen_key(op.name, args)
+        widest = self.widths.get(width_key[0]) if width_key else None
+        narrower = widest if width_key and widest and widest.width < width_key[1] else None
         # A repeat costs nothing, so the budget is checked only for a call that is sent.
         if self.calls_used >= settings.assistant_max_tool_calls:
             raise AssistantUpstreamError(
@@ -333,9 +360,9 @@ class Tools:
             )
         handle = page_handle(args)
         search = self.pages.get(handle, key) if handle else key
-        self.seen[key] = (call_id, search)
+        self.seen[key] = Sent(call_id, search)
         self.calls_used += 1
-        return Prepared(record, name, search, widen, widens)
+        return Prepared(record, name, search, width_key, narrower)
 
     def _host_refused(self, record: CallRecord, refusal: Recoverable) -> CallRecord:
         """`record` refused by the host before any request, as the model can correct:
@@ -376,23 +403,22 @@ class Tools:
                 # An expired page names its search to run again, whose pages may carry the
                 # same handles while its hits have not changed (`search_pages.store_page`):
                 # neither the search nor any of its pages is a completed request any more.
-                self.seen = {k: v for k, v in self.seen.items() if v[1] != p.search}
+                self.seen = {k: v for k, v in self.seen.items() if v.search != p.search}
             return _refused(record, "recoverable", refusal)
         result = reply
-        if p.widens is not None:
-            earlier, ids = p.widens
-            shown, removed = unseen(result, ids)
-            result = {**shown, "widens": earlier, "already_returned": removed}
+        if p.narrower is not None:
+            shown, removed = unseen(result, p.narrower.hits)
+            result = {**shown, "widens": p.narrower.call_id, "already_returned": removed}
         if handed := _next_call(result):
             self.handed.add(handed)
         if parked := _next_page(result):
             self.pages[parked] = p.search
-        if p.widen is not None:
-            base, width = p.widen
-            widest, first, returned = self.widths.get(base, (0, "", frozenset()))
-            if width > widest:
-                widest, first = width, record.call_id
-            self.widths[base] = (widest, first, returned | hit_ids(result))
+        if p.width_key is not None:
+            base, width = p.width_key
+            widest = self.widths.get(base, Widest(0, "", frozenset()))
+            if width > widest.width:
+                widest = widest._replace(width=width, call_id=record.call_id)
+            self.widths[base] = widest._replace(hits=widest.hits | hit_ids(result))
         record.result = result
         record.receipt = Receipt(
             record.op,

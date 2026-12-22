@@ -12,19 +12,23 @@ from dataclasses import dataclass
 from typing import Any, Final
 
 from server.core.errors import error_class
+from server.memory.domain.session_brief_render import one_line
 
 MESSAGE_MAX: Final = 500  # not a setting: a refusal's message is a sentence or two
-# A code Loom answers with: the only kind of value the result and the metric label carry.
+# The shape of an error code: the only kind of value the result and the metric label
+# carry, a Loom error code or the assistant's own `PAGE_EXPIRED_CODE`.
 _CODE = re.compile(r"[A-Z][A-Z0-9_]{0,63}")
-# An expired page of a search's hits carries the search's abstain code and no error code;
-# its message names the fresh search to run.
+# An expired page of a search's hits carries the search's abstain code and no error code,
+# so the assistant names it with a code of its own; its message names the fresh search to
+# run. `_PAGE_EXPIRED` mirrors `server.transport.mcp_outcome.PAGE_EXPIRED`, which the
+# domain cannot import.
 PAGE_EXPIRED_CODE: Final = "PAGE_EXPIRED"
 _PAGE_EXPIRED = "page_expired"
 
 
 @dataclass(frozen=True)
 class Recoverable:
-    """A refusal the model is shown as its call's result: a Loom code and Loom's own
+    """A refusal the model is shown as its call's result: its error code and Loom's own
     message, at most `MESSAGE_MAX` characters."""
 
     code: str
@@ -32,13 +36,6 @@ class Recoverable:
 
     def result(self) -> dict[str, Any]:
         return {"error": {"code": self.code, "message": self.message}}
-
-
-def clip(text: str, limit: int = MESSAGE_MAX) -> str:
-    """`text` with each run of whitespace as one space, cut to `limit` characters with "…"
-    ending a cut."""
-    said = " ".join(text.split())
-    return said if len(said) <= limit else said[: limit - 1].rstrip() + "…"
 
 
 def classify(body: Mapping[str, Any] | None, text: str) -> Recoverable | None:
@@ -49,7 +46,8 @@ def classify(body: Mapping[str, Any] | None, text: str) -> Recoverable | None:
     name), an empty date range, the cursor refusals, a bad request and a missing row, and
     an expired page. An access, rate, spend or configuration refusal, a body without a
     code Loom answers with, and one that carries neither a category nor a status end it.
-    The message is the body's `message`, else the tool's `text`, clipped."""
+    The message is the body's `message`, else the tool's `text`, on one line of at most
+    `MESSAGE_MAX` characters."""
     if not isinstance(body, Mapping):
         return None
     if body.get("abstain_code") == _PAGE_EXPIRED:
@@ -65,14 +63,13 @@ def classify(body: Mapping[str, Any] | None, text: str) -> Recoverable | None:
 
 def _message(body: Mapping[str, Any], text: str) -> str:
     message = body.get("message")
-    return clip(message if isinstance(message, str) and message.strip() else text)
+    return one_line(message if isinstance(message, str) and message.strip() else text, MESSAGE_MAX)
 
 
 def schema_refusal(offered: Iterable[str]) -> Recoverable:
     """The refusal of a call naming an input the tool does not offer."""
-    return Recoverable(
-        "VALIDATION_FAILED", clip(f"This tool takes only these arguments: {', '.join(offered)}.")
-    )
+    said = f"This tool takes only these arguments: {', '.join(offered)}."
+    return Recoverable("VALIDATION_FAILED", one_line(said, MESSAGE_MAX))
 
 
 def list_cap_refusal(name: str, cap: int) -> Recoverable:
@@ -86,7 +83,6 @@ __all__ = [
     "PAGE_EXPIRED_CODE",
     "Recoverable",
     "classify",
-    "clip",
     "list_cap_refusal",
     "schema_refusal",
 ]
