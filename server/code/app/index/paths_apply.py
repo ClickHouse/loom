@@ -18,9 +18,10 @@ entry takes no other delta.
 
 What a batch is checked against is its header and the entry's state, never this
 process's build or extractor: a complete snapshot applies at any extractor stamps and
-row-shaping settings and records its header's as the entry's, and a delta applies only
-at the ones the entry records. So the entry's rows are never of two extractors, and two
-processes of any builds decide a batch alike.
+row-shaping settings and records its header's, whole, as the entry's, and a delta applies
+only at the ones the entry records. So the entry's rows are never of two extractors, and
+two processes of any builds, whatever stages and language families each knows, decide a
+batch alike.
 
 The org and the namespace of every row written are the entry's. A snapshot names
 neither, and a path outside the entry's scope fails its batch.
@@ -35,7 +36,8 @@ import logging
 import time
 from collections.abc import Iterable
 from dataclasses import dataclass, field
-from typing import Any, Literal
+from datetime import datetime
+from typing import Any, Literal, Protocol
 
 from server.code.app.index import erasing, history_bound, repo_registry, tier_health
 from server.code.app.index.bootstrap import _note_embed_outcome, bootstrap_embedder
@@ -67,6 +69,7 @@ from server.code.domain.index.state import (
     SHIPMENT_CHAIN_KEY,
     SHIPMENT_KEY,
     SHIPMENT_SETTINGS_KEY,
+    SHIPMENT_STAMPS_KEY,
     SHIPMENT_UNFINISHED_KEY,
     IndexState,
     chain_detail,
@@ -102,6 +105,22 @@ _CLEARS = (*BACKEND_NOT_NOW, pg.PostgresUnavailableError, leases.LeaseLost)
 # The cursor of a batch the worker has taken and has applied no record of: the start of
 # its body, with the digest of no path.
 _START = f"0:0:{0:064x}"
+# The state rows a delta is held to: the combined stamp, the header's whole stage and
+# language stamp maps, and its row-shaping settings (`header_stamps`).
+_DECIDING = ("extractor_stamp", SHIPMENT_STAMPS_KEY, SHIPMENT_SETTINGS_KEY)
+
+
+class Batches(Protocol):
+    """The batch an apply reads and settles: its rows under ClickHouse alone (`CodeRepo`),
+    or under the Postgres authority the claimed job (`pg_paths_jobs.JobBatches`)."""
+
+    async def paths_parts(
+        self, org: str, ns: str, batch_id: str, first_seq: int, limit: int
+    ) -> list[PathsPart]: ...
+
+    async def write_paths_batch(self, row: PathsBatch, **changes: Any) -> PathsBatch: ...
+
+    async def older_paths_batch_ready(self, org: str, ns: str, created_at: datetime) -> bool: ...
 
 
 def _digest(paths: Iterable[str], start: int = 0) -> int:
@@ -129,8 +148,8 @@ class _Body:
     against its stored hash and inflated only when a line needs it, and a line may span
     parts."""
 
-    def __init__(self, repo: Any, org: str, ns: str, batch: PathsBatch) -> None:
-        self._repo, self._org, self._ns = repo, org, ns
+    def __init__(self, batches: Batches, org: str, ns: str, batch: PathsBatch) -> None:
+        self._batches, self._org, self._ns = batches, org, ns
         self._batch_id, self._total = str(batch["batch_id"]), int(batch["total_parts"])
         self._part, self._offset, _ = _cursor(str(batch["cursor"]))
         self._data: bytes | None = None  # the decoded bytes of part `_part`, once read
@@ -156,7 +175,7 @@ class _Body:
             # Sequentially consistent: an upload that found a part gone and stored it
             # again is not followed by a read that still finds the part it replaced.
             with sequential_reads():
-                rows = await self._repo.paths_parts(
+                rows = await self._batches.paths_parts(
                     self._org, self._ns, self._batch_id, seq, _PARTS_PER_READ
                 )
             self._ahead = {int(r["seq"]): r for r in rows}
@@ -211,10 +230,11 @@ class _Body:
 
 @dataclass
 class _Run:
-    """One apply of one batch: the entry, the batch row as last written, and what the
-    pass counts."""
+    """One apply of one batch: the index store, the batch's store, the entry, the batch
+    row as last written, and what the pass counts."""
 
     repo: Any
+    batches: Batches
     cfg: Any
     batch: PathsBatch
     stop_after: float
@@ -524,41 +544,21 @@ async def _apply_round(run: _Run, records: list[PathSnapshot]) -> None:
 
 
 async def _take(run: _Run) -> None:
-    """Take the batch, before the pass reads any part of it: a batch row that has no
-    cursor takes the cursor of the start of its body (`_START`). This is the first of
-    an apply's two marks, and it is about the batch's parts.
-
-    From that write on the batch takes no part: `code.paths_ingest` refuses one under
-    the part's lease when the row has a cursor. So the bytes a pass reads are the bytes
-    every later pass reads, and an offset counted in them stays true. Without it a part
-    could expire after the worker read it and be stored again with other content before
-    the first cursor was written, and the next pass would continue at an offset of the
-    first content in the second.
-
-    A batch that is taken counts as begun in the order of its namespace's batches
-    (`later_paths_batch_begun`), and it is ready whatever parts are stored
-    (`pending_paths_batches`): one whose parts are gone is read again, fails at the part
-    it cannot read and is settled. It says nothing of the index. A batch whose first
-    records are refused, and a delta that holds no record, is taken and has written no
-    row: that is what the second mark says (`_name`). A pass whose budget is spent, and
-    a batch that is refused or waits before its body is read, takes nothing."""
+    """The first mark, about the batch's parts: before any part is read, a batch with no
+    cursor takes the cursor of the start of its body. From then on `code.paths_ingest`
+    refuses its parts, so every pass reads the same bytes and a cursor's offset stays
+    true, and the batch counts as begun in its namespace's order. It says nothing of the
+    index (`_name`)."""
     if not run.batch["cursor"]:
-        run.batch = await run.repo.write_paths_batch(run.batch, cursor=_START)
+        run.batch = await run.batches.write_paths_batch(run.batch, cursor=_START)
 
 
 async def _name(run: _Run) -> None:
-    """Name the batch in the entry's state (`SHIPMENT_UNFINISHED_KEY`) right before the
-    pass's first write to the index, unless the state names it already. This is the
-    second of an apply's two marks, and it is about the index: rows of the batch may be
-    live under a head that is another commit. Whatever ends the apply before `_finish`
-    (a failure, an entry that goes, a batch row or parts that expire) leaves the rows it
-    wrote under that name: answers say stale, and the entry takes no other delta.
-
-    It runs before a round of path records and before a round of retired paths, and
-    nowhere else. A batch that writes no row of the index is therefore never named: one
-    that is refused or has to wait, one whose first records are refused, one the
-    pass's budget stops before its first round, and a delta that holds no record. A
-    complete snapshot takes the row over from whatever batch it names."""
+    """The second mark, about the index: right before the pass's first write to the
+    index, the entry's state names the batch (`SHIPMENT_UNFINISHED_KEY`) unless it does
+    already. Whatever ends the apply before `_finish` leaves the rows it wrote under that
+    name: answers say stale, and the entry takes no other delta. A batch that writes no
+    row is never named; a complete snapshot takes the row over from any batch."""
     if run.named:
         return
     batch_id = str(run.batch["batch_id"])
@@ -590,7 +590,7 @@ async def _apply_records(run: _Run) -> Outcome | None:
         await _apply_round(run, records)
         applied += len(records)
         run.digest = _digest((r.path for r in records if not r.deleted), run.digest)
-        run.batch = await run.repo.write_paths_batch(
+        run.batch = await run.batches.write_paths_batch(
             run.batch, cursor=run.cursor, paths_applied=applied
         )
     if applied != run.header.paths:
@@ -685,24 +685,31 @@ def _canonical(value: Any) -> str:
 
 
 def header_stamps(header: PathsHeader) -> dict[str, str]:
-    """What the entry records of the extractor and the settings that built its rows, as
-    `header` describes them, by state key: the combined stamp, a stamp per stage and per
-    language family ('' for one the header lacks), and the row-shaping settings."""
-    held = {"extractor_stamp": header.extractor_stamp}
+    """The state rows a complete snapshot at `header` records of the extractor and the
+    settings that built the entry's rows, by key: the `_DECIDING` rows, which hold the
+    header's stamps and settings whole, then a stamp per stage and per language family
+    this build runs ('' for one the header lacks), which `code.index_status` compares
+    with this deployment's."""
+    stamps = {"stages": header.stage_stamps, "languages": header.language_stamps}
+    held = {
+        "extractor_stamp": header.extractor_stamp,
+        SHIPMENT_STAMPS_KEY: _canonical(stamps),
+        SHIPMENT_SETTINGS_KEY: _canonical(header.settings),
+    }
     held |= {f"extractor_stamp_{s}": header.stage_stamps.get(s, "") for s in STAGES}
     held |= {
         f"extractor_stamp_lang_{f}": header.language_stamps.get(f, "") for f in LANGUAGE_FAMILIES
     }
-    held[SHIPMENT_SETTINGS_KEY] = _canonical(header.settings)
     return held
 
 
 def _off_stamps(header: PathsHeader, state: IndexState) -> str:
     """Why a delta with `header` does not apply on the rows `state` records, '' when it
-    does: its rows are of the extractor and the settings the entry records, and no heal
-    of this deployment's is recorded over them. Decided from the header and the state
-    alone, whatever this process's own stamps are."""
-    differs = any(_recorded(state, k) != v for k, v in header_stamps(header).items())
+    does: its stamps and settings are the ones the entry records (`_DECIDING`), and no
+    heal of this deployment's is recorded over them. This build's own stamps, stages and
+    language families decide nothing."""
+    held = header_stamps(header)
+    differs = any(_recorded(state, k) != held[k] for k in _DECIDING)
     if not differs and not heal_recorded(state):
         return ""
     return (
@@ -730,8 +737,8 @@ async def _record_stamps(run: _Run, state: IndexState) -> None:
     await run.repo.set_state(run.org, run.ns, "extractor_stamp", combined, detail=marked)
     await _record_stage_stamps(run.repo, run.cfg, stages, had_stages, "shipment")
     await _record_language_stamps(run.repo, run.cfg, families, had_families, "shipment")
-    settings_row = held[SHIPMENT_SETTINGS_KEY]
-    await run.repo.set_state(run.org, run.ns, SHIPMENT_SETTINGS_KEY, settings_row)
+    for key in (SHIPMENT_STAMPS_KEY, SHIPMENT_SETTINGS_KEY):
+        await run.repo.set_state(run.org, run.ns, key, held[key])
 
 
 async def _refresh_counts(run: _Run) -> None:
@@ -807,15 +814,9 @@ async def _finish(run: _Run) -> None:
 
 def _off_base(run: _Run, state: IndexState) -> str:
     """Why `run`'s delta does not apply on the index `state` describes; '' when it does.
-
-    A delta applies only on the commit it follows. The head moves only when a batch
-    finishes, so a delta that continues still applies, and so does one whose finish was
-    cut after it moved the head.
-
-    Nor does a delta apply while the entry's state names another shipment as not
-    applied to its end (`SHIPMENT_UNFINISHED_KEY`): that shipment left rows of its
-    commit under a head it did not move, so the head is not what the index holds. The
-    batch the state names is the one that goes on."""
+    A delta applies only on the commit it follows (or its own, once its finish moved the
+    head), and only while no other shipment is named as unfinished: that one left rows
+    of its commit under a head it did not move."""
     header, batch_id = run.header, str(run.batch["batch_id"])
     if _recorded(state, SHIPMENT_UNFINISHED_KEY) not in ("", batch_id):
         left = str((state.get(SHIPMENT_UNFINISHED_KEY) or {}).get("detail") or "")[:12]
@@ -835,12 +836,10 @@ def _off_base(run: _Run, state: IndexState) -> str:
 
 
 async def _older_is_ready(run: _Run) -> bool:
-    """Whether an older batch of the namespace is ready (`pending_paths_batches`). The
-    worker takes a namespace's oldest ready batch, so that one lacked a part when the
-    worker took this one."""
+    """Whether an older batch of the namespace is ready. The worker takes a namespace's
+    oldest ready batch, so that one lacked a part when the worker took this one."""
     with sequential_reads():
-        ready = await run.repo.pending_paths_batches(run.org, run.ns)
-    return any(b["created_at"] < run.batch["created_at"] for b in ready)
+        return await run.batches.older_paths_batch_ready(run.org, run.ns, run.batch["created_at"])
 
 
 async def _require_on_base(run: _Run) -> Outcome | None:
@@ -892,7 +891,7 @@ async def _apply(run: _Run) -> Outcome:
         return why_waits
     run.model = get_embedder().model_name
     run.rules = denylist_for(run.cfg)
-    run.body = _Body(run.repo, run.org, run.ns, run.batch)
+    run.body = _Body(run.batches, run.org, run.ns, run.batch)
     run.digest = _cursor(str(run.batch["cursor"]))[2]
     for phase in (_apply_records, _retire_unlisted):
         if why_stopped := await phase(run):
@@ -905,7 +904,7 @@ async def _apply(run: _Run) -> Outcome:
     if await erasing.being_erased(run.org, run.ns):
         return "waiting"  # no state row is written under a purge
     await _finish(run)
-    run.batch = await run.repo.write_paths_batch(
+    run.batch = await run.batches.write_paths_batch(
         run.batch, status="applied", applied_at=naive_utc_now()
     )
     return "applied"
@@ -923,7 +922,7 @@ async def _mark_failed(run: _Run, e: BaseException, kind: str = "shipment") -> N
     read its body counts as begun in its namespace's order."""
     message = caller_text(e)[:500]
     try:
-        run.batch = await run.repo.write_paths_batch(run.batch, status="failed", error=message)
+        run.batch = await run.batches.write_paths_batch(run.batch, status="failed", error=message)
     except Exception as mark_err:  # noqa: BLE001 — the batch stays pending; the rest apply
         logger.warning("paths apply: marking %s failed: %s", run.batch["batch_id"], mark_err)
     failure = tier_health.ToolOutputError(getattr(e, "message", "") or message, kind=kind)
@@ -935,6 +934,7 @@ async def apply_batch(
     cfg: Any,
     batch: PathsBatch,
     *,
+    batches: Batches | None = None,
     stop_after: float,
     counters: dict[str, int] | None = None,
 ) -> Outcome:
@@ -944,11 +944,13 @@ async def apply_batch(
     local, a held model call, a backend state that clears, a delta off its base while
     an older batch is ready) leave it pending at its cursor for the next pass.
     `counters` takes the paths applied and retired and the chunks embedded and stubbed.
-    `repo` is the code store, or under the Postgres authority the store of the batch's
-    claimed job (`pg_paths_jobs.JobBatches`), whose run ends the job."""
+    The index is written through `repo`, and the batch read and settled through
+    `batches`: `repo` too under ClickHouse alone, the claimed job under the Postgres
+    authority (`pg_paths_jobs.JobBatches`), whose run ends the job."""
     if (str(batch["org"]), str(batch["namespace"])) != (cfg.org, cfg.namespace):
         raise ValueError("a batch is applied for the entry of its own org and namespace")
-    run = _Run(repo, cfg, batch, stop_after, counters if counters is not None else {})
+    counted = counters if counters is not None else {}
+    run = _Run(repo, batches or repo, cfg, batch, stop_after, counted)
     batch_id = str(batch["batch_id"])
     try:
         return await _apply(run)

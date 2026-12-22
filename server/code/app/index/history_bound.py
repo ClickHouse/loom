@@ -155,16 +155,23 @@ async def _write(cfg: Any, repo: Any, state: IndexState, head: str, until: str) 
         await repo.set_state(cfg.org, cfg.namespace, HISTORY_UNTIL_KEY, until, detail=head)
 
 
-async def publish_shipped(cfg: Any, repo: Any, chain: Sequence[tuple[str, int]]) -> None:
+async def publish_shipped(
+    cfg: Any, repo: Any, chain: Sequence[tuple[str, int]], *, state: IndexState | None = None
+) -> None:
     """Write the `history_until` row for the indexed head of an entry another Loom
     instance indexes, from the first-parent `chain` its shipment carried (`(sha,
     committer time)`, the head first): this deployment holds no mirror to read it from.
     Nothing is written when there is no indexed head, no chain, or the chain is another
     head's. Every call resolves the bound again, as `publish` does: the ledger can gain
-    the head's own change after the shipment was applied. Soft like `publish`: a failure
-    leaves the row of an earlier head, which the reads ignore."""
+    the head's own change after the shipment was applied. `state` is the namespace's
+    state as the caller has just read it with sequential consistency; None reads it
+    here. Soft like `publish`: a failure leaves the row of an earlier head, which the
+    reads ignore."""
     try:
-        state, head = await _indexed_head(cfg, repo)
+        if state is None:
+            state, head = await _indexed_head(cfg, repo)
+        else:
+            head = str((state.get("git_head") or {}).get("value") or "")
         if not head or not chain or chain[0][0] != head:
             return
         await _write(cfg, repo, state, head, str(await bound_of(cfg, repo, chain)))

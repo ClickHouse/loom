@@ -498,7 +498,9 @@ one process runs every entry: lower the tier's work with its `LOOM_CODE_SCIP_*` 
 The oldest index another Loom instance shipped that is ready to apply has waited more than
 15 minutes since its last part arrived, for 15 minutes: the apply does not keep up with
 what is shipped. A first index of a large repository spans several apply passes and holds
-the gauge up until it is applied.
+the gauge up until it is applied. The batches of an org that takes no work on the cell
+(suspended or being deleted) or whose model calls are switched off are not counted: they
+wait for the org, and more workers would not apply them.
 
 First step: `loom.code.paths_apply_pending` says how many batches wait. Under the Postgres
 authority raise `workers.replicaCount`: every workers pod claims the batches of its shard

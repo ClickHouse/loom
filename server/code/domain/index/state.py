@@ -69,6 +69,11 @@ _CHAIN = TypeAdapter(list[tuple[str, int]])
 # `settings`), recorded by its last complete snapshot beside its extractor stamps: value =
 # the settings as canonical JSON. A delta applies only at these and at those stamps.
 SHIPMENT_SETTINGS_KEY = "index_shipment_settings"
+# The extractor stamps the indexer built the entry's rows at, per ingest stage and per
+# language family (a header's `stage_stamps` and `language_stamps`), recorded whole by its
+# last complete snapshot: value = `{"stages": ..., "languages": ...}` as canonical JSON. A
+# delta applies only at these, so the stages and families a build knows decide nothing.
+SHIPMENT_STAMPS_KEY = "index_shipment_stamps"
 # The shipment whose apply began and has not reached its end: it is being applied, or
 # its apply ended early (it failed, its entry went, its batch or parts expired) and the
 # rounds it applied are in the index under a head it did not move. Value = the batch id,
@@ -184,16 +189,30 @@ def chain_of(detail: str) -> list[tuple[str, int]]:
         return []
 
 
+def _recorded_object(state: IndexState, key: str) -> dict[str, object]:
+    """The JSON object state row `key` holds; empty when there is none."""
+    try:
+        held = json.loads(str((state.get(key) or {}).get("value") or "{}"))
+    except ValueError:
+        return {}
+    return held if isinstance(held, dict) else {}
+
+
+def _texts(held: object) -> dict[str, str]:
+    return {str(k): str(v) for k, v in held.items()} if isinstance(held, dict) else {}
+
+
 def recorded_settings(state: IndexState) -> dict[str, str]:
     """The row-shaping settings `SHIPMENT_SETTINGS_KEY` records; empty when none are, or
     the row is not what the apply writes."""
-    try:
-        held = json.loads(str((state.get(SHIPMENT_SETTINGS_KEY) or {}).get("value") or "{}"))
-    except ValueError:
-        return {}
-    if not isinstance(held, dict):
-        return {}
-    return {str(k): str(v) for k, v in held.items()}
+    return _texts(_recorded_object(state, SHIPMENT_SETTINGS_KEY))
+
+
+def recorded_stamps(state: IndexState) -> tuple[dict[str, str], dict[str, str]]:
+    """The stage and the language stamps `SHIPMENT_STAMPS_KEY` records; empty when none
+    are, or the row is not what the apply writes."""
+    held = _recorded_object(state, SHIPMENT_STAMPS_KEY)
+    return _texts(held.get("stages")), _texts(held.get("languages"))
 
 
 def shown_detail(key: str, detail: str) -> str:

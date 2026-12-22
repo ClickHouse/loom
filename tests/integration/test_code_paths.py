@@ -385,3 +385,55 @@ async def test_a_snapshot_of_the_heads_own_commit_leaves_the_branch_diff_fence_s
         )
         model = env.embedder.model_name
         assert await env.repo.rows_after_head(env.serving, env.ns, A, "", model) == bool(retired)
+
+
+async def test_the_recorded_part_read_and_the_backlog_read_their_rows(ship: Any) -> None:
+    """Two statements the unit tests answer in Python, on ClickHouse: the read of the parts
+    a `code_paths` job recorded, by number and content hash, when the table holds two rows
+    of one part; and the backlog of ready batches, without the orgs it is told to leave
+    out."""
+    import hashlib
+    from datetime import timedelta
+
+    from server.core.ch import get_client
+    from server.core.datetimes import naive_utc_now
+
+    env = ship
+    repo, org, ns = env.repo, env.serving, env.ns
+    batch = str(uuid.uuid4())
+    day_ago = naive_utc_now().replace(microsecond=0) - timedelta(days=1)
+    texts = ("cmVjb3JkZWQ=", "cmVmdXNlZA==")  # what these reads return, never decoded
+    hashes = {text: hashlib.sha256(text.encode()).hexdigest() for text in texts}
+    await repo.insert_paths_batch(
+        org,
+        ns,
+        batch,
+        header="{}",
+        commit_sha=A,
+        base_sha="",
+        complete=True,
+        total_parts=1,
+        created_at=day_ago,
+    )
+    part = {"org": org, "namespace": ns, "batch_id": batch, "seq": 0, "created_at": day_ago}
+    await get_client().insert(
+        "loom.code_paths_parts",
+        [{**part, "payload": t, "payload_hash": hashes[t], "payload_bytes": len(t)} for t in texts],
+    )
+    try:
+        for text in texts:
+            (row,) = await repo.paths_parts_named(org, ns, batch, {0: hashes[text]})
+            assert (row["seq"], row["payload"]) == (0, text)
+        assert await repo.paths_parts_named(org, ns, batch, {0: "0" * 64}) == []
+        assert await repo.paths_parts_named(org, ns, batch, {1: hashes[texts[0]]}) == []
+
+        # ready a day after its part: the oldest ready batch, unless its org is left out
+        pending, oldest = await repo.ready_paths_backlog(1000, [])
+        assert pending >= 1 and oldest is not None and oldest >= 86_400 - 60
+        _, without = await repo.ready_paths_backlog(1000, ["another-org", org])
+        assert without is None or without < 86_400 - 60
+    finally:
+        # settled, so no later pass in this database takes it
+        stored = await repo.get_paths_batch(org, ns, batch)
+        assert stored is not None
+        await repo.write_paths_batch(stored, status="failed", error="test batch")

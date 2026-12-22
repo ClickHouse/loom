@@ -1,25 +1,30 @@
 """Under the Postgres authority the apply of a shipped index writes through a code store
 whose every ClickHouse insert and statement is sent under the run's lease, renewed for
-it (`pg_paths_jobs._index_store`), while its reads take no lease; and the job's store
-answers the apply's batch reads from the job, its parts by the hash each recorded
-(server/code/store/index/pg_paths_jobs.py)."""
+it (`pg_paths_jobs._index_store`), while its reads take no lease; the job's store
+answers the apply's batch reads from the job, its parts by the hash each recorded; and a
+run the pass's deadline would cut hands its job back
+(server/code/store/index/pg_paths_jobs.py, server/code/workers/paths_apply.py)."""
 
 from __future__ import annotations
 
 import asyncio
 import contextlib
 import hashlib
+import re
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
 import pytest
 
 from server.code.app.index import paths_apply as apply
 from server.code.store.index import pg_paths_jobs, pg_scip_jobs
-from server.core import jobs
+from server.code.workers import paths_apply as worker
+from server.core import ch, jobs
 from tests.unit import code_paths_kit as kit
 
+ROOT = Path(__file__).resolve().parents[2]
 ORG, NS = kit.ORG, kit.NS
 BATCH = "00000000-0000-0000-0000-000000000001"
 
@@ -101,11 +106,25 @@ def test_every_write_goes_under_the_lease_and_no_read_does(
     assert leases == 3  # a lease of its own for each write
 
 
+def test_the_leased_client_serves_every_client_method_the_code_store_calls() -> None:
+    """The leased client serves the methods it names and no other: a store method that
+    called another one would fail rather than write past the lease. Every client method
+    the code store calls is one it serves."""
+    called = set()
+    for path in (ROOT / "server/code/store").rglob("*.py"):
+        called |= set(re.findall(r"\._ch\.(\w+)", path.read_text()))
+    served = {"query_one", "query_all", "insert", "execute"}
+    assert called and called <= served, called - served
+    leased = pg_paths_jobs._LeasedWrites(object(), contextlib.nullcontext)
+    public = {name for name in vars(ch.CHClient) if not name.startswith("_")}
+    assert {name for name in public if hasattr(leased, name)} == served
+
+
 def test_the_job_store_reads_no_other_namespaces_batches(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(pg_paths_jobs, "get_client", _Client)
     store = pg_paths_jobs.JobBatches(jobs.Held(_job()), 60)
     with pytest.raises(ValueError):
-        asyncio.run(store.pending_paths_batches(ORG, "code-y"))
+        asyncio.run(store.older_paths_batch_ready(ORG, "code-y", datetime(2026, 1, 1)))
 
 
 async def test_the_apply_reads_the_part_its_job_recorded(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -156,6 +175,35 @@ async def test_the_apply_reads_the_part_its_job_recorded(monkeypatch: pytest.Mon
 
     jobs_store = pg_paths_jobs.JobBatches(jobs.Held(_job(parts_in="clickhouse")), 60)
     batch = store.batch(BATCH)
-    outcome = await apply.apply_batch(jobs_store, cfg, batch, stop_after=float("inf"))
+    outcome = await apply.apply_batch(
+        jobs_store.index, cfg, batch, batches=jobs_store, stop_after=float("inf")
+    )
     assert outcome == "applied" and jobs_store.ended == ("applied", "")
     assert [r["name"] for r in store.live("code_symbols", ORG, NS)] == ["f"]
+
+
+async def test_a_run_the_pass_deadline_would_cut_is_handed_back_at_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A round still running when the pass's deadline nears (a slow embedder) is cancelled
+    before the supervisor's deadline cancels the pass, and its job is handed back, due at
+    once, so the run does not count toward the runs a batch may stop in."""
+    ended: list[tuple[str, float]] = []
+
+    async def settle(*_: Any) -> Any:
+        await asyncio.sleep(60)  # a round longer than the rest of the pass
+
+    @contextlib.asynccontextmanager
+    async def renewed(job: jobs.Job, lease_s: float) -> AsyncIterator[jobs.Held]:
+        yield jobs.Held(job)
+
+    async def hand_back(job: jobs.Job, reason: str, *, delay_s: float) -> None:
+        ended.append((reason, delay_s))
+
+    monkeypatch.setattr(worker, "_settle", settle)
+    monkeypatch.setattr(jobs, "renewed", renewed)
+    monkeypatch.setattr(pg_paths_jobs, "hand_back", hand_back)
+    result = worker.CodePathsApplyResult()
+    cut_at = asyncio.get_running_loop().time() + 0.05
+    await asyncio.wait_for(worker._run_job(_job(), [], result, float("inf"), cut_at), 5)
+    assert ended == [(worker._PASS_ENDS, 0)] and result.partial

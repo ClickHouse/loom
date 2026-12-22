@@ -259,24 +259,13 @@ class PathsStagingMixin(CodeRepoBase):
     ) -> list[PathsBatch]:
         """Each namespace's oldest ready batch (`_READY`), the oldest first: a page of at
         most `namespaces` namespaces, or, with `org` and `ns`, that namespace's alone, on
-        the sort-key prefix of both tables. The apply worker lists the namespaces to
-        visit with the first form and reads the batch to take, under the namespace's
-        lease, with the second.
+        the sort-key prefix of both tables. The `refused` orgs' batches are left out.
 
         `after` is the last batch of a page: the next page holds the namespaces whose
-        oldest ready batch comes after it in the list's order. That order is by creation
-        time and batch id, then by org and namespace: an uploader names its batches, so
-        two namespaces can hold one id created in one second, and the list keeps them
-        apart. The bound is put on each namespace's oldest ready batch, not on its
-        batches, so a namespace of an earlier page is not named again by a younger batch
-        while its oldest one is still ready.
-
-        A batch still missing a part is passed over, so an upload that never finishes
-        holds nothing back. A batch the worker has taken is ready whatever parts are
-        stored: one whose parts expired is then read again, fails in the apply and is
-        settled, where it would stay pending and never be read. The batches of the
-        `refused` orgs (`org_registry.work_refused`) are left out: they wait as they are
-        and take no place on the page."""
+        oldest ready batch comes after it, by creation time and batch id, then org and
+        namespace (an uploader names its batches, so two namespaces can hold one id). A
+        taken batch is ready whatever parts are stored, so one whose parts expired fails
+        in the apply instead of staying pending unread."""
         params: dict[str, Any] = {"org": org, "ns": ns, "lim": int(namespaces)}
         left_out = org_registry.ch_refused_sql("b.org", refused, params)
         rows = await self._ch.query_all(
@@ -311,10 +300,20 @@ class PathsStagingMixin(CodeRepoBase):
         )
         return cast(list[PathsBatch], rows)
 
-    async def ready_paths_backlog(self, cap: int) -> tuple[int, float | None]:
-        """The ready batches (`_READY`) of every namespace, counted up to `cap` + 1 so
-        that more than `cap` says the count stopped, and how many seconds the oldest of
-        them has waited since its last part arrived (None for none)."""
+    async def older_paths_batch_ready(self, org: str, ns: str, created_at: datetime) -> bool:
+        """Whether the namespace holds a ready batch (`_READY`) created before
+        `created_at`."""
+        ready = await self.pending_paths_batches(org, ns)
+        return bool(ready) and ready[0]["created_at"] < created_at
+
+    async def ready_paths_backlog(
+        self, cap: int, left_out: Collection[str]
+    ) -> tuple[int, float | None]:
+        """The ready batches (`_READY`) of every org but the `left_out` ones, counted up to
+        `cap` + 1 so that more than `cap` says the count stopped, and how many seconds the
+        oldest of them has waited since its last part arrived (None for none)."""
+        params: dict[str, Any] = {"lim": int(cap) + 1}
+        left = org_registry.ch_refused_sql("b.org", left_out, params)
         row = await self._ch.query_one(
             f"""
             SELECT count() AS pending, dateDiff('second', min(r.ready_at), now()) AS oldest_s
@@ -328,13 +327,13 @@ class PathsStagingMixin(CodeRepoBase):
                     GROUP BY org, namespace, batch_id
                 ) AS parts ON parts.batch_id = b.batch_id
                     AND parts.org = b.org AND parts.namespace = b.namespace
-                WHERE {_READY}
+                WHERE {_READY}{left}
                 ORDER BY b.created_at
                 LIMIT {{lim:UInt32}}
             ) AS r
             SETTINGS join_use_nulls = 0
             """,
-            {"lim": int(cap) + 1},
+            params,
         )
         if not row or not int(row["pending"]):
             return 0, None

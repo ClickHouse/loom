@@ -403,8 +403,9 @@ one pass, such as a first index, continues at its cursor in the next pass;
 - **Who runs it.** ClickHouse-only, the leader runs it, one namespace at a time under the
   namespace's lease. Under the Postgres authority every workers pod runs it and claims the
   `code_paths` jobs of its [shard group's](#shard-groups) namespaces, one job of a
-  namespace at a time; a pass hands back a job it did not finish at its cursor, and a job
-  whose runs stopped three times before they ended is failed.
+  namespace at a time; a pass hands back a job it did not finish at its cursor, a round
+  still running 30 seconds before the pass's deadline included, and a job whose runs
+  stopped three times without a hand-back (a lost lease, a process that stopped) is failed.
 - **What a delta needs.** A delta applies only on the commit it follows, while no other
   shipment is half applied, and at the extractor stamps and row-shaping settings the entry
   records, which the last complete snapshot set from its header. Otherwise it fails with
@@ -426,10 +427,11 @@ one pass, such as a first index, continues at its cursor in the next pass;
 
 `loom.code.paths_apply_pending` and `loom.code.paths_apply_lag_seconds` read the backlog
 every pass, and [`LoomCodePathsApplyBehind`](alerts.md#loomcodepathsapplybehind) fires
-when the oldest ready batch has waited more than 15 minutes for 15 minutes. One pod applies
-a namespace's batches one after another and embeds their new chunks inline, so its rate
-is bounded by the embedder: under the Postgres authority add workers pods to apply more
-namespaces at once.
+when the oldest ready batch has waited more than 15 minutes for 15 minutes. The batches of
+an org that takes no work on the cell, or whose model calls are switched off, wait for
+the org and are left out of both. One pod applies a namespace's batches one after another
+and embeds their new chunks inline, so its rate is bounded by the embedder: under the
+Postgres authority add workers pods to apply more namespaces at once.
 
 ## First index
 

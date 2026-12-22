@@ -142,8 +142,8 @@ def env(monkeypatch: pytest.MonkeyPatch) -> Iterator[SimpleNamespace]:
     async def being_erased(org: str, ns: str, since: int | None = None) -> bool:
         return (org, ns) in env.erased
 
-    async def switched_off(org: str) -> bool:
-        return org in env.switched_off
+    async def switched_off_orgs() -> frozenset[str]:
+        return frozenset(env.switched_off)
 
     async def ensure_registered(cfg: Any) -> bool:
         env.registered.append(cfg.label)
@@ -153,7 +153,7 @@ def env(monkeypatch: pytest.MonkeyPatch) -> Iterator[SimpleNamespace]:
         return None
 
     monkeypatch.setattr(erasing, "being_erased", being_erased)
-    monkeypatch.setattr(customer, "switched_off", switched_off)
+    monkeypatch.setattr(customer, "switched_off_orgs", switched_off_orgs)
     monkeypatch.setattr(worker, "ensure_registered", ensure_registered)
     monkeypatch.setattr(worker, "CodeRepo", lambda: env.store)
     monkeypatch.setattr("server.code.app.index.repo_registry.refresh_db_repos", refresh_db_repos)
@@ -2850,7 +2850,7 @@ async def test_the_bound_is_resolved_from_the_kept_chain_once_the_batch_row_is_g
     env.store.ledger = {A: 1_700_000_250}
     await worker.run_pass()
     assert env.store.state_of(ORG, NS)["history_until"] == ("1700000250", B)
-    assert await worker._shipped_chain(env.store, ORG, NS) == chain
+    assert worker._shipped_chain(await env.store.all_state(ORG, NS)) == chain
 
 
 async def test_a_kept_chain_of_another_commit_than_the_head_resolves_no_bound(env: Any) -> None:
@@ -2860,25 +2860,26 @@ async def test_a_kept_chain_of_another_commit_than_the_head_resolves_no_bound(en
     chain = [(B, 1_700_000_300), (A, 1_700_000_200)]
     _ship(env, 1, [_file("src/a.py", "f", commit=B)], commit_sha=B, chain=chain)
     assert (await worker.run_pass()).batches_applied == 1
-    assert await worker._shipped_chain(env.store, ORG, NS) == chain
+    assert worker._shipped_chain(await env.store.all_state(ORG, NS)) == chain
 
     # a shipment at another commit whose header carries no chain: the earlier head's goes
     _ship(env, 2, [_file("src/a.py", "f", commit=C)], commit_sha=C)
     assert (await worker.run_pass()).batches_applied == 1
     state = env.store.state_of(ORG, NS)
     assert (state["git_head"][0], state["index_shipment_chain"]) == (C, (C, "[]"))
-    assert await worker._shipped_chain(env.store, ORG, NS) == []
+    assert worker._shipped_chain(await env.store.all_state(ORG, NS)) == []
     env.store.ledger = {B: 1_700_000_900}
     await worker.run_pass()
     assert env.store.state_of(ORG, NS)["history_until"] == ("1700000300", B)
 
     row = env.store.state[(ORG, NS, "index_shipment_chain")]
     row.update(value=B, detail=index_state.chain_detail(chain))  # the head is at C
-    assert await worker._shipped_chain(env.store, ORG, NS) == []
+    assert worker._shipped_chain(await env.store.all_state(ORG, NS)) == []
     row.update(value=C, detail='{"sha": 1}')
-    assert await worker._shipped_chain(env.store, ORG, NS) == []
+    assert worker._shipped_chain(await env.store.all_state(ORG, NS)) == []
     row.update(value=C, detail=index_state.chain_detail([(C, 1_700_000_400), *chain]))
-    assert await worker._shipped_chain(env.store, ORG, NS) == [(C, 1_700_000_400), *chain]
+    shipped = worker._shipped_chain(await env.store.all_state(ORG, NS))
+    assert shipped == [(C, 1_700_000_400), *chain]
     await worker.run_pass()
     assert env.store.state_of(ORG, NS)["history_until"] == ("1700000900", C)
 
@@ -2934,7 +2935,8 @@ def _process_at_other_stamps(monkeypatch: pytest.MonkeyPatch, stage: str = "symb
 def _recorded(env: Any) -> dict[str, str]:
     """The stamps and settings the entry records, by state key."""
     held = env.store.state_of(ORG, NS)
-    keys = [k for k in held if k.startswith("extractor_stamp")] + ["index_shipment_settings"]
+    shipment = ["index_shipment_stamps", "index_shipment_settings"]
+    keys = [k for k in held if k.startswith("extractor_stamp")] + shipment
     return {k: held[k][0] for k in keys if k in held}
 
 
@@ -3013,6 +3015,29 @@ async def test_a_delta_at_the_recorded_stamps_applies_whatever_this_process_runs
     assert index_state.shipped_stage_converged(state, "symbol")
 
 
+async def test_a_family_one_build_lacks_is_recorded_and_compared_by_every_build(
+    env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A worker of a build that runs one language family fewer applies a complete snapshot
+    of an indexer that runs it. The header's stamps are recorded whole, so a worker of the
+    indexer's build then applies a delta at them, and refuses one whose stamp of that
+    family moved: the families a build knows decide nothing."""
+    from server.code.domain.extract import extractor_stamp as stamps
+
+    fewer = tuple(f for f in LANGUAGE_FAMILIES if f != "shell")
+    with monkeypatch.context() as build:
+        build.setattr(stamps, "LANGUAGE_FAMILIES", fewer)
+        build.setattr(apply, "LANGUAGE_FAMILIES", fewer)
+        assert await _apply(env, _ship(env, 1, [_file("src/a.py", "f", commit=A)], commit_sha=A))
+    assert "extractor_stamp_lang_shell" not in env.store.state_of(ORG, NS)
+    delta = _ship(env, 2, [_file("src/b.py", "g", commit=B)], commit_sha=B, base_sha=A)
+    assert await _apply(env, delta) == "applied"
+    moved = {"language_stamps": {**language_stamps(), "shell": "e" * 16}}
+    off = _ship(env, 3, [_file("src/c.py", "h", commit=C)], commit_sha=C, base_sha=B, **moved)
+    assert await _apply(env, off) == "failed"
+    assert env.store.batch(off)["error"] == _STAMP_REFUSAL
+
+
 def _as_written(row: dict[str, Any]) -> str:
     """A live row without the columns that say when it was written."""
     return repr({k: v for k, v in row.items() if k not in ("created_at", "version")})
@@ -3074,13 +3099,13 @@ async def test_the_backlog_gauges_read_how_long_the_oldest_ready_batch_waited(
     short = _ship(env, 2, [_file("src/b.py", "g")])
     del env.store.parts[(ORG, NS, short)][0]
     env.store.now = env.store.batch(ready)["created_at"] + timedelta(seconds=600)
-    env.switched_off.add(ORG)  # nothing is applied: the batch waits
+    env.erased.add((ORG, NS))  # nothing is applied: the batch waits
     try:
         await worker.run_pass()
         (pending,) = metrics_gauges._paths_apply_pending(None)
         (lag,) = metrics_gauges._paths_apply_lag(None)
         assert pending.value == 1 and 600 <= lag.value < 660
-        env.switched_off.clear()
+        env.erased.clear()
         await worker.run_pass()  # applied: none is ready
         (pending,) = metrics_gauges._paths_apply_pending(None)
         (lag,) = metrics_gauges._paths_apply_lag(None)
@@ -3088,3 +3113,52 @@ async def test_the_backlog_gauges_read_how_long_the_oldest_ready_batch_waited(
     finally:
         metrics_gauges.clear_code_paths_apply_backlog()
     assert metrics_gauges._paths_apply_pending(None) == []
+
+
+@pytest.mark.parametrize("idle", ["suspended", "switched_off"])
+async def test_the_backlog_leaves_out_the_batches_that_wait_for_their_org(
+    env: Any, monkeypatch: pytest.MonkeyPatch, idle: str
+) -> None:
+    """An org that takes no work on the cell, or whose model calls are switched off, has
+    its ready batches wait for it: more workers would not apply them, so the gauges do
+    not count them, and the alert does not fire for them."""
+    from datetime import timedelta
+
+    from server.observability import metrics_gauges
+
+    ready = _ship(env, 1, [_file("src/a.py", "f")])
+    env.store.now = env.store.batch(ready)["created_at"] + timedelta(seconds=5000)
+    if idle == "suspended":
+        _suspend(monkeypatch, {ORG})
+    else:
+        env.switched_off.add(ORG)
+    try:
+        assert (await worker.run_pass()).batches_applied == 0
+        (pending,) = metrics_gauges._paths_apply_pending(None)
+        (lag,) = metrics_gauges._paths_apply_lag(None)
+        assert (pending.value, lag.value) == (0, 0.0)
+    finally:
+        metrics_gauges.clear_code_paths_apply_backlog()
+    assert env.store.batch(ready)["status"] == "pending"
+
+
+async def test_the_bound_of_an_entry_takes_one_state_read_a_pass(
+    env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The bound pass reads an entry's state once, sequentially consistent, and resolves
+    the bound from that read: the chain, the head and the row it may replace."""
+    chain = [(B, 1_700_000_300), (A, 1_700_000_200)]
+    _ship(env, 1, [_file("src/a.py", "f", commit=B)], commit_sha=B, chain=chain)
+    assert (await worker.run_pass()).batches_applied == 1
+    reads: list[bool] = []
+    read_state = env.store.all_state
+
+    async def all_state(org: str, ns: str) -> Any:
+        reads.append(sequential_reads_active())
+        return await read_state(org, ns)
+
+    monkeypatch.setattr(env.store, "all_state", all_state)
+    env.store.ledger = {B: 1_700_000_900}
+    await worker._publish_bounds(env.store, [])
+    assert reads == [True]
+    assert env.store.state_of(ORG, NS)["history_until"] == ("1700000900", B)

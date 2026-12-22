@@ -1,78 +1,46 @@
 """Apply the indexes other Loom instances ship.
 
 `code.paths_ingest` stages a shipment for an entry whose `indexer` is `external`; this
-loop applies each namespace's pending batches whose every part arrived, in the order
-they were created (`server.code.app.index.paths_apply`): a delta only on the commit it
-follows and at the extractor stamps the entry records, a complete snapshot at any head
-and any stamps. A batch larger than a pass continues at its cursor in the next one, and an
-apply that runs twice writes the same rows once.
+loop applies each namespace's ready batches (every part stored, or the apply begun) in
+the order they were created, through `server.code.app.index.paths_apply`. A batch larger
+than a pass continues at its cursor in the next one.
 
-Under ClickHouse alone the leader runs the loop. Two copies of it can overlap (a lease
-handover, two colours during a deploy). A namespace's batches are applied under its
-lease, and only under it: the lease orders the applies of one namespace. A lease another
-worker holds, or one the lease store cannot give, leaves the namespace's batches for the
-next pass. So does a pass whose budget is spent: it takes no further lease and reads no
-further batch, so a batch it did not reach is as its upload left it.
+Under ClickHouse alone the leader runs the loop, and a namespace's batches are applied
+under its lease, which orders them: two copies of the loop can overlap (a lease handover,
+two colours during a deploy). A pass lists the namespaces that hold a ready batch, the
+oldest first, and under each one's lease reads its oldest ready batch again before it
+takes it, so a batch that became ready meanwhile is taken in its turn and one another
+worker settled is not taken at all.
 
-The list a pass reads before it holds a lease says which namespaces to visit, and
-nothing else. The pass reads it a page at a time, the namespace with the oldest ready
-batch first, until no namespace is left or its budget is spent, and visits a namespace
-once, so the namespaces whose batches wait every pass (a lease held elsewhere, model
-calls switched off, an erasure) keep it from no other namespace. Under the lease the
-worker reads the namespace's oldest ready batch (a pending one whose every part is
-stored, or whose apply has begun), takes it, and reads again, up to `_BATCHES_PER_PASS`
-batches a pass. So a batch whose last part arrived after the list was read, or while
-another batch was being applied, is taken in its turn, and a batch that another worker
-settled is not taken at all. Under the lease, too, a batch that a later one of its
-namespace has overtaken is failed, and so are the batches of a namespace that the
-registry, read then, gives no externally indexed entry.
+A delta is refused when the index is not at the commit it follows, unless an older batch
+of its namespace is ready: then it waits for the next pass, which takes the older batch
+first. An older batch still a part short holds nothing back: a shipment's parts are
+uploaded before the next shipment starts.
 
-A delta is refused when the index is not at the commit it follows or its rows are at
-other stamps, and a refused batch stays failed. So a delta is not refused while an older
-batch of its namespace is ready, which is one whose last part arrived after the worker
-took the delta: the delta waits, and the next pass takes the older batch first. An older
-batch that still lacks a part holds nothing back, and a delta that follows it is
-refused. That is by design: a shipment's parts are uploaded before the next shipment
-starts.
+An org that takes no work on this cell (server/workers/registry.py) has nothing taken,
+applied or failed: whether it takes work is asked before a namespace's lease is taken and
+again before each batch, and its batches stay as they are until it is active again.
 
-An org that is not active on this cell takes no work (the rule is in
-server/workers/registry.py). A pass reads the refused orgs once, before its list, and
-both its list and its reads under a lease leave them out; a pass whose cell gate is
-shut takes nothing. Before a namespace's lease is taken, and so before any of its
-batches is read, the pass asks whether its org takes work, and again before each
-further batch. A refused org's batches are not taken, applied or failed: they stay as
-they are, and the first pass after the org is active again applies them. A batch whose
-apply has begun waits too, at its cursor: the entry's state names it as unfinished,
-which is what an answer reads to say that the index is half applied, and the suspended
-org's calls are refused meanwhile.
-
-Under the Postgres authority a batch is a `code_paths` job (`pg_paths_jobs`), and every
-workers pod runs the loop (`WorkerSpec.sharded`): a pass claims due jobs one at a time,
-of the namespaces its pod's shard group holds (`shards.claim_scope`), until none is due
-or its budget is spent. The job's serial key, its namespace, replaces the apply lease:
-one job of a namespace runs at a time, and the claim takes the namespace's oldest created
-due job. Each run holds the job under a lease it renews (`jobs.renewed`), makes the checks
-above in their order on the job and applies it through a store that is the job
-(`pg_paths_jobs.JobBatches`): every ClickHouse write goes under the lease renewed for
-it, so an erasure that fences the job waits for its last insert, and the cursor is saved
-in the job under its token. A run that stops without settling the batch, at the budget
-or at a wait, hands the job back at its cursor: due at once at the budget, so the next
-free pod continues it, when an older batch of its namespace is due for the other waits,
-and otherwise a pass interval later. A batch whose runs stopped `_ATTEMPTS` times before
-they ended (a lost lease, a process that stopped) is failed; a hand-back does not count.
-
-Each pass reads the backlog of ready batches, every namespace's, into the
-`loom.code.paths_apply_pending` and `loom.code.paths_apply_lag_seconds` gauges.
+Under the Postgres authority a batch is a `code_paths` job (`pg_paths_jobs`) and every
+workers pod runs the loop (`WorkerSpec.sharded`), claiming the due jobs of its shard
+group's namespaces one at a time. The job's serial key, its namespace, replaces the
+lease. A run makes the same checks on its job, applies it with every ClickHouse write
+under the job's renewed lease, so an erasure that fences the job waits for its last
+insert, and saves the cursor in the job. A run that stops without settling the batch (at
+the budget, at a wait, or before the pass's deadline would cancel it) hands the job back
+at its cursor. A batch whose runs ended `_ATTEMPTS` times without a hand-back (a lost
+lease, a process that stopped) is failed.
 """
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import logging
 import time
 from collections.abc import AsyncGenerator
 from dataclasses import dataclass, field
-from typing import cast
+from typing import Literal
 from urllib.parse import quote
 from uuid import UUID
 
@@ -87,7 +55,7 @@ from server.code.domain.index.repos import (
     externally_indexed,
     repo_for_namespace,
 )
-from server.code.domain.index.state import SHIPMENT_CHAIN_KEY, chain_of
+from server.code.domain.index.state import SHIPMENT_CHAIN_KEY, IndexState, chain_of
 from server.code.store.index import CodeRepo, pg_paths_jobs
 from server.code.store.index.paths_staging import PathsBatch
 from server.core import jobs, leases, org_registry, pg
@@ -127,6 +95,9 @@ _LEASE_S = 120.0  # not a setting: what an erasure waits for a run's last insert
 # A batch whose runs stopped this often before they ended is failed; a hand-back does not
 # count, so a first index cut into any number of passes is not.
 _ATTEMPTS = 3  # not a setting: a bound on the runs of one shipment
+# A run hands its job back this long before the pass's deadline would cancel it, which
+# would leave the job to its lease and count the run.
+_PASS_END_S = 30.0  # not a setting: the hand-back and a cut round's last insert fit in it
 # How long a job that waits is left before a claim takes it again: the pass interval.
 _WAIT_S = 60.0  # not a setting: the pass a ClickHouse-only batch waits
 _STOPPED = (
@@ -135,6 +106,10 @@ _STOPPED = (
 # How many ready batches the backlog gauge counts before it stops counting.
 _BACKLOG_CAP = 1000  # not a setting: a bound on one read; more says "at least"
 _NO_WORK = "the org takes no work on this cell"
+_PASS_ENDS = "the pass's deadline is near"
+# Under the Postgres authority, the org the claim served last, across passes: the next
+# claim starts past it.
+_served_after: str | None = None
 
 
 @dataclass
@@ -171,6 +146,8 @@ async def _run(result: CodePathsApplyResult) -> None:
     from server.code.app.index.repo_registry import refresh_db_repos
 
     stop_after = time.monotonic() + _START_SHARE * MAX_PASS_SECONDS
+    # on the loop's clock, which the supervisor's deadline runs on
+    cut_at = asyncio.get_running_loop().time() + MAX_PASS_SECONDS - _PASS_END_S
     await refresh_db_repos()  # an entry added a moment ago is known
     repo = CodeRepo()
     seen: set[tuple[str, str]] = set()
@@ -178,7 +155,7 @@ async def _run(result: CodePathsApplyResult) -> None:
     if refused is None:
         pass  # the cell gate is shut: nothing is taken
     elif pg.enabled():
-        await _run_jobs(result, refused, stop_after)
+        await _run_jobs(result, refused, stop_after, cut_at)
     else:
         async with contextlib.aclosing(_listed(repo, refused)) as listed:
             async for pair in listed:
@@ -188,20 +165,23 @@ async def _run(result: CodePathsApplyResult) -> None:
                 if pair not in seen:  # a later page can name a namespace again (`_listed`)
                     seen.add(pair)
                     await _visit(repo, *pair, refused, result, stop_after)
-    await _read_backlog(repo)
+    await _read_backlog(repo, refused)
     await _publish_bounds(repo, refused)
 
 
-async def _read_backlog(repo: CodeRepo) -> None:
-    """Read the ready batches of every namespace into the backlog gauges: the batch rows
-    under ClickHouse alone, the `code_paths` jobs under the Postgres authority. A read
-    that fails leaves the last reading, which ages out of the export."""
+async def _read_backlog(repo: CodeRepo, refused: list[str] | None) -> None:
+    """Read the ready batches into the backlog gauges: the batch rows under ClickHouse
+    alone, the `code_paths` jobs under the Postgres authority. The batches of an org that
+    takes no work on this cell, or whose model calls are switched off, are left out: they
+    wait for the org's state to change, and no workers pod can apply them. A read that
+    fails leaves the last reading, which ages out of the export."""
     try:
+        idle = sorted({*(refused or []), *await customer.switched_off_orgs()})
         if pg.enabled():
-            pending, oldest = await pg_paths_jobs.backlog(_BACKLOG_CAP)
+            pending, oldest = await pg_paths_jobs.backlog(_BACKLOG_CAP, idle)
         else:
             with sequential_reads():
-                pending, oldest = await repo.ready_paths_backlog(_BACKLOG_CAP)
+                pending, oldest = await repo.ready_paths_backlog(_BACKLOG_CAP, idle)
     except Exception as e:  # noqa: BLE001 — a gauge reading never fails the pass
         logger.warning("code_paths_apply: backlog not read: %s", e)
         return
@@ -209,16 +189,9 @@ async def _read_backlog(repo: CodeRepo) -> None:
 
 
 async def _listed(repo: CodeRepo, refused: list[str]) -> AsyncGenerator[tuple[str, str], None]:
-    """The namespaces that hold a ready batch, the one with the oldest ready batch
-    first. The list holds each namespace's oldest ready batch, which says where the
-    namespace stands in that order and no more than that. It is read a page at a time,
-    each page after the last batch of the one before it, until a page is not full. The
-    pass asks its budget at every namespace named, and stops reading when it is spent.
-
-    A namespace's oldest ready batch can change while the pass runs: the pass applied
-    it, or another worker did. A later page then names the namespace a second time, by
-    a younger batch, and the pass, which visits a namespace once, passes it over. The
-    `refused` orgs' namespaces are not named."""
+    """The namespaces that hold a ready batch, the one with the oldest ready batch first,
+    a page at a time; the `refused` orgs' are not named. A later page can name a namespace
+    again by a younger batch once the pass applied its oldest one."""
     after: PathsBatch | None = None
     while True:
         page = await repo.pending_paths_batches(
@@ -268,13 +241,10 @@ async def _take_lease(org: str, ns: str) -> leases.Lease | None:
 
 
 async def _next_ready(repo: CodeRepo, org: str, ns: str, refused: list[str]) -> PathsBatch | None:
-    """The namespace's oldest ready batch (`pending_paths_batches`), as its row is now;
-    None when it has none. It is read under the namespace's lease, before each batch a
-    pass takes, because an earlier read can be behind in two ways. A batch whose last
-    part arrived since is older than the one that read gave. And another worker may
-    have applied the batch that read gave: a complete snapshot applied again would take
-    the index back to its commit. The row carries the cursor the apply continues at.
-    None too when the org is one of the `refused`."""
+    """The namespace's oldest ready batch as its row is now, read under the namespace's
+    lease before each batch a pass takes: an older batch may have become ready since the
+    list was read, and another worker may have applied the one it named (a complete
+    snapshot applied again would take the index back to its commit). None for none."""
     with sequential_reads():
         ready = await repo.pending_paths_batches(org, ns, refused=refused)
     return ready[0] if ready else None
@@ -294,18 +264,9 @@ async def _overtaken(repo: CodeRepo, batch: PathsBatch) -> bool:
 async def _fail_unowned(
     repo: CodeRepo, org: str, ns: str, refused: list[str], result: CodePathsApplyResult
 ) -> None:
-    """The batches of a namespace that has no externally indexed entry (it was removed,
-    or turned local, since the upload): nothing applies them. They are failed under the
-    namespace's lease, each as it is then (`_next_ready`): a worker that still applies
-    one holds the lease, and would write the row it has in memory over the failed one.
-    Before each one is read, and again once it is read, the pass asks whether the org
-    still takes work: an org suspended since the visit began has no further batch
-    failed, and the rest stay ready.
-
-    The entry's state is left as it is. It names a batch from right before that
-    batch's first write to the index (`SHIPMENT_UNFINISHED_KEY`), so the rounds that a
-    batch failed here had applied stay under its name, and an entry that takes
-    shipments again takes no delta over them."""
+    """Fail the batches of a namespace that has no externally indexed entry any more,
+    under its lease, each as its row is then. The entry's state is left as it is: a batch
+    it names as unfinished keeps the rounds it applied under that name."""
     for _ in range(_BATCHES_PER_PASS):
         if not org_registry.takes_work(org, refused):
             return  # its org was suspended since the visit began: the rest waits
@@ -323,17 +284,10 @@ async def _apply_owned(
     result: CodePathsApplyResult,
     stop_after: float,
 ) -> None:
-    """Apply an entry's ready batches in the order they were created, one at a time:
-    the oldest is read, taken, and the oldest is read again (`_next_ready`), so a batch
-    that became ready while another was applied is not passed by a later one. A batch
-    that is cut by the budget or has to wait ends the namespace for this pass: the
-    batches after it follow its commit. So does a batch that is read a second time: its
-    row could not be settled, and the next pass takes it again. Once the pass's budget
-    is spent no further batch is read. One that a later batch has overtaken is failed,
-    on its row alone, since the index is at the later shipment and nothing is wrong
-    with it. Whether the org still takes work is asked before each batch is read and
-    again once it is read, before the batch is taken or failed: a refused org's batch
-    stays as it is."""
+    """Apply an entry's ready batches oldest first, reading the oldest again after each
+    one. A batch that is cut by the budget, has to wait or is read a second time (its row
+    could not be settled) ends the namespace for this pass: the batches after it follow
+    its commit. A batch a later one has overtaken is failed on its row alone."""
     org, ns = cfg.org, cfg.namespace
     counters: dict[str, int] = {}
     if not org_registry.takes_work(org, refused):
@@ -364,6 +318,11 @@ async def _apply_owned(
         result.partial = result.partial or outcome == "partial"
         if outcome in ("partial", "waiting"):
             break
+    _count(result, counters)
+
+
+def _count(result: CodePathsApplyResult, counters: dict[str, int]) -> None:
+    """Add what the applies counted (`apply_batch`'s `counters`) to the pass's result."""
     result.paths += counters.get("paths", 0)
     result.embedded += counters.get("embedded", 0)
     result.embed_stubs += counters.get("embed_stubs", 0)
@@ -415,35 +374,28 @@ async def _apply_namespace(
             await _apply_owned(repo, cfg, refused, result, stop_after)
 
 
-@dataclass
-class _Served:
-    """Under the Postgres authority, the org the claim served last, across passes: the
-    next claim starts past it."""
-
-    after: str | None = None
-
-
-_served = _Served()
-
-
 @dataclass(frozen=True)
 class _End:
     """How a run ends its job: `done`, `failed` for good with `text`, or handed `back`
     with `text` as its reason, due again `delay_s` from now."""
 
-    how: str
+    how: Literal["done", "failed", "back"]
     text: str = ""
     delay_s: float = _WAIT_S
 
 
-async def _run_jobs(result: CodePathsApplyResult, refused: list[str], stop_after: float) -> None:
+async def _run_jobs(
+    result: CodePathsApplyResult, refused: list[str], stop_after: float, cut_at: float
+) -> None:
     """Claim and run due `code_paths` jobs of the namespaces this pod's shard group holds
     (`shards.claim_scope`), one at a time, until none is due or the pass's budget is
     spent. A job claimed a second time in a pass (handed back and due again at once) is
     handed back unrun and ends the pass, so no pass loops on one job."""
+    global _served_after
     seen: set[UUID] = set()
+    loop = asyncio.get_running_loop()
     while True:
-        if time.monotonic() >= stop_after:
+        if time.monotonic() >= stop_after or loop.time() >= cut_at:
             result.partial = True  # the jobs not claimed wait for the next pass
             return
         pass_context.check_stop()
@@ -451,12 +403,12 @@ async def _run_jobs(result: CodePathsApplyResult, refused: list[str], stop_after
             KIND,
             limit=1,
             lease_s=_LEASE_S,
-            after=_served.after,
+            after=_served_after,
             refused=refused,
             namespaces=shards.claim_scope(),
         )
         if org is not None:
-            _served.after = org
+            _served_after = org
         if not taken:
             return
         job = taken[0]
@@ -464,15 +416,20 @@ async def _run_jobs(result: CodePathsApplyResult, refused: list[str], stop_after
             await _end(job, _End("back", "claimed twice in one pass", 0))
             return
         seen.add(job.id)
-        await _run_job(job, refused, result, stop_after)
+        await _run_job(job, refused, result, stop_after, cut_at)
 
 
 async def _run_job(
-    job: jobs.Job, refused: list[str], result: CodePathsApplyResult, stop_after: float
+    job: jobs.Job,
+    refused: list[str],
+    result: CodePathsApplyResult,
+    stop_after: float,
+    cut_at: float,
 ) -> None:
     """Run one claimed job under its renewed lease and end it under its token. A run
-    that loses the job (an erasure fenced it, its renewals failed) leaves it to its
-    lease."""
+    still under way at `cut_at` (the loop's clock), shortly before the pass's deadline,
+    is cancelled there and hands the job back. A run that loses the job (an erasure fenced
+    it, its renewals failed) leaves it to its lease."""
     pass_context.set_namespace(job.namespace)
     set_worker_identity("code_paths_apply", org=job.org, namespace=job.namespace)
     if job.attempts - int(job.payload.get("handed_back") or 0) > _ATTEMPTS:
@@ -484,7 +441,13 @@ async def _run_job(
         return
     try:
         async with jobs.renewed(job, _LEASE_S) as held:
-            end = await _settle(held, refused, result, stop_after)
+            try:
+                async with asyncio.timeout_at(cut_at):
+                    end = await _settle(held, refused, result, stop_after)
+            except TimeoutError:
+                # a round longer than the rest of the pass: the next free pod continues it
+                result.partial = True
+                end = _End("back", _PASS_ENDS, 0)
             held.stop()
             await _end(held.job, end)
     except jobs.JobLost:
@@ -507,10 +470,8 @@ async def _settle(
     held: jobs.Held, refused: list[str], result: CodePathsApplyResult, stop_after: float
 ) -> _End:
     """What a run does with its job: the checks a namespace's visit makes, in their order,
-    then the apply (`apply_batch`) through the job's store. Whether the org takes work is
-    asked again right before a failure or the apply, so a suspended org's job is handed
-    back rather than failed. An error outside the apply hands the job back too, as a visit
-    leaves its namespace's batches as they are."""
+    then the apply of the job's batch (`pg_paths_jobs.JobBatches`). A suspended org's job,
+    and one an error outside the apply stopped, is handed back rather than failed."""
     job = held.job
     org, ns = job.org, job.namespace
     try:
@@ -535,22 +496,25 @@ async def _settle(
             result.batches_failed += 1
             return _End("failed", _OVERTAKEN)
         await ensure_registered(cfg)
-        store = pg_paths_jobs.JobBatches(held, _LEASE_S)
+        job_batch = pg_paths_jobs.JobBatches(held, _LEASE_S)
         counters: dict[str, int] = {}
         with customer.for_org(org, namespace=ns, subject=current_caller()[0]):
-            batch = await store.batch()
+            batch = await job_batch.batch()
             outcome = await apply_batch(
-                cast(CodeRepo, store), cfg, batch, stop_after=stop_after, counters=counters
+                job_batch.index,
+                cfg,
+                batch,
+                batches=job_batch,
+                stop_after=stop_after,
+                counters=counters,
             )
-        result.paths += counters.get("paths", 0)
-        result.embedded += counters.get("embedded", 0)
-        result.embed_stubs += counters.get("embed_stubs", 0)
+        _count(result, counters)
         if outcome == "applied":
             result.batches_applied += 1
             return _End("done")
         if outcome == "failed":
             result.batches_failed += 1
-            return _End("failed", store.ended[1] if store.ended else "")
+            return _End("failed", job_batch.ended[1] if job_batch.ended else "")
         if outcome == "partial":
             result.partial = True
             return _End("back", "the pass's budget is spent", 0)
@@ -568,19 +532,13 @@ async def _settle(
         return _End("back", type(e).__name__)
 
 
-async def _shipped_chain(repo: CodeRepo, org: str, ns: str) -> list[tuple[str, int]]:
+def _shipped_chain(state: IndexState) -> list[tuple[str, int]]:
     """The first-parent chain the entry's last applied shipment carried, from the state
-    row the apply keeps it in: the batch row expires, and the bound of a head that ships
-    nothing for longer is still resolved. Empty before a shipment, when the row is of
-    another commit than the indexed head or holds no chain, and while the namespace is
-    being erased."""
-    state = await repo.all_state(org, ns)
+    row the apply keeps it in (the batch row expires). Empty before a shipment, and when
+    the row is of another commit than the indexed head or holds no chain."""
     row = state.get(SHIPMENT_CHAIN_KEY) or {}
     head = str((state.get("git_head") or {}).get("value") or "")
-    chain = chain_of(str(row.get("detail") or "")) if head and row.get("value") == head else []
-    if not chain or await erasing.being_erased(org, ns):
-        return []
-    return chain
+    return chain_of(str(row.get("detail") or "")) if head and row.get("value") == head else []
 
 
 async def _publish_bounds(repo: CodeRepo, refused: list[str] | None) -> None:
@@ -589,11 +547,16 @@ async def _publish_bounds(repo: CodeRepo, refused: list[str] | None) -> None:
     head's own change after the shipment, and the built-in pass resolves the bound
     every pass for the same reason. Only for the orgs that take work, and on a workers
     pod only for the entries it owns (`shards.owned`), so each entry is resolved once a
-    pass across the pods."""
+    pass across the pods: one state read, and for an entry that has a chain an erasure
+    check and a ledger read."""
     external = [c for c in configured_repos() if externally_indexed(c)]
     for cfg in org_registry.taken(await shards.owned(external), refused, lambda c: c.org):
         try:
-            chain = await _shipped_chain(repo, cfg.org, cfg.namespace)
-            await history_bound.publish_shipped(cfg, repo, chain)
+            # another pod's apply may have moved the head a moment ago
+            with sequential_reads():
+                state = await repo.all_state(cfg.org, cfg.namespace)
+            chain = _shipped_chain(state)
+            if chain and not await erasing.being_erased(cfg.org, cfg.namespace):
+                await history_bound.publish_shipped(cfg, repo, chain, state=state)
         except Exception as e:  # noqa: BLE001 — an advisory row never fails the pass
             logger.warning("code_paths_apply: bound of %s not resolved: %s", cfg.label, e)

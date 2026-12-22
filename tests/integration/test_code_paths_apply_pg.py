@@ -2,8 +2,9 @@
 own (LOOM_PG_DSN), with the ClickHouse side in memory (tests/unit/code_paths_kit.py): the
 apply claims the namespace's oldest due `code_paths` job among the namespaces of its pod's
 shard group, writes each round under its renewed lease, saves its cursor in the job, hands
-the job back at the budget or at a wait, and fails it when overtaken or lost three times;
-an erasure's fence stops it; the backlog counts the jobs ready to apply alone
+the job back at the budget, at a wait or before the pass's deadline, and fails it when
+overtaken or lost three times; an erasure's fence stops it; the backlog counts the jobs
+ready to apply alone, of the orgs that can take them
 (server/code/workers/paths_apply.py, server/code/store/index/pg_paths_jobs.py)."""
 
 from __future__ import annotations
@@ -136,8 +137,8 @@ async def env(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[SimpleNamespace]
     async def reaching(org: str, ns: str, since: int | None = None) -> list[dict[str, Any]]:
         return [{"erasure_id": "e1"}] if (org, ns) in env.erased else []
 
-    async def switched_off(org: str) -> bool:
-        return org in env.switched_off
+    async def switched_off_orgs() -> frozenset[str]:
+        return frozenset(env.switched_off)
 
     async def nothing(*args: Any, **kw: Any) -> None:
         return None
@@ -155,7 +156,7 @@ async def env(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[SimpleNamespace]
 
     monkeypatch.setattr(erasing, "reaching", reaching)
     monkeypatch.setattr(leases, "holding", recorded)
-    monkeypatch.setattr(customer, "switched_off", switched_off)
+    monkeypatch.setattr(customer, "switched_off_orgs", switched_off_orgs)
     monkeypatch.setattr(org_registry, "work_refused", work_refused)
     monkeypatch.setattr(worker, "ensure_registered", nothing)
     monkeypatch.setattr("server.code.app.index.repo_registry.refresh_db_repos", nothing)
@@ -164,7 +165,7 @@ async def env(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[SimpleNamespace]
     monkeypatch.setattr(paths_ingest, "CodeRepo", lambda: env.store)
     monkeypatch.setattr(worker, "CodeRepo", lambda: env.store)
     monkeypatch.setattr(pg_paths_jobs, "_index_store", lambda leased: _Leased(env, leased))
-    monkeypatch.setattr(worker, "_served", worker._Served())
+    monkeypatch.setattr(worker, "_served_after", None)
     monkeypatch.setattr(worker, "time", env.clock)
     monkeypatch.setattr(apply, "time", env.clock)
     monkeypatch.setattr(leader, "runs_shards", lambda: False)
@@ -501,7 +502,7 @@ async def test_the_backlog_counts_the_jobs_ready_to_apply_from_their_last_part(
         " || jsonb_build_object('touched', now() - interval '2 hours') WHERE id = $1",
         _job_id(left),
     )
-    assert await pg_paths_jobs.backlog(10) == (0, None)
+    assert await pg_paths_jobs.backlog(10, []) == (0, None)
     await _ship(ready, _records(1))
     # started long ago, its last part 100 s ago: the upload's own time is not lag
     await pg.execute(
@@ -509,11 +510,49 @@ async def test_the_backlog_counts_the_jobs_ready_to_apply_from_their_last_part(
         " || jsonb_build_object('touched', now() - interval '100 seconds') WHERE id = $1",
         _job_id(ready),
     )
-    pending, oldest = await pg_paths_jobs.backlog(10)
+    pending, oldest = await pg_paths_jobs.backlog(10, [])
     assert pending == 1 and oldest is not None and 100 <= oldest < 160
-    assert (await pg_paths_jobs.backlog(0))[0] == 1  # counted to the cap and one past it
+    assert (await pg_paths_jobs.backlog(0, []))[0] == 1  # counted to the cap and one past it
+    # an org left out (one that takes no work, or has its model calls switched off), and
+    # a deleted org, have none counted
+    assert await pg_paths_jobs.backlog(10, [ORG]) == (0, None)
+    await pg.execute(
+        "INSERT INTO loom.orgs (org, state, change_seq) VALUES ($1, 'deleted', 1)", ORG
+    )
+    assert await pg_paths_jobs.backlog(10, []) == (0, None)
+    await pg.execute("DELETE FROM loom.orgs WHERE org = $1", ORG)
     await _pass(env)
-    assert (await pg_paths_jobs.backlog(10)) == (0, None)
+    assert (await pg_paths_jobs.backlog(10, [])) == (0, None)
+
+
+async def test_a_run_the_pass_deadline_would_cut_is_handed_back_and_not_counted(
+    env: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A round longer than what is left of the pass (a slow embedder) is cut before the
+    supervisor's deadline would cancel the pass, and the job is handed back at its cursor,
+    due at once. However many passes cut it, the batch is not failed for stopped runs."""
+    monkeypatch.setattr(settings, "code_ingest_round_files", 1)
+    batch = _id(54)
+    await _ship(batch, _records(2))
+    one_round = apply._apply_round
+
+    async def slow_round(run: Any, records: Any) -> None:
+        if records[0].path == "src/f1.py":
+            await asyncio.sleep(60)  # the second round outlasts the pass
+        await one_round(run, records)
+
+    monkeypatch.setattr(apply, "_apply_round", slow_round)
+    monkeypatch.setattr(worker, "MAX_PASS_SECONDS", worker._PASS_END_S + 1)
+    for cut in range(1, worker._ATTEMPTS + 2):
+        result = await asyncio.wait_for(_pass(env), 30)
+        job = await _job(batch)
+        assert (job["state"], job["last_error"]) == ("ready", worker._PASS_ENDS), cut
+        assert job["payload"]["handed_back"] == job["attempts"] == cut
+        assert result.partial and job["payload"]["paths_applied"] == 1
+        assert job["lease_until"] <= await pg.fetchval("SELECT now()")  # due at once
+    monkeypatch.setattr(apply, "_apply_round", one_round)
+    assert (await _pass(env)).batches_applied == 1
+    assert (await _job(batch))["state"] == "done"
 
 
 async def test_two_passes_at_once_apply_a_job_once(env: SimpleNamespace) -> None:

@@ -650,14 +650,21 @@ class MemoryStore:
         page = [b for b in oldest.values() if after is None or order(b) > order(after)]
         return sorted(page, key=order)[:namespaces]
 
-    async def ready_paths_backlog(self, cap: int) -> tuple[int, float | None]:
-        """The ready batches of every namespace, counted up to `cap` + 1, and the seconds
-        the oldest has waited since it was started, at `now` (None for none). The parts
-        here carry no time: a batch is ready once it was started."""
+    async def older_paths_batch_ready(self, org: str, ns: str, created_at: datetime) -> bool:
+        ready = await self.pending_paths_batches(org, ns)
+        return bool(ready) and ready[0]["created_at"] < created_at
+
+    async def ready_paths_backlog(
+        self, cap: int, left_out: Collection[str]
+    ) -> tuple[int, float | None]:
+        """The ready batches of every org but the `left_out` ones, counted up to `cap` + 1,
+        and the seconds the oldest has waited since it was started, at `now` (None for
+        none). The parts here carry no time: a batch is ready once it was started."""
         ready = [
             b
             for key, b in self.batches.items()
             if b["status"] == "pending"
+            and b["org"] not in left_out
             and (b["cursor"] or len(self.parts.get(key, {})) >= b["total_parts"])
         ]
         if not ready:

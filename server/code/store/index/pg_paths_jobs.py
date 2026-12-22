@@ -29,7 +29,7 @@ from __future__ import annotations
 import contextlib
 import dataclasses
 from bisect import bisect_left
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Sequence
 from datetime import datetime
 from typing import Any, NamedTuple, cast
 from uuid import UUID
@@ -40,7 +40,7 @@ from server.code.domain.index.scip_jobs import job_id
 from server.code.store.index import pg_scip_jobs, scip_objects, upload_jobs
 from server.code.store.index.paths_staging import PathsBatch, PathsPart
 from server.code.store.index.repo import CodeRepo
-from server.core import governance_journal, jobs, pg, rmt_carry
+from server.core import governance_journal, jobs, org_registry, pg, rmt_carry
 from server.core.ch import get_client
 
 _KEEP_S = RETENTION_DAYS * 86400.0
@@ -196,19 +196,19 @@ UPDATE loom.jobs j SET state = 'ready', last_error = $4,
 WHERE j.org = $1 AND j.id = $2 AND j.token = $3 AND j.state = 'running'
 RETURNING 1
 """
-# The jobs ready to apply, every namespace's: ready or running once every part is
-# recorded (a start leaves its job not due, at 'infinity', until then), counted up to $2,
-# and the seconds since the last part of the oldest of them was recorded. A job its
-# sender left never counts.
-_BACKLOG = """
-SELECT (SELECT count(*) FROM (SELECT 1 FROM loom.jobs j
-            WHERE j.kind = $1 AND j.state IN ('ready', 'running')
-              AND j.lease_until <> 'infinity' LIMIT $2) c) AS pending,
+# A job ready to apply: ready or running once every part is recorded (a start leaves its
+# job not due, at 'infinity', until then), of an org not listed in $3 and not deleted. A
+# job its sender left never counts.
+_READY_JOB = f"""j.kind = $1 AND j.state IN ('ready', 'running') AND j.lease_until <> 'infinity'
+  AND {org_registry.pg_refused_sql("j.org", 3)}"""
+# The jobs ready to apply, every namespace's, counted up to $2, and the seconds since the
+# last part of the oldest of them was recorded.
+_BACKLOG = f"""
+SELECT (SELECT count(*) FROM (SELECT 1 FROM loom.jobs j WHERE {_READY_JOB} LIMIT $2) c)
+        AS pending,
     (SELECT extract(epoch FROM clock_timestamp()
             - min(coalesce((j.payload->>'touched')::timestamptz, j.created_at)))
-     FROM loom.jobs j
-     WHERE j.kind = $1 AND j.state IN ('ready', 'running')
-       AND j.lease_until <> 'infinity') AS oldest
+     FROM loom.jobs j WHERE {_READY_JOB}) AS oldest
 """
 
 
@@ -484,11 +484,12 @@ async def hand_back(job: jobs.Job, reason: str, *, delay_s: float) -> None:
         raise jobs.JobLost(f"job {job.id} is no longer held under token {job.token}")
 
 
-async def backlog(cap: int) -> tuple[int, float | None]:
-    """The jobs ready to apply (`_BACKLOG`), counted up to `cap` + 1 so that more than
-    `cap` says the count stopped, and how many seconds the oldest of them has waited since
-    its last part was recorded (None for none)."""
-    row = await pg.fetchrow(_BACKLOG, KIND, int(cap) + 1)
+async def backlog(cap: int, left_out: Sequence[str]) -> tuple[int, float | None]:
+    """The jobs ready to apply (`_BACKLOG`) of every org but the `left_out` ones and the
+    deleted ones, counted up to `cap` + 1 so that more than `cap` says the count stopped,
+    and how many seconds the oldest of them has waited since its last part was recorded
+    (None for none)."""
+    row = await pg.fetchrow(_BACKLOG, KIND, int(cap) + 1, list(left_out))
     oldest = row["oldest"]
     return int(row["pending"]), None if oldest is None else max(float(oldest), 0.0)
 
@@ -506,16 +507,20 @@ async def due_age(after: datetime | None) -> float:
 
 
 class _LeasedWrites:
-    """A ClickHouse client whose every insert and statement is sent under `leased`; its
-    reads are the client's own."""
+    """The ClickHouse client methods the code store calls, its inserts and statements sent
+    under `leased` and its reads the client's own. It serves no other method, so a store
+    method that would write some other way fails rather than write past the lease."""
 
     def __init__(
         self, ch: Any, leased: Callable[[], contextlib.AbstractAsyncContextManager[None]]
     ) -> None:
         self._ch, self._leased = ch, leased
 
-    def __getattr__(self, name: str) -> Any:
-        return getattr(self._ch, name)
+    async def query_one(self, *args: Any, **kwargs: Any) -> Any:
+        return await self._ch.query_one(*args, **kwargs)
+
+    async def query_all(self, *args: Any, **kwargs: Any) -> Any:
+        return await self._ch.query_all(*args, **kwargs)
 
     async def insert(self, *args: Any, **kwargs: Any) -> None:
         async with self._leased():
@@ -532,22 +537,19 @@ def _index_store(leased: Callable[[], contextlib.AbstractAsyncContextManager[Non
 
 
 class JobBatches:
-    """The code store as the apply of a claimed `code_paths` job sees it
-    (`server.code.app.index.paths_apply`): the batch is the job, its parts are the ones
-    it recorded, read by the hash each recorded, and every ClickHouse write is sent under
-    the run's lease, renewed right before it (`leased`). The cursor and the paths applied
-    are saved in the job under its token; the outcome the apply settles is kept in `ended`
-    for the worker, which ends the job. Every other attribute is the code store's."""
+    """A claimed `code_paths` job as the apply reads and settles its batch
+    (`paths_apply.Batches`): its parts are the ones it recorded, read by the hash each
+    recorded, and its cursor and paths applied are saved in the job under its token; the
+    outcome the apply settles is kept in `ended` for the worker, which ends the job.
+    `index` is the code store the apply writes the index through, every ClickHouse write
+    sent under the run's lease, renewed right before it (`leased`)."""
 
     def __init__(self, held: jobs.Held, lease_s: float) -> None:
         self._held, self._lease_s = held, lease_s
-        self._repo = _index_store(self.leased)
+        self.index = _index_store(self.leased)
         self._parts: dict[int, pg_scip_jobs.Recorded] | None = None
         self._seqs: list[int] = []
         self.ended: tuple[str, str] | None = None
-
-    def __getattr__(self, name: str) -> Any:
-        return getattr(self._repo, name)
 
     @contextlib.asynccontextmanager
     async def leased(self) -> AsyncIterator[None]:
@@ -615,14 +617,11 @@ class JobBatches:
                 for s, payload in sorted(found.items())
             ]
         named = {s: p.payload_hash for s, p in wanted.items()}
-        return await self._repo.paths_parts_named(org, ns, batch_id, named)
+        return await self.index.paths_parts_named(org, ns, batch_id, named)
 
-    async def pending_paths_batches(
-        self, org: str = "", ns: str = "", **_: Any
-    ) -> list[PathsBatch]:
-        """The namespace form alone, which the apply reads to know whether an older batch
-        is ready (`_older_is_ready`): the oldest such job, by its creation."""
+    async def older_paths_batch_ready(self, org: str, ns: str, created_at: datetime) -> bool:
+        """Whether the namespace started a batch before this job's (`created_at`) that is
+        ready to apply (`older_ready`)."""
         if (org, ns) != (self._held.job.org, self._held.job.namespace):
             raise ValueError("the apply of a job reads its own namespace's batches")
-        older = await older_ready(self._held.job)
-        return [] if older is None else [cast(PathsBatch, {"created_at": older.created_at})]
+        return await older_ready(self._held.job) is not None

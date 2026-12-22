@@ -57,7 +57,7 @@ from server.code.domain.index.blame_range import sha_text
 from server.code.domain.index.compiler_tiers import state_value
 from server.code.domain.index.path_snapshot import PathsHeader
 from server.code.domain.index.repos import RepoConfig, externally_indexed, repo_for_namespace
-from server.code.domain.index.state import recorded_settings
+from server.code.domain.index.state import recorded_settings, recorded_stamps
 from server.code.store.index import CodeRepo, pg_paths_jobs, scip_objects, upload_jobs
 from server.code.store.index.paths_staging import PathsBatch
 from server.core import errors, leases, pg, pg_lease, rmt_carry
@@ -728,15 +728,18 @@ async def handle_code_paths_status(input: CodePathsStatusInput) -> CodePathsStat
     if shown is None and input.batch_id:
         raise NotFoundError(f"paths batch not found: {input.batch_id}")
     state = await repo.all_state(org, ns)
+    # every stage and family the last complete snapshot recorded, this build's or not
+    stages, families = recorded_stamps(state)
     out = CodePathsStatusOutput(
         format_version=path_snapshot.FORMAT_VERSION,
         shape=path_snapshot.shape_of(cfg) if cfg is not None and externally_indexed(cfg) else {},
         git_head=state_value(state, "git_head"),
         extractor_stamp=state_value(state, "extractor_stamp"),
-        stage_stamps={s: state_value(state, f"extractor_stamp_{s}") for s in STAGES},
+        stage_stamps={s: state_value(state, f"extractor_stamp_{s}") for s in STAGES} | stages,
         language_stamps={
             f: state_value(state, f"extractor_stamp_lang_{f}") for f in LANGUAGE_FAMILIES
-        },
+        }
+        | families,
         settings=recorded_settings(state),
     )
     if shown is None:

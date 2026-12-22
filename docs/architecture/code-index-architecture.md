@@ -955,11 +955,14 @@ delta applies only on the commit it follows, while no other shipment is half app
 at the extractor stamps (combined, per stage and per language family) and the row-shaping
 settings the entry records, with no heal of this deployment's recorded over them. A
 complete snapshot applies at any head and any stamps and, at its end, records its
-header's stamps and settings as the entry's (`index_shipment_settings` holds the
-settings). The entry's rows are therefore never of two extractors, and an external
-entry's stages count as converged on its recorded stamps whatever the running ones are.
-Only constructor coverage, which needs the running parser's constructor edges, compares
-with the running stamps; `code.index_status` names the stages and families that differ.
+header's stamps and settings as the entry's, whole: `index_shipment_stamps` holds the
+stage and language maps and `index_shipment_settings` the settings, each as canonical
+JSON, and a delta is compared with these rows. A stage or language family one build
+knows and another does not is thus recorded and compared alike by both. The entry's rows
+are therefore never of two extractors, and an external entry's stages count as converged
+on its recorded stamps whatever the running ones are. Only constructor coverage, which
+needs the running parser's constructor edges, compares with the running stamps;
+`code.index_status` names the stages and families that differ.
 
 An apply leaves two marks. Before it reads any part, the batch takes a cursor, after
 which it takes no part, so every pass reads the same bytes. Right before its first write
@@ -978,7 +981,10 @@ lease `code_paths_apply:<org>/<namespace>`. Under the Postgres authority a batch
 worker and claims the due jobs of its shard group's namespaces (`shards.claim_scope`), the
 namespace as the serial key, and each ClickHouse write goes under the job's lease, renewed
 for it, so an erasure's fence waits for the last insert. The apply reads each part by the
-hash its job recorded. The operations, refusals and alert are in
+hash its job recorded. A run that stops without settling its batch, at the budget, at a
+wait or 30 seconds before the pass's deadline would cancel it, hands the job back at its
+cursor, and a hand-back does not count toward the three runs a batch may stop in. The
+operations, refusals and alert are in
 [the operations](../operations/code-index-operations.md#the-apply-of-a-shipped-index).
 
 ## The extractor stamp
