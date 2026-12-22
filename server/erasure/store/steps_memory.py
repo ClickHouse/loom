@@ -33,7 +33,7 @@ from server.core.datetimes import naive_utc_now
 from server.core.hashing import hash_text
 from server.core.repo_base import _CHClient, _default_client
 from server.core.schema.preflight import ACCESS_DENIED, lacks
-from server.core.state_keys import scope_key, scope_of
+from server.core.state_keys import org_parts, scope_of
 from server.core.vectors.index import pg_state
 from server.core.vectors.index.state import fill_wait_sql
 from server.erasure.domain.scopes import ERASED
@@ -1780,14 +1780,12 @@ async def _scrub_link_cursors(
 ) -> None:
     """Rewrite the link worker's cursors that name an erased memory, and delete every
     older version of them: one not yet merged away may name it while the current one
-    does not. Of the per-repository checkpoints it reads those under `org`'s name as
-    `state_keys.scope_key` writes it and as it is, where a build that writes names as they
-    are keeps them: a name that holds `/` or `%` has the two spellings, and the read is
-    sent once for each. A checkpoint of another org under one of them is left, by the org
-    of the link it holds. No other checkpoint names a memory of this org, and every cursor
-    read costs a synchronous delete."""
+    does not. Of the per-repository checkpoints it reads those under each spelling of
+    `org`'s name (`state_keys.org_parts`). A checkpoint of another org under one of them
+    is left, by the org of the link it holds. No other checkpoint names a memory of this
+    org, and every cursor read costs a synchronous delete."""
     ch = ch or _default_client()
-    prefixes = dict.fromkeys((scope_key(_SEEN_PREFIX, org, ""), f"{_SEEN_PREFIX}{org}/"))
+    prefixes = [f"{_SEEN_PREFIX}{part}/" for part in org_parts(org)]
     rows: dict[str, dict[str, Any]] = {}
     # The worker writes the `_LINK_CURSOR_KEYS` cursors under the lease this step holds, and
     # only a sequential read is sure to see its last write of them: an older version read
@@ -1823,14 +1821,13 @@ async def _scrub_rescan_entries(
     """Under Postgres, the rescan entries under the org's name whose `after` names an
     erased memory read their range again from its start, and every older version of the
     entries read is deleted: one insert, and one delete for each group of entries a
-    parameter carries, however many entries there are. The name is spelled as
-    `code_link_keys.rescan_key` writes it and as it is, where a build that writes names as
-    they are keeps its entries: the read is sent once for each spelling. An entry of
-    another org under one of them keeps its `after`, by the org of the identity it holds.
+    parameter carries, however many entries there are. The entries are read under each
+    spelling of the org's name (`state_keys.org_parts`). An entry of another org under
+    one of them keeps its `after`, by the org of the identity it holds.
     The worker rescans from its start the scope a rewritten entry's key names, which can
     be another one's, and reads no entry whose key names none. An entry's key names a
     range, never a memory."""
-    prefixes = dict.fromkeys((rescan_key(org), f"{RESCAN_PREFIX}{org}/"))
+    prefixes = [f"{RESCAN_PREFIX}{part}/" for part in org_parts(org)]
     rows: list[dict[str, Any]] = []
     # The worker writes the entries under the lease this step holds, and a sequential read
     # sees its last write, so each version read is the newest: the delete keeps it alone.

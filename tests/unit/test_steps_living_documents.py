@@ -658,7 +658,10 @@ async def test_an_org_named_as_anothers_written_form_reaches_the_other_orgs_curs
     }
     ch = _stored(*cursors)
     await living_steps.scrub_anchor_cursors("a/b", {"docs"}, set(), ch=ch)
-    assert sorted(_rewritten(ch)) == ["retry/a%2Fb/repo", "seen/a%2Fb/repo"]
+    assert _rewritten(ch) == {
+        "seen/a%2Fb/repo": {"after": ["src/a.py", "f", "docs", "", ""]},
+        "retry/a%2Fb/repo": {"docs": [kept]},
+    }
     assert _older_dropped(ch) == [("retry/a%2Fb/repo", 4), ("seen/a%2Fb/repo", 4)]
 
 

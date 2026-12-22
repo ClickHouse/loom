@@ -258,7 +258,8 @@ async def test_a_checkpoint_under_either_spelling_of_the_org_loses_the_erased_me
     ch = _StateCH({k: _link(org) for k in keys})
     await steps._scrub_link_cursors(org, set(), "alice", ch)  # type: ignore[arg-type]
     assert ch.rewritten() == sorted((k, 6) for k in keys)
-    assert {json.loads(r["state_value"])["after"][-1] for r in ch.inserted} == {steps._NO_MEMORY}
+    scrubbed = {"after": [*_link(org)["after"][:-1], steps._NO_MEMORY]}
+    assert [json.loads(r["state_value"]) for r in ch.inserted] == [scrubbed, scrubbed]
     assert ch.kept() == sorted((k, 6) for k in keys)
     assert all(ch.sequential)
 

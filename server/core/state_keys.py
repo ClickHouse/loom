@@ -20,6 +20,15 @@ def key_part(name: str) -> str:
     return name.replace("%", "%25").replace("/", "%2F")
 
 
+def org_parts(org: str) -> tuple[str, ...]:
+    """The spellings of `org`'s part that a key of it can hold: as `key_part` writes it
+    and, where the name holds `/` or `%`, as the name is, which is how a build that
+    writes names as they are keeps its keys. A reader that must reach every key of the
+    org sends its read once for each. A key under the second spelling can be another
+    org's: `a/b` as it is opens the keys of an org `a` whose namespace starts with `b`."""
+    return tuple(dict.fromkeys((key_part(org), org)))
+
+
 def scope_key(prefix: str, org: str, namespace: str) -> str:
     """The key of (org, namespace) under `prefix`, which ends with `/`."""
     return f"{prefix}{key_part(org)}/{namespace}"

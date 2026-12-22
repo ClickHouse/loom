@@ -52,7 +52,7 @@ from server.core.ch import decision_reads, sequential_reads
 from server.core.ch_params import chunks, chunks_multi, rendered_width
 from server.core.datetimes import naive_utc_now
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
-from server.core.state_keys import scope_key
+from server.core.state_keys import org_parts
 from server.erasure.domain.scopes import ERASED, PERSON_COLUMNS
 from server.erasure.store import steps_held
 from server.erasure.store.census import _count_deadline
@@ -920,21 +920,14 @@ async def scrub_anchor_cursors(
     document, and a tombstone purge cursor that names one, go whole; the links leg's
     cursor starts the org over.
 
-    The `seen/` and `retry/` cursors are read under `org`'s name as
-    `state_keys.scope_key` writes it and as it is, where a build that writes names as they
-    are keeps them: a name that holds `/` or `%` has the two spellings, and the read is
-    sent once for each. A key under one of them can be another org's, and such a cursor
-    holds namespaces and addresses and no org: it is scrubbed as `org`'s, since leaving it
-    would keep an erased document's address where it is `org`'s. A focus item's key holds
-    its org as it is, and an item of another org under `org`'s prefix is left
+    The `seen/` and `retry/` cursors are read under each spelling of `org`'s name
+    (`state_keys.org_parts`). A key under one of them can be another org's, and such a
+    cursor holds namespaces and addresses and no org: it is scrubbed as `org`'s, since
+    leaving it would keep an erased document's address where it is `org`'s. A focus item's
+    key holds its org as it is, and an item of another org under `org`'s prefix is left
     (`anchor_check.focus_kind`)."""
     ch = ch or _default_client()
-    spellings = dict.fromkeys(
-        (
-            (scope_key("seen/", org, ""), scope_key("retry/", org, "")),
-            (f"seen/{org}/", f"retry/{org}/"),
-        )
-    )
+    spellings = [(f"seen/{part}/", f"retry/{part}/") for part in org_parts(org)]
     rows: dict[str, dict[str, Any]] = {}
     for seen, retry in spellings:
         found = await ch.query_all(

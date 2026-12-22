@@ -14807,24 +14807,34 @@ in ClickHouse as before.
      it.
      An erasure N-1 runs, while both builds serve or after a rollback, reads the
      keys N-1 writes and reaches no key N wrote for an org whose name holds `/` or
-     `%`. A key it does not reach keeps what it holds: a link's key with its memory
-     id or a document's address under `seen/`, documents' addresses under `retry/`,
-     a memory's identity under `rescan/`. N-1's code-link pass deletes N's `rescan/`
-     entries with its `seq/` keys, every version. A pass of N that rewrites or
-     clears a `seen/` or `retry/` key writes a new version of its row and deletes
-     none, so the older versions keep what they hold until a merge, and after a
-     rollback nothing rewrites the key. `loom erasure-re-verify` counts no row of
-     these keys, so it runs no step for them. Finish the rollout before an erasure
-     in such an org. Where N-1 ran one, file it again once N serves alone: a
-     namespace erasure then rewrites every cursor and entry whose current version
-     names the namespace, and a user erasure every memory links' `seen/` cursor of
-     the org and each `rescan/` entry that names the user. It deletes the older
-     versions of each memory links' key it reads and of each document anchors'
-     cursor it rewrites: an older version of a document anchors' `seen/` or
-     `retry/` cursor whose current version names no erased document, or is
-     cleared, stays until a merge. A user erasure's document anchors' step finds
-     the user's documents through the user's rows, which the first run deleted, so
-     the second rewrites no cursor for them.
+     `%`. A key it does not reach keeps what it holds: a link's key with its
+     memory id or a document's address under `seen/`, documents' addresses under
+     `retry/`, a memory's identity under `rescan/`. N-1's code-link pass deletes
+     N's `rescan/` entries with its `seq/` keys, every version. A pass of N that
+     rewrites or clears a `seen/` or `retry/` key writes a new version of its row
+     and deletes none, so the older versions keep what they hold until a merge,
+     and after a rollback nothing rewrites the key. `loom erasure-re-verify`
+     counts no row of these keys, so it runs no step for them. A caller's erasure
+     runs on the build that serves the call, and nothing records which one: once N
+     serves alone, file again each erasure of such an org that was requested while
+     both builds served or after a rollback. A namespace erasure then rewrites
+     every cursor and entry whose current version names the namespace, and a user
+     erasure every memory links' `seen/` cursor of the org and each `rescan/`
+     entry that names the user. It deletes the older versions of each memory
+     links' key it reads and of each document anchors' cursor it rewrites: an
+     older version of a document anchors' `seen/` or `retry/` cursor whose current
+     version names no erased document, or is cleared, stays until a merge. A user
+     erasure's document anchors' step finds the user's documents through the
+     user's rows, which the first run deleted, so the second rewrites no cursor
+     for them: their addresses stay on N's `seen/` and `retry/` cursors until a
+     pass rewrites the cursor and a merge drops its older versions.
+     N-1's keys of such an org stay. No pass of N reads, clears or deletes the
+     `seen/`, `retry/`, `unparsed/`, `recheck/` and `gate/` rows N-1 wrote for it,
+     and a link's key with its memory id, or a document's address, stays on one
+     until an erasure names it. N's erasure therefore reads under the name as it is, with its reach
+     into another org's `seen/` and `retry/` cursors, in every later build too: a
+     build can drop that read once one removes N-1's rows of such orgs, and none
+     does.
      `tests/unit/test_state_keys.py`,
      `tests/unit/test_memory_code_link_cursors_pg.py`,
      `tests/unit/test_anchor_follow_subject.py`, `tests/unit/test_anchor_subject.py`,
