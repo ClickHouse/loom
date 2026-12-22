@@ -25,6 +25,7 @@ from server.cli.code_run import _identity, _local_entry, _note, _repo_cfg, code_
 from server.code.app.index.edge_pass import EDGES_OWED_KEY, FIRST_INDEX, edge_source, owed_reason
 from server.code.store.index.repair_evidence import capture_repair
 from server.core.background import gather_or_cancel
+from server.core.ch import sequential_reads
 from server.llm import customer
 
 if TYPE_CHECKING:
@@ -492,8 +493,9 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
     cursor_key = f"backfill_cursor:index{suffix}"
     owed_key = f"{EDGES_OWED_KEY}{suffix}"
     mode = "repair" if repair else "twin" if suffix else "backfill"
-    done_upto = "" if repair else await repo.get_state(org, ns, cursor_key)
-    on_record = "" if repair else await repo.get_state(org, ns, owed_key)
+    with sequential_reads():  # as the worker reads them: never a replica's older copy
+        done_upto = "" if repair else await repo.get_state(org, ns, cursor_key)
+        on_record = "" if repair else await repo.get_state(org, ns, owed_key)
     recorded = owed_reason(on_record)
     owed_in_one_process = _edge_pass(args, done_upto, recorded, side_by_side=False)
     # A chunk with a live row under the run's label is not embedded again.
@@ -559,7 +561,8 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
         await _close_index(repo, counters, org, ns, model_name, started, head, mode)
         _say_unwritten(head, lost)
         return 1
-    if second is not None and not repair:
+    # A sample's pass resolved its own files only: the whole tree's pass stays owed.
+    if second is not None and not repair and not args.limit:
         # The pass ran to its end and every write landed. A file that failed in it is
         # counted and named, and does not keep the pass owed, whatever raised (its own
         # content, or a read that timed out) and whatever the exit code: a file that
@@ -976,7 +979,6 @@ async def _edge_round(
 ) -> str:
     """Edges-only batches into `counters`, across `workers` when the run has them, their
     reads sequential if asked: "" once written, else why the run stops."""
-    from server.core.ch import sequential_reads
 
     if workers is not None:
         for part in await workers.edge_batches(batches, sequential=sequential):
@@ -1086,7 +1088,6 @@ async def _republish_counts(repo: Any, org: str, ns: str) -> None:
     replica that serves the read. The counts row is written last and only once the
     coverage row is: while it trails the chunk table, the next embed phase
     republishes both."""
-    from server.core.ch import sequential_reads
 
     with sequential_reads():
         try:
@@ -1229,8 +1230,10 @@ async def _first_index_commit(
 
     if await repo.get_state(org, ns, "git_head"):
         return head
-    pinned = str(await repo.get_state(org, ns, HEAD_KEY) or "")
-    if pinned != head and await repo.get_state(org, ns, CURSOR_KEY):
+    with sequential_reads():
+        pinned = str(await repo.get_state(org, ns, HEAD_KEY) or "")
+        cursor = await repo.get_state(org, ns, CURSOR_KEY)
+    if pinned != head and cursor:
         if pinned and not chosen:
             # the run's own namespace, which a fallback entry's config does not name
             addressed = replace(cfg, org=org, namespace=ns)

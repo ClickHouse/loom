@@ -41,6 +41,7 @@ from server.code.app.index.pass_stream import ingest_round_robin
 from server.code.domain.index.repo_documents import STATE_KEY as REPO_DOCUMENTS_KEY
 from server.code.store.index.repair_evidence import RetiredRow, capture_repair
 from server.core import governance_journal, leases, org_registry, pg, pg_registry
+from server.core.ch import sequential_reads
 from server.core.errors import caller_text
 from server.llm import customer
 from server.settings import settings
@@ -422,7 +423,8 @@ async def _bootstrap_leg(plan: RepoPass, result: CodeIngestResult, budget: PassB
     from server.code.app.index.bootstrap import CURSOR_KEY, first_index_head, index_slice
 
     head = await first_index_head(plan.cfg, plan.repo, plan.head)  # may reset the cursor
-    cursor = await plan.repo.get_state(plan.cfg.org, plan.cfg.namespace, CURSOR_KEY)
+    with sequential_reads():  # the reset just written, not a replica's older cursor
+        cursor = await plan.repo.get_state(plan.cfg.org, plan.cfg.namespace, CURSOR_KEY)
     before = int(cursor) if str(cursor).isdigit() else 0
     with git_text_source(plan.cfg.git_dir, head):
         progress = await index_slice(plan.cfg, plan.repo, head, stop_after=budget.stop_after)

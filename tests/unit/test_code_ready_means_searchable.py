@@ -18,6 +18,7 @@ import pytest
 
 from server.code.app.index import bootstrap as bs
 from server.code.app.index import edge_pass
+from server.core.ch import sequential_reads_active
 from server.settings import settings
 from tests.unit.code_fixtures import repo_config
 
@@ -166,7 +167,7 @@ def _wire(
     async def ingest_file(repo: Any, org: str, ns: str, **kw: Any) -> Any:
         calls.append(kw)
         embedded = 1 if kw.get("embedder") is not None and provider_answers else 0
-        return SimpleNamespace(embedded=embedded, embed_stubs=1 - embedded)
+        return SimpleNamespace(embedded=embedded, embed_stubs=1 - embedded, error="")
 
     async def stamps(repo: Any, org: str, ns: str) -> None:
         repo.state["stamps"] = "recorded"
@@ -381,6 +382,7 @@ def test_a_failed_file_is_tried_again_after_the_budget_ran_out(
         clock[0] = 10.0  # the budget runs out inside the first round
         if path == "a.cpp":
             raise RuntimeError("read timed out")
+        return SimpleNamespace(error="")
 
     monkeypatch.setattr(ing, "ingest_file", ingest_file)
     # the process clock: the slice rounds and the edge pass both read it
@@ -406,6 +408,7 @@ def test_a_file_that_fails_in_the_edge_pass_is_tried_again_then_reported(
         tried.append(path)
         if path == "a.cpp" and tried.count(path) <= failures:
             raise RuntimeError("read timed out")
+        return SimpleNamespace(error="")
 
     monkeypatch.setattr(ing, "ingest_file", ingest_file)
     repo = _Repo()
@@ -414,6 +417,87 @@ def test_a_file_that_fails_in_the_edge_pass_is_tried_again_then_reported(
     assert sorted(tried) == ["a.cpp", "a.cpp", "b.cpp"]
     assert progress.get("edge_errors", 0) == errors
     assert progress["stage"] == "ready"  # a file that always fails does not hold the index
+
+
+def test_a_file_whose_edge_extraction_returned_an_error_is_tried_again_then_reported(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`ingest_file` returns a parse or extraction failure in its stats, not raised."""
+    from server.code.app.index import ingest as ing
+
+    _wire(monkeypatch, ["a.cpp", "b.cpp"], _Real())
+    tried: list[str] = []
+
+    async def ingest_file(_repo: Any, _o: str, _n: str, *, path: str, **_kw: Any) -> Any:
+        tried.append(path)
+        return SimpleNamespace(error="edges: parse failed" if path == "a.cpp" else "")
+
+    monkeypatch.setattr(ing, "ingest_file", ingest_file)
+    repo = _Repo()
+    repo.state[bs.CURSOR_KEY] = "2"
+    progress = asyncio.run(bs.index_slice(_cfg(), repo, "f" * 40))
+    assert sorted(tried) == ["a.cpp", "a.cpp", "b.cpp"]
+    assert progress["edge_errors"] == 1
+
+
+class _LaggingRepo(_Repo):
+    """A replica behind this process's writes answers the reads that are not sequential."""
+
+    def __init__(self, stale: dict[str, str]) -> None:
+        super().__init__()
+        self.stale = stale
+
+    async def get_state(self, org: str, ns: str, key: str) -> str:
+        if key in self.stale and not sequential_reads_active():
+            return self.stale[key]
+        return await super().get_state(org, ns, key)
+
+
+def test_a_first_index_started_over_reads_its_reset_cursor_back(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A force-push dropped the pinned commit: a replica that still holds the old cursor
+    would make the slice skip the new tree's files and resolve their edges alone."""
+    from server.code.app.index import gitrepo
+
+    async def is_ancestor(_git_dir: str, _a: str, _b: str) -> bool:
+        return False
+
+    monkeypatch.setattr(gitrepo, "is_ancestor", is_ancestor)
+    calls = _wire(monkeypatch, ["a.cpp"], _Real())
+    repo = _LaggingRepo({bs.CURSOR_KEY: "1"})
+    repo.state |= {bs.HEAD_KEY: "c" * 40, bs.CURSOR_KEY: "1"}
+    for _ in range(2):
+        head = asyncio.run(bs.first_index_head(_cfg(), repo, "f" * 40))
+        asyncio.run(bs.index_slice(_cfg(), repo, head))
+        if "git_head" in repo.state:
+            break
+    assert _passes(calls) == (["a.cpp"], ["a.cpp"])
+    assert repo.state["git_head"] == "f" * 40
+
+
+@pytest.mark.parametrize("start", ["queued", "cloning"])
+def test_a_first_index_stopped_after_its_watermark_leaves_a_stage_the_next_pass_settles(
+    monkeypatch: pytest.MonkeyPatch, start: str
+) -> None:
+    """A one-file entry finishes both phases in one slice; the pass stops while it
+    clears the edge pass's position, after the watermark."""
+    _wire(monkeypatch, ["a.cpp"], _Real())
+
+    class _Stops(_Repo):
+        async def set_state(
+            self, org: str, ns: str, key: str, value: str, detail: str = ""
+        ) -> None:
+            if key == edge_pass.EDGES_OWED_KEY and not value and "git_head" in self.state:
+                raise TimeoutError("cleanup timed out")
+            await super().set_state(org, ns, key, value, detail)
+
+    repo = _Stops(embeddable=1, embedded=1)
+    repo.state[bs.STAGE_KEY] = start
+    with pytest.raises(TimeoutError):
+        asyncio.run(bs.index_slice(_cfg(), repo, "f" * 40, max_files=2))
+    assert repo.state["git_head"] == "f" * 40
+    assert asyncio.run(bs.maybe_finish_embedding(_cfg(), repo)) == "ready"
 
 
 def test_rows_a_failed_write_left_out_keep_the_edge_pass_where_it_was(
@@ -633,15 +717,6 @@ def test_the_ingest_pass_moves_embedding_to_ready_when_covered() -> None:
     n = len(repo.stages)
     assert asyncio.run(bs.maybe_finish_embedding(_cfg(), repo)) == ""
     assert len(repo.stages) == n
-
-
-def test_the_ingest_pass_settles_an_indexing_stage_a_slice_left_beside_the_watermark() -> None:
-    """A slice a pass planned before a backfill's watermark landed wrote `indexing` after
-    it; no slice runs beside a watermark again, so the pass settles it from the coverage."""
-    repo = _Repo(embeddable=100, embedded=100)
-    repo.state[bs.STAGE_KEY] = "indexing"
-    assert asyncio.run(bs.maybe_finish_embedding(_cfg(), repo)) == "ready"
-    assert repo.state[bs.STAGE_KEY] == "ready"
 
 
 def test_the_ingest_pass_leaves_a_queued_entry_alone() -> None:

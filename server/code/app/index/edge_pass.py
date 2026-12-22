@@ -133,7 +133,8 @@ def _position(owed: str) -> _Position:
 async def owe_edge_pass(repo: Any, org: str, ns: str) -> None:
     """Before files are indexed: record the pass, from its start, unless it is recorded
     so. The files can define what an already resolved one uses."""
-    owed = await repo.get_state(org, ns, EDGES_OWED_KEY)
+    with sequential_reads():
+        owed = await repo.get_state(org, ns, EDGES_OWED_KEY)
     if not owed or ":" in owed:
         await repo.set_state(org, ns, EDGES_OWED_KEY, owed_reason(owed) or FIRST_INDEX)
 
@@ -207,7 +208,7 @@ class _Resolver:
 
         async with self.sem:
             try:
-                await ingest_file(
+                stats = await ingest_file(
                     reads,
                     self.cfg.org,
                     self.cfg.namespace,
@@ -222,6 +223,10 @@ class _Resolver:
             except Exception as e:  # noqa: BLE001 — per-file, keep going
                 self.failed.append(path)
                 logger.warning("edge pass: %s %s: %s", self.cfg.label, path, e)
+                return
+        if stats.error:  # a parse or an extraction that failed is returned, not raised
+            self.failed.append(path)
+            logger.warning("edge pass: %s %s: %s", self.cfg.label, path, stats.error)
 
 
 async def edges_slice(
@@ -242,7 +247,8 @@ async def edges_slice(
     from server.code.store.index import version_now
 
     org, ns = cfg.org, cfg.namespace
-    at = _position(await repo.get_state(org, ns, EDGES_OWED_KEY))
+    with sequential_reads():
+        at = _position(await repo.get_state(org, ns, EDGES_OWED_KEY))
     # Another process may have built the rows this one cached, the rebinding's too.
     forget_index_reads()
     files = _Resolver(

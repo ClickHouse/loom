@@ -674,8 +674,11 @@ async def first_index_head(cfg: Any, repo: Any, tip: str) -> str:
     from server.code.app.index import gitrepo
 
     org, ns = cfg.org, cfg.namespace
-    pinned = str(await repo.get_state(org, ns, HEAD_KEY) or "")
-    cursor = await repo.get_state(org, ns, CURSOR_KEY)
+    # Every read of the pin, the cursor and the owed pass is sequential: a replica that
+    # has not seen a reset would hand back the cursor of the tree it replaced.
+    with sequential_reads():
+        pinned = str(await repo.get_state(org, ns, HEAD_KEY) or "")
+        cursor = await repo.get_state(org, ns, CURSOR_KEY)
     if not cursor:
         pinned = ""  # it counts no file: a sample run or a stopped one left it
     contained = await gitrepo.is_ancestor(cfg.git_dir, pinned, tip) if pinned else False
@@ -717,7 +720,8 @@ async def index_slice(
     org, ns = cfg.org, cfg.namespace
     limit = max_files or settings.code_bootstrap_files_per_pass
     paths = headers_first(await gitrepo.ls_tree(cfg.git_dir, head, cfg.path_prefixes))
-    cursor = await repo.get_state(org, ns, CURSOR_KEY)
+    with sequential_reads():
+        cursor = await repo.get_state(org, ns, CURSOR_KEY)
     start = int(cursor) if cursor.isdigit() else 0
     total = len(paths)
     model_name = get_embedder().model_name
@@ -945,9 +949,13 @@ async def record_backfill_stamps(repo: Any, org: str, ns: str) -> None:
 
 
 async def _finish(repo: Any, org: str, ns: str, head: str, total: int) -> str:
-    """Every edge resolved: watermark, stamps, then `ready` when the vector leg
-    already covers the chunks (a slice embedded inline), else `embedding`
-    with the coverage; `maybe_finish_embedding` moves it on later."""
+    """Every edge resolved: `embedding`, the watermark, the stamps, then `ready` when
+    the vector leg already covers the chunks (a slice embedded inline), else `embedding`
+    with the coverage; `maybe_finish_embedding` moves it on later. The stage is written
+    before the watermark, as a full backfill writes it: a pass that stops after the
+    watermark leaves a stage the next pass settles, since no slice runs beside a
+    watermark."""
+    await set_stage(repo, org, ns, "embedding", total=total, head=head[:12])
     await repo.set_state(org, ns, "git_head", head, detail="bootstrap")
     await repo.set_state(org, ns, CURSOR_KEY, "")
     await repo.set_state(org, ns, EDGES_OWED_KEY, "")
@@ -1021,12 +1029,10 @@ async def settle_embedding_stage(repo: Any, org: str, ns: str) -> str:
 async def maybe_finish_embedding(cfg: Any, repo: Any) -> str:
     """Called by the ingest pass for a self-service entry whose first index is
     built: while the stage is `embedding`, re-read the coverage and either
-    move to `ready` or refresh the percentage the card shows. An `indexing` stage
-    is settled the same way: a first-index slice a pass planned before the watermark
-    landed wrote it, and no first-index slice runs beside a watermark again. Returns
-    the stage after the call ("" when the entry is in neither stage)."""
+    move to `ready` or refresh the percentage the card shows. Returns the stage
+    after the call ("" when the entry is not in that stage)."""
     stage = await repo.get_state(cfg.org, cfg.namespace, STAGE_KEY)
-    if stage not in ("embedding", "indexing"):
+    if stage != "embedding":
         return ""
     new_stage = await _write_embed_stage(repo, cfg.org, cfg.namespace)
     if new_stage == "ready":

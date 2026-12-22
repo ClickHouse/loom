@@ -508,6 +508,37 @@ def test_a_full_run_after_a_completed_sample_moves_the_worker_s_stage_on(
     assert store.state["bootstrap_stage"] == "ready"
 
 
+def test_a_sample_keeps_the_whole_tree_s_edge_pass_owed(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    """A sample resolves its own files' edges only. Stopped before it clears its cursor,
+    it leaves the worker's cursor at the end of the tree: the full run after it indexes
+    nothing, so the owed pass is what still resolves the other files."""
+    store, plan = _harness(monkeypatch, tmp_path, ["a.py", "b.py"])
+    store.state |= {
+        "backfill_cursor:index": "2",
+        "backfill_head:index": "f" * 40,
+        "backfill_edges_owed:index": "first-index",
+        "bootstrap_stage": "indexing",
+    }
+    set_state = store.set_state
+
+    async def stops_at_the_cursor(org: str, ns: str, key: str, value: str, **k: Any) -> None:
+        if key == "backfill_cursor:index" and not value:
+            raise _Interrupted("cursor")
+        await set_state(org, ns, key, value, **k)
+
+    store.set_state = stops_at_the_cursor  # type: ignore[method-assign]
+    with pytest.raises(_Interrupted):
+        _backfill(limit=1)
+    assert store.state["backfill_edges_owed:index"] == "first-index"
+    store.set_state = set_state  # type: ignore[method-assign]
+    passes = plan["edges"]
+    assert _backfill() == 0
+    assert plan["batches"] == [] and plan["edges"] == passes + 1
+    assert store.state["git_head"] == "f" * 40
+
+
 def test_a_file_that_fails_in_the_edge_pass_does_not_keep_the_pass_owed(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Any
 ) -> None:
