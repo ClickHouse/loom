@@ -820,6 +820,7 @@ def _first_version(row: dict[str, Any], *, value: str, **fields: Any) -> dict[st
         "source_trace": "pipeline:set_from_messages",
         "actor": "",
         "source_class": "extracted",
+        "evidence_class": "",
         "memory_id": row["memory_id"],
         "version": row["version"],
         "status": "active",
@@ -1409,9 +1410,9 @@ async def test_every_plane_keeps_the_local_reranker(
 
     scored: list[str] = []
 
-    async def local(alias: str, query: str, candidates: list[Any], **kw: Any) -> list[Any]:
+    async def local(alias: str, query: str, candidates: list[Any], **kw: Any) -> Any:
         scored.append(alias)
-        return candidates
+        return rerank_mod.RerankOutcome(candidates, "applied")
 
     async def namespace_rerank(org: str, ns: str) -> tuple[str, str]:
         return ("builtin:local", "")
