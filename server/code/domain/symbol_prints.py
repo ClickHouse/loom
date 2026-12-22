@@ -155,11 +155,11 @@ _SIGNS: Final = frozenset("-+")
 # or between `<<-EOT` and `<< -EOT`, reads unchanged.
 _BEFORE_SIGN: Final = frozenset("=<>*/")
 # over the lines before they are folded, so a string ends at its line: a string, and
-# whitespace with punctuation on either side of it, which `_kept` drops unless it is
-# between two operator characters that can join. Each whitespace alternative matches a
-# run only from its first character (`(?<!` before a possessive `\s++`): one free to
-# start inside a run would read the rest of it again from each of its characters,
-# quadratic in a run between two words, which neither matches
+# whitespace with punctuation on either side of it, which `_kept` drops, or keeps between
+# two operator characters. Each whitespace alternative matches a run only from its first
+# character (`(?<!` before a possessive `\s++`): one free to start inside a run would
+# read the rest of it again from each of its characters, quadratic in a run between two
+# words, which neither matches
 _LAYOUT: Final = {
     language: re.compile(
         f"(?P<string>{_strings(COMMENT_SYNTAX[language])})"
@@ -201,8 +201,9 @@ def _folded(text: str) -> str:
 
 def _kept(m: re.Match[str]) -> str:
     """What `_LAYOUT` matched, as a print holds it: a string as written, and whitespace
-    beside punctuation dropped, but kept between two operator characters that can join
-    one operator (`i++ + j` is not `i + ++j`)."""
+    beside punctuation dropped, but kept between any two operator characters, as two can
+    join one operator (`i++ + j` is not `i + ++j`), unless a sign follows one of
+    `_BEFORE_SIGN`."""
     if m.group("string") is not None:
         return m.group()
     text, start, end = m.string, m.start(), m.end()

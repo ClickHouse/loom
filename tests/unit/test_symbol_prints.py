@@ -6,13 +6,13 @@ changed moves it, and a child renamed or given another head moves the members pr
 A defect these fail on: a comment marker inside a string read as a comment, a rename read
 as a change of any print but the text's own, a space beside punctuation read as a change
 where the language's lexer ignores it, an operator before a sign included (or dropped
-inside a string, between two operators that can join, or in a language where it separates
-arguments or operators), a whitespace run that costs more than linear time to print, a
-string read past its line, a head read from an attribute or from a name or a bracket
-quoted in one, cut inside a wrapped parameter list or run into an expression body, a SQL
-function's head cut before its parameters, a child's body counted in its container's own
-print, a child of a child counted as the container's, or a comment that shifts the lines
-after it."""
+inside a string, between two words, between two operators that can join, or in a language
+where it separates arguments or operators), a whitespace run that costs more than linear
+time to print, a string read past its line, a head read from an attribute or from a name
+or a bracket quoted in one, cut inside a wrapped parameter list or run into an expression
+body, a SQL function's head cut before its parameters, a child's body counted in its
+container's own print, a child of a child counted as the container's, or a comment that
+shifts the lines after it."""
 
 from __future__ import annotations
 
@@ -108,7 +108,7 @@ _HEREDOC = (
     "    }\n}\n"
 )
 _COUNTER = (
-    "public class Counter {\n    public int Next() => i++ + j;\n"
+    "public class Counter {\n    bool on = !off;\n    public int Next() => i++ + j;\n"
     "    public int Prev() => i - -1;\n}\n"
 )
 # an operator before a sign, which no lexer here joins into one operator
@@ -213,8 +213,8 @@ _EDITS = [
     ("s.prisma", "http://example.com", "http://example.org", _OWN),
     ("s.graphql", "use # cents", "use # pennies", _OWN),
     ("A.cs", "http://example.com", "http://example.org", _OWN),
-    # a space inside a string is text, and so is one where it separates a call's
-    # arguments or is prose
+    # a space inside a string is text, and so is one where it separates two words, a call's
+    # arguments or two operator characters, or is prose
     ("s.graphql", "use # cents", "use #cents", _OWN),
     ("db/o.sql", "AND id", "ANDid", _OWN),  # two words: `NOT NULL` is not `NOTNULL`
     ("a.rb", "@closed = true", "@closed=true", _BODY),
@@ -224,6 +224,7 @@ _EDITS = [
     ("n.php", "array( 1, 2 )", "array( 1, 3 )", _OWN),
     ("N.cs", "i++ + j", "i + ++j", _BODY),  # two operators, not `i+++j` either way
     ("N.cs", "i - -1", "i --1", _BODY),  # `-` joins a sign after it: `--` is one operator
+    ("N.cs", "on = !off", "on =!off", _OWN),  # kept, though `=!` joins no operator
     # a child's body edited: the container's own print keeps
     ("a.proto", "int32 qty = 1;", "int64 qty = 1;", _BODY),
     ("A.cs", "closed = true;", "closed = reason != null;", _BODY),
@@ -441,7 +442,7 @@ _PINNED = {
     "A.kt": "bd89376ab78d2a9c",
     "C.cs": "f9b6b5786d4af7e8",
     "G.cs": "637033a82f5c97ad",
-    "N.cs": "e2c459f9fd7abffe",
+    "N.cs": "05689f01edfea6d3",
     "O.cs": "a66f4a147d7e5536",
     "R.kt": "c684b7a40bf9c91c",
     "RO.kt": "a3cd9fbad30596bd",

@@ -2244,16 +2244,17 @@ those children alone. Every print but the text writes the definition's own name 
 definition renamed with no other edit keeps them. Where whitespace beside punctuation is
 layout (SQL, proto, Thrift, Prisma, FlatBuffers, GraphQL, C#, Kotlin, PHP, Jsonnet, HCL)
 every print but the text drops it outside strings, so `id : ID!` prints as `id:ID!`, and
-keeps a space between two operator characters that can join one operator (`i++ + j` is not
-`i + ++j`): not one after `=`, `<`, `>`, `*` or `/` before a sign, so `x = -1` prints as
-`x=-1`. Two joins are read as layout all the same, a known limit: PostgreSQL joins a sign
-to an operator that holds one of `~`, `!`, `@`, `#`, `%`, `^`, `&`, `|`, `?` or a backtick
-(such as `!=`, `@>` or `~=`), and HCL's `<<-` opens a heredoc, so a statement edited
-between `!= -1` and `!=-1` reads unchanged, and so does `<<-EOT` edited to `<< -EOT`. A
-string ends at its line, so the text of a heredoc (PHP, HCL), a Jsonnet `|||` block, a SQL
-`$$` body and the lines of a multi-line string after its first lose the spaces too. Ruby,
-the shell, Swift, Scala, YAML and markup keep them, as a space there can separate
-arguments or tokens (`empty_? : Boolean` is not `empty_?: Boolean` in Scala). A head runs
+keeps a space between any two operator characters, as two can join one operator (`i++ + j`
+is not `i + ++j`), also where they join none (`x = !y` prints apart from `x =!y`), but not
+one after `=`, `<`, `>`, `*` or `/` before a sign, so `x = -1` prints as `x=-1`. Two joins
+are read as layout all the same, a known limit: PostgreSQL joins a sign to an operator
+that holds one of `~`, `!`, `@`, `#`, `%`, `^`, `&`, `|`, `?` or a backtick (such as `!=`,
+`@>` or `~=`), and HCL's `<<-` opens a heredoc, so a statement edited between `!= -1` and
+`!=-1` reads unchanged, and so does `<<-EOT` edited to `<< -EOT`. A string ends at its
+line, so the text of a heredoc (PHP, HCL), a Jsonnet `|||` block, a SQL `$$` body and the
+lines of a multi-line string after its first lose the spaces too. Ruby, the shell, Swift,
+Scala, YAML and markup keep them, as a space there can separate arguments or tokens
+(`empty_? : Boolean` is not `empty_?: Boolean` in Scala). A head runs
 from the definition's first line through the attribute and annotation lines before
 the line naming it (`[HttpGet]`, `@Throws(...)`), on through the lines a parameter list
 stays open over, and stops at the body: `{`, `=>`, or `=` after the parameter list
