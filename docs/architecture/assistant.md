@@ -972,7 +972,7 @@ requires an approved maintenance window and a separately reviewed rollback plan.
 
 An answer from a build before `searched` and `coverage` carries neither, and the SDKs
 read them as empty and null; a ledger row such a build writes lacks the answer's facts
-([rule 608](rolling-upgrades.md)).
+([rule 609](rolling-upgrades.md)).
 
 The analyst's main profile is at version 11, whose statements start with the operator's
 profile. A build at version 10 never writes over it, so during the roll the inherited

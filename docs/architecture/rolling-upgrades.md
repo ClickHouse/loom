@@ -13393,7 +13393,7 @@ in ClickHouse as before.
      `tests/unit/test_parked_refs.py` checks that N serves the alternates the caller
      still reads, and the mixed-version gate does not check this rule.
 
-608. **What an answer searched** (no migration; wire change). N's `assistant.ask`, its
+609. **What an answer searched** (no migration; wire change). N's `assistant.ask`, its
      whole chat response and its stream's `loom.citations` event carry `searched` and
      `coverage`. N-1 sends neither, and N's Python and TypeScript SDKs read them as
      empty and null. N's Python, TypeScript, Rust and Go SDK readers skip a `loom.*`
