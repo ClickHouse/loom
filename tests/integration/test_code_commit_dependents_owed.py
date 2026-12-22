@@ -1,0 +1,217 @@
+"""A commit's dependents step is owed until it runs.
+
+The commit walk writes a commit's files in rounds, then re-resolves the untouched files
+whose names the commit changed. A worker that dies between the writes and that step,
+a commit sliced across passes, and a step that fails all used to lose it: the rerun
+compares the files against their own rows and finds no change. Each round now records
+its paths' symbols before it writes them (code_index_state `dependents_owed`), and the
+step takes its delta from the rows against that record. Against the live database, a
+real git repository and the real commit walk; skips without LOOM_CH_HOST.
+"""
+
+from __future__ import annotations
+
+import os
+import subprocess
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from tests.integration._resources import unique_org
+from tests.unit.code_fixtures import repo_config
+
+pytestmark = pytest.mark.asyncio
+
+_LIB = b"namespace DB {\nint other() { return 1; }\n}\n"
+_LIB_HELPER = b"namespace DB {\nint other() { return 1; }\nint helper() { return 2; }\n}\n"
+_CALLER = b"namespace DB {\nint run0() { return helper(); }\n}\n"
+
+
+class _Killed(BaseException):
+    """The worker dies: nothing after this point runs, no handler catches it."""
+
+
+def _git(work: Path, *args: str) -> str:
+    return subprocess.run(
+        ["git", "-C", str(work), "-c", "user.name=t", "-c", "user.email=t@example.com", *args],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+
+
+def _commit(work: Path, files: dict[str, bytes]) -> str:
+    for path, body in files.items():
+        (work / path).parent.mkdir(parents=True, exist_ok=True)
+        (work / path).write_bytes(body)
+    _git(work, "add", "-A")
+    _git(work, "commit", "-qm", "change")
+    return _git(work, "rev-parse", "HEAD")
+
+
+@pytest.fixture
+async def env(ch_client: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
+    from server.code.store.index import CodeRepo
+    from server.core.ch import get_client
+    from server.embedding.fake import FakeNGramEmbedder
+    from server.settings import settings
+
+    await get_client().connect()
+    _git(tmp_path, "init", "-q")
+    embedder = FakeNGramEmbedder(dim=settings.embedding_dim)
+    monkeypatch.setattr("server.embedding.embedder.get_embedder", lambda: embedder)
+    monkeypatch.setattr(settings, "code_ingest_dependents_enabled", True)
+    monkeypatch.setattr(settings, "code_closure_repair_enabled", True)
+    monkeypatch.setattr(settings, "code_context_description_enabled", False)
+    cfg = repo_config(
+        org=unique_org("commit-deps"),
+        namespace=f"code-commit-{os.urandom(4).hex()}",
+        git_dir=str(tmp_path / ".git"),
+        path_prefixes=("src/",),
+        embed_reuse_from="",
+    )
+    repo = CodeRepo()
+    first = _commit(tmp_path, {"src/lib.cpp": _LIB, "src/caller0.cpp": _CALLER})
+    for path in ("src/lib.cpp", "src/caller0.cpp"):
+        from server.code.app.index.gitrepo import show_file
+        from server.code.app.index.ingest import ingest_file
+
+        await ingest_file(
+            repo,
+            cfg.org,
+            cfg.namespace,
+            path=path,
+            source=await show_file(cfg.git_dir, first, path),
+            commit_sha=first,
+            embedding_model=embedder.model_name,
+            embedder=embedder,
+        )
+    await repo.set_state(cfg.org, cfg.namespace, "git_head", first)
+    return repo, cfg, tmp_path, first
+
+
+def _stream(repo: Any, cfg: Any, base: str, sha: str) -> Any:
+    from server.code.app.index.pass_budget import CodeIngestResult
+    from server.code.app.index.pass_stream import CommitStream
+
+    return CommitStream(cfg, repo, sha, base, [sha], CodeIngestResult())
+
+
+async def _step(repo: Any, cfg: Any, base: str, sha: str) -> Any:
+    stream = _stream(repo, cfg, base, sha)
+    landed = await stream.step()
+    return landed, stream.result
+
+
+async def _bound(repo: Any, cfg: Any) -> tuple[int, list[str]]:
+    """The caller's edges into DB::helper, and its declined callee names."""
+    (row,) = await repo.symbols_by_name(cfg.org, cfg.namespace, "DB::helper")
+    edges = await repo.live_edges_for_path(cfg.org, cfg.namespace, "src/caller0.cpp", "treesitter")
+    misses = await repo.live_call_misses_for_path(cfg.org, cfg.namespace, "src/caller0.cpp")
+    return (
+        sum(1 for e in edges if e["to_symbol_id"] == row["symbol_id"]),
+        [m["callee_name"] for m in misses],
+    )
+
+
+async def _git_head(repo: Any, cfg: Any) -> str:
+    return str(await repo.get_state(cfg.org, cfg.namespace, "git_head"))
+
+
+async def test_a_clean_commit_binds_the_untouched_callers_site_and_clears_the_record(env) -> None:
+    from server.code.app.index import dependents
+
+    repo, cfg, work, first = env
+    head = _commit(work, {"src/lib.cpp": _LIB_HELPER})  # caller0.cpp untouched
+
+    landed, result = await _step(repo, cfg, first, head)
+
+    assert landed is True and result.errors == []
+    assert await _bound(repo, cfg) == (1, [])
+    assert result.closure_resolved == 1
+    assert await dependents.read_owed(repo, cfg.org, cfg.namespace) == {}
+
+
+async def test_a_worker_killed_before_the_step_binds_the_caller_on_the_rerun(
+    env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.code.app.index import dependents, pass_commit
+
+    repo, cfg, work, first = env
+    head = _commit(work, {"src/lib.cpp": _LIB_HELPER})
+
+    async def killed(*_a: Any, **_k: Any) -> Any:
+        raise _Killed
+
+    with monkeypatch.context() as m:
+        m.setattr(pass_commit, "resolve_dependents", killed)
+        with pytest.raises(_Killed):
+            await _step(repo, cfg, first, head)
+    assert await _bound(repo, cfg) == (0, ["helper"]), "the commit's rows are durable"
+    assert await _git_head(repo, cfg) == first
+
+    landed, result = await _step(repo, cfg, first, head)  # the next pass reruns it
+
+    assert landed is True and result.errors == []
+    assert await _bound(repo, cfg) == (1, []), "the rerun binds the caller's declined site"
+    assert result.closure_resolved == 1
+    assert await _git_head(repo, cfg) == head
+    assert await dependents.read_owed(repo, cfg.org, cfg.namespace) == {}
+
+
+async def test_a_failed_step_keeps_the_record_and_the_next_commit_runs_it(
+    env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.code.app.index import dependents
+
+    repo, cfg, work, first = env
+    head = _commit(work, {"src/lib.cpp": _LIB_HELPER})
+
+    async def fails(*_a: Any, **_k: Any) -> Any:
+        raise RuntimeError("dependents down")
+
+    with monkeypatch.context() as m:
+        m.setattr(dependents, "run_for_commit", fails)
+        landed, result = await _step(repo, cfg, first, head)
+    assert landed is True, "the commit's files landed: the watermark moves"
+    assert any("dependents: RuntimeError" in e for e in result.errors)
+    assert await _bound(repo, cfg) == (0, ["helper"])
+    assert set(await dependents.read_owed(repo, cfg.org, cfg.namespace)) == {"src/lib.cpp"}
+
+    later = _commit(work, {"src/other.cpp": b"int unrelated() { return 0; }\n"})
+    landed, result = await _step(repo, cfg, head, later)
+
+    assert landed is True and result.errors == []
+    assert await _bound(repo, cfg) == (1, []), "the next step runs what the failed one owed"
+    assert await dependents.read_owed(repo, cfg.org, cfg.namespace) == {}
+
+
+async def test_a_sliced_commit_killed_at_the_step_binds_the_caller_when_it_resumes(
+    env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.code.app.index import dependents, pass_commit
+    from server.code.app.index.pass_stream import SLICE_KEY
+    from server.settings import settings
+
+    repo, cfg, work, first = env
+    monkeypatch.setattr(settings, "code_ingest_round_files", 1)
+    head = _commit(work, {"src/lib.cpp": _LIB_HELPER, "src/zz.cpp": b"int zz() { return 0; }\n"})
+
+    async def killed(*_a: Any, **_k: Any) -> Any:
+        raise _Killed
+
+    with monkeypatch.context() as m:
+        m.setattr(pass_commit, "resolve_dependents", killed)
+        with pytest.raises(_Killed):
+            await _step(repo, cfg, first, head)
+    slice_at = await repo.get_state(cfg.org, cfg.namespace, SLICE_KEY)
+    assert str(slice_at) == f"{first}..{head}:1", "saved after lib.cpp's round, before the step"
+    assert await _bound(repo, cfg) == (0, ["helper"])
+
+    landed, result = await _step(repo, cfg, first, head)  # resumes past lib.cpp
+
+    assert landed is True and result.errors == []
+    assert await _bound(repo, cfg) == (1, []), "the resumed step reads lib.cpp's change"
+    assert await _git_head(repo, cfg) == head
+    assert await dependents.read_owed(repo, cfg.org, cfg.namespace) == {}
