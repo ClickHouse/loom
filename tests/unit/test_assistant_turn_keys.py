@@ -8,8 +8,10 @@ leases live in is linearizable. Each answer is opened and streamed as the chat r
 
 from __future__ import annotations
 
+import ast
 import asyncio
 import contextlib
+import inspect
 import json
 import logging
 from collections.abc import AsyncIterator
@@ -17,10 +19,12 @@ from contextlib import asynccontextmanager
 from typing import Any
 
 import pytest
+from starlette.responses import JSONResponse
 
+from server.assistant.api.models import AskOptions
 from server.assistant.app import outcomes, routes, runtime, turn_keys
 from server.auth.jwt import AuthInfo
-from server.core import ch, idempotency, leases, request_work
+from server.core import ch, idempotency, leases, request_tail, request_work
 from server.core.errors import (
     AnswerAlreadyStartedError,
     AssistantUpstreamError,
@@ -279,6 +283,98 @@ async def _nothing(*_: Any) -> None:
     return None
 
 
+def _whole_response(*, withheld: bool) -> request_tail.RequestTailMiddleware:
+    """`assistant.ask`'s whole answer behind the request tail, as the op serves it: the
+    response goes out only past the request's required steps, one of which fails when
+    `withheld`."""
+
+    async def app(scope: Any, receive: Any, send: Any) -> None:
+        answer = await runtime.ask(_caller(), ORG, NS, QUESTION, options=AskOptions(turn_key=KEY))
+        if withheld:
+            request_tail.fail_required()
+        await JSONResponse({"run_id": answer.run_id})(scope, receive, send)
+
+    return request_tail.RequestTailMiddleware(app)
+
+
+def test_a_whole_answer_marks_its_key_once_its_response_is_delivered(
+    cluster: FakeCluster, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A whole answer that a failed required step withholds writes no marker and frees
+    its key, so the retry runs; the retry's marker is written once its response went out,
+    and refuses the next repeat as completed."""
+    a, b = cluster.replica("a"), cluster.replica("b")
+    scripted = _model(monkeypatch)
+    # What a repeat would meet as each message goes out (the markers, a held key), and
+    # the run id the response delivered.
+    sent: list[tuple[str, int, bool]] = []
+    delivered: list[str] = []
+    scope = {"type": "http", "method": "POST", "path": "/v1/assistant.ask", "headers": []}
+
+    async def receive() -> dict[str, Any]:
+        return {"type": "http.request", "body": b"", "more_body": False}
+
+    async def send(message: dict[str, Any]) -> None:
+        sent.append((message["type"], len(_markers(cluster)), bool(cluster.locks)))
+        if message["type"] == "http.response.body":
+            delivered.append(json.loads(message["body"])["run_id"])
+
+    async def run() -> None:
+        with cluster.on(a), pytest.raises(request_tail.RequiredTailError):
+            await _whole_response(withheld=True)(scope, receive, send)
+        assert sent == [] and cluster.locks == {} and _markers(cluster) == []
+        with cluster.on(b):
+            await _whole_response(withheld=False)(scope, receive, send)
+        with cluster.on(a):
+            refused = await _refused(KEY)
+        assert refused.extra == {"reason": "completed", "run_id": delivered[0]}
+
+    asyncio.run(run())
+    assert sent == [("http.response.start", 0, True), ("http.response.body", 0, True)]
+    assert len(scripted.requests) == 2 and len(_markers(cluster)) == 1
+    assert cluster.locks == {}
+
+
+def test_a_deadline_while_the_marker_is_written_fails_no_answer(
+    cluster: FakeCluster, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The answer's deadline ends with its checks: one that passes while a streamed
+    answer's marker is written leaves the answer as completed as its marker says."""
+    _model(monkeypatch)
+    deadlines: list[asyncio.Timeout] = []
+    opened, written = asyncio.timeout_at, idempotency.record_marker
+
+    def timeout_at(when: float | None) -> asyncio.Timeout:
+        deadlines.append(opened(when))
+        return deadlines[-1]
+
+    async def passed(*args: Any, **kwargs: Any) -> None:
+        # The answer's deadline passes now, where it still holds, and its cancel lands
+        # before the write.
+        (deadline,) = deadlines
+        with contextlib.suppress(RuntimeError):  # its scope has ended
+            deadline.reschedule(asyncio.get_running_loop().time())
+        await asyncio.sleep(0.05)
+        await written(*args, **kwargs)
+
+    monkeypatch.setattr(asyncio, "timeout_at", timeout_at)
+    monkeypatch.setattr(idempotency, "record_marker", passed)
+
+    async def run() -> list[bytes]:
+        with cluster.on(cluster.replica("a")):
+            ticket = await runtime.open_answer(_caller(), ORG, NS, turn_key=KEY)
+            answer = runtime.Answer()
+            try:
+                return [c async for c in runtime.stream(ticket, QUESTION, answer, live=True)]
+            finally:
+                ticket.release()
+                await ticket.end_turn()
+
+    chunks = asyncio.run(run())
+    assert chunks[-1] == b"data: [DONE]\n\n"
+    assert len(_markers(cluster)) == 1 and cluster.locks == {}
+
+
 def test_a_refusal_after_the_claim_releases_the_key(
     cluster: FakeCluster, monkeypatch: pytest.MonkeyPatch, world: Any
 ) -> None:
@@ -371,7 +467,7 @@ def test_a_marker_refuses_completed_with_the_lease_store_down(
 
 
 @pytest.mark.parametrize("key", ["", "k" * 129, "a b", "a/b", "é", "a\n"])
-def test_a_key_out_of_shape_is_refused_before_any_statement(
+def test_a_key_out_of_shape_is_refused_before_the_claim_reads_or_writes(
     cluster: FakeCluster, monkeypatch: pytest.MonkeyPatch, key: str
 ) -> None:
     _model(monkeypatch)
@@ -385,6 +481,13 @@ def test_a_key_out_of_shape_is_refused_before_any_statement(
 
     asyncio.run(run())
     assert cluster.statements == []
+
+
+def test_a_key_that_is_not_a_string_is_refused_as_an_option() -> None:
+    """The model's own refusal, as for any option of the wrong type: no claim is made."""
+    with pytest.raises(ValidationError) as refused:
+        routes.ask_options({"turn_key": 42})
+    assert refused.value.to_detail()["reason"] == "option_invalid"
 
 
 def test_the_longest_key_and_every_allowed_character_claim() -> None:
@@ -617,12 +720,24 @@ def test_postgres_markers_are_sealed_rows_under_the_claim_lock(
     assert len(scripted.requests) == 2
 
 
-def test_postgres_marker_upsert_resets_a_reused_row() -> None:
-    """A key whose marker expired is claimed again in place: the upsert overwrites every
-    field a read or the sweep looks at."""
-    sql = idempotency._PG_MARKER_UPSERT
-    for column in ("state", "request_digest", "response_body", "lease_until", "expires_at"):
-        assert f"{column} = " in sql.split("DO UPDATE SET", 1)[1]
+def test_postgres_marker_upsert_overwrites_a_reused_rows_columns() -> None:
+    """A key whose marker expired is written again in place: the upsert sets every column
+    but the key, `lease_token` and `revisions`, which no read of a `done` row looks at."""
+    updated = idempotency._PG_MARKER_UPSERT.split("DO UPDATE SET", 1)[1]
+    assert {part.split(" = ", 1)[0].strip() for part in updated.split(", ")} == {
+        "subject",
+        "operation",
+        "request_digest",
+        "state",
+        "status_code",
+        "response_body",
+        "response_headers",
+        "row_namespace",
+        "handler_checks",
+        "lease_until",
+        "created_at",
+        "expires_at",
+    }
 
 
 def test_the_chat_routes_duplicate_is_a_409_with_its_outcome() -> None:
@@ -678,3 +793,19 @@ def test_the_chat_route_refuses_a_repeat_before_its_headers(
     }
     assert [row["error_code"] for row in rows] == ["", "ANSWER_ALREADY_STARTED"]
     assert len(scripted.requests) == 1
+
+
+def test_every_held_close_on_the_chat_route_is_awaited() -> None:
+    """`_Held.close` releases the turn key first: a call left unawaited would hold the key
+    until its lease expired."""
+    tree = ast.parse(inspect.getsource(routes))
+    awaited = {id(node.value) for node in ast.walk(tree) if isinstance(node, ast.Await)}
+    closes = [
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "close"
+        and ast.unparse(node.func.value) in ("held", "self.held")
+    ]
+    assert closes and all(id(call) in awaited for call in closes)

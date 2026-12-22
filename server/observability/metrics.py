@@ -1316,7 +1316,7 @@ def _init_assistant_instruments(meter: Any) -> None:
     # idempotency store stopped answering, and duplicates may have run meanwhile.
     _assistant_turn_key_unchecked = meter.create_counter(
         name="loom.assistant.turn_key_unchecked",
-        description=("Answers with a turn key that ran because the claim store could not answer"),
+        description="Answers with a turn key that ran because the claim store could not answer",
         unit="1",
     )
     # Requests refused because their turn key's answer was running or completed: a

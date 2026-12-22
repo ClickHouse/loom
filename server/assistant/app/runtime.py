@@ -583,7 +583,8 @@ async def stream(
     options: AskOptions = NO_OPTIONS,
 ) -> AsyncIterator[bytes]:
     """Provisional native output, then checked citations, the completion and the terminal
-    marker. `options` are the request's (`AskOptions`)."""
+    marker; a refusal in the checks ends the stream with its error instead, and no
+    completion. `options` are the request's (`AskOptions`)."""
     answer.mirrored = ticket.mirrored
     if ticket.mirrored:
         yield b'data: {"mirrored":true}\n\n'
@@ -672,9 +673,14 @@ async def _stream(
                 answer.searched = searched(state.receipts)
                 answer.coverage = coverage_union(state.receipts)
             answer.prompt_tokens, answer.completion_tokens = state.input_tokens, state.output_tokens
-            async with contextlib.aclosing(_ended(ticket, answer, live=live)) as ended:
-                async for chunk in ended:
-                    yield chunk
+            if live:
+                yield _event("loom.text_done", answer.run_id)
+            checked = await _checked(ticket, answer)
+        # The deadline ends with the checks: one that fired while the turn key's marker
+        # was written would fail an answer the marker says completed.
+        async with contextlib.aclosing(_ended(ticket, answer, checked, live=live)) as ended:
+            async for chunk in ended:
+                yield chunk
     except TimeoutError as e:
         raise AssistantUpstreamError(
             "the answer exceeded its total deadline", reason="deadline"
@@ -711,38 +717,32 @@ async def _stream(
         )
 
 
-async def _ended(ticket: Ticket, answer: Answer, *, live: bool) -> AsyncGenerator[bytes]:
-    """The stream's last events once the native runtime's ended: `loom.text_done` (`live`
-    only), the checks' `loom.citations`, `loom.done` with the answer's completion and the
-    request's options it did not read (`ignored_args`), then `[DONE]`. A refusal in the
-    checks ends the stream with its error event instead, and no completion. The turn key's
-    marker is written before `loom.citations` goes out: a client that leaves once it read
-    the answer's end finds the answer completed when it asks again."""
-    try:
-        if live:
-            yield _event("loom.text_done", answer.run_id)
-        checked = await _checked(ticket, answer)
-        done = completion.build(answer, turn_key_checked=ticket.turn.checked)
-        await turn_keys.settle(ticket.turn, completed=True, run_id=answer.run_id)
-        yield checked
-        answer.completion = done
-        metrics.record_assistant_cost_status(done.cost_status)
-        log.debug(
-            "assistant answer done run=%s status=%s cost=%s",
-            answer.run_id,
-            done.cost_status,
-            done.cost_usd,
-        )
-        ignored = {"ignored_args": answer.ignored_args} if answer.ignored_args else {}
-        # No `choices`, unlike the events before it: a client may refuse any event that
-        # carries them after `loom.citations` as text arriving after the final event.
-        last = {"object": "loom.done", "id": answer.run_id, "completion": done.model_dump()}
-        yield f"data: {json.dumps({**last, **ignored})}\n\n".encode()
-        yield b"data: [DONE]\n\n"
-    finally:
-        # The checks give the slot back before their event goes out, so the next question
-        # never finds it held; this covers a caller that leaves at `loom.text_done`.
-        ticket.release()
+async def _ended(
+    ticket: Ticket, answer: Answer, checked: bytes, *, live: bool
+) -> AsyncGenerator[bytes]:
+    """The stream's last events once the answer passed its checks: `checked` (its
+    `loom.citations`), `loom.done` with the answer's completion and the request's options
+    it did not read (`ignored_args`), then `[DONE]`. The turn key's marker is written
+    first (`turn_keys.complete`): a streamed answer's before `loom.citations` goes out, so
+    a client that leaves once it read the answer's end finds the answer completed when it
+    asks again; a whole answer's once its response was delivered."""
+    done = completion.build(answer, turn_key_checked=ticket.turn.checked)
+    await turn_keys.complete(ticket.turn, run_id=answer.run_id, whole=not live)
+    yield checked
+    answer.completion = done
+    metrics.record_assistant_cost_status(done.cost_status)
+    log.debug(
+        "assistant answer done run=%s status=%s cost=%s",
+        answer.run_id,
+        done.cost_status,
+        done.cost_usd,
+    )
+    ignored = {"ignored_args": answer.ignored_args} if answer.ignored_args else {}
+    # No `choices`, unlike the events before it: a client may refuse any event that
+    # carries them after `loom.citations` as text arriving after the final event.
+    last = {"object": "loom.done", "id": answer.run_id, "completion": done.model_dump()}
+    yield f"data: {json.dumps({**last, **ignored})}\n\n".encode()
+    yield b"data: [DONE]\n\n"
 
 
 async def _checked(ticket: Ticket, answer: Answer) -> bytes:
@@ -811,7 +811,8 @@ async def ask(
         finally:
             # A failed charge also releases the slot; a second release does nothing.
             ticket.release()
-            # A completed answer's key keeps its marker; any other is released.
+            # A completed answer's key is ended by `turn_keys.complete`; any other is
+            # released.
             await ticket.end_turn()
         publication.commit()
     return answer

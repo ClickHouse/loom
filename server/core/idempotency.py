@@ -800,8 +800,8 @@ _PG_MARKER_READ = (
     "SELECT response_body, expires_at < now() AS expired FROM loom.idempotency "
     "WHERE org = $1 AND key_hash = $2 AND state = 'done'"
 )
-# Written plain, then sealed under the answer key of the day its row was stamped, as a
-# stored answer is (`_pg_store`); the row and its seal commit together.
+# Written with no body, then sealed under the answer key of the day its row was stamped,
+# as a stored answer is (`_pg_store`); the row and its seal commit together.
 _PG_MARKER_UPSERT = (
     "INSERT INTO loom.idempotency (org, key_hash, subject, operation, request_digest, state, "
     "status_code, response_headers, created_at, expires_at) "

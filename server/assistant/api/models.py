@@ -47,8 +47,9 @@ class AskOptions(BaseModel):
             "told and never a cut; none by default."
         ),
     )
-    # Declared to clients and checked when the answer opens, not here: every key out of
-    # shape is refused with one reason (`turn_key_invalid`), which a model error lacks.
+    # Declared to clients and checked when the answer opens, not here: every string out of
+    # shape is refused with one reason (`turn_key_invalid`), which a model error lacks. A
+    # value that is not a string is the model's own refusal, as any option's wrong type is.
     turn_key: str | None = Field(
         default=None,
         description=(

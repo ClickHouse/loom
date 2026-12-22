@@ -307,24 +307,23 @@ reported one
 `null` from an older server), and `completion`, how it ran (`AssistantCompletion`:
 `costUsd`, null when unknown and never 0 for unknown, `costStatus`, `durationMs`,
 `queueMs`, `usage`, `steps`, `toolCalls`, `runId`, `model`, `requestId`, `outcome` and
-`turnKeyChecked`;
-[how an answer ran](../architecture/assistant.md#how-an-answer-ran); `null` from an older
-server). `answerChars` asks for about that many characters, a hint the model is told, sent
-in the body's `loom` object; `ignoredArgs` names the options the server did not read. `turnKey`
-names the question (1 to 128 letters, digits, `.`, `_`, `:` or `-`): a repeat with the
-same key while that answer runs, or after it completed, throws `AnswerAlreadyStarted`
-with `reason` (`running` or `completed`) and the first answer's `runId`
-([turn keys](../architecture/assistant.md#turn-keys)). A
-server that predates options sends no completion, so with `completion` null they may not
-have been read. The live `loom.step` events, `loom.text_done` and any other `loom.*`
-event, such as one a newer server sends, are skipped, and `loom.done` is read into
-`completion`. A refusal throws its typed error before any text; an `error` event after
-the answer began throws the same way. An answer that began is never resent, nor one
-refused with a 429; a 401 with a token provider, which comes before the answer starts, is
-sent once more with a fresh token. `readTimeoutMs` (300,000) bounds the request and then
-each read, as an answer is silent while a tool call runs: past it the stream throws
-`TimeoutError`. An abort through `signal` closes the answer on the server too.
-`loom.assistant.ask` is the op: one whole answer.
+`turnKeyChecked`; [how an answer ran](../architecture/assistant.md#how-an-answer-ran);
+`null` from an older server). `answerChars` asks for about that many characters, a hint
+the model is told, sent in the body's `loom` object; `ignoredArgs` names the options the
+server did not read. `turnKey` names the question (1 to 128 letters, digits, `.`, `_`, `:`
+or `-`): a repeat with the same key while that answer runs, or after it completed, throws
+`AnswerAlreadyStarted` with `reason` (`running` or `completed`) and the first answer's
+`runId` ([turn keys](../architecture/assistant.md#turn-keys)). A server that predates
+options sends no completion, so with `completion` null they may not have been read. The
+live `loom.step` events, `loom.text_done` and any other `loom.*` event, such as one a
+newer server sends, are skipped, and `loom.done` is read into `completion`. A refusal
+throws its typed error before any text; an `error` event after the answer began throws the
+same way. An answer that began is never resent, nor one refused with a 429; a 401 with a
+token provider, which comes before the answer starts, is sent once more with a fresh
+token. `readTimeoutMs` (300,000) bounds the request and then each read, as an answer is
+silent while a tool call runs: past it the stream throws `TimeoutError`. An abort through
+`signal` closes the answer on the server too. `loom.assistant.ask` is the op: one whole
+answer.
 
 ### Probe before you rely
 

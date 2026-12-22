@@ -32,15 +32,17 @@ response.
 
 ### Turn keys
 
-A client that may send the same question twice, such as a bot that receives an event
-more than once, names the question with `turn_key` (`loom.turn_key` on the chat route):
-1 to 128 letters, digits, `.`, `_`, `:` or `-`, else a 422 `VALIDATION_FAILED` with
-reason `turn_key_invalid` before any statement runs. While an answer with the key runs,
-and for `assistant_turn_key_window_s` (default 1 hour, at most 24 hours) after it
-completes, a request with the same key is refused with a 409 `ANSWER_ALREADY_STARTED`,
-reason `running` or `completed`, and the first answer's `run_id`, before any header,
-event or spend. The client uses that answer instead of a second one. On every replica
-the claim is the same, so a repeat that reaches another replica is refused too
+A client that may send the same question twice, such as a bot that receives an event more
+than once, names the question with `turn_key` (`loom.turn_key` on the chat route): 1 to
+128 letters, digits, `.`, `_`, `:` or `-`, else a 422 `VALIDATION_FAILED` with reason
+`turn_key_invalid`, before the claim reads or writes anything. A key that is not a string
+is refused as any option of the wrong type is: `option_invalid` on the chat route, and
+the op's input validation on `assistant.ask`. While an answer with the key runs, and for
+`assistant_turn_key_window_s` (default 1 hour, at most 24 hours) after it completes, a
+request with the same key is refused with a 409 `ANSWER_ALREADY_STARTED`, reason
+`running` or `completed`, and the first answer's `run_id`, before any header, event or
+spend. The client uses that answer instead of a second one. On every replica the claim is
+the same, so a repeat that reaches another replica is refused too
 (`server/assistant/app/turn_keys.py`):
 
 1. The key is scoped by the org, the token's subject, the acting party (the bot of a
@@ -51,23 +53,25 @@ the claim is the same, so a repeat that reaches another replica is refused too
    lease store, renewed while it runs and freed at its 60 s TTL when its replica stops.
    Only the run id part of the holder reaches a client.
 3. A completed answer leaves a marker in `loom.idempotency`, under the same scoped key,
-   that holds its run id and expires after the window. It is written, acknowledged,
-   before `loom.citations`, and read with sequential consistency, so a repeat on another
-   replica sees it inside the replication lag. Under the Postgres memory authority the
-   marker is a sealed row of the same table.
+   that holds its run id and expires after the window. A streamed answer's is written,
+   acknowledged, before `loom.citations`. A whole answer reaches its client only once its
+   response passed the request's required steps, so its marker is written once the
+   response was delivered. The marker is read with sequential consistency, so a repeat on
+   another replica sees it inside the replication lag. Under the Postgres memory
+   authority the marker is a sealed row of the same table.
 4. The marker is read as the lease is taken, and read again once it is held: a marker
    written between the two refuses `completed` and frees the lease.
 
-An answer that fails, is refused after its claim, or whose client leaves frees the key
-and writes no marker, so a retry runs. A claim store that cannot answer does not block
-the answer: it runs unchecked, its completion's `turn_key_checked` is false, its ledger
-row's facts say `turn_key_state: unchecked`, and `loom.assistant.turn_key_unchecked`
-counts it. A client that reads `turn_key_checked` as anything but true keeps its own
-dedupe. A build that does not read `turn_key` names it in `ignored_args` on the op and
-ignores `loom` on the chat route, and answers without `turn_key_checked`. No migration
-adds the marker: it uses the existing idempotency layout in both stores, and the org,
-namespace and user erasure steps delete it with every idempotency row of the org; an
-erased marker lets a retry run.
+An answer that fails, is refused after its claim, whose client leaves, or whose whole
+response is withheld frees the key and writes no marker, so a retry runs. A claim store
+that cannot answer does not block the answer: it runs unchecked, its completion's
+`turn_key_checked` is false, its ledger row's facts say `turn_key_state: unchecked`, and
+`loom.assistant.turn_key_unchecked` counts it. A client that reads `turn_key_checked` as
+anything but true keeps its own dedupe. A build that does not read `turn_key` names it in
+`ignored_args` on the op and ignores `loom` on the chat route, and answers without
+`turn_key_checked`. No migration adds the marker: it uses the existing idempotency layout
+in both stores, and the org, namespace and user erasure steps delete it with every
+idempotency row of the org; an erased marker lets a retry run.
 
 A stream may open with `{"mirrored": true}`, then interleaves `loom.step` (live answers
 only), `loom.context`, `loom.tool`, `loom.model` and the text's chunks, then sends

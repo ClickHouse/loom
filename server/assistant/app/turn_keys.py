@@ -5,8 +5,9 @@ store (`server.core.leases`), renewed until the answer ends, so a second request
 key on any replica is refused `running` with the first answer's run id. An answer that
 completed leaves a marker under the key in the idempotency store
 (`idempotency.record_marker`) for `assistant_turn_key_window_s`, which refuses a request
-within that window as `completed`. An answer that failed, was cancelled or lost its client
-leaves none, so the key runs again.
+within that window as `completed`: a streamed answer once its checks passed, a whole one
+once its response was delivered (`complete`). An answer that failed, was cancelled, lost
+its client or was withheld leaves none, so the key runs again.
 
 A claim store that cannot answer runs the answer anyway, reported as
 `turn_key_checked: false` and counted: refusing would lose the question, while a duplicate
@@ -24,7 +25,7 @@ from typing import Any, Literal, NoReturn
 
 from server.assistant.domain import limits
 from server.auth.jwt import AuthInfo
-from server.core import idempotency, leases, shielded
+from server.core import idempotency, leases, request_tail, shielded
 from server.core.ch import query_step_tag
 from server.core.error_summary import error_summary
 from server.core.errors import AnswerAlreadyStartedError, ValidationError
@@ -68,7 +69,7 @@ async def claim(auth: AuthInfo, org: str, *, turn_key: str | None, run_id: str) 
     within the window (`completed`). The key is the caller's own: scoped by its org,
     subject, pinned end user and acting party, so another caller, or the same person
     through another bot, holds another key. A key out of shape is VALIDATION_FAILED
-    `turn_key_invalid`, before any statement."""
+    `turn_key_invalid`, before the claim reads or writes anything."""
     if turn_key is None:
         return TurnClaim()
     if not limits.valid_turn_key(turn_key):
@@ -119,9 +120,7 @@ async def _claimed(owner: idempotency.Scope, run_id: str) -> TurnClaim:
         log.warning("assistant turn key unchecked: %s", error_summary(e))
         metrics.record_turn_key_unchecked()
         return TurnClaim(checked=False, owner=owner, state="unchecked")
-    if lease is None:  # not taken, though `raise_busy` says why
-        first.cancel()
-        _refuse("running", None)
+    assert lease is not None  # raise_busy raises LeaseBusy instead
     try:
         marker, read = await first
         if marker is None:
@@ -172,6 +171,27 @@ async def settle(claim: TurnClaim, *, completed: bool, run_id: str) -> None:
     )
 
 
+async def complete(claim: TurnClaim, *, run_id: str, whole: bool) -> None:
+    """End `claim` for an answer that passed its checks. A streamed answer's marker is
+    written now, before its end goes out. A whole answer reaches its client only once its
+    response passed the request's required steps, so its end is left to the response
+    (`request_tail.after_response`): the marker is written once the response was
+    delivered, and the key released with none when the response was withheld or failed.
+    Outside a response's tail, a whole answer's marker is written now too."""
+    owner = claim.owner
+    if claim.settled or owner is None:
+        return
+    if whole:
+
+        async def ended(delivered: bool) -> None:
+            await _settle(claim, owner, completed=delivered, run_id=run_id)
+
+        if request_tail.after_response(ended):
+            claim.settled = True  # the response ends it: `settle` now does nothing
+            return
+    await settle(claim, completed=True, run_id=run_id)
+
+
 async def _settle(
     claim: TurnClaim, owner: idempotency.Scope, *, completed: bool, run_id: str
 ) -> None:
@@ -195,4 +215,4 @@ async def _settle(
                 await claim.lease.release()  # never raises: an unreleased lease expires
 
 
-__all__ = ["LEASE_TTL_S", "TurnClaim", "TurnState", "claim", "settle"]
+__all__ = ["LEASE_TTL_S", "TurnClaim", "TurnState", "claim", "complete", "settle"]

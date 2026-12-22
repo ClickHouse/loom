@@ -278,8 +278,8 @@ class _Held:
 
     async def close(self, error: BaseException | None) -> None:
         """Give everything back and write the row. The turn key is released first (a
-        completed answer's marker was written before its end went out), and the rest
-        is given back even when a cancel ends that release's wait."""
+        completed answer's key is ended by `turn_keys.complete`), and the rest is given
+        back even when a cancel ends that release's wait."""
         try:
             await self.ticket.end_turn()
         finally:
