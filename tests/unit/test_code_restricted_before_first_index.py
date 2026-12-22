@@ -142,6 +142,7 @@ async def test_every_ingest_pass_sets_a_restricted_entrys_mirror_to_repo_dir_mod
 async def test_set_access_restricted_sets_the_mirror_to_repo_dir_mode(
     tmp_path: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    from server.code.api.models_repos import CodeRepoSetAccessInput
     from server.code.app import repo_admin as h
     from server.code.app.index import repo_registry as reg
     from server.identity.app import namespace_classification as nc
@@ -166,12 +167,8 @@ async def test_set_access_restricted_sets_the_mirror_to_repo_dir_mode(
     monkeypatch.setitem(nc._cache, "o", (float("inf"), frozenset()))
     try:
         await h.handle_code_repo_set_access(
-            SimpleNamespace(
-                org="o",
-                namespace="code-p",
-                classification="restricted",
-                join_policy="approval",
-                confirm="",
+            CodeRepoSetAccessInput(
+                org="o", namespace="code-p", classification="restricted", join_policy="approval"
             )
         )
         assert nc.is_restricted_cached("o", "code-p")
@@ -328,6 +325,7 @@ def test_restricted_entry_go_cache_is_private(
 async def test_a_restriction_joins_the_snapshot_and_a_widening_drops_it(
     tmp_path: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    from server.code.api.models_repos import CodeRepoSetAccessInput
     from server.code.app import repo_admin as h
     from server.code.app.index import repo_registry as reg
     from server.identity.app import namespace_classification as nc
@@ -346,8 +344,8 @@ async def test_a_restriction_joins_the_snapshot_and_a_widening_drops_it(
     monkeypatch.setattr(h, "current_caller", lambda: ("alice", "o"))
     monkeypatch.setitem(nc._cache, "o", (float("inf"), frozenset({"code-other"})))
 
-    def _set(classification: str, join_policy: str) -> Any:
-        return SimpleNamespace(
+    def _set(classification: str, join_policy: str) -> CodeRepoSetAccessInput:
+        return CodeRepoSetAccessInput(
             org="o",
             namespace="code-p",
             classification=classification,

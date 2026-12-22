@@ -1315,7 +1315,7 @@ replica. The list reads the states itself, and a served read compares the stamps
 process kept for up to 30 s: for that long after a worker verifies, the list can show a
 source as served while a search on another process still leaves its copies out.
 
-This is the one exception to the rule that Loom deletes only what its writer asked to
+This is an exception to the rule that Loom deletes only what its writer asked to
 delete ([invariants](memory-architecture.md#invariants)): nobody asked for this
 retirement. A copy is served to every reader of the namespace on the strength of the
 worker subject's last read, and `verified_at` is that subject's own statement, no
@@ -1908,7 +1908,8 @@ the redirect URI registered with the store is built from it, never from a reques
 - The flow is bound to the browser that starts it, as SSO account linking binds its
   ticket (`_link_cookie` in `server/auth/oauth.py`). The dashboard's page calls
   `POST /v1/connect/<kind>/start` with its bearer token, which must carry a sign-in
-  session (`sid`), which a service-account token lacks; the cookie below, not the token,
+  session (`sid`), which a password sign-in's or a service account's token lacks
+  (`reason: sign_in_session_required`); the cookie below, not the token,
   is what ties the connection to one browser. The server keeps a single-use `state` in
   Keeper for 10 minutes, bound to the subject and to a random binding it sets in that
   browser as an HttpOnly, `SameSite=Lax` cookie, and answers the store's consent URL,

@@ -62,6 +62,55 @@ async def inheriting_trunk(org: str, namespace: str) -> str:
     return ""
 
 
+def branch_trunk(org: str, namespace: str) -> RepoConfig | None:
+    """The trunk entry of the repository branch `namespace`; None for a trunk, for an
+    entry whose repository has none, for a branch registered before its trunk, for another
+    entry on `master` or `main`, and for a name no entry holds. Grouped by repository
+    (`repos.entry_index`), as the gate groups entries, where `repos.trunk_entry` groups
+    them by mirror. No I/O."""
+    return repos.entry_index().entries.get((org, namespace), (None, None))[1]
+
+
+def access_trunk(org: str, namespace: str) -> str:
+    """The namespace of the repository entry `namespace`'s trunk (`branch_trunk`), whose
+    access change reaches every branch that takes its readers: its own on a trunk, '' for
+    an entry `branch_trunk` gives none that is not its repository's trunk, and for a name
+    no entry holds. Unlike `memory_links.trunk_namespace`, it honours an operator entry's
+    `trunk` key. No I/O."""
+    index = repos.entry_index()
+    if (trunk := index.entries.get((org, namespace), (None, None))[1]) is not None:
+        return trunk.namespace
+    return namespace if (org, namespace) in index.trunks else ""
+
+
+async def trunk_branches(org: str, trunk: str) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """The branches of `trunk` that take its readers, and those that keep their own,
+    whether or not the fleet applies inheritance yet: what `code.repo.set_access` on the
+    trunk changes and leaves. The org's classification snapshot is read when it lapsed:
+    `ClassificationUnavailable` when it cannot be read."""
+    if not repos.entry_index().branches.get((org, trunk)):
+        return (), ()  # no branch: nothing to read
+    await namespace_classification.restricted_set(org)
+    return _split_branches(repos.entry_index(), org, trunk)
+
+
+def _split_branches(
+    index: repos.EntryIndex, org: str, trunk: str
+) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """`trunk_branches` from `index` and the org's cached snapshot: none without one. No
+    I/O."""
+    branches = index.branches.get((org, trunk))
+    if not branches:
+        return (), ()
+    given = namespace_classification.branch_access(index.entries[(org, trunk)][0])
+    taking: list[str] = []
+    keeping: list[str] = []
+    for cfg in branches:
+        inherits = inheritance.inherits(namespace_classification.branch_access(cfg), given)
+        (taking if inherits else keeping).append(cfg.namespace)
+    return tuple(taking), tuple(keeping)
+
+
 async def branch_inheritance(org: str, namespace: str) -> BranchInheritance:
     """How `code.repos` states the branch's inheritance: its stored or configured value,
     whether it takes its trunk's readers (`inherits`), or will once every live process
@@ -177,15 +226,7 @@ class IdentityDirectory:
         index = repos.entry_index()
         found: dict[str, tuple[str, ...]] = {}
         for trunk in trunks:
-            branches = index.branches.get((org, trunk))
-            if not branches:
-                continue
-            trunk_access = namespace_classification.branch_access(index.entries[(org, trunk)][0])
-            if taking := tuple(
-                cfg.namespace
-                for cfg in branches
-                if inheritance.inherits(namespace_classification.branch_access(cfg), trunk_access)
-            ):
+            if taking := _split_branches(index, org, trunk)[0]:
                 found[trunk] = taking
         return found
 

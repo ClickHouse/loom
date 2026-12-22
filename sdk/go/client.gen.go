@@ -1640,6 +1640,21 @@ type DelegationGrantInput = wire.DelegationGrantInput
 // DelegationGrantOutput is the response from delegation.grant.
 type DelegationGrantOutput = wire.DelegationGrantOutput
 
+// DelegationListInput is the request to delegation.list.
+type DelegationListInput = wire.DelegationListInput
+
+// DelegationListOutput is the response from delegation.list.
+type DelegationListOutput = wire.DelegationListOutput
+
+// DelegationRevokeInput is the request to delegation.revoke.
+type DelegationRevokeInput = wire.DelegationRevokeInput
+
+// DelegationRevokeOutput is the response from delegation.revoke.
+type DelegationRevokeOutput = wire.DelegationRevokeOutput
+
+// DelegationRow is a model used by Loom operations.
+type DelegationRow = wire.DelegationRow
+
 // DemonstrationRow is a model used by Loom operations.
 type DemonstrationRow = wire.DemonstrationRow
 
@@ -2134,6 +2149,9 @@ type IngestJob = wire.IngestJob
 
 // IngestionTotals is a model used by Loom operations.
 type IngestionTotals = wire.IngestionTotals
+
+// InheritancePreview is a model used by Loom operations.
+type InheritancePreview = wire.InheritancePreview
 
 // InsightsCatalogInput is the request to insights.catalog.
 type InsightsCatalogInput = wire.InsightsCatalogInput
@@ -3176,6 +3194,9 @@ type LiveCallSource = wire.LiveCallSource
 // LiveCallStats is a model used by Loom operations.
 type LiveCallStats = wire.LiveCallStats
 
+// LiveCardView is a model used by Loom operations.
+type LiveCardView = wire.LiveCardView
+
 // LiveCheckItem is a model used by Loom operations.
 type LiveCheckItem = wire.LiveCheckItem
 
@@ -3197,8 +3218,14 @@ type LiveOpChange = wire.LiveOpChange
 // LiveOperationCard is a model used by Loom operations.
 type LiveOperationCard = wire.LiveOperationCard
 
+// LiveOperationView is a model used by Loom operations.
+type LiveOperationView = wire.LiveOperationView
+
 // LiveParamIn is a model used by Loom operations.
 type LiveParamIn = wire.LiveParamIn
+
+// LiveParamView is a model used by Loom operations.
+type LiveParamView = wire.LiveParamView
 
 // LiveQueryInput is the request to live.query.
 type LiveQueryInput = wire.LiveQueryInput
@@ -7656,7 +7683,9 @@ func (s CodeService) RepoRemoveAll(ctx context.Context, in CodeRepoRemoveAllInpu
 }
 
 // RepoSetAccess calls code.repo.set_access.
-func (s CodeService) RepoSetAccess(ctx context.Context, in CodeRepoSetAccessInput) (*CodeRepoSetAccessOutput, error) {
+// Use WithInput to supply additional request fields.
+func (s CodeService) RepoSetAccess(ctx context.Context, opts ...Option[CodeRepoSetAccessInput]) (*CodeRepoSetAccessOutput, error) {
+	in := applyOptions(opts)
 	if in.Namespace == "" {
 		in.Namespace = s.client.identity.Namespace
 	}
@@ -8685,6 +8714,27 @@ func (s DelegationService) Grant(ctx context.Context, state string, opts ...Opti
 	in := applyOptions(opts)
 	in.State = state
 	return callOperation[DelegationGrantOutput](s.client, ctx, "delegation.grant", in)
+}
+
+// List calls delegation.list.
+// Use WithInput to supply additional request fields.
+func (s DelegationService) List(ctx context.Context, opts ...Option[DelegationListInput]) (*DelegationListOutput, error) {
+	in := applyOptions(opts)
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[DelegationListOutput](s.client, ctx, "delegation.list", in)
+}
+
+// Revoke calls delegation.revoke.
+// Use WithInput to supply additional request fields.
+func (s DelegationService) Revoke(ctx context.Context, consentID string, opts ...Option[DelegationRevokeInput]) (*DelegationRevokeOutput, error) {
+	in := applyOptions(opts)
+	in.ConsentID = consentID
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[DelegationRevokeOutput](s.client, ctx, "delegation.revoke", in)
 }
 
 // Decide calls entity.decide.
@@ -14649,6 +14699,8 @@ var operationPolicies = map[string]operationPolicy{
 	"decision.review_queue":                  {idempotent: true, readOnly: true, replays: true},
 	"delegation.consent_link":                {idempotent: true, readOnly: false, replays: false},
 	"delegation.grant":                       {idempotent: false, readOnly: false, replays: false},
+	"delegation.list":                        {idempotent: true, readOnly: true, replays: true},
+	"delegation.revoke":                      {idempotent: true, readOnly: false, replays: true},
 	"entity.decide":                          {idempotent: true, readOnly: false, replays: true},
 	"entity.history":                         {idempotent: true, readOnly: true, replays: true},
 	"erasure.export":                         {idempotent: true, readOnly: false, replays: true},

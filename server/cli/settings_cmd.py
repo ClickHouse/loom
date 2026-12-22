@@ -46,10 +46,13 @@ _BOUND_EFFECT = {
 
 def warning_lines(warning: dict[str, Any]) -> list[str]:
     """What `set` and `reset` print for one warning of a stored change
-    (`copy_bounds.advise`): its sentence, the sources it names, and the command that
-    takes the change back."""
+    (`copy_bounds.advise`, `setting_notices.advise`): its sentence (the server's own
+    `text` when it wrote one), the sources it names, and the command that takes the
+    change back."""
     setting, code = warning["setting"], warning["code"]
-    if code == "bound_shorter_than_turns":
+    if text := warning.get("text"):
+        lines = [f"! {text}"]
+    elif code == "bound_shorter_than_turns":
         sources = warning.get("sources", [])
         more = int(warning.get("more", 0))
         lines = [

@@ -242,6 +242,23 @@
           "type": "integer",
           "description": "Length, seconds, of one audit window. Each closed window is sealed as a chained checkpoint once `audit_checkpoint_grace_seconds` old, and the last `audit_checkpoint_verify_windows` are recounted at most once per `audit_verifier_interval_seconds`: a short recount is a deletion, which per-row hashes cannot see."
         },
+        "audit_reads_required": {
+          "default": "off",
+          "enum": [
+            "off",
+            "bots",
+            "all"
+          ],
+          "type": "string",
+          "description": "Which reads commit their receipts before the reply, and are refused when they cannot: \"off\" (none), \"bots\" (a read a bot makes or is behind) or \"all\" (every read with a token)."
+        },
+        "audit_receipt_commit_ms": {
+          "default": 50,
+          "maximum": 500,
+          "minimum": 10,
+          "type": "integer",
+          "description": "Milliseconds a covered read's receipts wait in ClickHouse's shared async-insert buffer: lower adds less latency and writes more parts (at most 1000 / this value a second)."
+        },
         "audit_verifier_behind_interval_seconds": {
           "default": 60,
           "minimum": 1,
@@ -300,6 +317,13 @@
           "minimum": 1,
           "type": "integer",
           "description": "Days a consent lasts from its approval."
+        },
+        "auth_delegation_renew_notice_days": {
+          "default": 7,
+          "maximum": 30,
+          "minimum": 0,
+          "type": "integer",
+          "description": "Days before a consent expires that the token exchange and whoami carry a renewal link, which the bot shows the person, at most half of auth_delegation_max_days; 0 sends none."
         },
         "auth_delegation_token_ttl_s": {
           "default": 300,
@@ -5127,6 +5151,13 @@
           "type": "boolean",
           "description": "Whether a live source may run ad hoc SQL at all; it also needs its own switch. Off, every ad hoc call reads refused: sql_disabled."
         },
+        "live_value_index_max_values": {
+          "default": 1000,
+          "maximum": 100000,
+          "minimum": 0,
+          "type": "integer",
+          "description": "Distinct values of one admin-selected column that join its table's schema card. A column with more is left out of the index. Zero turns the value index off."
+        },
         "llm_anthropic_effort": {
           "default": "",
           "type": "string",
@@ -8241,7 +8272,7 @@
         "read_receipts_enabled": {
           "default": true,
           "type": "boolean",
-          "description": "Read receipts in loom.read_receipts: one row per memory row, document chunk or namespace's skill a read's answer carried, with the revision the read held (version and hash, never content or query text). Off stops new rows; stored ones expire by the table's TTL."
+          "description": "Read receipts in loom.read_receipts: one row per memory row, document chunk or namespace's skill a read's answer carried, with the revision the read held (version and hash, never content or query text). Off stops new rows, except those of a read `audit_reads_required` covers; stored ones expire by the table's TTL."
         },
         "readiness_check_timeout_s": {
           "default": 2.0,

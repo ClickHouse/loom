@@ -10,7 +10,7 @@ from typing import Any
 
 from server.auth import authz
 from server.auth.fail_closed import note_answered_unverified
-from server.code.app.groups import listed_members
+from server.code.app.audit_names import listed_namespaces
 from server.core.ch import get_client
 from server.core.cursors import decode_cursor as _decode_cursor
 from server.core.cursors import encode_cursor as _encode_cursor
@@ -261,18 +261,18 @@ async def handle_audit_list(input: AuditListInput) -> AuditListOutput:
     # The page's last write is read again under the same cursor.
     page, has_more = await _finish_the_write(page, input.limit, partial(read_page, before=before))
     # A copy's source name, and a copy rule run's source counts, go only to a caller who
-    # reads that source, and a repository group's members only to one `code.repos` lists
-    # them to. Decided before the field projection, so a call that asks for `subject`
-    # alone gets the same.
+    # reads that source, and a repository group edit's members, or a trunk access change's
+    # branches, only to one `code.repos` lists them to. Decided before the field
+    # projection, so a call that asks for `subject` alone gets the same.
     events = [(r.event_type, r.subject) for r in page]
     readable = await readable_sources(input.org, events, op="audit.list")
-    listed = await listed_members(input.org, events)
+    listed = await listed_namespaces(input.org, events)
     rows = [
         AuditListRow(
             **{
                 **r.model_dump(),
                 "subject": caller_audit_subject(
-                    r.event_type, r.subject, readable_sources=readable, listed_members=listed
+                    r.event_type, r.subject, readable_sources=readable, listed_namespaces=listed
                 ),
             }
         )

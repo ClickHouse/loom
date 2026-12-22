@@ -130,6 +130,14 @@ class ValidationError(LoomServerError):
     use, `pin_repeated` for one that repeats an earlier pin of the case, `pin_not_found`
     for one that names no item of the namespace, and `pin_not_current` for one that asks
     for a revision that is not its item's current one.
+    `code.repo.set_access` answers it with `reason` `nothing_to_change` for a call that
+    sets no classification, join policy or `inherits_trunk_access`, `inherit_alone` for
+    `inherits_trunk_access` sent beside an access change, `nothing_to_preview` for a
+    `dry_run` that does not turn a restricted branch's `inherits_trunk_access` on,
+    `inherit_not_allowed` with `why` `trunk` (the namespace is a trunk, or its repository
+    has none), `classification` (the branch is classified otherwise than its trunk) or
+    `join_policy` (its join policy is stricter than the trunk's), and `preview_too_large`
+    for a trunk or branch with more live grants than a preview counts; nothing was written.
     `live.query` answers it with `reason` `limit_exceeded`, `setting`
     `live_query_max_calls` and `limit` for a request with more calls than that setting
     allows; nothing was run. A page read of a `live.query` handle answers it with `reason`
@@ -142,7 +150,9 @@ class ValidationError(LoomServerError):
     `credential_required` for a call that must send the credential. Nothing was stored, and
     a rotate keeps the stored credential. `live.source.set_spec` answers it with `reason`
     `spec_invalid` and `findings` (each finding's field, rule, detail, operation id and
-    sentence) for a spec that fails its checks, and `description_lint` with `findings` for
+    sentence) for a spec that fails its checks, `card_unknown` with `field` for card text
+    that names a table the source may not read or a column its table lacks, and
+    `description_lint` with `findings` for the source's description, a table's card text,
     an operation's title, description, tags or parameter description that instructs
     agents, names an operation or a `loom_` word, links anywhere or holds a hidden or
     control character; `live.source.approve` with `digest_mismatch` for a digest that is
@@ -532,7 +542,15 @@ class AuthInsufficientError(LoomServerError, PermissionError):
     and with `reason: delegation_not_registered` for a bot that is gone, disabled, not
     registered with `delegation: consented`, or that no longer registers the link's return
     URL. `delegation.grant` answers it with `reason: revoked` when the person is revoked
-    outright, or a cutoff of theirs is later than their sign-in.
+    outright, or a cutoff of theirs is later than their sign-in. The connected-account ops,
+    `knowledge.source_add` of a connected source and a non-admin owner's sync and retirement
+    controls on a connected or worker source answer it with `reason:
+    sign_in_session_required` to a caller with no sign-in session of its own (a password
+    sign-in to the dashboard, a minted or service token, a token acting for another
+    account): single sign-on in the dashboard or `loom login` gives one. The connect route
+    answers it to those and to an MCP client's sign-in, which is not first-party: connect
+    from the dashboard signed in with single sign-on. With sign-in off the message names
+    `LOOM_AUTH_REQUIRED=true` instead.
     """
 
     code = "AUTH_INSUFFICIENT"
@@ -827,11 +845,15 @@ class PreconditionFailedError(LoomServerError):
     (`outbound_hosts_mode=enforce`, `outbound_hosts_implicit=false`, a save or a reset of
     an outbound host setting that leaves `enforce` with no allowlist entry,
     `knowledge_source_max_documents` above 200,000, `erasure_keep_out_max_entries` above
-    10,000): set or reset it once the rollout ends.
+    10,000, `audit_reads_required` other than `off`): set or reset it once the rollout
+    ends.
     A confirmed widening (`knowledge.source.worker_assign` from `mirrored` to
     `namespace`) answers it with `reason: "preview_required"` when sent without the
     `preview_sha256` of its dry run, and with `reason: "preview_changed"` when that hash
     no longer matches what the change does now: show the new dry run and confirm its hash.
+    `code.repo.set_access` turning a restricted branch's `inherits_trunk_access` on, sent
+    without a `preview_sha256`, answers its dry run instead, and with one that no longer
+    matches the trunk's grants answers it with `reason: "preview_changed"`.
     `namespace.confirm_ontology` answers it, with nothing written, for a stale ref in a
     repository the caller cannot read (`reason: "ontology_ref_unreadable"`: an admin who
     reads it confirms), a Missing one (`reason: "ontology_ref_missing"`, with `ref`: remove
@@ -1824,6 +1846,12 @@ class BackendUnavailableError(LoomServerError):
     and a 5 s wait while `ratelimit_on_error` refuses such calls (its default): nothing ran.
     A call of a bot with a daily cost quota answers it with `reason: "bot_spend_unread"` and
     a 5 s wait when the bot's spend could not be read: nothing ran.
+
+    A read that `audit_reads_required` covers answers it with `reason:
+    "read_receipts_unavailable"` and a 5 s wait when its read receipts could not be
+    committed before the reply (the receipt store, or a majority of the receipt table's
+    replicas, did not confirm them, or not every live replica is known to be able to erase
+    them yet): nothing was served, so resend the read.
 
     The router sends the code without raising this class; on an operator change it means
     the change may have been made.

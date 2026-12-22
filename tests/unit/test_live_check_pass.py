@@ -21,6 +21,7 @@ from typing import Any
 import pytest
 
 from server.core import hosts, leases, org_registry
+from server.live.app import cards as live_cards
 from server.live.app import checklist, egress_hosts, engines, registrations
 from server.live.app import sources as handlers
 from server.live.domain import checks
@@ -278,3 +279,19 @@ async def test_the_gauge_counts_refused_and_stale_registrations(
     _due(store, "pending", "c.example.com", datetime(2026, 1, 1), check_state="pending")
     await worker.run_pass()
     assert run["gauge"] == 2
+
+
+async def test_a_pass_schedules_the_cards_of_a_changed_table_and_builds_none(
+    store: Store, run: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def never(*_: Any, **__: Any) -> Any:
+        raise AssertionError("the pass built cards")
+
+    monkeypatch.setattr(live_cards, "run_cards", never)
+    monkeypatch.setattr(live_cards, "refresh_schema_cards", never)
+    _due(store, "quick", "db.example.com", datetime(2026, 1, 1))
+    assert await worker.run_pass() == {"checked": 1, "refused": 0}
+    # The check stored another description of the tables: a cards run starts beside it,
+    # and leaves the catalogue lines, which hold nothing of the tables, as they are.
+    assert store.refreshes == [("acme", "team", "quick")]
+    assert store.catalogue_refreshes == [False]

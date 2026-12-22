@@ -427,6 +427,11 @@ export class Transport {
     return this.rate.get(op);
   }
 
+  /** The credential fetched per request (a bot's `MachineLogin`), undefined for a static key. */
+  get tokenProvider(): TokenProvider | undefined {
+    return this.#provider;
+  }
+
   /** Whether a key or a token provider is set; a provider may find nothing to send (no stored login, no token file), and then no Authorization header goes out. */
   get hasCredential(): boolean {
     return this.#apiKey !== undefined || this.#provider !== undefined;

@@ -21,7 +21,7 @@ import logging
 import re
 import secrets
 import time
-from collections.abc import Callable, Coroutine
+from collections.abc import Callable, Coroutine, Mapping
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, NamedTuple
 from urllib.parse import parse_qs, urlencode, urlsplit
@@ -87,7 +87,8 @@ connect_router = APIRouter()
 class OAuthError(Exception):
     """An OAuth error answer: `{"error": …, "error_description": …}` at the top
     of the body (RFC 6749 §5.2, RFC 8628 §3.5), which OAuth clients read to
-    tell "keep polling" from "stop"."""
+    tell "keep polling" from "stop". `extra` adds fields beside them (a refusal's
+    `reason`), only strings the server built, never a client's value."""
 
     def __init__(
         self,
@@ -96,12 +97,16 @@ class OAuthError(Exception):
         *,
         description: str = "",
         headers: dict[str, str] | None = None,
+        extra: Mapping[str, str] | None = None,
     ) -> None:
         super().__init__(error)
+        if extra and {"error", "error_description"} & extra.keys():
+            raise ValueError("extra never replaces error or error_description")
         self.error = error
         self.status_code = status_code
         self.description = description
         self.headers = headers or {}
+        self.extra = dict(extra or {})
 
 
 # On every token and device sign-in answer of a build that keeps sessions: a
@@ -112,7 +117,7 @@ SESSIONS_HEADER = "Loom-Sessions"
 
 def oauth_error_response(request: Request, exc: Exception) -> JSONResponse:
     assert isinstance(exc, OAuthError)
-    body = {"error": exc.error}
+    body = {"error": exc.error, **exc.extra}
     if exc.description:
         body["error_description"] = exc.description
     headers = {"Cache-Control": "no-store", SESSIONS_HEADER: "1", **exc.headers}
@@ -2438,7 +2443,7 @@ async def _still_in_group(
 
 def _refused(e: machines.Refused) -> OAuthError:
     status = {"invalid_client": 401, "temporarily_unavailable": 503}.get(e.error, 400)
-    return OAuthError(e.error, status, description=e.description)
+    return OAuthError(e.error, status, description=e.description, extra=e.extra)
 
 
 def _client_assertion(f: dict[str, str]) -> str:
@@ -2537,7 +2542,9 @@ async def _delegation_exchange_grant(
 ) -> dict[str, Any]:
     """A consented bot exchanges its refresh grant (`subject_token`), with a proof of its
     key as `actor_token`, for an access token that reads as the person, bound to `jkt`
-    when given (`consent.exchange`)."""
+    when given (`consent.exchange`). The optional `consent_code_challenge`,
+    `consent_return_url` and `consent_client_state` let a `delegation_required` refusal
+    carry a consent link."""
     from server.auth import consent
 
     if (
@@ -2553,10 +2560,14 @@ async def _delegation_exchange_grant(
     since = int(time.time())  # before the bot or the consent is read: see _machine_tokens
     await _delegation_admitted()
     m = await _verified_assertion(f["actor_token"], f.get("client_id", ""), audiences)
+    try:
+        params = consent.link_params(f, m)
+    except machines.Refused as e:
+        raise _refused(e) from None
     # Counted against the bot's exchange limit once its key is proved, as a workload's is.
     await _admit_exchange(m["name"], "")
     try:
-        return await consent.exchange(m, f["subject_token"], since=since, jkt=jkt)
+        return await consent.exchange(m, f["subject_token"], since=since, params=params, jkt=jkt)
     except machines.Refused as e:
         raise _refused(e) from None
     except LoomServerError:  # any failed read, a 504 too: an OAuth client reads `error` only

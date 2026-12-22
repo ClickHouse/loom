@@ -54,8 +54,11 @@ always empty in a whoami answer. A SCIM route answers it in SCIM's error form, a
 only what that subject may read, within the caller's roles) or `attribution`. `ceiling`, for
 a bot's token or one acting strictly that carries namespace roles, lists those roles, which
 bound every call (`[{"namespace", "role"}]`). A delegation token also gets `act`, the bot
-that holds it and reads as the person in `subject` (`sa:<bot>`), and `delegation_id`, the
-consent it reads under ([bots that read as a person](../architecture/delegation.md)).
+that holds it and reads as the person in `subject` (`sa:<bot>`), `delegation_id`, the
+consent it reads under, and `consent_expires_at`, when that consent ends (null for a token
+minted without it). From `auth_delegation_renew_notice_days` before that end it also gets
+`renewal_link`, a page where the person extends the consent
+([bots that read as a person](../architecture/delegation.md#renewal)).
 `sender_constrained` is true for a token bound to a proof key (its `cnf.jkt` claim), which
 is served only with `Authorization: DPoP` and a proof of that key
 ([tokens bound to the bot's key](../operations/sso.md#tokens-bound-to-the-bots-key-dpop)).
@@ -188,7 +191,7 @@ the same routes), and the curated `agent.deployment` methods over them.
 | `POST /v1/admin/revoke_subject` | `platform_admin` | Revoke every token and sign-in session of a subject, in every org and for good, and list the tokens it made revoked (see `loom revoke-token --subject`). |
 | `GET /v1/admin/schema.status` | `platform_admin` | Report the gap between what migrations expect and what's in CH. |
 | `POST /v1/admin/settings.history` | `platform_admin` | The recorded changes of one setting, or of every setting, newest first: who made each, the value before and after. |
-| `POST /v1/admin/settings.list` | `platform_admin` | Every setting with its value in force in this process, its default, where the value came from (override, dashboard, env, env_file, settings_file, inferred, default) and whether it is live; and the oldest ClickHouse replica's version against Loom's floor. |
+| `POST /v1/admin/settings.list` | `platform_admin` | Every setting with its value in force in this process, its default, where the value came from (override, dashboard, env, env_file, settings_file, inferred, default) and whether it is live; the oldest ClickHouse replica's version against Loom's floor; and the notices that hold while a value is in force. |
 | `POST /v1/admin/settings.set` | `platform_admin` | Install a deployment-wide override of a live setting ({name, value}) or remove it ({name, clear: true}); with `expected`, only while that is the value in force. |
 | `POST /v1/admin/sso.adopt` | `platform_admin` | The password accounts at a domain and why any is skipped; with `apply`, links the rest (see `loom sso adopt`). |
 | `POST /v1/admin/sso.link` | `platform_admin` | Point one password account at the address its owner signs in with (see `loom sso link`). |

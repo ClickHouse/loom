@@ -24,8 +24,11 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from clickhouse_connect.driver.exceptions import ClickHouseError
+
 from server.core import authority_copy, ch_params, object_store, pg
 from server.core.ch import class_timeout_s, decision_reads, sequential_reads, statement_timeout
+from server.core.errors import BACKEND_NOT_NOW, EgressRefused
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.erasure.domain.held_scope import HeldScope
 from server.erasure.domain.receipts import NONCURRENT_RESIDUE, BucketReach
@@ -105,17 +108,22 @@ from server.erasure.store.steps_memory import (
     SESSION_OUTCOME_TABLES,
     TERM_AGGREGATE_TABLES,
     VERIFIER_TABLES,
+    catalog_rows_without_bytes,
     count_verifier,
 )
 from server.erasure.store.steps_pg import (
+    GONE_ROWS_KEYS,
     GOVERNANCE_OUTBOX_REASON,
     PG_CENSUS,
+    GoneRows,
+    count_upload_records_as_read,
     erased_message_terms,
     erased_messages,
     pg_census,
     pg_people,
     pg_residue,
 )
+from server.knowledge.domain.legal_holds import HoldsUnreadable
 from server.knowledge.domain.source_bindings import (
     NATIVE_ACCOUNT_BINDING,
     WORKER_ACCOUNT_ROWS,
@@ -893,9 +901,9 @@ _CENSUS: tuple[Substrate, ...] = (
     # The knowledge plane: chunk text, and the whole documents with their uploaded
     # originals, every version. A user's are the ones they wrote (`user_id`), and the
     # documents that name them as the person who published a revision from a draft,
-    # protected it or showed its hidden passages (`PERSON_COLUMNS`), whose names the step
-    # blanks; an original shared with another writer's document stays, so originals are
-    # counted by namespace only.
+    # protected it or showed its hidden passages (`PERSON_COLUMNS`), whose names
+    # `document_people.scrub` blanks; an original shared with another writer's document
+    # stays, so originals are counted by namespace only.
     Substrate("loom.chunks", UID, "chunks.supersede", "chunks.supersede"),
     # The postings of loom.chunks: the words of each chunk's text and, on its chunk row,
     # its address and writer. A namespace counts every row; a user the chunk rows that
@@ -1131,6 +1139,10 @@ STEP_ONLY_TABLES: dict[str, tuple[str, ...]] = {
     # blocking keys and the identity decisions) and fails while any of the rows it deleted
     # is still stored.
     "entity_names.prune": (),
+    # Rewrites a user's name on rows of `loom.documents`, which `documents.tombstone`
+    # owns in the census and whose count includes the versions that name the user, and
+    # fails while a version still names them.
+    "document_people.scrub": (),
     "agent_events.scrub": (
         "loom.agent_events",
         "loom.agent_events_private",
@@ -1962,7 +1974,9 @@ async def residue_census(
     passes an erasure with rows live."""
     with decision_reads():
         out = await table_residue(org, scope_type, scope_value, ch=ch, spellings=spellings)
-        held_ns, held = await _pg_held(org, scope_type, scope_value, spellings or (), ch=ch)
+        held_ns, held, originals = await _pg_held(
+            org, scope_type, scope_value, spellings or (), ch=ch
+        )
         out.update(
             await pg_residue(
                 org,
@@ -1971,6 +1985,8 @@ async def residue_census(
                 spellings=spellings or (),
                 held_documents=held,
                 held_namespaces=held_ns,
+                held_originals=originals,
+                gone=await _gone_rows(org, scope_type, held_ns, ch=ch),
             )
         )
         if scope_type != "session":
@@ -1996,7 +2012,7 @@ async def _pre_copy_residue(
     copy = await authority_copy.marker(ch)
     if copy is None:
         return {}
-    _, held = await steps_held.held_addresses(
+    _, held, _ = await steps_held.held_addresses(
         org, scope_type, scope_value, spellings=spellings, ch=ch
     )
     return await authority_copy.residue(
@@ -2017,12 +2033,71 @@ async def _pg_held(
     spellings: Sequence[str],
     *,
     ch: _CHClient | None,
-) -> tuple[list[str], list[tuple[str, str]]]:
+) -> tuple[list[str], list[tuple[str, str]], list[tuple[str, str]]]:
     """The scope's held namespaces and the documents a legal hold keeps, whose Postgres
-    rows are not residue."""
+    rows are not residue, and for a user scope the originals those documents name that
+    the user's own upload records name, whose upload records are not either."""
     if not pg.enabled() or scope_type == "session":
-        return [], []
+        return [], [], []
     return await steps_held.held_addresses(org, scope_type, scope_value, spellings=spellings, ch=ch)
+
+
+async def _gone_rows(
+    org: str, scope_type: str, held_ns: Sequence[str], *, ch: _CHClient | None
+) -> GoneRows:
+    """What a namespace scope's `pg_document_catalog.delete` deletes in its held
+    namespaces by its walk (`steps_memory.catalog_rows_without_bytes`), counted a page
+    at a time as the walk goes: the catalog rows whose bytes are gone and whose original
+    no held head names, and the upload records the step deletes with each page of them.
+    The census walks as the step does, so it counts no row the step keeps. Nothing for
+    another scope, and nothing with no held namespace."""
+    if scope_type != "namespace" or not held_ns:
+        return GoneRows()
+    catalog = uploaders = 0
+    async for namespace, gone in catalog_rows_without_bytes(org, held_ns, ch=ch):
+        catalog += len(gone)
+        uploaders += await count_upload_records_as_read(org, namespace, gone)
+    return GoneRows(catalog, uploaders)
+
+
+def _unread_store(e: Exception) -> str:
+    """The store a walk of the held namespaces failed to read. The bucket for a listing:
+    one the store failed or refused, one the outbound host allowlist refused, since the
+    listing is the walk's only send that check sees, and one with no bucket client
+    installed. ClickHouse for an error of its driver or of its client, a statement past
+    its deadline and a busy pool among them (`BACKEND_NOT_NOW`). Postgres otherwise,
+    which holds the pages the walk reads and the upload records it counts. Both reads
+    are pooled, and a busy Postgres pool is checked before ClickHouse's errors, since
+    `BACKEND_NOT_NOW` holds its base class. Holds that could not be read are filed under
+    the store whose read failed."""
+    if isinstance(e, HoldsUnreadable) and isinstance(e.__cause__, Exception):
+        e = e.__cause__
+    if isinstance(e, (object_store.ObjectStoreError, EgressRefused)):
+        return "bucket"
+    if object_store.client_missing(e):
+        return "bucket"
+    if isinstance(e, pg.PgPoolBusyError):
+        return "postgres"
+    return "clickhouse" if isinstance(e, (ClickHouseError, *BACKEND_NOT_NOW)) else "postgres"
+
+
+async def _gone_rows_or_unread(
+    org: str,
+    scope_type: str,
+    held_ns: Sequence[str],
+    errors: dict[str, Exception],
+    *,
+    ch: _CHClient | None,
+) -> GoneRows | None:
+    """`_gone_rows` for evidence: a walk that fails answers None and files its error in
+    `errors` under the store it could not read, so every other count stands."""
+    try:
+        return await _gone_rows(org, scope_type, held_ns, ch=ch)
+    except pg.AuthorityMismatch:
+        raise  # another deployment's database: a refusal, not a store that failed
+    except Exception as e:  # noqa: BLE001 — the other counts stand; the caller reports the error
+        errors[_unread_store(e)] = e
+        return None
 
 
 async def table_residue(
@@ -2060,8 +2135,11 @@ async def table_residue(
         # Where the count of the user's read receipts and code calls stops
         # (`RECEIPT_READER_UP_TO`, `CODE_CALLER_UP_TO`, `HOOK_CALLER_UP_TO`).
         params["recorded_at"] = recorded_at()
-    # The rows a legal hold keeps are not residue: the document steps skipped them.
-    await steps_held.bind_held(params, org, scope_type, scope_value, ch=ch)
+    # The rows a legal hold keeps are not residue: the document steps skipped them. Of a
+    # user's upload records, those of an original a held head not yet published names too.
+    unpublished = await steps_held.bind_held(
+        params, org, scope_type, scope_value, uploads=True, ch=ch
+    )
     out: dict[str, int] = {}
     for sub in _CENSUS:
         pred = sub.predicate(scope_type)
@@ -2076,7 +2154,9 @@ async def table_residue(
             row = await ch.query_one(
                 f"SELECT count() AS n FROM {sub.table} WHERE org = {{org:String}} AND {pred}"
                 + (f" AND NOT ({sub.not_residue})" if sub.not_residue else "")
-                + steps_held.held_exclusion(sub.table, scope_type, params.get("held_ns")),
+                + steps_held.held_exclusion(
+                    sub.table, scope_type, params.get("held_ns"), unpublished=unpublished
+                ),
                 params=params,
             )
         out[sub.table] = int((row or {}).get("n") or 0)
@@ -2218,21 +2298,32 @@ async def evidence_census(
 ) -> tuple[dict[str, int], dict[str, Exception]]:
     """`residue_census` for evidence, not a verdict: ClickHouse's tables, then Postgres
     and the bucket each on its own, so a store that cannot be read (often why a step
-    failed) costs only its own counts. Returns the counts and each such store's error."""
+    failed) costs only its own counts. A walk of the held namespaces that fails costs what
+    it adds to the counts of its tables (`GONE_ROWS_KEYS`), which are short without it. A
+    short count above zero is answered: it is a lower bound, as `object_residue`'s is,
+    and reopens the table's step. A short count of zero is left out, as an unread
+    store's counts are, so a resume reads the ledger's count of that table.
+    Returns the counts and each such store's error."""
     out = await table_residue(org, scope_type, scope_value, ch=ch, spellings=spellings)
     errors: dict[str, Exception] = {}
     try:
-        held_ns, held = await _pg_held(org, scope_type, scope_value, spellings or (), ch=ch)
-        out.update(
-            await pg_residue(
-                org,
-                scope_type,
-                scope_value,
-                spellings=spellings or (),
-                held_documents=held,
-                held_namespaces=held_ns,
-            )
+        held_ns, held, originals = await _pg_held(
+            org, scope_type, scope_value, spellings or (), ch=ch
         )
+        gone = await _gone_rows_or_unread(org, scope_type, held_ns, errors, ch=ch)
+        counts = await pg_residue(
+            org,
+            scope_type,
+            scope_value,
+            spellings=spellings or (),
+            held_documents=held,
+            held_namespaces=held_ns,
+            held_originals=originals,
+            gone=GoneRows() if gone is None else gone,
+        )
+        if gone is None:
+            counts = {t: n for t, n in counts.items() if n or t not in GONE_ROWS_KEYS}
+        out.update(counts)
         if scope_type != "session":  # a pre-copy holds nothing of a session
             out.update(
                 await _pre_copy_residue(org, scope_type, scope_value, spellings or (), ch=ch)

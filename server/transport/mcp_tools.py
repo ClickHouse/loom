@@ -1556,25 +1556,34 @@ def _fence_note(
 
 CATALOG_HEADER = (
     "Catalogue cards (where to look, not answers; a card is read by knowledge.get of its "
-    "`source_uri`, the address that ends its line, and its `namespace`):"
+    "`source_uri`, the address that ends its line, and its `namespace`{operations}):"
 )
+# The header's words on an operation, said only when an operation hit is printed.
+OPERATIONS_RUN = "; an operation is run by live.query of its address"
 
 
 def _catalog_hit_line(h: dict[str, Any]) -> str:
     """One catalogue hit of `loom_search`'s text: its type, namespace and name, how its
-    source is read, its description, then the card's address."""
+    source is read, its description, then the card's address. An operation's name is its
+    address, which holds its namespace and which live.query runs, so its line names no
+    other."""
     facts = ", ".join(str(f) for f in (h.get("kind"), h.get("mode"), h.get("state")) if f)
     said = f" {h['description']}" if h.get("description") else ""
-    uri = h.get("source_uri") or ""
+    if h.get("type") == "operation":
+        return f"  - [operation: {h.get('name')}] ({facts}){said}"
     head = f"[{h.get('type')}: {h.get('namespace')}/{h.get('name')}]"
-    return f"  - {head} ({facts}){said} {uri}".rstrip()
+    return f"  - {head} ({facts}){said} {h.get('source_uri') or ''}".rstrip()
 
 
 def _catalog_lines(payload: dict[str, Any], top_k: int) -> list[str]:
-    """The catalogue section of `loom_search`'s text: its header and a line per hit, or
-    nothing without a hit."""
-    hits = (payload.get("catalog") or {}).get("results") or []
-    return ["\n" + CATALOG_HEADER, *map(_catalog_hit_line, hits[:top_k])] if hits else []
+    """The catalogue section of `loom_search`'s text: its header, which says how an
+    operation is run when one is printed, and a line per hit; nothing without a hit."""
+    shown = ((payload.get("catalog") or {}).get("results") or [])[:top_k]
+    if not shown:
+        return []
+    ops = any(h.get("type") == "operation" for h in shown)
+    header = CATALOG_HEADER.format(operations=OPERATIONS_RUN if ops else "")
+    return ["\n" + header, *map(_catalog_hit_line, shown)]
 
 
 def _knowledge_lines(
