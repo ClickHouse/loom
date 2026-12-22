@@ -240,6 +240,9 @@ loom instance absorb --from-clickhouse https://loom@team-a-ch:8443/loom --source
   shares this deployment's ClickHouse server, revoke a user there before granting it
   here: the server's users are shared, and a revoke drops the user whichever deployment
   granted it.
+- **Entity records.** They stay behind, as an export leaves them: their match keys are
+  hashed under the source's entity hash key, which is the source's own, so each catalogue
+  and identity stream that wrote them sends them again here.
 - **The audit trail.** Each copied audit row keeps its time and hash; this deployment's
   audit verifier reports the windows they land in as late inserts, not as tampering.
 

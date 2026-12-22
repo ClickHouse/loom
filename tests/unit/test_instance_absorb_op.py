@@ -53,6 +53,19 @@ def test_the_absorb_migration_is_the_one_that_adds_its_columns() -> None:
         assert re.search(rf"instance_transfers ADD COLUMN IF NOT EXISTS {column} String", text)
 
 
+def test_the_pages_name_the_absorb_migration() -> None:
+    """The consolidation page and the rolling-upgrades rule name the migration by number, so
+    a renumbered migration moves them too."""
+    page = (REPO_ROOT / "docs/operations/consolidation.md").read_text()
+    assert f"runs below migration {h.ABSORB_MIGRATION} or no heartbeat" in page
+    rules = (REPO_ROOT / "docs/architecture/rolling-upgrades.md").read_text()
+    start = rules.index("**Deployment moves and absorbs**")
+    rule = " ".join(rules[start : rules.index("\n\n", start)].split())
+    assert f"`{h.ABSORB_MIGRATION}_deployment_moves.sql`" in rule
+    assert f"schema version below {h.ABSORB_MIGRATION}," in rule
+    assert f"runs below {h.ABSORB_MIGRATION} or no heartbeat" in rule
+
+
 def test_retention_of_their_own_is_read_from_the_source_s_authority() -> None:
     """Under the Postgres authority the check reads the source's Postgres, which keeps an
     org's retention past the upgrade's copy and its namespaces ahead of their mirror; under

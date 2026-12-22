@@ -1302,3 +1302,33 @@ def test_an_absorb_leaves_the_grants_to_sql_users_behind() -> None:
     same name for someone else: neither copy carries the grants."""
     assert "sql_access" in cc.NOT_CARRIED
     assert "sql_access" in cp.LEFT_BEHIND
+
+
+def test_an_absorb_leaves_the_entity_records_behind_as_an_export_does() -> None:
+    """A record's match and person keys are hashes under the source's entity hash key, which
+    no absorb carries, and no record holds the values in clear: a copied record would join
+    none written here, and a person erasure here would not match its person keys. The
+    export leaves them behind for their origins to send again, and so does the absorb."""
+    from server.cli import instance_export
+
+    assert "entity_records" in cc.NOT_CARRIED
+    assert "entity_records" in {kind for kind, _, _ in instance_export._LEFT_BEHIND}
+
+
+def test_the_plan_names_the_sealed_tables_the_absorb_copies(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Without the source's root secret the plan names the tables whose credentials stay
+    behind: those the absorb copies, never a deployment's own key table, which no absorb
+    copies with the secret or without it."""
+    copied = {"knowledge_sources": object(), "memory": object()}
+    monkeypatch.setattr(cc, "org_tables", lambda src, database: copied)
+    monkeypatch.setattr(cc, "org_tally", lambda *args: (0, None))
+    sealed = {"knowledge_sources", "entity_hash_key", "knowledge_hold_key"}
+    monkeypatch.setattr(cc, "sealed_columns", lambda: dict.fromkeys(sealed))
+    lines: list[str] = []
+    source = argparse.Namespace(database="loom", describe="team-a")
+    request = instance_absorb.Request(clickhouse="https://h")
+    instance_absorb._plan(None, source, ["acme"], request, False, lines.append, sli=None)
+    (held,) = [line for line in lines if "without the source's root secret" in line]
+    assert held.endswith("the credentials in knowledge_sources")

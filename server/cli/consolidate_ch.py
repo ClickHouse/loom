@@ -44,6 +44,10 @@ NOT_CARRIED: Mapping[str, str] = {
     # A grant names a ClickHouse user, which this deployment's ClickHouse may hold under the
     # same name for someone else: a copied grant would let that user read the orgs.
     "sql_access": "grants to the source's SQL users, which are granted again here",
+    # Each match and person key is a hash under the source's entity hash key, and no record
+    # holds the values in clear: a copied record would join none written here, and a person
+    # erasure here would not match its person keys.
+    "entity_records": "the source's entity records, which their catalogues and streams send again",
 }
 # Keyed by name across the deployment: a source bot is copied only under a name this
 # deployment does not hold, and never one that wields platform_admin, which spans every org.
