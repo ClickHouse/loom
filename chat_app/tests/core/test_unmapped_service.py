@@ -72,10 +72,10 @@ async def test_the_live_check_passes_when_every_namespace_is_open_and_reads_are_
         (
             None,
             [{"namespace": "handbook", "open": False, "granted": True}],
-            "loom.namespaces",
+            "loom.namespace",
             "restricted_namespace",
         ),
-        (None, [], "loom.namespaces", "restricted_namespace"),
+        (None, [], "loom.namespace", "restricted_namespace"),
     ],
     ids=["receipts_bots", "receipts_all", "receipts_unreported", "restricted", "unreported"],
 )
@@ -95,6 +95,20 @@ async def test_the_live_check_refuses_what_would_answer_past_a_grant(
         await config.live_checks(*service)
     error = caught.value
     assert (error.code, error.path, error.reason) == ("unmapped_service_refused", path, reason)
+
+
+async def test_the_live_check_names_the_further_namespace_that_is_not_open(
+    service: tuple[ChatAppConfig, LoomClient], fake_loom: FakeLoom
+) -> None:
+    cfg, client = service
+    loom = cfg.loom.model_copy(update={"namespaces": ["handbook", "runbooks"]})
+    fake_loom.ceiling = [
+        {"namespace": "handbook", "open": True, "granted": True},
+        {"namespace": "runbooks", "open": False, "granted": True},
+    ]
+    with pytest.raises(ConfigError) as caught:
+        await config.live_checks(cfg.model_copy(update={"loom": loom}), client)
+    assert (caught.value.path, caught.value.reason) == ("loom.namespaces", "restricted_namespace")
 
 
 async def test_the_live_check_refuses_when_loom_does_not_answer(

@@ -195,7 +195,7 @@ async def test_a_person_is_read_once_and_kept_for_ten_minutes(
     assert [s["user"] for s in api.sent("users.info")] == ["U1", "U1"]
 
 
-async def test_a_person_whose_entry_expired_is_forgotten_at_the_next_lookup(
+async def test_each_person_is_kept_ten_minutes_from_their_own_lookup(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     now = [1000.0]
@@ -206,8 +206,10 @@ async def test_a_person_whose_entry_expired_is_forgotten_at_the_next_lookup(
     now[0] += 300
     await platform.person("U2")
     now[0] += 300
-    await platform.person("U3")
-    assert list(platform._people._entries) == ["U2", "U3"]
+    # U1 was read 600 s ago and is read again; U2, read 300 s ago, is not.
+    await platform.person("U1")
+    await platform.person("U2")
+    assert [s["user"] for s in api.sent("users.info")] == ["U1", "U2", "U1"]
 
 
 async def test_message_picks_the_reply_by_its_key_not_its_place() -> None:

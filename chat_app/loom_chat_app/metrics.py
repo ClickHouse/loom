@@ -47,7 +47,9 @@ LOOM_DUPLICATES = counter("loom.chat_app.loom_duplicates", ("reason",))
 # Turns that ended on a note telling the asker the team has been told: this counter is
 # how the team is told.
 MISCONFIGURED_TURNS = counter("loom.chat_app.misconfigured_turns", ("reason",))
-# Turns the app refused before asking Loom, or Loom refused for the person, by reason.
+# Turns refused for their conversation, their person or a limit, by the app before it
+# asked Loom or by Loom for the person, by reason. A question outside a direct
+# conversation counts only in `answers`.
 REFUSALS = counter("loom.chat_app.refusals", ("reason",))
 # Turns Loom had no room for that went back to wait, by Loom's reason.
 REQUEUED = counter("loom.chat_app.requeued", ("reason",))

@@ -197,7 +197,9 @@ class Scheduler:
         metrics.DEAD_TURNS.set(counts.by_state.get("dead", 0))
 
     async def _queue_gauges(self) -> None:
-        due = await self._store.due()
+        # The slots are this process's own: set before the store read, so a store outage
+        # stops only the store's gauges.
         metrics.IN_FLIGHT.set(self._slots.in_use)
+        due = await self._store.due()
         metrics.QUEUED.set(due.turns)
         metrics.STORE_LAG.set(due.oldest_s)

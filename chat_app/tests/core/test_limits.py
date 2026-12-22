@@ -8,13 +8,15 @@ import asyncio
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 
+import pytest
 from conftest import T0, Backend, eventually
 from fake_loom import FakeLoom
+from loom_chat_app import metrics
 from loom_chat_app.adapters.base import MessageRef, PlatformError
 from loom_chat_app.adapters.testing import MemoryPlatform
 from loom_chat_app.lifecycle import Runner
 from loom_chat_app.scheduler import Scheduler
-from loom_chat_app.store.base import Store, Turn
+from loom_chat_app.store.base import Store, StoreUnavailable, Turn
 from loom_chat_app.store.embedded import iso
 
 from core.turns import TTL, put, turn
@@ -267,3 +269,25 @@ async def test_a_question_over_the_longest_is_refused_before_any_loom_call(
     assert (done.state, done.outcome, done.reason) == ("failed", "too_long", "question_too_long")
     assert texts(platform) == ["Your message is over 20,000 characters; send the relevant part."]
     assert fake_loom.requests == [longest]
+
+
+async def test_the_slot_gauge_counts_the_held_slots_while_the_store_is_out(
+    store: Store, make_runner: Callable[..., Runner], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runner = make_runner(limits={"inflight_per_replica": 2})
+    scheduler = Scheduler(store, runner, runner.cfg, holder=runner.holder)
+    held: list[int] = []
+
+    class Gauge:
+        def set(self, amount: int, attributes: dict[str, str] | None = None) -> None:
+            held.append(amount)
+
+    async def out() -> None:
+        raise StoreUnavailable("unreachable")
+
+    monkeypatch.setattr(metrics, "IN_FLIGHT", Gauge())
+    monkeypatch.setattr(store, "due", out)
+    runner.slots.take()
+    with pytest.raises(StoreUnavailable):
+        await scheduler._queue_gauges()
+    assert held == [1]

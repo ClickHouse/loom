@@ -15,8 +15,8 @@ in [chat app operations](../operations/chat-app.md).
 
 - `chat_app/loom_chat_app/intake.py` (`take`, `run`): skips the events that ask nothing,
   stores the turn, then acknowledges the event.
-- `chat_app/loom_chat_app/admission.py` (`admit`, `Caches`): whether the app answers in
-  the conversation.
+- `chat_app/loom_chat_app/admission.py` (`admit`, `ConversationCache`): whether the app
+  answers in the conversation.
 - `chat_app/loom_chat_app/identity.py` (`decide`, `confirm_grant`): who a question is
   asked for, and Loom's confirmation that it acts for them.
 - `chat_app/loom_chat_app/limits.py` (`Slots`, `MAX_MESSAGE_CHARS`): the answer slots
@@ -200,13 +200,15 @@ Every post carries the metadata `{type: "loom_answer", run_id, turn_id, part}`, 
 `part` `answer` for the answer and `note` for any other sentence, and is recorded in the
 turn's `marks.posted`.
 
-A turn picked with more than one attempt, handed back by a drain, or sent back by
-`chat-app replay` (reason `replayed`, its attempts reset) first asks the platform for the
-answer posts of the turn at the answer target (`Adapter.find_post`, posts whose `part` is
-`answer` only). When one exists, an earlier attempt posted the answer before it could
-settle: the turn settles `posted` with the reason `found_post`, records the posts, and
-asks Loom nothing. This runs before the admission check, in either pass. A note is never
-taken for the answer.
+A turn in a direct conversation, the only kind the app answers in, picked with more than
+one attempt, handed back by a drain, or sent back by `chat-app replay` (reason
+`replayed`, its attempts reset) first asks the platform for the answer posts of the turn
+at the answer target (`Adapter.find_post`, posts whose `part` is `answer` only). When one
+exists, an earlier attempt posted the answer before it could settle: the turn settles
+`posted` with the reason `found_post`, records the posts, and asks Loom nothing. This
+runs before the other checks, in either pass. The conversation's kind comes through the
+admission cache, and no thread of another kind is read. A note is never taken for the
+answer.
 
 Each question carries the turn id as its turn key (`loom.turn_key`; see
 [turn keys](assistant.md#turn-keys)), so Loom runs one answer per turn whichever replica
@@ -248,8 +250,8 @@ holds:
    change, since folding a non-ASCII address can spell another person's ASCII one. A
    domain entry that starts with a dot also takes its subdomains.
 5. Anyone else, under `identity.unmapped: refuse` (the default), reads the `unmapped`
-   entry, and the turn settles `refused` with the reason `no_email` or
-   `outside_domain`.
+   entry, and the turn settles `failed` with the outcome `refused` and the reason
+   `no_email` or `outside_domain`.
 6. Under `identity.unmapped: service`, anyone else is asked for as the app itself, with
    `X-Loom-Unmapped-Person` naming their platform user id and no acting-for header.
    Loom honours the header only from a trusted caller acting as itself, and records it
@@ -257,8 +259,9 @@ holds:
 
 A failed user lookup is retried like any retryable platform error.
 
-Under `identity.required_grant` (the default), the first question of a mapped person
-asks `/v1/whoami` acting for them, and Loom's answer decides:
+Under `identity.required_grant` (the default), a question of a mapped person whose
+grant is not confirmed in the cache asks `/v1/whoami` acting for them, and Loom's answer
+decides:
 
 | `/v1/whoami` answered                            | The turn                                                 |
 | ------------------------------------------------ | -------------------------------------------------------- |
@@ -294,7 +297,8 @@ an unmapped person as the app is safe (`config.live_checks`), and refuses to sta
 Loom must record each read with its person (`ops.capabilities` answers
 `audit_reads_required` other than `off`, or not at all), with `restricted_namespace`
 while a namespace the app answers from is open neither to everyone nor to the public
-(`/v1/whoami?ceiling_access=true`), and with `unchecked` when Loom does not answer.
+(`/v1/whoami?ceiling_access=true`), at the key that names it (`loom.namespace` before
+`loom.namespaces`), and with `unchecked` when Loom does not answer.
 
 The app's own token is renewed 960 seconds before it ends. Loom refuses an answer whose
 token ends sooner than an answer may run, so renewing later would leave the token's
@@ -374,10 +378,10 @@ identifiers.
 | an error with no next step                              | posts `unavailable`; `failed`, outcome `error`, reason the code                                                                         |
 
 `loom_failure` adds "For help: `<pointer>`." from `ui.help_pointer` when the outcome is
-`refused`, `disabled` or `misconfigured`: asking again cannot change those. A turn that
-ends `misconfigured` counts `loom.chat_app.misconfigured_turns`: the asker's note says
-the team has been told, and this counter is how the team is told. No other part of the
-error, its message, its other detail keys or a stack, reaches a post or a log line.
+`refused`, `disabled` or `misconfigured`: asking again cannot change those. A turn Loom
+refused as misconfigured counts `loom.chat_app.misconfigured_turns`: the asker's note
+says the team has been told, and this counter is how the team is told. No other part of
+the error, its message, its other detail keys or a stack, reaches a post or a log line.
 `chat_app/tests/fixtures/outcomes.json` holds one case per row of the assistant's
 outcome table (`tests/unit/test_chat_app_outcomes_fixture.py` keeps it current), and the
 chat app's suite checks the post of each.
@@ -559,9 +563,12 @@ a meter provider is installed.
 | `loom.chat_app.store_lag`                   | gauge   | seconds the oldest due open turn has waited since its next attempt was due          |
 | `loom.chat_app.answers{outcome,reason}`     | counter | settled turns by outcome and reason                                                 |
 | `loom.chat_app.loom_duplicates{reason}`     | counter | questions Loom refused because another request has the turn key                     |
-| `loom.chat_app.misconfigured_turns{reason}` | counter | turns that ended `misconfigured`: what to alert on                                  |
+| `loom.chat_app.misconfigured_turns{reason}` | counter | turns Loom refused as misconfigured: what to alert on                               |
 | `loom.chat_app.refusals{reason}`            | counter | turns refused for their conversation, their person or a limit                       |
 | `loom.chat_app.requeued{reason}`            | counter | turns Loom had no room for that went back to wait                                   |
+
+A question asked outside a direct conversation counts in neither `misconfigured_turns`
+nor `refusals`: it shows only in `answers{outcome=misconfigured,reason=no_audience}`.
 
 Each settle also logs `turn_settled` with the turn's state, outcome, reason, run id,
 request id and `latency_ms`, the time from the question's post to the settle.

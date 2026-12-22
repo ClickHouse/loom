@@ -338,10 +338,16 @@ async def live_checks(cfg: ChatAppConfig, loom: LoomClient) -> None:
         for entry in (reported if isinstance(reported, list) else [])
         if isinstance(entry, Mapping) and entry.get("open") is True
     }
-    if not {cfg.loom.namespace, *cfg.loom.namespaces} <= open_:
-        raise ConfigError(
-            "unmapped_service_refused",
-            "loom.namespaces",
-            "a namespace answers read is open neither to everyone nor to the public",
-            reason="restricted_namespace",
-        )
+    # The refusal names the key that holds a namespace not open, never the namespace.
+    if cfg.loom.namespace not in open_:
+        key = "loom.namespace"
+    elif not open_.issuperset(cfg.loom.namespaces):
+        key = "loom.namespaces"
+    else:
+        return
+    raise ConfigError(
+        "unmapped_service_refused",
+        key,
+        "a namespace answers read is open neither to everyone nor to the public",
+        reason="restricted_namespace",
+    )

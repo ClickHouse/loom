@@ -1,14 +1,15 @@
 """One turn's pass: the admission pass checks it, the answering pass asks Loom and posts.
 
-A turn picked again after a lost lease, a drain or `chat-app replay` first looks for the
-answer an earlier attempt posted, and settles from it instead of asking again. Both
-passes then run the turn's checks (`Runner._checks`): the conversation, the person, the
-question and, for a mapped person, Loom's confirmation that it acts for them. A refused
-turn gets the app's own sentence, and no answer is asked for. The checks read through
-caches, so the answering pass repeats them without new calls, and refuses with the same
-sentence when a fact changed between the passes. Only the admission pass counts the
-question against its person's limit, in every attempt: the count leaves the turn's own
-row out, so a turn whose earlier pass ended before or after the count is counted once.
+A turn in a direct conversation, the only kind the app answers in, picked again after a
+lost lease, a drain or `chat-app replay` first looks for the answer an earlier attempt
+posted, and settles from it instead of asking again. Both passes then run the turn's
+checks (`Runner._checks`): the conversation, the person, the question and, for a mapped
+person, Loom's confirmation that it acts for them. A refused turn gets the app's own
+sentence, and no answer is asked for. The checks read through caches, so the answering
+pass repeats them without new calls, and refuses with the same sentence when a fact
+changed between the passes. Only the admission pass counts the question against its
+person's limit, in every attempt: the count leaves the turn's own row out, so a turn whose
+earlier pass ended before or after the count is counted once.
 
 The answering pass asks Loom under the turn's request id, and posts nothing until the
 answer is whole: its citations checked and its completion read. Every post goes through
@@ -66,8 +67,9 @@ _RESUMED_REASONS = frozenset({DRAINED, REPLAYED})
 # in a direct conversation with it.
 _NOT_SET_UP: Final = Refused("not_set_up", "misconfigured", "no_audience")
 _TOO_LONG: Final = Refused("question_too_long", "too_long", "question_too_long")
-# The outcomes of a turn refused for its conversation, its person or a limit.
-_REFUSALS: Final = frozenset({"refused", "rate_limited", "too_long"})
+# The outcomes `_refuse` counts in `refusals`: a turn refused for its conversation, its
+# person or its length. The limits count their own refusals.
+_REFUSALS: Final = frozenset({"refused", "too_long"})
 
 
 @dataclass(frozen=True)
@@ -147,8 +149,9 @@ class Runner:
 
     async def _attempt(self, turn: Turn) -> None:
         # An earlier attempt may have posted the answer: settle from it, in either pass,
-        # before any check or note.
-        if (turn.attempts > 1 or turn.reason in _RESUMED_REASONS) and await self._resume(turn):
+        # before any other check or note.
+        resumed = turn.attempts > 1 or turn.reason in _RESUMED_REASONS
+        if resumed and await self._in_direct(turn) and await self._resume(turn):
             return
         ctx = await self._checks(turn)
         if ctx is None:
@@ -159,6 +162,14 @@ class Runner:
                 metrics.TURNS.add(1, {"event": "lease_lost"})
             return
         await self._answer(turn, ctx)
+
+    async def _in_direct(self, turn: Turn) -> bool:
+        """Whether the turn is in a direct conversation, the only kind an answer is posted
+        in, so no other kind's thread is read for one. A failed lookup reads False, and
+        the checks look the conversation up again."""
+        ref = ConversationRef(turn.workspace, turn.conversation)
+        info = await admission.lookup(self.adapter, ref, cache=self.conversations)
+        return info is not None and info.kind == "direct"
 
     async def _checks(self, turn: Turn) -> TurnContext | None:
         """The turn's checks, in order, before any answer is asked for; None once a

@@ -52,6 +52,21 @@ class ConversationCache(TtlCache[ConversationRef, ConversationInfo]):
 _LOOKUP_FAILED: Final = Refused("check_failed", "refused", "conversation_lookup")
 
 
+async def lookup(
+    adapter: Adapter, ref: ConversationRef, *, cache: ConversationCache
+) -> ConversationInfo | None:
+    """The conversation as the cache holds it, else as the platform answers it; None
+    when the lookup failed."""
+    info = cache.get(ref)
+    if info is None:
+        try:
+            info = await adapter.conversation(ref)
+        except PlatformError:
+            return None
+        cache.put(ref, info)
+    return info
+
+
 async def admit(
     adapter: Adapter, ref: ConversationRef, *, cache: ConversationCache
 ) -> ConversationFacts | Refused:
@@ -61,13 +76,9 @@ async def admit(
     2. a direct conversation of several people refuses (`group_dm`);
     3. one shared with, or pending to, another organisation refuses
        (`shared_conversation`)."""
-    info = cache.get(ref)
+    info = await lookup(adapter, ref, cache=cache)
     if info is None:
-        try:
-            info = await adapter.conversation(ref)
-        except PlatformError:
-            return _LOOKUP_FAILED
-        cache.put(ref, info)
+        return _LOOKUP_FAILED
     if info.kind == "group_direct":
         return Refused("group_dm", "refused", "group_dm")
     if info.external:

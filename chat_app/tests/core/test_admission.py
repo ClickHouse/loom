@@ -7,11 +7,19 @@ from collections.abc import Callable
 from typing import Any
 
 import pytest
+from conftest import Backend
 from fake_loom import FakeLoom
 from loom_chat_app import admission
-from loom_chat_app.adapters.base import ConversationInfo, ConversationRef, PlatformError
+from loom_chat_app.adapters.base import (
+    ConversationInfo,
+    ConversationRef,
+    FoundPost,
+    PlatformError,
+    Target,
+)
 from loom_chat_app.adapters.testing import MemoryPlatform, member
 from loom_chat_app.lifecycle import Runner
+from loom_chat_app.renderer import ir
 from loom_chat_app.store.base import Store
 
 from core.turns import both_passes, put, turn
@@ -46,6 +54,49 @@ async def test_a_mention_in_a_group_direct_conversation_is_refused_privately(
     [note] = posts
     assert (note.payload.entry, note.private_to, note.metadata) == ("group_dm", "member-1", {})
     assert note.text == "I answer in channels and direct messages."
+    assert fake_loom.requests == [] and fake_loom.who_asked == []
+
+
+@embedded
+async def test_a_group_direct_turn_picked_again_reads_no_thread_for_an_earlier_answer(
+    store: Store,
+    backend: Backend,
+    platform: MemoryPlatform,
+    fake_loom: FakeLoom,
+    make_runner: Callable[..., Runner],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The app never answers there and may not read its threads: the platform refuses
+    # the read, so a second attempt must settle from the checks alone.
+    platform.conversations["channel-1"] = ConversationInfo("group_direct", external=False)
+    posting = platform.post_private
+    failures = [PlatformError("ratelimited", retryable=True)]
+
+    async def rate_limited_once(target: Target, user_id: str, payload: ir.Rendered) -> None:
+        if failures:
+            raise failures.pop()
+        await posting(target, user_id, payload)
+
+    async def no_history_scope(target: Target, turn_id: str) -> list[FoundPost]:
+        raise PlatformError("missing_scope", retryable=False)
+
+    monkeypatch.setattr(platform, "post_private", rate_limited_once)
+    monkeypatch.setattr(platform, "find_post", no_history_scope)
+    tid = await put(store, platform, conversation="channel-1", thread_key="m1", kind="mention")
+    runner = make_runner()
+    await both_passes(store, runner)
+    assert (await turn(store, tid)).state == "stored"
+    await backend.make_due()
+    await both_passes(store, runner)
+    done = await turn(store, tid)
+    assert (done.state, done.outcome, done.reason, done.attempts) == (
+        "failed",
+        "refused",
+        "group_dm",
+        2,
+    )
+    [note] = platform.posts
+    assert (note.payload.entry, note.private_to) == ("group_dm", "member-1")
     assert fake_loom.requests == [] and fake_loom.who_asked == []
 
 

@@ -45,8 +45,7 @@ app's reach and no person on the ledger: do step 1 before you turn it off.
    `reactions:write`, `users:read` and `users:read.email`. It subscribes to direct
    messages (`message.im`) and mentions of the app (`app_mention`), and turns on socket
    mode, so the chat app opens an outbound connection and takes no inbound traffic. An
-   app installed from an earlier manifest takes the new scopes only once it is
-   installed again.
+   installed app gets a scope the manifest adds only once it is installed again.
 2. Install the app to the workspace and copy its bot token.
 3. Create an app-level token with the `connections:write` scope, which opens the event
    connection.
@@ -172,8 +171,11 @@ strict caller's delegated token), `not_authenticated` (Loom refuses the app's to
 `loom.chat_app.refusals{reason}` counts the turns refused for their conversation, their
 person or a limit; a rise in `queue_wait` or `per_person` says the limits are too tight
 for the traffic, and `loom.chat_app.queued` with `loom.chat_app.in_flight` show how full
-the slots are. `loom.chat_app.requeued{reason}` counts the questions Loom had no room
-for. `loom.chat_app.answers{outcome,reason}` counts every settled turn, and
+the slots are. A question asked outside a direct conversation counts in neither
+`refusals` nor `misconfigured_turns`: it shows only in
+`loom.chat_app.answers{outcome=misconfigured,reason=no_audience}`.
+`loom.chat_app.requeued{reason}` counts the questions Loom had no room for.
+`loom.chat_app.answers{outcome,reason}` counts every settled turn, and
 `loom.chat_app.dead_turns` the turns waiting for `chat-app replay`.
 
 ## Erasure requests
