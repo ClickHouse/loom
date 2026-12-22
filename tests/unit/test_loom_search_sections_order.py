@@ -207,9 +207,9 @@ def test_a_source_filter_with_no_section_that_applies_it_is_refused(
 def test_a_request_past_a_limit_is_refused_naming_its_setting(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails when a `top_k`, or a list of sources or kinds, past its setting is served,
-    at another time (`known_as_of`) too, or read before it is refused, or the refusal
-    does not name the field, the setting, its value and what was sent."""
+    """Fails when a `top_k`, a list of sources or kinds, or of refs to exclude, past its
+    setting is served, at another time (`known_as_of`) too, or read before it is refused,
+    or the refusal does not name the field, the setting, its value and what was sent."""
     from server.memory.app.search import past_time
     from server.settings import settings
 
@@ -219,12 +219,15 @@ def test_a_request_past_a_limit_is_refused_naming_its_setting(
     monkeypatch.setattr(handler, "build_plan", unread)
     monkeypatch.setattr(past_time, "search_at", unread)
     monkeypatch.setattr(settings, "search_sources_max", 2)
+    monkeypatch.setattr(settings, "search_exclude_max", 2)
     past = {"known_as_of": datetime(2026, 1, 5, tzinfo=UTC)}
     cases = [
         ({"top_k": settings.search_top_k_max + 1}, "top_k", "search_top_k_max"),
         ({"top_k": settings.search_top_k_max + 1, **past}, "top_k", "search_top_k_max"),
         ({"sources": ["a", "b", "c"]}, "sources", "search_sources_max"),
         ({"kinds": ["a", "b", "c"]}, "kinds", "search_sources_max"),
+        ({"exclude": ["a", "b", "c"]}, "exclude", "search_exclude_max"),
+        ({"exclude": ["a", "b", "c"], **past}, "exclude", "search_exclude_max"),
     ]
     for fields, field, setting in cases:
         input = SearchInput(org="acme", namespace="home", query="deploy", **fields)

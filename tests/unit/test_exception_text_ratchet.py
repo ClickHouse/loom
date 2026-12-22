@@ -112,6 +112,9 @@ BASELINE = {
     "server/insights/app/ops.py": 1,
     "server/insights/app/provider_validation.py": 3,
     "server/insights/store/deploy_delta.py": 1,
+    # A contract refusal's message (`contract_choice.ChoiceRefused`): Loom-written, quoting
+    # the caller's own choice and what the source's contract allows.
+    "server/knowledge/app/contract_admin.py": 1,
     "server/knowledge/app/conversations.py": 1,
     "server/knowledge/app/document_checks.py": 2,
     "server/knowledge/app/download_routes.py": 2,
