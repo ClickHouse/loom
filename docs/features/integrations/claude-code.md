@@ -3429,9 +3429,9 @@ parts, which is never refused.
 Everything else passes: targeted reads, greps over a directory, single-file greps, files
 the checkout changed, unindexed repositories, and any call the index does not answer in
 full within 2.5 s. A `degraded` duplicate check (a leg or a tracker did not answer, or the
-namespace has no vectors while its fit weighs a vector feature) does not hold the answer
-in full: its `none` or `related` lets the issue search run and spends the query's denial,
-so a repeat of the query sends no check. A tracker denial names an `epistemic` short of
+namespace has no vectors while its fit weighs a vector feature) holds the answer in full
+only when it found a duplicate: its `none` or `related` lets the issue search run and
+spends the query's denial, so a repeat of the query sends no check. A tracker denial names an `epistemic` short of
 `calibrated`: `degraded` on a duplicate, `uncalibrated` on any verdict. A Bash command of
 several parts (`;`, `&&`, `||`, a newline or a pipe) is never denied, because a denial
 withholds every part; its reads and greps are still counted. A shell command the shunt is
