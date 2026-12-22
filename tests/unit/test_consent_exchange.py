@@ -338,20 +338,22 @@ def test_another_bots_code_and_a_forged_one_are_refused(bed: Bed) -> None:
 
 
 @pytest.mark.parametrize(
-    ("change", "said"),
+    "change",
     [
-        ({"revoked": True}, "revoked"),
-        ({"expires_at": datetime.now(UTC) - timedelta(seconds=1)}, "expired"),
-        ({"person": "bob"}, "revoked"),  # another person's consent reads as a missing one
-        ({"bot": "other"}, "revoked"),
+        {"revoked": True},
+        {"expires_at": datetime.now(UTC) - timedelta(seconds=1)},
+        {"person": "bob"},  # another person's consent reads as a missing one
+        {"bot": "other"},
     ],
 )
-def test_an_exchange_under_a_consent_that_no_longer_holds_is_refused(
-    bed: Bed, change: dict[str, Any], said: str
+def test_an_exchange_under_a_consent_that_no_longer_holds_needs_consent_again(
+    bed: Bed, change: dict[str, Any]
 ) -> None:
     grant = _grant(bed)
     bed.consent = replace(bed.consent, **change)
-    assert said in _refused(_exchange(bed, grant))
+    r = _exchange(bed, grant)
+    assert "not live" in _refused(r)
+    assert r.json()["reason"] == "delegation_required" and "consent_link" not in r.json()
     assert bed.outcomes == ["refused"]
 
 
@@ -365,7 +367,8 @@ def test_an_expired_consent_is_refused_by_its_row_while_the_grant_still_opens(
     max_days = settings.auth_delegation_max_days * 86400
     assert claims["exp"] == int(bed.consent.expires_at.timestamp()) + max_days
     bed.consent = replace(bed.consent, expires_at=datetime.now(UTC) - timedelta(days=1))
-    assert "expired" in _refused(_exchange(bed, grant))
+    r = _exchange(bed, grant)
+    assert "not live" in _refused(r) and r.json()["reason"] == "delegation_required"
     assert bed.consent_reads == 1
 
 
@@ -507,3 +510,143 @@ def test_an_unreadable_account_answers_503_and_counts_unavailable(bed: Bed) -> N
     r = _exchange(bed, _grant(bed))
     assert (r.status_code, r.json()["error"]) == (503, "temporarily_unavailable")
     assert bed.outcomes == ["unavailable"] and bed.audit == []
+
+
+# -- the consent's end, renewal and a link to consent again ----------------------------------
+
+
+def _with_link(**over: str) -> dict[str, str]:
+    return {
+        "consent_code_challenge": CHALLENGE,
+        "consent_return_url": RETURN,
+        "consent_client_state": "s-9",
+        **over,
+    }
+
+
+def _state(url: str) -> consent.LinkState:
+    from urllib.parse import parse_qs, urlsplit
+
+    return consent.read_link(parse_qs(urlsplit(url).query)["state"][0], now=datetime.now(UTC))
+
+
+def test_an_exchange_says_when_the_consent_ends_and_offers_no_renewal_before_the_notice(
+    bed: Bed,
+) -> None:
+    from server.core.datetimes import iso_utc_ms
+
+    body = _exchange(bed, _grant(bed), **_with_link()).json()
+    assert body["consent_expires_at"] == iso_utc_ms(bed.consent.expires_at)
+    assert "renewal_link" not in body and "refresh_token" not in body
+    claims = _decode(body["access_token"])
+    assert claims["consent_exp"] == int(bed.consent.expires_at.timestamp())
+
+
+def test_within_the_notice_the_exchange_answers_a_renewal_link_of_the_consent(bed: Bed) -> None:
+    bed.consent = replace(bed.consent, expires_at=datetime.now(UTC) + timedelta(days=3))
+    body = _exchange(bed, _grant(bed), **_with_link()).json()
+    link = _state(body["renewal_link"])
+    assert (link.renew_of, link.hint, link.bot, link.code_challenge) == (CID, "ada", "helpdesk", "")
+    assert (link.return_url, link.client_state) == (RETURN, "s-9")
+    # A bot that sends no link fields gets a renewal link that returns nowhere.
+    bare = _state(_exchange(bed, _grant(bed)).json()["renewal_link"])
+    assert (bare.renew_of, bare.return_url) == (CID, "")
+    assert bed.outcomes == ["issued", "issued"]
+
+
+def test_a_renewal_link_too_long_for_a_sign_in_is_left_out_of_the_issued_token(
+    bed: Bed, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the exchange refuses after it minted and recorded the token: the bot
+    would never receive it, and every exchange in the notice would fail until the consent
+    lapsed. The answer leaves the link out, as whoami does, and still says when it ends."""
+    bed.consent = replace(bed.consent, expires_at=datetime.now(UTC) + timedelta(days=3))
+    monkeypatch.setattr(consent, "STATE_MAX", 64)
+    r = _exchange(bed, _grant(bed), **_with_link())
+    assert r.status_code == 200, r.text[:300]
+    assert "renewal_link" not in r.json() and r.json()["consent_expires_at"]
+    assert bed.outcomes == ["issued"]
+
+
+def test_a_grant_signed_before_a_renewal_is_re_signed_for_the_later_end(bed: Bed) -> None:
+    grant = _grant(bed)
+    bed.consent = replace(bed.consent, expires_at=bed.consent.expires_at + timedelta(days=60))
+    fresh = _exchange(bed, grant).json()["refresh_token"]
+    ends = int(bed.consent.expires_at.timestamp()) + settings.auth_delegation_max_days * 86400
+    assert _decode(fresh)["exp"] == ends
+    assert _decode(fresh)["cid"] == CID
+    assert "refresh_token" not in _exchange(bed, fresh).json()
+
+
+def test_a_refusal_carries_a_fresh_consent_link_when_the_bot_sent_what_one_needs(
+    bed: Bed,
+) -> None:
+    grant = _grant(bed)
+    bed.consent = replace(bed.consent, revoked=True)
+    r = _exchange(bed, grant, **_with_link())
+    assert "show them consent_link" in _refused(r)
+    link = _state(r.json()["consent_link"])
+    assert (link.hint, link.bot, link.renew_of) == ("ada", "helpdesk", "")
+    assert (link.code_challenge, link.return_url, link.client_state) == (CHALLENGE, RETURN, "s-9")
+    assert r.json()["reason"] == "delegation_required" and bed.outcomes == ["refused"]
+
+
+@pytest.mark.parametrize(
+    ("over", "field"),
+    [
+        ({"consent_code_challenge": "too-short"}, "consent_code_challenge"),
+        ({"consent_return_url": "https://elsewhere.example.com/cb"}, "consent_return_url"),
+        ({"consent_client_state": "s" * (consent.CLIENT_STATE_MAX + 1)}, "consent_client_state"),
+    ],
+)
+def test_link_fields_the_bot_cannot_use_are_an_invalid_request_and_mint_nothing(
+    bed: Bed, over: dict[str, str], field: str
+) -> None:
+    r = _exchange(bed, _grant(bed), **_with_link(**over))
+    assert _refused(r, "invalid_request").startswith(field)
+    assert not [e for e, _ in bed.audit if e == "auth.delegation_token"]
+
+
+@pytest.mark.parametrize(
+    ("state", "field"), [("s-9", "consent_client_state"), ("", "consent_return_url")]
+)
+def test_a_consent_link_too_long_for_a_sign_in_names_what_the_bot_sent(
+    bed: Bed, monkeypatch: pytest.MonkeyPatch, state: str, field: str
+) -> None:
+    grant = _grant(bed)
+    bed.consent = replace(bed.consent, revoked=True)
+    monkeypatch.setattr(consent, "STATE_MAX", 64)
+    r = _exchange(bed, grant, **_with_link(consent_client_state=state))
+    assert _refused(r, "invalid_request").startswith(field)
+
+
+def test_a_grant_past_its_own_expiry_needs_consent_again_and_a_forged_one_names_no_person(
+    bed: Bed,
+) -> None:
+    from server.auth.jwt import sign_artifact
+
+    claims = {"sub": "ada", "act": "sa:helpdesk", "org": "acme", "cid": CID}
+    lapsed = sign_artifact(
+        claims,
+        audience=consent._audience("refresh"),
+        ttl_s=60,
+        issued_at=int(time.time()) - 3600,
+    )
+    r = _exchange(bed, lapsed, **_with_link())
+    _refused(r)
+    assert r.json()["reason"] == "delegation_required" and "consent_link" in r.json()
+    head, body, _ = lapsed.split(".")
+    forged = _exchange(bed, f"{head}.{body}.AAAA", **_with_link())
+    _refused(forged)
+    assert "reason" not in forged.json() and "consent_link" not in forged.json()
+
+
+def test_a_refusals_extra_fields_sit_beside_the_oauth_error_and_never_replace_it() -> None:
+    import json
+
+    for taken in ("error", "error_description"):
+        with pytest.raises(ValueError):
+            oauth.OAuthError("invalid_grant", extra={taken: "x"})
+    exc = oauth.OAuthError("invalid_grant", description="ask again", extra={"reason": "r"})
+    body = json.loads(bytes(oauth.oauth_error_response(None, exc).body))  # type: ignore[arg-type]
+    assert body == {"error": "invalid_grant", "reason": "r", "error_description": "ask again"}

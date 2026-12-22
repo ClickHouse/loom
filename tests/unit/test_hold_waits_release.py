@@ -391,6 +391,54 @@ def test_a_users_runner_asks_for_a_rebuild_by_the_users_vectors_only(
     assert asked == ["ana"]
 
 
+def test_a_users_runner_rewrites_the_users_name_after_the_documents_step(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a user's release leg leaves out `document_people.scrub`, runs it before
+    `documents.tombstone`, or runs it outside the released documents' include filter: a
+    released document of another writer would keep the user's name."""
+    from server.erasure.app import saga_steps
+    from server.erasure.domain.held_scope import DocFilter
+    from server.erasure.store import census, mutations, steps_held
+
+    f = DocFilter(mode="include", doc_keys=((1,),), docs=((NS, "doc://a"),))
+    ran: list[str] = []
+
+    async def release_keys(*_a: Any, **_k: Any) -> steps_held.ReleaseKeys:
+        return steps_held.ReleaseKeys(filter=f)
+
+    async def no_vectors(*_a: Any, **_k: Any) -> bool:
+        return False
+
+    async def spellings(_org: str, user_id: str) -> list[str]:
+        return [user_id]
+
+    async def residue(*_a: Any, **_k: Any) -> dict[str, int]:
+        return {"doc://a": 0}
+
+    def step(name: str) -> Any:
+        async def run(_org: str, user_id: str) -> int:
+            saga, at = mutations.current_saga()
+            assert mutations.current_doc_filter() == f and (saga, user_id) == (E1, "ana")
+            ran.append(at)
+            return 0
+
+        return run
+
+    names = [name for name, _ in saga_steps.authority_steps(saga_steps.USER_STEPS)]
+    monkeypatch.setattr(saga_steps, "USER_STEPS", tuple((n, step(n)) for n in names))
+    monkeypatch.setattr(steps_held, "release_keys", release_keys)
+    monkeypatch.setattr(steps_held, "released_have_vectors", no_vectors)
+    monkeypatch.setattr(saga_steps, "folded_spellings", spellings)
+    monkeypatch.setattr(census, "document_residue", residue)
+    asyncio.run(
+        hold_waits._run_user_docs(ORG, NS, ["doc://a"], erasure_id=E1, rows=[{"user_id": "ana"}])
+    )
+    assert ran[-1] == "release:document_people.scrub"
+    released = saga_steps.DOCUMENT_STEPS.intersection(names) - {"chunk_vectors.drop"}
+    assert sorted(ran) == sorted(f"release:{name}" for name in released)
+
+
 def test_a_runner_reads_its_keys_before_any_step_and_runs_under_their_filter(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -631,3 +679,54 @@ def test_discovery_reads_no_final_and_pages_by_key(monkeypatch: pytest.MonkeyPat
     out = asyncio.run(store.waiting_versions(days=90, ch=Paged()))  # type: ignore[arg-type]
     assert out == {("a", "x"): 1, ("a", "y"): 2, ("b", "x"): 3}
     assert [(p["a_org"], p["a_ns"]) for p in seen] == [("", ""), ("a", "y")]
+
+
+def _wait_row(namespace: str, erasure_id: str, uri: str, state: str, version: int) -> str:
+    return f"('{ORG}', '{namespace}', '{erasure_id}', '{uri}', 'test', [1], '{state}', {version})"
+
+
+def test_an_erasure_waits_on_the_asked_addresses_that_hold_a_waiting_row_of_it() -> None:
+    """Of the addresses asked, in any namespace, an erasure waits on those whose newest
+    row of it reads `waiting`: not one whose row is `done`, one only another erasure
+    waits on, one with no row, or one that was not asked. The `done` version is a part
+    of its own, as the release leg writes it: a read of the parts as they lie would
+    answer its `waiting` version."""
+    from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
+
+    if CLICKHOUSE is None:
+        pytest.skip("clickhouse binary not installed")
+    rows = [
+        _wait_row(NS, E1, "doc://waiting", "waiting", 1),
+        _wait_row("open", E1, "doc://waiting", "waiting", 1),
+        _wait_row(NS, E1, "doc://finished", "waiting", 1),
+        _wait_row(NS, E2, "doc://of-another", "waiting", 1),
+        _wait_row(NS, E1, "doc://not-asked", "waiting", 1),
+    ]
+    insert = (
+        "INSERT INTO loom.erasure_hold_waits (org, namespace, erasure_id, source_uri, "
+        "scope_type, hold_ids, state, version) VALUES "
+    )
+    ch = LocalCH(
+        ddl("erasure_hold_waits"),
+        insert + ", ".join(rows),
+        insert + _wait_row(NS, E1, "doc://finished", "done", 2),
+    )
+    asked = [
+        (NS, "doc://waiting"),
+        ("open", "doc://waiting"),
+        (NS, "doc://finished"),
+        (NS, "doc://of-another"),
+        (NS, "doc://no-row"),
+    ]
+    waited = asyncio.run(store.waiting_addresses(ORG, E1, asked, ch=ch))  # type: ignore[arg-type]
+    assert waited == {(NS, "doc://waiting"), ("open", "doc://waiting")}
+    assert asyncio.run(store.waiting_addresses(ORG, E2, asked, ch=ch)) == {  # type: ignore[arg-type]
+        (NS, "doc://of-another")
+    }
+    assert asyncio.run(store.waiting_addresses("another-org", E1, asked, ch=ch)) == set()  # type: ignore[arg-type]
+
+
+def test_no_address_asked_reads_no_wait_row() -> None:
+    ch = _CH([])
+    assert asyncio.run(store.waiting_addresses(ORG, E1, [], ch=ch)) == set()  # type: ignore[arg-type]
+    assert ch.reads == []

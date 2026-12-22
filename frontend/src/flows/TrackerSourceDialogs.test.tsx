@@ -231,6 +231,28 @@ describe("the pure part", () => {
     expect(trackerStatus(src({ breaker: { state: "OPEN", consecutive_failures: 5 } }))).toMatchObject({
       label: "paused",
     });
+    expect(
+      trackerStatus(
+        src({
+          contract: {
+            ok: null,
+            summary: "the stored password no longer opens; rotate the credential",
+            checked_at: "",
+            optional_present: [],
+            features: {},
+          },
+        }),
+      ),
+    ).toEqual({
+      tone: "danger",
+      label: "credential refused",
+      detail: "No new sign-in is made to it: the stored password no longer opens; rotate the credential.",
+    });
+    expect(
+      trackerStatus(
+        src({ contract: { ok: null, summary: "unchecked", checked_at: "", optional_present: [], features: {} } }),
+      ),
+    ).toMatchObject({ label: "not checked" });
     expect(trackerStatus(src({ configured: false }))).toMatchObject({ label: "no credential" });
     expect(
       trackerStatus(src({ contract: { ok: null, summary: "", checked_at: "", optional_present: [], features: {} } })),

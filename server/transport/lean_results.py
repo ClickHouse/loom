@@ -861,7 +861,8 @@ def fence_structured(resp: dict[str, Any], agent: str) -> dict[str, Any]:
 def single_channel(resp: dict[str, Any], agent: str) -> dict[str, Any]:
     """Drop the duplicate text block of a `tools/call` answer for a client
     that reads the whole result (`SINGLE_CHANNEL_AGENTS`), keeping the note on the fence
-    that leads a text block which fenced an item (`tool_text`)."""
+    that leads a text block which fenced an item (`tool_text`), whichever block that is:
+    a mirror-marked `loom_search` answer's flag block comes first."""
     if agent not in SINGLE_CHANNEL_AGENTS:
         return resp
     result = resp.get("result")
@@ -873,6 +874,6 @@ def single_channel(resp: dict[str, Any], agent: str) -> dict[str, Any]:
     if any(c.get("type") != "text" for c in content):
         return resp  # images / resources ride only in content
     note = prompt_fence.UNTRUSTED_NOTE
-    fenced = bool(content) and str(content[0].get("text", "")).startswith(note)
+    fenced = any(str(c.get("text", "")).startswith(note) for c in content)
     text = f"{note}\n{STRUCTURED_POINTER}" if fenced else STRUCTURED_POINTER
     return {**resp, "result": {**result, "content": [{"type": "text", "text": text}]}}

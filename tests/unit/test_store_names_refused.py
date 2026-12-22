@@ -680,6 +680,7 @@ _MIRROR_ONLY = {
     "server/erasure/app/replay.py",  # the privacy mark of a mirror's saga
     "server/erasure/app/saga.py",
     "server/erasure/app/saga_steps.py",
+    "server/erasure/domain/scopes.py",  # a speaker scope's mirror choices name a mirror each
     "server/erasure/store/steps_held.py",  # a mirror's copies kept by its namespace's holds
     "server/knowledge/app/access_explain.py",  # a mirrored source keeps a copy in the namespace's one live mirror
     "server/knowledge/app/ingest_run.py",  # a mirror's job runs inside the private scope

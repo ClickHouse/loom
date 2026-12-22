@@ -153,16 +153,21 @@ FLEET_CACHE_S = 30.0  # not a setting: how long a process may lag the end of a r
 _fleet: TtlCache[int, bool] = TtlCache(FLEET_CACHE_S, name="auth.fleet_at", maxsize=64)
 
 
-async def fleet_at_cached(migration: int) -> bool:
-    """`fleet_at`, kept `FLEET_CACHE_S` per migration in this process. A fleet that cannot
-    be read answers False and is kept for no later call."""
+async def fleet_state_cached(migration: int) -> bool | None:
+    """`fleet_state`, a True or False answer kept `FLEET_CACHE_S` per migration in this
+    process; None, a fleet that cannot be read, is kept for no later call."""
     ready = _fleet.get(migration, MISS)
     if ready is MISS:
         ready = await fleet_state(get_client(), migration)
-        if ready is None:
-            return False
-        _fleet.put(migration, ready)
-    return bool(ready)
+        if ready is not None:
+            _fleet.put(migration, ready)
+    return ready
+
+
+async def fleet_at_cached(migration: int) -> bool:
+    """`fleet_at`, kept `FLEET_CACHE_S` per migration in this process. A fleet that cannot
+    be read answers False and is kept for no later call."""
+    return await fleet_state_cached(migration) is True
 
 
 async def require_fleet(ch: Any, migration: int) -> None:
@@ -173,11 +178,15 @@ async def require_fleet(ch: Any, migration: int) -> None:
 
 
 class Refused(Exception):
-    """A proof Loom does not accept; `error` is the OAuth error code."""
+    """A proof Loom does not accept; `error` is the OAuth error code, and `extra` the
+    fields the answer carries beside it, each a string the server built."""
 
-    def __init__(self, error: str, description: str = "") -> None:
+    def __init__(
+        self, error: str, description: str = "", *, extra: dict[str, str] | None = None
+    ) -> None:
         super().__init__(description or error)
         self.error, self.description = error, description
+        self.extra = extra or {}
 
 
 # The token subject of a machine identity: `sa:<name>`, its agents' `sa:<name>:<agent>`.
@@ -346,6 +355,19 @@ async def forget_namespace(org: str, namespace: str, *, ch: Any = None) -> list[
             )
             changed.append(name)
     return changed
+
+
+async def declared_labels(org: str) -> set[str]:
+    """The identity labels (`reads_as`) the active bots of `org` declare."""
+    if pg.enabled():
+        return await pg_machines.declared_labels(org)
+    with own_write_reads():  # a bot another replica saved a moment ago counts
+        rows = await get_client().query_all(
+            f"SELECT DISTINCT arrayJoin(reads_as) AS label FROM {TABLE} FINAL "
+            "WHERE org = {org:String} AND active = 1",
+            params={"org": org},
+        )
+    return {str(r["label"]) for r in rows}
 
 
 async def listed() -> list[dict[str, Any]]:

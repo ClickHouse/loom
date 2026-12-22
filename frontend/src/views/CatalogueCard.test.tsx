@@ -1,13 +1,15 @@
-// One catalogue card as the server answered it: its headline in words, its items (the
-// first ten, Show all, a mirrored item by name), the summary line that names it, its probe
-// for an admin and a viewer, the withheld description, and the admin block's spend, rate
-// and lint, which show only when the answer carries them.
+// One catalogue card as the server answered it: its headline in words, a failed
+// registration's state, its items (the first ten, Show all, a mirrored item by name), the
+// summary line that names it, its probe for an admin and a viewer, the withheld
+// description, and the admin block's spend, rate and lint, which show only when the answer
+// carries them.
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { CatalogCard, CatalogItem, KnowledgeCatalogOutput } from "../api/catalog";
 import fixture from "../api/catalog.fixture.json";
 import { CLOCK_WORDS, MIRRORED_SPEND_NOTE, TIER_WORDS } from "../lib/catalogCard";
 import { rateWords } from "../lib/knowledgeSources";
+import { badgeState } from "../test/badgeState";
 import { act, cleanup, render, screen, within } from "../test/rtl";
 import { CatalogueCard, DESCRIPTION_WITHHELD } from "./CatalogueCard";
 
@@ -18,7 +20,8 @@ const item = (n: number): CatalogItem => ({ ...RUNBOOKS.items[0], key: `channel:
 const probe = (...outcomes: string[]) => ({
   ran_at: "2026-12-01T09:30:00Z",
   failing: outcomes.includes("no_hit"),
-  examples: outcomes.map((outcome, example) => ({ example, outcome, reason: "" })),
+  examples: outcomes.map((outcome, example) => ({ example, outcome, reason: "", card_rank: null })),
+  hit_at_1: null,
 });
 
 function show(card: CatalogCard, summary: string[] = [], onEdit?: () => void) {
@@ -43,6 +46,14 @@ describe("CatalogueCard", () => {
     expect(card).toHaveTextContent("Content: Current · at");
     expect(card).toHaveTextContent("within 15m 0s");
     expect(card).toHaveTextContent("Discoverability: Does not apply");
+  });
+
+  // Fails when a live registration whose operation failed its scheduled probe three times
+  // reads as a neutral code rather than a failure.
+  it("shows a failed registration's state in words, in the danger tone", () => {
+    const card = show({ ...RUNBOOKS, type: "registration", name: "orders", state: "failed" });
+    expect(card.textContent).toMatch(/^ordersFailed/);
+    expect(badgeState(card, "Failed")).toBe("danger");
   });
 
   // Fails when a card with no archive date, which every source card the server sends
@@ -107,15 +118,39 @@ describe("CatalogueCard", () => {
   // reads more than the counts, or a passing probe shows a line.
   it("words the probe for an admin and a viewer", () => {
     const failing = { probe: probe("ok", "no_hit", "ok"), missing_fields: ["label"] };
-    expect(show({ ...RUNBOOKS, ...failing })).toHaveTextContent(
-      "Example 2 found nothing (no_hit); field label is no longer provided",
-    );
+    const lines = within(show({ ...RUNBOOKS, ...failing })).getByRole("list", { name: "Probe" });
+    expect(
+      within(lines)
+        .getAllByRole("listitem")
+        .map((li) => li.textContent),
+    ).toEqual(["Example 2 “Who owns the paging rota?”: found nothing", "field label is no longer provided"]);
     cleanup();
     expect(show({ ...VIEWER.sources[0], ...failing })).toHaveTextContent(
-      "1 of 3 examples found nothing; 1 field no longer provided",
+      "1 of 3 examples failed1 field no longer provided",
     );
     cleanup();
-    expect(show({ ...RUNBOOKS, probe: probe("ok", "ok"), missing_fields: [] })).not.toHaveTextContent(/found nothing/);
+    expect(show({ ...RUNBOOKS, probe: probe("ok", "ok"), missing_fields: [] })).not.toHaveTextContent(/failed|found/);
+  });
+
+  // Fails when a failed expected property reads as a code, the Hit@1 line counts examples
+  // the routing read did not rank, a viewer reads an example's question, or a card with
+  // no examples shows a probe block.
+  it("lists failing examples with their reason in words, and Hit@1", () => {
+    const admin = show(RUNBOOKS, [], () => {});
+    expect(within(admin).getByRole("list", { name: "Probe" })).toHaveTextContent(
+      "Example 2 “Who owns the paging rota?”: found fewer than 2 hits",
+    );
+    expect(admin).toHaveTextContent("Hit@1 1 of 2");
+    cleanup();
+    const viewer = show(VIEWER.sources[0]);
+    expect(within(viewer).getByRole("list", { name: "Probe" })).toHaveTextContent("1 of 3 examples failed");
+    expect(viewer).not.toHaveTextContent(/paging rota/);
+    expect(viewer).toHaveTextContent("Hit@1 1 of 2");
+    expect(within(viewer).queryByRole("button", { name: /edit card/i })).not.toBeInTheDocument();
+    cleanup();
+    const none = show({ ...RUNBOOKS, examples: [], probe: null, missing_fields: [] });
+    expect(within(none).queryByRole("list", { name: "Probe" })).not.toBeInTheDocument();
+    expect(none).not.toHaveTextContent(/Hit@1/);
   });
 
   // Fails when a description withheld by a refusing finding is said so to a viewer, or not

@@ -200,6 +200,7 @@ from server.code.app.repo_admin import (
     handle_code_repo_set_source,
     repo_add_audit_subject,
     repo_remove_all_audit_subject,
+    repo_set_access_audit_subject,
 )
 from server.code.app.repos import handle_code_repos
 from server.code.app.review_brief import handle_code_review_brief
@@ -689,10 +690,16 @@ OPERATIONS: list[Operation] = [
         input_model=CodeRepoSetAccessInput,
         output_model=CodeRepoSetAccessOutput,
         handler=handle_code_repo_set_access,
-        # Two directory writes and two cache refreshes
+        # A forced registry refresh first. An access change, per namespace it changes (the
+        # trunk and each branch that takes its readers): a directory write and a registry
+        # write, each branch's after a read of the trunk's row under its claims, and a
+        # maintainer sync; a forced registry refresh after the writes, and on a trunk one
+        # listing read for the answer. An inheritance change: a registry write and a
+        # forced refresh, after two grant reads on a restricted repository
         idempotent=True,
         required_role=Role.ADMIN,
         audit=True,
+        audit_subject=repo_set_access_audit_subject,
         maturity="experimental",
     ),
     Operation(

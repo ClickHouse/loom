@@ -21,7 +21,7 @@ import logging
 import re
 import secrets
 import time
-from collections.abc import Callable, Coroutine
+from collections.abc import Callable, Coroutine, Mapping
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, NamedTuple
 from urllib.parse import parse_qs, urlencode, urlsplit
@@ -69,7 +69,7 @@ from server.core.errors import (
 )
 from server.core.hashing import sha256_b64url
 from server.core.listed_names import quoted_name
-from server.core.secrets_at_rest import open_sealed, seal, unseal
+from server.core.secrets_at_rest import open_sealed, seal, unseal_or_lost
 from server.core.ttl_cache import RECENT_USE_S, TtlCache
 from server.observability import audit
 from server.settings import Settings, settings
@@ -87,7 +87,8 @@ connect_router = APIRouter()
 class OAuthError(Exception):
     """An OAuth error answer: `{"error": …, "error_description": …}` at the top
     of the body (RFC 6749 §5.2, RFC 8628 §3.5), which OAuth clients read to
-    tell "keep polling" from "stop"."""
+    tell "keep polling" from "stop". `extra` adds fields beside them (a refusal's
+    `reason`), only strings the server built, never a client's value."""
 
     def __init__(
         self,
@@ -96,12 +97,16 @@ class OAuthError(Exception):
         *,
         description: str = "",
         headers: dict[str, str] | None = None,
+        extra: Mapping[str, str] | None = None,
     ) -> None:
         super().__init__(error)
+        if extra and {"error", "error_description"} & extra.keys():
+            raise ValueError("extra never replaces error or error_description")
         self.error = error
         self.status_code = status_code
         self.description = description
         self.headers = headers or {}
+        self.extra = dict(extra or {})
 
 
 # On every token and device sign-in answer of a build that keeps sessions: a
@@ -112,7 +117,7 @@ SESSIONS_HEADER = "Loom-Sessions"
 
 def oauth_error_response(request: Request, exc: Exception) -> JSONResponse:
     assert isinstance(exc, OAuthError)
-    body = {"error": exc.error}
+    body = {"error": exc.error, **exc.extra}
     if exc.description:
         body["error_description"] = exc.description
     headers = {"Cache-Control": "no-store", SESSIONS_HEADER: "1", **exc.headers}
@@ -1432,6 +1437,9 @@ async def link_account(request: Request) -> Response:
         or not secrets.compare_digest(binding, held.get("binding", ""))
     ):
         return expired_sign_in()
+    upstream, lost = unseal_or_lost(UPSTREAM_PURPOSE, held["upstream_refresh"])
+    if lost:  # nothing can ask the IdP about this sign-in again: it starts over
+        return expired_sign_in()
     email, sign_in = held["email"], held["sign_in"]
     orgs = held.get("orgs", [])
     proven = None
@@ -1451,7 +1459,6 @@ async def link_account(request: Request) -> Response:
             return _link_page(ticket, email, orgs, "That is not the account's password.", 401)
     if await store.take_pending(token_id(ticket)) is None:
         return expired_sign_in()  # the form sent twice: the other one carries on
-    upstream = unseal(UPSTREAM_PURPOSE, held["upstream_refresh"])
     # Before any link or account is written: the page may have been open since before
     # a deactivation, and what it wrote would be reachable but never revoked.
     if refused := await _refused_sign_in(
@@ -1654,10 +1661,12 @@ async def _decide_connect(f: dict[str, str], *, iss: str) -> Response:
     approved = f.get("decision") == "approve"
     sign_in = pending.get("sign_in", {})
     via = org_connections.Via.from_pending(sign_in)
-    if approved and via.connection_id and await pending_connection(sign_in) is None:
-        # Changed since the callback: nothing is minted through it.
+    upstream, lost = unseal_or_lost(UPSTREAM_PURPOSE, pending["upstream_refresh"])
+    if approved and (lost or (via.connection_id and await pending_connection(sign_in) is None)):
+        # The sign-in's IdP token does not open, or its connection changed since the
+        # callback: nothing is minted.
         if await store.take_pending(ticket) is not None:
-            await revoke_at(sign_in, unseal(UPSTREAM_PURPOSE, pending["upstream_refresh"]))
+            await revoke_at(sign_in, upstream)
         return expired
     client = {
         "client_id": pending["client_id"],
@@ -1671,7 +1680,7 @@ async def _decide_connect(f: dict[str, str], *, iss: str) -> Response:
         answer = await _redirect_with_code(
             client,
             (subject, org, namespaces, roles),
-            upstream_refresh=unseal(UPSTREAM_PURPOSE, pending["upstream_refresh"]),
+            upstream_refresh=upstream,
             state=pending["mcp_state"],
             since=pending["since"],
             iss=iss,
@@ -1693,7 +1702,7 @@ async def _decide_connect(f: dict[str, str], *, iss: str) -> Response:
     )
     if answer is not None:
         return answer
-    await revoke_at(sign_in, unseal(UPSTREAM_PURPOSE, pending["upstream_refresh"]))
+    await revoke_at(sign_in, upstream)
     return back_to_client(
         client["redirect_uri"], {"error": "access_denied"}, pending["mcp_state"], iss=iss
     )
@@ -1763,6 +1772,15 @@ def _invalid_grant(description: str = "") -> OAuthError:
 
 def _ended_session_error() -> OAuthError:
     return _invalid_grant("this session has ended; sign in again")
+
+
+def _refuse_lost_upstream(grant: Grant | Device) -> None:
+    """Refuse a spent credential whose stored IdP refresh token does not open
+    (`upstream_lost`): the IdP vouched for its session and nothing can ask it again,
+    whatever the sign-in mode is. Called before any await, so no failure puts the grant
+    back with no token where one was held."""
+    if grant.get("upstream_lost"):
+        raise _invalid_grant("sign in again")
 
 
 class OrgSuspendedGrantError(OAuthError):
@@ -2117,7 +2135,9 @@ async def issue_first_tokens(
     """The first tokens of a code's or a device grant's session, within
     _REFRESH_DEADLINE_S (the issue-in-flight term of _late_issue_s). After
     Loom's own failure or a cancellation, `put_back_credential` returns the
-    spent credential, so the client's retry is no replay."""
+    spent credential, so the client's retry is no replay. A credential whose IdP
+    token does not open is refused and stays spent (`_refuse_lost_upstream`)."""
+    _refuse_lost_upstream(grant)
     try:
         async with asyncio.timeout(_REFRESH_DEADLINE_S):
             return await issue_tokens(grant, client_id, since=since)
@@ -2318,6 +2338,7 @@ async def _refresh_token_grant(f: dict[str, str]) -> dict[str, Any]:
 
 async def _refresh_session(grant: Grant, refresh_token: str) -> dict[str, Any]:
     """The refresh grant's checks and new tokens, once the old token is spent."""
+    _refuse_lost_upstream(grant)  # first: a failure below puts the grant back
     from server.auth.login import refreshed_roles
 
     # exp is always saved as mint time + _REFRESH_TTL.
@@ -2350,8 +2371,9 @@ async def _refresh_session(grant: Grant, refresh_token: str) -> dict[str, Any]:
         grant["upstream_refresh"], id_token, access_token = await _ask_identity_provider(
             grant, refresh_token, oidc.env()
         )
-    elif grant["upstream_refresh"]:
-        # Signed in through SSO, now off: nothing vouches for the user any more.
+    elif grant["upstream_refresh"] or grant.get("verified_email"):
+        # Signed in through SSO, which is off: nothing vouches for the user. The verified
+        # email marks such a session where its grant holds no IdP token.
         raise _invalid_grant("single sign-on is off here; sign in again")
     # The grant is a sign-in snapshot; each refresh re-checks the account
     # is still active and re-derives its roles, so neither a released
@@ -2438,7 +2460,7 @@ async def _still_in_group(
 
 def _refused(e: machines.Refused) -> OAuthError:
     status = {"invalid_client": 401, "temporarily_unavailable": 503}.get(e.error, 400)
-    return OAuthError(e.error, status, description=e.description)
+    return OAuthError(e.error, status, description=e.description, extra=e.extra)
 
 
 def _client_assertion(f: dict[str, str]) -> str:
@@ -2537,7 +2559,9 @@ async def _delegation_exchange_grant(
 ) -> dict[str, Any]:
     """A consented bot exchanges its refresh grant (`subject_token`), with a proof of its
     key as `actor_token`, for an access token that reads as the person, bound to `jkt`
-    when given (`consent.exchange`)."""
+    when given (`consent.exchange`). The optional `consent_code_challenge`,
+    `consent_return_url` and `consent_client_state` let a `delegation_required` refusal
+    carry a consent link."""
     from server.auth import consent
 
     if (
@@ -2553,10 +2577,14 @@ async def _delegation_exchange_grant(
     since = int(time.time())  # before the bot or the consent is read: see _machine_tokens
     await _delegation_admitted()
     m = await _verified_assertion(f["actor_token"], f.get("client_id", ""), audiences)
+    try:
+        params = consent.link_params(f, m)
+    except machines.Refused as e:
+        raise _refused(e) from None
     # Counted against the bot's exchange limit once its key is proved, as a workload's is.
     await _admit_exchange(m["name"], "")
     try:
-        return await consent.exchange(m, f["subject_token"], since=since, jkt=jkt)
+        return await consent.exchange(m, f["subject_token"], since=since, params=params, jkt=jkt)
     except machines.Refused as e:
         raise _refused(e) from None
     except LoomServerError:  # any failed read, a 504 too: an OAuth client reads `error` only

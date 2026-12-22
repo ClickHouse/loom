@@ -22,7 +22,6 @@ from server.auth.reader_identity import ReaderIdentity
 from server.clients import gdrive, upstream_draw
 from server.clients._checked_access import CheckedAccess
 from server.core import background, ch, request_work
-from server.core.errors import AuthInsufficientError
 from server.core.fresh import Fresh, FreshItem, FreshUnavailable
 from server.core.hashing import sha256_text
 from server.knowledge.app import (
@@ -845,7 +844,7 @@ def connected(
 
     async def own_subject(auth: Any) -> tuple[str, str]:
         if auth is None:
-            raise AuthInsufficientError("a personal signed-in identity is required")
+            raise connected_accounts.no_own_session()
         return auth.org, auth.subject
 
     async def resolve_reader(org: str, subject: str) -> ReaderIdentity | None:

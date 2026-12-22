@@ -7,7 +7,9 @@ passes no pause: a search never reads the budget store. `rate_states` reads the 
 the sources' credentials in one store read per `upstream_budget.MAX_BUDGETS` budgets, never
 one per source, and `rate_view` renders one with the one formatter of its pause
 (`paused_text`, which a sync turn's `paused_until` uses too), so every surface names the
-same instant. A budget is shown to namespace admins alone (`rate_views`), and a connected
+same instant. Each takes a keyed form (`rate_states_for`, `rate_views_for`) that reads the
+budgets of any (credential id, upstream) prefix, a live registration's among them. A
+budget is shown to namespace admins alone (`rate_views`), and a connected
 source's, its account connection's, to none but an admin who owns it: its callers pass
 only the sources whose budget the caller may see. A failed read is null with a degraded
 note, never a guess.
@@ -16,9 +18,10 @@ note, never a guess.
 from __future__ import annotations
 
 import logging
-from collections.abc import Mapping, Sequence
+from collections.abc import Awaitable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
+from typing import Any
 
 from server.core import upstream_budget
 from server.core.ch import query_tag
@@ -56,11 +59,17 @@ def _lowest(values: Sequence[float | None]) -> float | None:
 
 
 async def rate_states(org: str, sources: Sequence[KnowledgeSource]) -> dict[str, RateState]:
-    """{source id: its budgets taken together} of one org's `sources`, each budget of
-    every method class its kind's client draws as; a source none of whose budgets exists
-    is absent, and sources that share a credential share a state. Raises
-    `upstream_budget.Unavailable` when the store does not answer."""
-    prefixes = {s.source_id: source_draw.key_parts(s) for s in sources}
+    """{source id: its budgets taken together} of one org's `sources`
+    (`rate_states_for`). Raises `upstream_budget.Unavailable` when the store does not
+    answer."""
+    return await rate_states_for(org, {s.source_id: source_draw.key_parts(s) for s in sources})
+
+
+async def rate_states_for(org: str, prefixes: Mapping[str, Prefix]) -> dict[str, RateState]:
+    """{key: its budgets taken together} of one org's `prefixes` (key to (credential id,
+    upstream)), each budget of every method class the upstream's client draws as; a key
+    none of whose budgets exists is absent, and keys that share a prefix share a state.
+    Raises `upstream_budget.Unavailable` when the store does not answer."""
     budgets = sorted(
         {(c, u, m) for c, u in prefixes.values() for m in source_draw.method_classes(u)}
     )
@@ -83,11 +92,12 @@ async def rate_states(org: str, sources: Sequence[KnowledgeSource]) -> dict[str,
 
 
 async def _read_rates(
-    org: str, sources: Sequence[KnowledgeSource], op: str
+    read: Awaitable[dict[str, RateState]], op: str
 ) -> dict[str, RateState] | None:
-    """`rate_states`, or None noted `rate_unread` on `op` when the store did not answer."""
+    """The states `read` answers, or None noted `rate_unread` on `op` when the store did
+    not answer."""
     try:
-        return await rate_states(org, sources)
+        return await read
     except Exception as e:  # noqa: BLE001 — a budget read must not fail the answer; it reads null
         log.info("%s: upstream budgets unread: %s", op, error_summary(e))
         degradations.partial(op, "rate_unread", type(e).__name__)
@@ -116,6 +126,15 @@ def rate_view(state: RateState | None, *, now: datetime) -> KnowledgeSourceRate:
     )
 
 
+def _views(
+    states: Mapping[str, RateState] | None, keys: Iterable[str]
+) -> dict[str, KnowledgeSourceRate] | None:
+    if states is None:
+        return None
+    now = utc_now()
+    return {key: rate_view(states.get(key), now=now) for key in keys}
+
+
 async def rate_views(
     org: str, sources: Sequence[KnowledgeSource], *, admin: bool, op: str
 ) -> dict[str, KnowledgeSourceRate] | None:
@@ -124,11 +143,17 @@ async def rate_views(
     noted `rate_unread` on `op`: the rate reads null, never another figure."""
     if not admin or not sources:
         return {}
-    states = await _read_rates(org, sources, op)
-    if states is None:
-        return None
-    now = utc_now()
-    return {s.source_id: rate_view(states.get(s.source_id), now=now) for s in sources}
+    states = await _read_rates(rate_states(org, sources), op)
+    return _views(states, (s.source_id for s in sources))
+
+
+async def rate_views_for(
+    org: str, prefixes: Mapping[str, Prefix], *, admin: bool, op: str
+) -> dict[str, KnowledgeSourceRate] | None:
+    """`rate_views` by key: {key: the budget of its (credential id, upstream) prefix}."""
+    if not admin or not prefixes:
+        return {}
+    return _views(await _read_rates(rate_states_for(org, prefixes), op), prefixes)
 
 
 def health_rows(
@@ -142,22 +167,35 @@ def health_rows(
     source absent from it has none) and its budget pauses (`pauses`, by source id; an
     absent id has none), its bound from the settings. No I/O: a caller that holds the
     states reads nothing again."""
-    interval_s = int(settings.knowledge_source_sync_interval_seconds)
-    age_factor = settings.knowledge_source_age_objective_factor
-    out: dict[str, SourceHealth] = {}
+    details: dict[str, dict[str, Any]] = {}
     for src in sources:
         state = states.get((src.namespace, src.name))
-        # A stored state that is no JSON object, or an empty one, says nothing: unread.
-        detail = json_object(state.get("detail", "")) if state else {}
-        out[src.source_id] = source_state(
+        details[src.source_id] = json_object(state.get("detail", "")) if state else {}
+    return health_of_details(sources, details, pauses, now)
+
+
+def health_of_details(
+    sources: Sequence[KnowledgeSource],
+    details: Mapping[str, dict[str, Any]],
+    pauses: Mapping[str, datetime | None],
+    now: datetime,
+) -> dict[str, SourceHealth]:
+    """`health_rows` over the sync-state details its caller already decoded (`details`, by
+    source id), for a caller that reads them again."""
+    interval_s = int(settings.knowledge_source_sync_interval_seconds)
+    age_factor = settings.knowledge_source_age_objective_factor
+    # A stored state that is no JSON object, or an empty one, says nothing: unread.
+    return {
+        src.source_id: source_state(
             src,
-            detail or None,
+            details.get(src.source_id) or None,
             now=now,
             sync_interval_s=interval_s,
             age_factor=age_factor,
             budget_paused_until=pauses.get(src.source_id),
         )
-    return out
+        for src in sources
+    }
 
 
 async def health_of(org: str, sources: Sequence[KnowledgeSource]) -> dict[str, SourceHealth]:
@@ -170,6 +208,6 @@ async def health_of(org: str, sources: Sequence[KnowledgeSource]) -> dict[str, S
         states = await store.read_states_of(
             org, {(s.namespace, s.name): s.source_id for s in sources}
         )
-    rates = await _read_rates(org, sources, "knowledge.source.health") or {}
+    rates = await _read_rates(rate_states(org, sources), "knowledge.source.health") or {}
     pauses = {source_id: rate.paused_until for source_id, rate in rates.items()}
     return health_rows(sources, states, pauses, utc_now())

@@ -307,10 +307,11 @@ async def write(
         enabled,
     )
     try:
-        if connection_id:
-            row = await pg.fetchrow(_UPDATE, org, connection_id, *args)
-        else:
-            row = await pg.fetchrow(_INSERT, org, str(uuid.uuid4()), *args)
+        async with pg.transaction() as conn:
+            if connection_id:
+                row = await conn.fetchrow(_UPDATE, org, connection_id, *args)
+            else:
+                row = await conn.fetchrow(_INSERT, org, str(uuid.uuid4()), *args)
     except pg.PostgresRefusedError as e:
         if e.constraint == "org_oidc_connections_admin_group":
             raise NoAdminGroup from None
@@ -329,7 +330,8 @@ async def delete(org: str, connection_id: str) -> tuple[str, str] | None:
     if not _is_id(connection_id):
         return None
     try:
-        row = await pg.fetchrow(_DELETE, org, connection_id)
+        async with pg.transaction() as conn:
+            row = await conn.fetchrow(_DELETE, org, connection_id)
     finally:
         note_change(org)
     return None if row is None else (str(row["issuer"]), str(row["client_id"]))

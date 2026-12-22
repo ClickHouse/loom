@@ -104,6 +104,9 @@ FIELD_NAMES = {
 # the whole response.
 OPEN_ENUMS = frozenset(
     {
+        "CatalogCardState",
+        "CatalogSearchHitState",
+        "CatalogSearchHitType",
         "ChainNodeDirection",
         "ChainSuggestionWhat",
         "CheckFlagOutCategory",
@@ -118,6 +121,7 @@ OPEN_ENUMS = frozenset(
         "KnowledgeSourceRateState",
         "LiveSourceOutcomeStatus",
         "OpsIncidentKind",
+        "ProbeOutStatus",
         "SessionBriefCloseOutputState",
         "SetAsideReason",
         "SettledNoteChange",

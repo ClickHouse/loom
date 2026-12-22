@@ -24,6 +24,7 @@
 import type { AccountClient } from "./account.js";
 import { checkOpName } from "./address.js";
 import { LoomClient, type LoomClientOptions, type OpInput, type OpOutput } from "./client.js";
+import { Delegation } from "./delegation.js";
 import { OP_BY_NAME, type OpName } from "./generated/ops.js";
 import { blockFor, searchRequest } from "./pointers.js";
 import { Publication, type PublicationOptions, publishedOnly } from "./publication.js";
@@ -88,6 +89,7 @@ export class Agent {
   readonly client: LoomClient;
   readonly agent: string;
   private mentorBriefStarted = false;
+  #delegation: Delegation | undefined;
   constructor(
     readonly org: string,
     readonly namespace: string,
@@ -101,6 +103,16 @@ export class Agent {
         `loom: agent name "${agent}" is anonymous; using "${this.agent}" — pass a real agent name so the mentor, cost and provenance can tell this bot apart`,
       );
     }
+  }
+
+  /**
+   * Tokens that read as a person who approved this bot, with grants kept in this process's
+   * memory: `agent.delegation.tokenFor({ person })`. A bot on several replicas builds its own
+   * `new Delegation(agent, { store, returnUrl })` with a shared `GrantStore`.
+   */
+  get delegation(): Delegation {
+    this.#delegation ??= new Delegation(this);
+    return this.#delegation;
   }
 
   /**

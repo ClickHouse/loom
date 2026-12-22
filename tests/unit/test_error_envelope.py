@@ -48,6 +48,8 @@ PERSONAL_NS = personal_name("dev", "someone-else")
     [
         ("VALIDATION_FAILED", 422, ("input", False)),
         ("PRECONDITION_FAILED", 409, ("input", False)),
+        # The same turn key answers the same way until its window ends: use the run id.
+        ("ANSWER_ALREADY_STARTED", 409, ("input", False)),
         ("LOCKED", 423, ("input", False)),
         ("AUTH_INVALID", 401, ("auth", False)),
         ("AUTH_INSUFFICIENT", 403, ("auth", False)),

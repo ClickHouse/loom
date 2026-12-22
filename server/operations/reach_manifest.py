@@ -195,6 +195,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     ),
     "code.repo.set_access": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "code.repo.set_documents": (
@@ -448,6 +449,16 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     ),
     "delegation.consent_link": ("sdk_method",),
     "delegation.grant": ("sdk_method",),
+    "delegation.list": (
+        "sdk_method",
+        "sdk_example",
+        "dashboard",
+    ),
+    "delegation.revoke": (
+        "sdk_method",
+        "sdk_example",
+        "dashboard",
+    ),
     "entity.decide": (
         "sdk_method",
         "dashboard",
@@ -719,6 +730,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "dashboard",
     ),
     "knowledge.ingest_cancel": (
+        "sdk_method",
+        "dashboard",
+    ),
+    "knowledge.ingest_retry": (
         "sdk_method",
         "dashboard",
     ),
@@ -1030,16 +1045,34 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "dashboard",
     ),
     "live.query": ("sdk_method",),
-    "live.source.add": ("sdk_method",),
-    "live.source.approve": ("sdk_method",),
-    "live.source.check": ("sdk_method",),
+    "live.source.add": (
+        "sdk_method",
+        "dashboard",
+    ),
+    "live.source.approve": (
+        "sdk_method",
+        "dashboard",
+    ),
+    "live.source.check": (
+        "sdk_method",
+        "dashboard",
+    ),
     "live.source.list": (
         "sdk_method",
         "dashboard",
     ),
-    "live.source.remove": ("sdk_method",),
-    "live.source.rotate": ("sdk_method",),
-    "live.source.set_spec": ("sdk_method",),
+    "live.source.remove": (
+        "sdk_method",
+        "dashboard",
+    ),
+    "live.source.rotate": (
+        "sdk_method",
+        "dashboard",
+    ),
+    "live.source.set_spec": (
+        "sdk_method",
+        "dashboard",
+    ),
     "memory.agents_list": (
         "sdk_method",
         "dashboard",

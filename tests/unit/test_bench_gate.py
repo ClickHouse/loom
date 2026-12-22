@@ -568,6 +568,30 @@ def test_add_gate_arguments_and_gate_from_args() -> None:
     add_gate_arguments(r, repeats=False, credit=False)
     assert {"gate", "gate_failure_limit"} <= set(vars(r.parse_args([])))
     assert not {"credit", "repeats"} & set(vars(r.parse_args([])))
+    # a command that prints the verdict block of every published pair takes no --gate
+    v = argparse.ArgumentParser()
+    add_gate_arguments(v, repeats=False, credit=False, verdict=False)
+    assert "gate" not in vars(v.parse_args([])) and "gate_band" in vars(v.parse_args([]))
+
+
+def test_gate_from_args_names_the_flag_of_a_calibration_it_cannot_read(tmp_path: Path) -> None:
+    # `parse_calibration` names only the value, and a harness that reaches this raises it
+    # after its paid run: the message is what names the flag to fix.
+    no_tpr = tmp_path / "no_tpr.json"
+    no_tpr.write_text('{"fpr": 0.1, "n_pos": 50, "n_neg": 50}', encoding="utf-8")
+    array = tmp_path / "array.json"
+    array.write_text("[]", encoding="utf-8")
+    unread = "cannot be read as a calibration file (tpr, fpr, n_pos, n_neg):"
+    for spec, why in (
+        ("0.9,0.1", "'0.9,0.1' is neither a file nor tpr,fpr,n_pos,n_neg"),
+        (str(no_tpr), f"{no_tpr} {unread} no 'tpr'"),
+        (str(array), f"{array} {unread} list indices must be integers or slices, not str"),
+        (str(tmp_path), f"{tmp_path} {unread} Is a directory"),
+    ):
+        args = argparse.Namespace(judge_calibration=spec)
+        with pytest.raises(ValueError) as e:
+            gate_from_args(args, {"q": ["CORRECT"]}, {"q": ["CORRECT"]})
+        assert str(e.value) == f"--judge-calibration: {why}"
 
 
 def test_labels_by_key_reads_repeat_cells_else_the_label() -> None:

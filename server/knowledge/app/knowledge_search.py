@@ -31,6 +31,7 @@ from server.core.read_envelope import (
     LegCoverage,
     RerankLeg,
     TrimmedReason,
+    current_budget,
     fanout_leg,
     present_coverage,
     rerank_leg,
@@ -44,6 +45,7 @@ from server.identity.app import namespace_visibility
 from server.identity.app.namespace_lifecycle import reach_of
 from server.knowledge.api.models_docset import LiteralOutcome
 from server.knowledge.api.models_knowledge import (
+    KNOWLEDGE_HIT_FIELDS,
     KnowledgeSearchInput,
     KnowledgeSearchOutput,
     VectorIndexSkip,
@@ -109,6 +111,7 @@ from server.memory.app.log_once import LogOnce
 from server.memory.app.read_receipts import note_document
 from server.memory.domain.use_guidance import document_guidance
 from server.observability import degradations, metrics
+from server.operations import read_projection
 from server.settings import local_rerank_alias, settings
 
 log = logging.getLogger(__name__)
@@ -117,7 +120,7 @@ log = logging.getLogger(__name__)
 _READ_TO_THE_END = PageEdge()
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Coroutine, Mapping, Sequence
+    from collections.abc import Awaitable, Callable, Collection, Coroutine, Mapping, Sequence
 
     from server.embedding import Embedder
     from server.knowledge.app.search import ChunkHit, HybridSearchQuery
@@ -482,14 +485,22 @@ async def dressed_hits(
     from reads of its stored address: the lifecycles `lmap` a ranking already read (None
     when that read failed), or with `read_lifecycles` those read here beside the others,
     and the document rows `filled` a ranking already read and filled them from (None to
-    read them here); without `documents`, its use guidance alone. With `keep_order` every
-    hit keeps its place; without, a hit an open mark ranks lower moves below its fresh
-    peers, as in a relevance order. `proofs`, the publication check of a page of mirrored
-    copies, is rechecked once the reads end."""
+    read them here), then the snippet `snippet_chars` asks; without `documents`, its use
+    guidance alone. With `keep_order` every hit keeps its place; without, a hit an open
+    mark ranks lower moves below its fresh peers, as in a relevance order. `proofs`, the
+    publication check of a page of mirrored copies, is rechecked once the reads end."""
     found: dict[Key, PageDocument] = {}
     marked: hit_marks.ServedPage | None = None
     rules: dict[str, ReviewRules] | None = None
     if documents:
+        # Before the reads: a cut hit's discussion describes the part a snippet serves.
+        hit_evidence.place_snippets(
+            top,
+            chars=input.snippet_chars,
+            contains=input.contains,
+            whole=input.contains_whole,
+            terms=query_words(input),
+        )
         # The reads go to the stored addresses: a hit `fill` drops is not applied.
         page = asyncio.gather(
             _documented(input, top) if filled is None else _discussed(input, top, filled),
@@ -508,7 +519,9 @@ async def dressed_hits(
     if marked is not None:
         # `apply` moves a lowered hit in relevance order alone.
         order = "recent" if keep_order else "relevance"
-        top = hit_marks.apply(top, found, marked, order=order, rules=rules)
+        # Over MCP a copied repository path is named by its field, which the reply fences.
+        fenced = current_budget().fences_copied_text
+        top = hit_marks.apply(top, found, marked, order=order, rules=rules, fenced=fenced)
         hit_marks.note_lowered(top)
     else:
         for hit in top:
@@ -519,6 +532,7 @@ async def dressed_hits(
         if lmap is not None:
             lifecycle.label(top, lmap)
         hit_evidence.fill(top, found, lmap)
+        hit_evidence.snip(top)
     return top
 
 
@@ -774,6 +788,8 @@ class SearchRequest:
 
 
 async def handle_knowledge_search(input: KnowledgeSearchInput) -> KnowledgeSearchOutput:
+    # Before any read; the transport projects the hits once their receipts are committed.
+    read_projection.resolve_names(KNOWLEDGE_HIT_FIELDS, input.fields)
     if input.include_hidden:  # before any read
         document_rules.require_person("include_hidden")
     check_search_limits(
@@ -1407,10 +1423,35 @@ def _missed(
 
 
 def answered(hits: Sequence[_SearchHit]) -> bool:
-    """Whether a hit answers its query: one as close as the noise filter's threshold, an
-    exact-key match or a literal match."""
+    """Whether a hit answers its query (`_answers`)."""
     close = _close()
-    return any(h.similarity >= close or h.keys_matched or "literal" in h.matched_by for h in hits)
+    return any(_answers(h.similarity, h.keys_matched, h.matched_by, close) for h in hits)
+
+
+def answering(hits: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
+    """The hits of a search's answer, as its JSON holds them, that answer their query
+    (`_answers`). A hit listed by date (`UNSCORED_SOURCE`) matched the query's words and
+    has no closeness to judge, so it stands."""
+    close = _close()
+    return [
+        h
+        for h in hits
+        if h.get("source") == UNSCORED_SOURCE
+        or _answers(
+            h.get("similarity") or 0.0,
+            h.get("keys_matched") or (),
+            h.get("matched_by") or (),
+            close,
+        )
+    ]
+
+
+def _answers(
+    similarity: float, keys_matched: Collection[str], matched_by: Collection[str], close: float
+) -> bool:
+    """Whether a hit answers its query: it is as close as the noise filter's threshold
+    (`close`), an exact-key match or a literal match."""
+    return similarity >= close or bool(keys_matched) or "literal" in matched_by
 
 
 def noise_last(hits: list[_SearchHit]) -> list[_SearchHit]:

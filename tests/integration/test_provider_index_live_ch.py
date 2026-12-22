@@ -15,6 +15,7 @@ from server.core.ch_errors import error_code
 from server.core.repo_base import _default_client
 from server.core.schema import vector_index_ddl
 from server.insights.store.provider_index import reset_derived_index
+from server.insights.store.provider_rebuild import tables_with_vectors
 from tests.integration._chunk_vectors import INSERT_VECTORS, vectors
 from tests.integration._resources import unique_org
 
@@ -66,9 +67,22 @@ async def test_publication_empties_the_index_table_and_declares_the_new_width():
         assert error_code(refused.value) == INCORRECT_DATA
         assert await rows() == 1
 
+        # The same model name and width can point at another endpoint. A catalogue
+        # refresh would otherwise keep the stored vector and its refresh marker.
+        await client.execute(
+            "INSERT INTO loom.knowledge_catalog_index "
+            "(org, namespace, card_type, card_key, model, embedding) "
+            "VALUES ({org:String}, 'ns', 'source', 'card', 'm', [1, 0]), "
+            "({org:String}, 'ns', 'refresh', '', '', [])",
+            {"org": org},
+        )
+        assert "knowledge_catalog_index" in await tables_with_vectors(ch=client)
         # a same-width change empties the table and leaves the index as it is
         await reset_derived_index(new, ch=client)
         assert await rows() == 0 and await declared() == vector_index_ddl.index_type(new)
+        assert await client.query_one("SELECT count() AS n FROM loom.knowledge_catalog_index") == {
+            "n": 0
+        }
     finally:
         await reset_derived_index(width, ch=client)
         assert await declared() == before

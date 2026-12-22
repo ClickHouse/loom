@@ -16,7 +16,7 @@ import pytest
 
 from server.auth import authz
 from server.core import request_work
-from server.core.errors import AuthInsufficientError, BackendUnavailableError
+from server.core.errors import BackendUnavailableError
 from server.knowledge.api.models_sources import (
     KnowledgeSourceInspectInput,
     KnowledgeSourceListInput,
@@ -256,7 +256,7 @@ _OUTAGE = BackendUnavailableError("grant store unavailable", operation="grants")
         (_Caller(admin=True, subject="admin@example.com"), _OPERATOR),
         (_Caller(), _PUBLIC),
         (
-            _Caller(subject=AuthInsufficientError("a personal signed-in identity is required")),
+            _Caller(subject=connected_accounts.no_own_session()),
             _PUBLIC,
         ),
         (_Caller(subject=OWNER, writer=False), _PUBLIC),

@@ -393,7 +393,7 @@ Derive this namespace's calibration and persist it: the code-specific abstention
 
 ## `code.callees`
 
-What does this symbol call — forward call edges (depth<=3), tier-marked like code.callers.
+What does this symbol call — forward call edges (depth&lt;=3), tier-marked like code.callers.
 
 `POST /v1/code.callees` · MCP `loom_code_callees` · role `viewer` · read · not listed under the MCP `all` toolset · experimental
 
@@ -872,7 +872,7 @@ Draft a cited document of a directory, a file or a tree of modules.
 | --- | --- | --- | --- |
 | `org` | `str` | `''` | Your org; '' takes the deployment's code org (LOOM_CODE_ORG). |
 | `namespace` | `str` | `''` | The namespace written to; '' (default) is the repository's trunk, where a maintainer publishes them; an SDK Agent sends its own namespace unless you send ''. |
-| `repo` | `str` | `''` | The repository: owner/name, host/owner/name, repo:<id>, a git remote or one of its code namespaces; '' takes the MCP connection's code scope (X-Loom-Code-Scope); required otherwise. |
+| `repo` | `str` | `''` | The repository: owner/name, host/owner/name, repo:&lt;id>, a git remote or one of its code namespaces; '' takes the MCP connection's code scope (X-Loom-Code-Scope); required otherwise. |
 | `path` | `str` | `''` | A directory (its files and those under it) or a file of the repository; '' or '.' (default) is the root. |
 | `tree` | `bool` | `False` | Draft one document per module under `path`, then an index page, `max_documents` a call; resume with `cursor`. |
 | `max_documents` | `int` | `10` | Documents considered this call (drafted, unchanged, skipped or edited), 1 to 20 (default 10). |
@@ -907,7 +907,7 @@ The scopes Explore offers to draft for the file a person views.
 | `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
 | `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | `''` | Your org; '' takes the deployment's code org (LOOM_CODE_ORG). |
-| `repo` | `str` | required | The repository: owner/name, host/owner/name, repo:<id>, a git remote or one of its code namespaces. |
+| `repo` | `str` | required | The repository: owner/name, host/owner/name, repo:&lt;id>, a git remote or one of its code namespaces. |
 | `path` | `str` | required | The file viewed, from the repository root, as the code index names it. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
@@ -1316,7 +1316,7 @@ Symbol-shaped (name/symbol_id) or diff-shaped (files/diff) blast radius.
 | `touched_source_left_out` | `int` | How many source (non-test) definitions `touched_symbols` leaves out past its cap; test rows left out are not counted. |
 | `co_change_missing` | `list[dict[str, Any]]` | Diff shape: co-change files absent from the change ({path, prs, of}, at most 5, support at least 4 PRs and 15%); empty for the symbol shape. |
 | `owners` | `list[dict[str, Any]]` | Who to ask: {author, share, prs, reviews, last_merged_at} from merged PRs over the seed paths — the PRs a person AUTHORED (`prs`) and the ones they REVIEWED (`reviews`, inline comments), recency-decayed (120-day half-life), share floor, at… |
-| `reverts` | `list[dict[str, Any]]` | Merged PRs over the seed paths that were REVERTS ({pr_number, title, merged_at}, newest first, <=5): the one kind of history that says what not to do, invisible to symbol lookups (the code is back) and to co-change (same files as the… |
+| `reverts` | `list[dict[str, Any]]` | Merged PRs over the seed paths that were REVERTS ({pr_number, title, merged_at}, newest first, &lt;=5): the one kind of history that says what not to do, invisible to symbol lookups (the code is back) and to co-change (same files as the… |
 | `counts_floor` | `bool` | Same epistemic contract as code.callers: radius counts are floors. |
 | `unresolved_calls` | `int` | Symbol shape: call sites named like the seed(s) that the fast tier declined to bind — the size of the floor. |
 | `ambiguous_calls` | `int` | Declined call sites with several same-named definitions (see `unresolved_calls`). |
@@ -1400,7 +1400,7 @@ Health of the code index: indexed head commit, compiler-tier commit, row counts,
 | `tier_health` | `list[CodeTierHealth]` | The last recorded outcome of each tier that has one (fetch, ingest, the compiler tiers and the weekly C++ full run): a failing tier names its error kind, since when, and the fix. |
 | `pr_cursor` | `str` | The PR-history poller's cursor, the newest `updated_at` (ISO-8601) of the merged PRs it fetched from GitHub or a Forgejo host ('' before its first pass), which an entry read from its git history (`forge: git`) never moves. |
 | `commit_coverage` | `CodeCommitCoverage \| None` | Set when the request named a `commit`. |
-| `clone_head` | `str` | Freshness. clone_head is the bare clone's branch tip as of the last poller fetch (<= interval old); *_lag = first-parent commits between a watermark and that tip, -1 when a watermark is unset or the clone is unreadable. 0 everywhere ==… |
+| `clone_head` | `str` | Freshness. clone_head is the bare clone's branch tip as of the last poller fetch (&lt;= interval old); *_lag = first-parent commits between a watermark and that tip, -1 when a watermark is unset or the clone is unreadable. 0 everywhere ==… |
 | `clone_fetched_at` | `str` | When the ingest pass last fetched this entry's mirror (the `clone_head` row's updated_at, ISO-8601 UTC; '' with no fetch on record). |
 | `fetch_overdue` | `bool` | True when the last fetch, or with none on record the `git_head` write, is older than `code_fetch_stale_after_seconds`. |
 | `fast_tier_lag` | `int` | First-parent commits between `git_head` and `clone_head`; -1 when either is unknown. |
@@ -1616,6 +1616,7 @@ Report a shipped index: a batch's parts and how far it is applied, and, asked wi
 | `commit_sha` | `str` | The commit the batch's rows are at. |
 | `applied_at` | `str` | When the batch was applied; '' until then. |
 | `git_head` | `str` | The namespace's indexed commit now; '' before its first applied shipment. |
+| `index_shipment` | `str` | The batch id of the shipment the namespace applied last; '' before its first. |
 | `format_version` | `int` | The shipment format version this deployment reads. |
 | `shape` | `dict[str, str]` | The entry a shipment must be built for (a header's `shape`), each value as canonical JSON; {} when the namespace has no entry indexed elsewhere. |
 | `extractor_stamp` | `str` | The extractor stamp the entry's rows were recorded at; '' when none is. |
@@ -1656,7 +1657,7 @@ A PR draft asks whether a PR like it already exists.
 | `undecided` | `bool` | the top candidate sits in the upper related band: a human should look |
 | `epistemic` | `str` | heuristic (every leg read) \| lower_bound (a leg was unavailable) \| unavailable |
 | `thresholds` | `dict[str, float]` | The score cut-offs the verdict used: {duplicate, related}. |
-| `legs` | `dict[str, Any]` | rows read per leg, or "unavailable: <reason>" |
+| `legs` | `dict[str, Any]` | rows read per leg, or "unavailable: &lt;reason>" |
 | `draft` | `dict[str, Any]` | what the draft became: title_tokens, paths, symbols, issues |
 | `trace_run_id` | `str` | Id of this call's trace row; pass it to `code.outcome`. |
 
@@ -1865,6 +1866,7 @@ Index another branch of a repository the caller maintains.
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `branch` | `str` | required | The branch to index as a new namespace; it must exist on the remote. |
+| `inherits_trunk_access` | `bool` | `True` | Whether the new branch takes its trunk's readers (it must also be classified as the trunk is, with a join rule no stricter); false closes the new branch to the trunk's readers from creation. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -1963,7 +1965,7 @@ Retire the listed `namespaces`, branches of one repository, in one call.
 
 ## `code.repo.set_access`
 
-A maintainer sets a repository's access — its classification (`standard` | `restricted`) and join policy (`open` | `approval` | `closed`).
+A maintainer sets a repository's access — its classification (`standard` | `restricted`) and join policy (`open` | `approval` | `closed`) — or whether a branch takes its trunk's readers.
 
 `POST /v1/code.repo.set_access` · not served over MCP · role `admin` · idempotent · audited · experimental
 
@@ -1971,9 +1973,12 @@ A maintainer sets a repository's access — its classification (`standard` | `re
 | --- | --- | --- | --- |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
-| `classification` | `str` | required | `standard` or `restricted` (case-insensitive); anything else is BAD_CLASSIFICATION. |
-| `join_policy` | `str` | required | `open`, `approval` or `closed` (case-insensitive); `open` with `restricted` is refused. |
+| `classification` | `str \| None` | `None` | `standard` or `restricted` (case-insensitive); anything else is BAD_CLASSIFICATION. |
+| `join_policy` | `str \| None` | `None` | `open`, `approval` or `closed` (case-insensitive); `open` with `restricted` is refused. |
 | `confirm` | `str` | `''` | Must equal `namespace` when the call widens `restricted` to `standard`, which also needs an admin grant of the caller's own there (a copy that does not come from one of the repository's operator entries does not count); else unused. |
+| `inherits_trunk_access` | `bool \| None` | `None` | A branch only, in a call of its own: false stops it taking its trunk's readers; true starts it again where it is classified as its trunk is, with a join policy no stricter. |
+| `dry_run` | `bool` | `False` | With `inherits_trunk_access` true on a restricted repository: answer `preview` and change nothing. |
+| `preview_sha256` | `str` | `''` | The `preview_sha256` of the dry run this call confirms. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -1986,6 +1991,11 @@ A maintainer sets a repository's access — its classification (`standard` | `re
 | `previous_join_policy` | `str` | The directory row's join policy before this call (when it had none: `open` for a public entry, else `approval`). |
 | `directory_updated` | `bool` | True when the namespace's directory row got the new access too, a branch added from the page with no row yet getting its first one; False for an operator entry with no directory row. |
 | `effective_within_s` | `int` | every process re-reads the access row within this many seconds |
+| `inherits_trunk_access` | `bool \| None` | Whether the namespace takes its trunk's readers, as stored or configured after this call; null for an undecided value. |
+| `inheritance_turned_off` | `bool` | This call's access change set the branch apart from its trunk (classified otherwise, or a stricter join policy), so it no longer takes the trunk's readers. |
+| `applied_to` | `list[str]` | A call on a trunk: the branches that take its readers and got the same access, of those `code.repos` lists to the caller. |
+| `left_unchanged` | `list[str]` | A call on a trunk: its other branches that `code.repos` lists to the caller, which keep their own readers and access. |
+| `preview` | `InheritancePreview \| None` | A dry run's answer, and a confirm's counts as it applied: who reads the branch then. |
 
 ## `code.repo.set_documents`
 
@@ -2009,7 +2019,7 @@ A maintainer turns a repository's Markdown files into documents, or off again.
 | `auto_anchor_exclude` | `list[str] \| None` | `None` | Globs, at most 20, of documents whose names written as code never become anchors, matched against a repository file's path, else the document's address (such as `CHANGELOG*` or `docs/adr/*`); their explicit anchors still hold. |
 | `body_marks` | `Literal['demote', 'label'] \| None` | `None` | How a body-only change of the code marks a section: `demote` ranks it below fresh ones, `label` lists and labels it and sorts it last. |
 | `description` | `str \| None` | `None` | The card of the repository's document set: what its documents hold, what their dates mean and where they stop, at most 500 characters; '' clears it and None keeps it. |
-| `tags` | `list[str] \| None` | `None` | The admin's tags of the document set, at most 8, each <prefix>:<value>; [] clears them and None keeps them. |
+| `tags` | `list[str] \| None` | `None` | The admin's tags of the document set, at most 8, each &lt;prefix>:&lt;value>; [] clears them and None keeps them. |
 | `item_descriptions` | `dict[str, str] \| None` | `None` | Item descriptions by item key, `path:<directory>`, each at most 300 characters; '' removes one and None keeps all. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
@@ -2480,7 +2490,7 @@ Find an exact definition by name or path:line.
 | `uses` | `bool \| None` | `None` | `uses=true` returns the definition AND the lines that mention its bare name — what a separate code.grep on the name would return, read beside the definition from the same chunk index — minus the definition's own span(s). |
 | `uses_limit` | `int` | `50` | At most this many `uses` lines (1–200) when `uses` is true. |
 | `uses_brief` | `bool` | `False` | Include a compact caller summary when one definition resolves. |
-| `near_paths` | `list[str]` | *(computed)* | When several definitions match, rank them by the change at hand — the files in `near_paths` (<= 20) or the merged PR's file list for `pr_number` from the ledger: same file, same directory, co-change in code_pr_history, then path distance. |
+| `near_paths` | `list[str]` | *(computed)* | When several definitions match, rank them by the change at hand — the files in `near_paths` (&lt;= 20) or the merged PR's file list for `pr_number` from the ledger: same file, same directory, co-change in code_pr_history, then path distance. |
 | `pr_number` | `int` | `0` | A merged PR whose file list (from the PR ledger) ranks several matching definitions; 0 = no PR ranking. |
 | `namespaces` | `list[str]` | *(computed)* | Presence on several namespaces: `presence: true` runs the resolve once per entry of `namespaces` (at most 8; `namespace`, when set and absent, leads the list; unset list = the addressed namespace alone), concurrently under… |
 | `repo_group` | `str` | `''` | A repository group (code.repo_group.list), with `presence` only: every indexed member, all of which the caller must read, up to 16 members. |
@@ -2773,7 +2783,7 @@ Every citation a draft carries, resolved against the index before the draft is p
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `verdict` | `str` | all_resolved \| has_unresolved \| has_stale \| no_citations. |
-| `counts` | `dict[str, int]` | total, resolved, unresolved, stale, ambiguous, kind_<kind> counts |
+| `counts` | `dict[str, int]` | total, resolved, unresolved, stale, ambiguous, kind_&lt;kind> counts |
 | `citations` | `list[dict[str, Any]]` | one per distinct citation, first-appearance order: {kind, text, verdict, reason, epistemic, occurrences, path?, start_line?, end_line?, number?, name?, rev?, form?, in_pr_diff?, in_code_block?, target?, candidates?}. form: basename \|… |
 | `skipped` | `list[dict[str, Any]]` | names not verified because their outermost scope is an external library (std::, boost::, …): {kind, text, reason} |
 | `truncated` | `bool` | True when the draft held more distinct citations than `limit`; the rest are unchecked. |

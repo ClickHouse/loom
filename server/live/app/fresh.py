@@ -316,7 +316,13 @@ async def _fresh(
             # Read through the owner's own account, as the sync writes the list.
             access = owned_by(access, src.owner_subject)
         if not await source_access.current_access_admits(
-            item.org, item.copy_namespace, src.source_id, access, reader=reach.reader
+            item.org,
+            item.copy_namespace,
+            src.source_id,
+            access,
+            reader=reach.reader,
+            bot=reach.bot,
+            reads_as=src.reads_as,
         ):
             return no_access
     if read.state != "present" or read.changed:

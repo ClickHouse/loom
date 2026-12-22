@@ -34,6 +34,10 @@ PRIVACY_CAUSES: Final = (
     "rolling_expired",
     "excluded_author",
 )
+# The privacy causes a provider's terms decide. The terms bound everything the source's
+# text produced, so a decision deleted for one also takes, one hop, the rows any writer
+# derived from it (docs/architecture/decision-lineage.md, "Terms causes").
+TERMS_CAUSES: Final = ("rolling_expired",)
 RESTORABLE_CAUSES: Final = ("source_retired", "store_retired", "copy_expired")
 # The change_id of a deferral the retirement queue owns: the queue deletes the copy once
 # nothing holds it, so a hold's release cancels the record.

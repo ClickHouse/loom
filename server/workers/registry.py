@@ -869,6 +869,8 @@ _WORKERS: tuple[_Worker, ...] = (
         "knowledge_source_sync_enabled",
         "knowledge_source_sync_interval_seconds",
         idle_interval="knowledge_source_sync_idle_interval_seconds",
+        # a pass a dependency outage held marks itself behind
+        behind_interval="knowledge_source_sync_held_interval_seconds",
         # the pass stops starting sources at three quarters of it
         max_pass_setting="knowledge_source_sync_max_pass_seconds",
     ),
@@ -900,6 +902,17 @@ _WORKERS: tuple[_Worker, ...] = (
         60,
         # a pass runs the sync worker's turns, under the sync pass's bound
         max_pass_setting="knowledge_source_sync_max_pass_seconds",
+    ),
+    _Worker(
+        "knowledge_source_probes",
+        "server.knowledge.workers.source_probes",
+        "knowledge_source_sync_enabled",
+        # A fixed pass interval: each pass reads source_probe_interval_seconds, which a
+        # runtime update changes, and probes the sources it makes due; it reads the
+        # candidates only once one of them can be due.
+        60,
+        # probes start for 45 s and each ends within the probe timeout's ceiling
+        max_pass_attr="MAX_PASS_S",
     ),
     _Worker(
         "knowledge_source_retire",
@@ -956,8 +969,9 @@ _WORKERS: tuple[_Worker, ...] = (
         behind_interval="knowledge_source_governance_behind_interval_seconds",
     ),
     # Backfills the lineage edge of each standing mined decision that has none, and retires,
-    # deletes or keeps the mined decisions whose document left every read; a namespace
-    # whose write mark and documents have not moved costs no statement.
+    # deletes or keeps the mined decisions whose document left every read; a delete for a
+    # provider's terms first purges the rows any writer derived from the decision. A
+    # namespace whose write mark and documents have not moved costs no statement.
     _Worker(
         "decision_cascade",
         "server.memory.workers.decision_cascade",
@@ -1560,6 +1574,12 @@ ORG_PICKS: dict[str, OrgPicks] = {
         "server.knowledge.app.store_check.run_lane",
     ),
     "knowledge_source_requests": _picks("server.knowledge.app.source_requests.run_once"),
+    # probes upstreams with an org's credentials: the pass takes `refused`, and each source
+    # is checked with org_registry.takes_work when the candidates are read
+    "knowledge_source_probes": _picks(
+        "server.knowledge.app.scheduled_probes.run_once",
+        "server.knowledge.app.scheduled_probes._candidates",
+    ),
     "knowledge_vector_index": _picks("server.core.vectors.index.build.run_once"),
     "knowledge_chunk_terms": _picks("server.knowledge.workers.chunk_terms.run_once"),
     "memory_vector_index": _picks("server.core.vectors.index.build.run_once"),
@@ -1603,7 +1623,10 @@ ORG_PICKS: dict[str, OrgPicks] = {
         "server.code.app.watches.notify_once",
     ),
     "code_coverage_import": _picks("server.code.workers.coverage_import.run_pass"),
-    "live_registration_check": _picks("server.live.workers.checks.run_pass"),
+    "live_registration_check": _picks(
+        ("server.live.workers.checks.run_pass", "server.live.store.specs.probes_due"),
+        ("server.live.workers.checks.run_pass", "server.live.workers.checks._probe_registration"),
+    ),
 }
 
 # The publication lanes (server/memory/app/pg_lanes.py) follow the same rule: their claim

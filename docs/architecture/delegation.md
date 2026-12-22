@@ -19,7 +19,50 @@ approval records a row of `loom.delegation_consents` (`server/auth/consent.py`),
 `governed_write`, and sends the browser back to the bot with a single-use code. A consent
 is one row per version under its `consent_id`; a revoke writes the revocation of every
 token whose parents name the consent before its tombstone version, so no token outlives
-it.
+it. Writing the tombstone first would let a replica whose revocation list lags mint from
+the refresh grant while the consent reads revoked nowhere yet. An approval, a renewal and
+a revoke hold the claim of the bot and the person (`grant_claims.consent_change`) from
+their read to their write, so a renewal never writes a live version over a tombstone: a
+revoked consent comes back no other way, and a new approval gets a new id.
+
+The person lists and revokes their consents (`delegation.list`, `delegation.revoke`), and
+an org admin every person's. Both answer a sign-in session of the person, a third-party
+client's included, or an org admin, never a token that reads as the person
+(`reads_as_creator`), so a bot never lists or revokes the consents of the person it reads
+as. Every row is cut to the caller's org-wide view, the person's own included, so a
+namespace the caller cannot read is never named; the cut is stated in the listing's
+statement, so a consent the view reaches none of is not read at all. A revoke by anyone
+but the consent's person, an org admin whose view reaches it or an admin of a namespace it
+names answers as for an unknown id. The listing's last use is the newest
+`auth.delegation_token` audit row of the consent within 30 days, read on the audit log's
+key; there is no last-use column, since keeping one would write a version of the consent
+at every exchange. That read parses every token row of the org in those 30 days, so its
+cost grows with the org's exchanges (about a second of one core for three million rows);
+it stops at 150 ms (`consent.LAST_USE_READ_S`), and the listing then answers
+`last_use_unread` within its budget. A row cut to the view answers no last use: a token
+issued under it can serve a read in a namespace the caller does not see.
+
+## Renewal
+
+From `auth_delegation_renew_notice_days` before the consent's end, at most half of
+`auth_delegation_max_days` so that a consent just approved or renewed is not due, the
+exchange answer and `/v1/whoami` carry a renewal link. It is a consent link with the
+consent's id (`rid`) and no PKCE challenge, signed for an audience of its own
+(`#delegation-renew`), so the server signs it from what it holds: whoami from the token's
+`consent_exp` claim with no read. Its Approve, by the consent's own person while the consent
+is live, writes under the pair's claim a version with the same `consent_id` and namespace
+roles and a later `expires_at` (a widening record after the commit), and sends no code. The
+bot's refresh grant outlives the consent by `auth_delegation_max_days`, so the next exchange
+reads the later end, mints past the old one with the same grant and answers a re-signed
+grant for the later end. No request is refused in between. A build that does not know the
+renewal audience refuses the link as no link and records nothing.
+
+An exchange whose consent is revoked, expired, missing or another bot's or person's, or
+whose grant passed its own expiry while its signature, audience and issuer hold, answers
+`invalid_grant` with `reason: delegation_required`. When the exchange sends the bot's PKCE
+challenge and a registered return URL, the refusal carries a fresh `consent_link` for the
+grant's person; the server never makes up either. A grant that does not verify names no
+person and answers plain `invalid_grant`.
 
 ## The tokens
 
@@ -41,13 +84,14 @@ The access token:
 | `ns_roles`, `ceiling_bound`  | the consent's namespaces, each at the lower of the role it records and the bot's live role        |
 | `bot_flags`                  | the bot's narrowing flags: `verify_token` serves a read-only bot's token at viewer                |
 | `exp`                        | `auth_delegation_token_ttl_s` after issue (300 s by default, at most 900), never past the consent |
+| `consent_exp`                | when the consent ends, which `/v1/whoami` answers as `consent_expires_at`                         |
 
 The refresh grant and the code are artifacts signed by the keyring for audiences of their
 own (`jwt.sign_artifact`): `verify_token` refuses both as bearers, and neither has a row.
 The refresh grant names the bot, the person, the org and the consent, and outlives the
 consent by `auth_delegation_max_days`, so a renewal of the consent never strands it: the
-consent row, read at each exchange, decides whether a token is minted, never the grant's
-own expiry. Each exchange also refuses a bot or person revoked since, a person whose
+consent row, read at each exchange, decides whether a token is minted, and a grant past its
+own expiry answers `delegation_required`. Each exchange also refuses a bot or person revoked since, a person whose
 account is not active or not provisioned, and a bot that no longer reads as people. A read
 that decides a redemption or an exchange and cannot be made now, one past its deadline or
 shed included, answers 503 `temporarily_unavailable`, the OAuth error a client retries on.

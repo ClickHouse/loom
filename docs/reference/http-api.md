@@ -54,8 +54,11 @@ always empty in a whoami answer. A SCIM route answers it in SCIM's error form, a
 only what that subject may read, within the caller's roles) or `attribution`. `ceiling`, for
 a bot's token or one acting strictly that carries namespace roles, lists those roles, which
 bound every call (`[{"namespace", "role"}]`). A delegation token also gets `act`, the bot
-that holds it and reads as the person in `subject` (`sa:<bot>`), and `delegation_id`, the
-consent it reads under ([bots that read as a person](../architecture/delegation.md)).
+that holds it and reads as the person in `subject` (`sa:<bot>`), `delegation_id`, the
+consent it reads under, and `consent_expires_at`, when that consent ends (null for a token
+minted without it). From `auth_delegation_renew_notice_days` before that end it also gets
+`renewal_link`, a page where the person extends the consent
+([bots that read as a person](../architecture/delegation.md#renewal)).
 `sender_constrained` is true for a token bound to a proof key (its `cnf.jkt` claim), which
 is served only with `Authorization: DPoP` and a proof of that key
 ([tokens bound to the bot's key](../operations/sso.md#tokens-bound-to-the-bots-key-dpop)).
@@ -154,7 +157,7 @@ the same routes), and the curated `agent.deployment` methods over them.
 | `POST /v1/admin/audit.summary` | `platform_admin` | Aggregate audit_log by event_type in a window, over the orgs the caller may read; a namespace the body names is counted only where the caller may read it. |
 | `POST /v1/admin/bots.create` | `platform_admin` | Register a bot. |
 | `POST /v1/admin/bots.disable` | `platform_admin` | Disable a bot: its proofs are refused, and the tokens it holds and every consent people gave it in its org revoked, whether or not it delegates now. |
-| `POST /v1/admin/bots.list` | `platform_admin` | The registered bots of the orgs the caller may read: each bot's namespaces and roles, key or issuer, limits, flags (`flags`, worded once in `label`) and redirect URIs. |
+| `POST /v1/admin/bots.list` | `platform_admin` | The registered bots of the orgs the caller may read: each bot's namespaces and roles, key or issuer, limits, flags (`flags`, worded once in `label`), redirect URIs and identity labels (`reads_as`). |
 | `POST /v1/admin/bots.provision_agent` | `platform_admin` | Make the namespace of a trust's agent before its first exchange, as that exchange would, so grants can name the agent first. |
 | `POST /v1/admin/budget.set` | `platform_admin` | Install or clear a per-operation latency-budget override. |
 | `POST /v1/admin/budget.violations` | `platform_admin` | Aggregate recent `budget.violated` events (loom.events): a sampled per-namespace drill-down of the requests over their latency budget, in the orgs and namespaces the caller may read. |
@@ -183,12 +186,12 @@ the same routes), and the curated `agent.deployment` methods over them.
 | `POST /v1/admin/models/validate` | `platform_admin` | Check a model setup against the providers before saving it. |
 | `POST /v1/admin/namespace.adopt` | `org_admin` | Install a new admin on a standard namespace that has no remaining active admin grant: the recovery path for an orphaned one. |
 | `POST /v1/admin/prompts.evaluate` | `platform_admin` | Compute a should-promote verdict for one prompt version. |
-| `POST /v1/admin/ratelimit.set` | `platform_admin` | Install a per-(namespace\|org) rate-limit override. |
+| `POST /v1/admin/ratelimit.set` | `platform_admin` | Install a per-(namespace\|org) rate-limit override, or a bot's own quota. |
 | `GET /v1/admin/revocations` | `platform_admin` | The unexpired revocations the caller may read, newest first, at most `limit` (1000 by default); `?subject=` narrows them to one subject's own row, an operator cutoff's, SCIM's, and its org admin removals and org SCIM revocations, `?since=` to those written since (see `loom revoke-token --list`). |
 | `POST /v1/admin/revoke_subject` | `platform_admin` | Revoke every token and sign-in session of a subject, in every org and for good, and list the tokens it made revoked (see `loom revoke-token --subject`). |
 | `GET /v1/admin/schema.status` | `platform_admin` | Report the gap between what migrations expect and what's in CH. |
 | `POST /v1/admin/settings.history` | `platform_admin` | The recorded changes of one setting, or of every setting, newest first: who made each, the value before and after. |
-| `POST /v1/admin/settings.list` | `platform_admin` | Every setting with its value in force in this process, its default, where the value came from (override, dashboard, env, env_file, settings_file, inferred, default) and whether it is live; and the oldest ClickHouse replica's version against Loom's floor. |
+| `POST /v1/admin/settings.list` | `platform_admin` | Every setting with its value in force in this process, its default, where the value came from (override, dashboard, env, env_file, settings_file, inferred, default) and whether it is live; the oldest ClickHouse replica's version against Loom's floor; and the notices that hold while a value is in force. |
 | `POST /v1/admin/settings.set` | `platform_admin` | Install a deployment-wide override of a live setting ({name, value}) or remove it ({name, clear: true}); with `expected`, only while that is the value in force. |
 | `POST /v1/admin/sso.adopt` | `platform_admin` | The password accounts at a domain and why any is skipped; with `apply`, links the rest (see `loom sso adopt`). |
 | `POST /v1/admin/sso.link` | `platform_admin` | Point one password account at the address its owner signs in with (see `loom sso link`). |
@@ -746,6 +749,14 @@ however often it is sent with its key:
   handler was admitted on more than 32 such namespaces stores no answer, so its retry
   runs: a retry of `code.repo.remove_all` past the bound answers `NOT_A_REPO` once the
   named branch is retired, and a client reads that as done.
+- These admissions record nothing, and a retry is served the stored answer without
+  them: an org-wide or platform role a handler reads from the token, a role map or a
+  write claim the handler reads from the token itself, the join rule of `namespace.join`,
+  and the right of the owner a first write named to complete that namespace's
+  registration. A retry of a completion that handed the namespace to another owner is
+  therefore served the first call's answer. The
+  [row-scoped operations](../architecture/security.md#row-scoped-operations) section
+  holds the full list, and the admissions a handler decides itself and records.
 - The stored answer of a call addressed by a row's id (`memory.update_by_id`,
   `memory.apply_everywhere`, `memory.verify`, `memory.redact`, `blacklist.remove`,
   `decision.review`) records the namespace that held the row. A retry gets it once
@@ -757,7 +768,9 @@ however often it is sent with its key:
 - A `read` op and an op of kind `idempotent, no replay` or `write, no replay` store no
   answer: a call repeated with one key runs again, and a reused key is never a
   conflict. `GET /v1/operations` and `ops.capabilities` name each op's `replays`: false
-  for these ops.
+  for these ops. A `write, no replay` op is not made safe to resend by a key: its
+  handler answers a repeat, as `grants.accept_invite` answers its accepter the role they
+  hold now.
 
 The TypeScript SDK sends a fresh key with every call of an idempotent op that is
 not read-only. The Python SDK sends one with every op call, except a call of a
@@ -765,6 +778,18 @@ read-only op, and the server ignores it where it keeps no replay of the op; it r
 call refused with `reason: "idempotency_unavailable"` with the same key.
 Neither sends a key for a read-only op unless the caller passes one. Pass your
 own key to make a retry across processes replay.
+
+An answer of the assistant is not replayed. Its turn key, `turn_key` on
+`assistant.ask` and `loom.turn_key` in the body of `POST /v1/assistant/chat/completions`
+(1 to 128 letters, digits, `.`, `_`, `:` or `-`), makes a repeat of the question from the
+same caller answer `409 ANSWER_ALREADY_STARTED` with `detail.reason` `running` or
+`completed` and the first answer's `detail.run_id`, on any replica, while that answer
+runs and for `assistant_turn_key_window_s` after it completes. A whole answer runs until
+its response has gone out, so a repeat sent the moment that response arrives can still
+read `running`. A key out of shape is `422 VALIDATION_FAILED` with
+`reason: "turn_key_invalid"`. When the claim cannot be checked the answer runs, and its
+completion reads `turn_key_checked: false`
+([turn keys](../architecture/assistant.md#turn-keys)).
 
 ## Pagination
 
@@ -810,6 +835,7 @@ and `knowledge.source.worker.renew`), `source.worker.write`
 | actor        | (namespace, token subject)                                  | `LOOM_RATELIMIT_ACTOR_FRACTION` × the namespace limit; the default 1.0 creates no actor bucket                                                                                                                                                                                                                                                                                                                         |
 | subject      | (verified token org, credential, op class)                  | `LOOM_RATELIMIT_SUBJECT_FRACTION` × the org limit (default 1.0); the credential is the token's issuer for an end user's token, and a trusted caller has no subject bucket                                                                                                                                                                                                                                              |
 | trust domain | (verified token org, trust of an agent's subject, op class) | `source.worker.poll` and `source.worker.write` only, for a service account's token whose subject is `sa:<trust>:<agent>`: the org limit divided by the trust domains of the org that made an attempt in that class in the last minute, never under one token of burst. One active domain has the whole org limit; no setting and no override, the share follows the org limit                                          |
+| bot          | (verified token org, the bot behind the call)               | None: a platform admin sets the bot's own `rate_per_s` (`burst` defaults to one second's calls) and `daily_requests` over a rolling 24 hours, drawn with the org and subject buckets by its own token, a delegation it holds or a trusted caller acting for it; `daily_cost_usd` is checked after authorization                                                                                                        |
 
 - The rates are deployment-wide targets: each process's bucket refills at the rate
   divided by the live serving replicas in `loom.instances` (at least
@@ -836,12 +862,24 @@ and `knowledge.source.worker.renew`), `source.worker.write`
   caller answers 403 `AUTH_INSUFFICIENT`. It is
   stored in `loom.runtime_overrides` and every process adopts it within
   `LOOM_RUNTIME_OVERRIDES_REFRESH_SECONDS` (default 10), so it survives a restart;
-  `clear: true` removes it. Bucket fill stays per host.
+  `clear: true` removes it. Bucket fill stays per host. With `{org, subject}`, where
+  `subject` is a bot's `sa:<name>` or name in that org, it sets the bot's own quota from
+  any of `rate_per_s` (above 0, at most 10,000), `burst` (1 to 100,000, only with a rate),
+  `daily_requests` (0 to 10^9) and `daily_cost_usd` (0 to 10^6), at least one of them
+  bounding something; an unset field adds no bound. Each replica's copy of the daily
+  request bucket holds its share of `daily_requests`, so a client pinned to one replica is
+  refused after that share. The bot's quota is listed in `/v1/admin/bots.list` (`quota`).
 - An empty bucket answers `429 RATE_LIMITED` with `Retry-After`, the
   `X-RateLimit-*` headers, `detail.retry_after_s` and `detail.tier`, the bucket that
-  refused the call: `namespace`, `slot`, `org`, `actor`, `subject` or `trust_domain`.
-  An MCP refusal carries the same `tier`. Both SDKs pace on these
-  headers and wait out a 429 for up to 15 s per call by default.
+  refused the call: `namespace`, `slot`, `org`, `actor`, `subject`, `trust_domain`,
+  `bot_rate` or `bot_daily_requests`. A bot's refusal names the bot and its bound
+  (`detail.bot`, `detail.limit`) with the same `reason`; past its daily cost bound the
+  reason is `bot_daily_cost` (`detail.limit_usd`, `detail.spent_usd`). An MCP refusal
+  carries the same `tier`. Both SDKs pace on these headers and wait out a 429 for up to
+  15 s per call by default.
+- A rate limiter that raises refuses the call with 503 `BACKEND_UNAVAILABLE`, reason
+  `rate_limiter_unavailable` and `retry_after_s` 5, unless an operator set
+  `LOOM_RATELIMIT_ON_ERROR` to admit a person's own interactive reads or every call.
 - A draw that names no namespace draws a slot where a namespace's bucket would be: a
   bucket of the caller's own in the org the call acts in, keyed on the kind of call and
   on the token's org and subject, whatever end user the token is pinned to. No call

@@ -273,9 +273,11 @@ the delta and interval when the comparison is not withheld), each arm's answer
 correctness, judge errors and reader tokens. The reader has no tools, so the arm measures
 what the delivered text changes in an answer, not tool calls. The paid arm refuses to
 start when its worst case exceeds what `--max-usd` leaves, and starts only after the free
-report is written and every free gate passed. Its verdict sets the exit code: 1 on `fail`,
-3 when `withheld` or `unresolved`. `--agent --dry-run` prints its calls and worst-case
-spend. Run the paid arm only on the owner's request.
+report is written and every free gate passed. Its verdict sets the exit code (1 on `fail`,
+3 when `withheld` or `unresolved`), so the arm prints its verdict on every run, as the
+block for a published pair and as the reason for a withheld one, and the harness takes
+no `--gate`. `--agent --dry-run` prints its calls and worst-case spend. Run the paid arm
+only on the owner's request.
 
 ## 1. Prepare a server with real providers
 
@@ -1488,8 +1490,9 @@ counts. The driver refuses a run whose counts in any org are not the planned one
 carries:
 
 - `scan`: the pass's read of every active source (`seconds`, and the `rows` it read) and
-  its choice of the sources it syncs from them (`select_seconds`, and the `usable` sources
-  it kept), which is what the registrations no pass serves cost it.
+  its choice of the sources of active namespaces from them, whose states it reads, those
+  it syncs and those assigned to a worker (`select_seconds`, and the `active` sources it
+  kept), which is what the registrations no pass serves cost it.
 - `errors`: the pass's failed source turns, which a fault can cause and the pass records
   in its own result. They are figures, not harness errors.
 - `timed_out`: the pass ran past its bound and was cancelled; its `errors` reads 0, and the
