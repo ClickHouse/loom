@@ -16,7 +16,8 @@ flagged row keeps its flag, its next change judged against the text it was last 
 at when that was its baseline's, whose fingerprint it takes under new rules, and read as
 a new change when that text has left the mirror too), while a change behind them is still
 found, also when the backlog outlasts a slice. A class docstring added, removed or edited
-and a method body edited in one pass are quiet together, as each is alone."""
+and a method body edited in one pass are quiet together, as each is alone, while a string
+after a class's field, a Python `# type:` comment and a Go directive are code."""
 
 from __future__ import annotations
 
@@ -57,6 +58,21 @@ ACCOUNT = '''class Account:
         return True
 '''
 UNDOCUMENTED_ACCOUNT = ACCOUNT.replace('    """A billing account."""\n\n', "")
+# a class with a string after a field (an attribute docstring) and a `# type:` comment
+INVOICE = '''class Invoice(BaseModel):
+    """A bill."""
+
+    total: int
+    """The total, in cents."""
+    paid = 0  # type: int
+'''
+PAY_GO = """package billing
+
+// Pay settles one payout.
+func Pay(id int64) error {
+\treturn nil
+}
+"""
 CUSTOMER_PROTO = """syntax = "proto3";
 
 message Customer {
@@ -384,6 +400,40 @@ async def test_a_class_flagged_by_its_docstring_under_prints_version_3_reads_cur
     shown = ("shown_state", "change_kind", "members_before", "last_change_commit")
     assert tuple(now[f] for f in shown) == ("current", "", [], "")
     assert (now["prints_version"], result.rehashed, result.flagged) == (PRINTS_VERSION, 1, 0)
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("in cents", "in euros"),
+        ('\n    """The total, in cents."""', ""),
+        ("# type: int", "# type: float"),
+    ],
+    ids=["attribute-docstring-edited", "attribute-docstring-removed", "type-comment-edited"],
+)
+async def test_a_string_after_a_field_or_a_type_comment_edited_in_a_referenced_class_flags_it(
+    table: RefsTable, repo: _Repo, old: str, new: str
+) -> None:
+    """Only a class's first statement is its docstring: a string after a field (an
+    attribute docstring) is a statement of the class's own, and a `# type:` comment is
+    code, so editing either reads as a change of the class's members."""
+    c0 = repo.commit({"a.py": INVOICE})
+    await _baselined(table, c0, "a.py", "Invoice", kind="class", def_kind="container")
+    c1 = repo.commit({"a.py": INVOICE.replace(old, new)})
+    row, result = await _followed(table, c0, c1)
+    assert (row["shown_state"], row["change_kind"], result.flagged) == ("changed", "members", 1)
+
+
+async def test_a_go_directive_added_to_a_referenced_function_reads_a_signature_change(
+    table: RefsTable, repo: _Repo
+) -> None:
+    """A `//go:` directive is a comment the toolchain reads: it is code, and starts the
+    function's head."""
+    c0 = repo.commit({"b.go": PAY_GO})
+    await _baselined(table, c0, "b.go", "Pay", kind="function", def_kind="leaf")
+    c1 = repo.commit({"b.go": PAY_GO.replace("func Pay", "//go:noinline\nfunc Pay")})
+    row, result = await _followed(table, c0, c1)
+    assert (row["shown_state"], row["change_kind"], result.flagged) == ("changed", "signature", 1)
 
 
 async def test_a_method_renamed_in_a_referenced_class_reads_changed_with_its_members(

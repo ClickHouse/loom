@@ -194,7 +194,7 @@ def test_a_rust_modules_member_edit_keeps_its_own_print() -> None:
 
 
 # a class with a docstring, a statement of its own and a member: the own print a
-# vocabulary ref compares (`doc_blind_own_hash`) leaves the docstring out
+# vocabulary ref compares (`docless_own_hash`) leaves the docstring out
 _DOCUMENTED = (
     'class Invoice(Base):\n    """Bills."""\n    register(1)\n\n'
     "    def total(self):\n        return 1\n"
@@ -216,7 +216,7 @@ def test_the_refs_own_print_moves_with_a_member_added_or_a_statement_of_its_own(
 ) -> None:
     was = _one("a.py", _DOCUMENTED, "a::Invoice")
     now = _one("a.py", _DOCUMENTED.replace(old, new), "a::Invoice")
-    assert was.doc_blind_own_hash and was.doc_blind_own_hash != now.doc_blind_own_hash
+    assert was.docless_own_hash and was.docless_own_hash != now.docless_own_hash
 
 
 @pytest.mark.parametrize(
@@ -232,18 +232,18 @@ def test_a_docstring_edit_leaves_the_refs_own_print_and_moves_the_stored_one(
     src: str, old: str, new: str
 ) -> None:
     """Memory links and document anchors store `own_hash`, which keeps the class
-    docstring; a vocabulary ref compares `doc_blind_own_hash`, which leaves it out, so an
+    docstring; a vocabulary ref compares `docless_own_hash`, which leaves it out, so an
     edit of its text leaves it as it leaves `doc_blind_hash`, and so does removing it (or,
     the other way round, adding it), whatever comes after it."""
     was = _one("a.py", src, "a::Invoice")
     now = _one("a.py", src.replace(old, new), "a::Invoice")
-    assert was.doc_blind_own_hash == now.doc_blind_own_hash
+    assert was.docless_own_hash == now.docless_own_hash
     assert was.own_hash != now.own_hash
 
 
 def test_a_leaf_has_no_own_print() -> None:
     d = _one("a.py", 'def charge(card):\n    """Charges."""\n    return card.pay()\n', "a::charge")
-    assert (d.own_hash, d.doc_blind_own_hash, d.member_prints) == ("", "", ())
+    assert (d.own_hash, d.docless_own_hash, d.member_prints) == ("", "", ())
 
 
 def test_a_constructor_is_a_leaf_whatever_it_declares() -> None:
@@ -284,7 +284,7 @@ def test_the_head_docstring_blind_and_own_prints_change_only_with_their_rules() 
 
 
 def test_the_refs_own_print_changes_only_with_prints_version() -> None:
-    """A vocabulary ref stores `doc_blind_own_hash` under one `PRINTS_VERSION` and
+    """A vocabulary ref stores `docless_own_hash` under one `PRINTS_VERSION` and
     `fingerprint_version` and is printed again under any other: an own print that moves
     here ships with a bump of one of them."""
     from server.code.domain.declaration import fingerprint_version
@@ -294,8 +294,8 @@ def test_the_refs_own_print_changes_only_with_prints_version() -> None:
     assert (
         fingerprint_version().split("-")[0],
         PRINTS_VERSION,
-        cls.doc_blind_own_hash[:16],
+        cls.docless_own_hash[:16],
     ) == ("9", 4, "0d97acefe8e5360b"), (
-        "doc_blind_own_hash changed: bump PRINTS_VERSION in"
+        "docless_own_hash changed: bump PRINTS_VERSION in"
         " server/code/domain/symbol_prints.py and re-pin"
     )

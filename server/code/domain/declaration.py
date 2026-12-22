@@ -318,8 +318,8 @@ class Member(NamedTuple):
     head and the line its name is on, stripped, in source order, `head` its head as a
     vocabulary ref compares it: `signature`, but for a Go type the tokens before the
     fields or methods it lists, which its `signature` covers (a Go type has no body), and
-    `doc_blind_own` its own print as a vocabulary ref compares it: `own` with its
-    docstring statement left out."""
+    `docless_own` its own print as a vocabulary ref compares it: `own` with its
+    docstring statement left out, quotes and all."""
 
     hashed: str
     shape: Shape
@@ -330,7 +330,7 @@ class Member(NamedTuple):
     members: tuple[tuple[str, str], ...] = ()
     member_heads: tuple[tuple[str, str, str], ...] = ()
     head: str = ""
-    doc_blind_own: str = ""
+    docless_own: str = ""
 
     @classmethod
     def unparsed(cls, hashed: str, shown: str) -> Member:
@@ -346,7 +346,7 @@ class Prints(NamedTuple):
     own statements with each member as a placeholder ('' for a leaf); `members` holds a
     container's (member name, member fingerprint), source order, overloads joined;
     `member_heads` its declarations' `Member.member_heads`, one after another; `head`
-    and `doc_blind_own` its declarations' `Member.head` and `Member.doc_blind_own`."""
+    and `docless_own` its declarations' `Member.head` and `Member.docless_own`."""
 
     body: str
     shape: Shape
@@ -357,13 +357,13 @@ class Prints(NamedTuple):
     members: tuple[tuple[str, str], ...] = ()
     member_heads: tuple[tuple[str, str, str], ...] = ()
     head: str = ""
-    doc_blind_own: str = ""
+    docless_own: str = ""
 
     @classmethod
     def over(cls, members: Sequence[Member]) -> Prints:
         """The fingerprints and judge's text of `members` together, in order."""
         own = [m.own for m in members]
-        doc_blind_own = [m.doc_blind_own for m in members]
+        docless_own = [m.docless_own for m in members]
         return cls(
             fingerprint([m.hashed for m in members]),
             _joined([m.shape for m in members]),
@@ -374,7 +374,7 @@ class Prints(NamedTuple):
             _joined_members([m.members for m in members]),
             tuple(head for m in members for head in m.member_heads),
             fingerprint([m.head for m in members]),
-            fingerprint(doc_blind_own) if any(doc_blind_own) else "",
+            fingerprint(docless_own) if any(docless_own) else "",
         )
 
 
@@ -668,10 +668,10 @@ class Declarations:
         head = (
             signature if opening is None else _guarded(guard, _signature(found[1], opening, tokens))
         )
-        own_print = doc_blind_own = ""
+        own_print = docless_own = ""
         if spans:
-            as_written, blind = _own(tokens, [span for span, _, _ in spans])
-            own_print, doc_blind_own = _guarded(guard, as_written), _guarded(guard, blind)
+            as_written, docless = _own(tokens, [span for span, _, _ in spans])
+            own_print, docless_own = _guarded(guard, as_written), _guarded(guard, docless)
         return Member(
             hashed,
             shape,
@@ -682,7 +682,7 @@ class Declarations:
             members,
             heads,
             head,
-            doc_blind_own,
+            docless_own,
         )
 
     def _nested(self, body: Any) -> list[tuple[tuple[int, int], str, tuple[Any, Any]]]:
@@ -1082,7 +1082,7 @@ def _own(tokens: _Tokens, spans: Sequence[tuple[int, int]]) -> tuple[str, str]:
     opens them when there is no docstring, so adding, removing or editing one leaves the
     second print."""
     out: list[str] = []
-    blind: list[str] = []
+    docless: list[str] = []
     seen: set[tuple[int, int]] = set()
     handed = ""  # what a left-out docstring's opening quote opened outside its statement
     before = ""  # what the token before opened
@@ -1095,23 +1095,23 @@ def _own(tokens: _Tokens, spans: Sequence[tuple[int, int]]) -> tuple[str, str]:
             if isinstance(x, _DocGap):
                 # a docstring's text (`_docstring`): its opening quote, the token before, is
                 # left out with it and hands on what it opened outside the statement
-                blind.pop()
+                docless.pop()
                 handed = before.removesuffix(_DOC_QUOTE)
                 closing = True
             elif closing:
                 closing = False
             else:
-                blind.append(f"{handed}{opened} {text}")
+                docless.append(f"{handed}{opened} {text}")
                 handed = ""
             before = opened
         elif span not in seen:
             seen.add(span)
             out.append("<member>")
-            blind.append("<member>")
+            docless.append("<member>")
             # with no docstring the member's first token opens what was handed on, and the
             # placeholder stands for that token
             handed = ""
-    return "\n".join(out), "\n".join(blind)
+    return "\n".join(out), "\n".join(docless)
 
 
 def _ends(parent: Any, node: Any) -> bool:

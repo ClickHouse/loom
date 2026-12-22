@@ -78,7 +78,7 @@ def prints_of(file: code.FileAt, d: Definition, def_kind: str) -> Prints:
     over the file's lines."""
     if has_grammar(d.path):
         members = d.members_sig if def_kind == "container" else ""
-        return Prints(d.head_hash, d.doc_blind_hash, d.doc_blind_own_hash, d.body_hash, members)
+        return Prints(d.head_hash, d.doc_blind_hash, d.docless_own_hash, d.body_hash, members)
     return symbol_prints(d, file.defs, file.lines, language(d.path))
 
 

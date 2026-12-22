@@ -945,7 +945,7 @@ def test_the_refs_own_print_is_the_own_print_without_a_python_docstring(path: st
     from server.code.app.memory_links import file_definitions
 
     defs = [d for text in _edited(path) for d in file_definitions(path, text.encode())]
-    assert [d.doc_blind_own_hash for d in defs] == [d.own_hash for d in defs]
+    assert [d.docless_own_hash for d in defs] == [d.own_hash for d in defs]
 
 
 # The members print of every definition of each file above and of each of its edits

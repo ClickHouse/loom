@@ -45,11 +45,13 @@ _SHOWN: Final = {
 def material_change(symbol_kind: str, def_kind: str, base: Prints, now: Prints) -> bool:
     """Whether a definition the follow found changed changed in a way that can make the
     entry's text wrong. A change of comments, where the language has a comment syntax,
-    or of a docstring alone is never material. A container changed when its head, its own
-    statements or its direct members' names and heads did, not when only comments, its
-    docstring or a member's body did, alone or together; a data leaf (a table's columns,
-    a model's fields) and a Markdown section changed with their text; any other leaf only
-    with its head. A file ref never changes: its print is constant."""
+    or of a docstring (a class's or function's first statement) alone is never material,
+    but a directive comment (Go's `//go:` and `//export`, Python's `# type:`) is code. A
+    container changed when its head, its own statements or its direct members' names and
+    heads did, not when only comments, its docstring or a member's body did, alone or
+    together; a data leaf (a table's columns, a model's fields) and a Markdown section
+    changed with their text; any other leaf only with its head. A file ref never
+    changes: its print is constant."""
     if def_kind == "file" or base.doc_blind == now.doc_blind:
         return False
     if def_kind == "container":
