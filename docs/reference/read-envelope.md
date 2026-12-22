@@ -509,6 +509,19 @@ the call records the budget (`args.reply_chars`), the cut (`args.cut`, as
 `<reason>:<dropped>:<clipped>`) and, for a call that continues a cut, its position
 (`args.reply_offset`), which `skill.usage` and `knowledge.reads` count no call by.
 
+On a `?toolset=context` connection a fetch of several documents takes `reply_chars`, an
+option the `context` listing of `loom_fetch` leaves out and serves when sent; the
+documents past the budget come back `deferred`, and its `cut.next` reads them:
+
+<!-- example: tool=loom_fetch toolset=context hidden=reply_chars -->
+
+```json
+{
+  "items": [{ "source_uri": "docs/runbook.md" }, { "source_uri": "docs/oncall.md" }],
+  "reply_chars": 8000
+}
+```
+
 ### Parked continuation
 
 A `search.query`, `knowledge.search` or `conversation.search` reply cut by its budget parks
@@ -596,6 +609,21 @@ row as it is now, so it cannot serve a version of another time. Narrow it by `to
 
 The memory section of `search.query` carries its own `cut`, with `reason: "limit"`, when
 `memory.search` ranked more hits than it served. Its `next` reads the section's next page.
+
+On a `?toolset=context` connection a search bounds its reply and reads on with the page
+its `cut.next` names:
+
+<!-- example: tool=loom_search toolset=context -->
+
+```json
+{ "query": "export failures", "reply_chars": 6000 }
+```
+
+<!-- example: tool=loom_search toolset=context -->
+
+```json
+{ "page": "page/3f2a47067122d1c0e5b4@8", "query": "export failures", "reply_chars": 6000 }
+```
 
 ### Continuing a cut answer
 

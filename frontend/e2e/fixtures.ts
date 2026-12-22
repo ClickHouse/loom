@@ -2467,7 +2467,8 @@ export const ORG_SOURCE_ERROR =
   "The provider refused the folder listing: the credential's scope no longer covers the shared drive. Reconnect the account with read access to that drive, then sync again.";
 
 /** `knowledge.source.list_org` as the server answers an org admin: one page of a synced
- *  source that failed and one that is current, and a live source whose breaker opened. */
+ *  source that failed and one that is current, with the totals and only the rows of the
+ *  states asked for, and a live source whose breaker opened. */
 function orgSourcesPage(body: Record<string, unknown>): Record<string, unknown> {
   if (body.rows === "live")
     return {
@@ -2486,19 +2487,36 @@ function orgSourcesPage(body: Record<string, unknown>): Record<string, unknown> 
       next: null,
     };
   const row = { namespace: NAMESPACE, kind: "gdrive", lag_bound_s: 10_800, rate: null, can_retry: true };
+  const sources = [
+    {
+      ...row,
+      name: "handbook",
+      state: "not_syncing",
+      status: "failed",
+      last_synced_at: "2026-09-19T09:00:00Z",
+      last_success_age_s: 7_200,
+      detail: ORG_SOURCE_ERROR,
+      failed_counts: { item: 3, dependency: 12, queued: 5 },
+      probe: { status: "failed", at: "2026-09-19T09:30:00Z", failures: 3, reason: "credential_refused" },
+    },
+    {
+      ...row,
+      name: "runbooks",
+      state: "current",
+      status: "ok",
+      last_synced_at: "2026-09-19T10:00:00Z",
+      last_success_age_s: 600,
+      detail: "",
+      failed_counts: { item: 0, dependency: 0, queued: 0 },
+      probe: null,
+    },
+  ];
+  const states = Array.isArray(body.states) ? body.states : null;
   return {
-    sources: [
-      {
-        ...row,
-        name: "handbook",
-        state: "not_syncing",
-        last_synced_at: "2026-09-19T09:00:00Z",
-        detail: ORG_SOURCE_ERROR,
-      },
-      { ...row, name: "runbooks", state: "current", last_synced_at: "2026-09-19T10:00:00Z", detail: "" },
-    ],
+    sources: states ? sources.filter((s) => states.includes(s.state)) : sources,
     live: [],
     next: null,
+    totals: body.cursor ? null : { sources: 2, failing: 1 },
   };
 }
 

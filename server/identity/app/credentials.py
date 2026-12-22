@@ -24,6 +24,7 @@ from typing import Any, Final
 
 from server.auth import authz, consent, machines, org_view
 from server.auth.context import caller_org, current_auth
+from server.core import admission, pg
 from server.core.datetimes import as_aware_utc, utc_now
 from server.core.errors import AuthInsufficientError, ValidationError
 from server.core.sealed_columns import (
@@ -582,21 +583,45 @@ def _entry(row: Row, view: View, max_age: int, now: datetime, root: Root | None)
 def _cursor(
     input: CredentialsListInput, org: str, sources: Sequence[_RowSource]
 ) -> tuple[int, rules.Cursor] | None:
-    """The cursor sent, with the position of its row source in `sources`; 422 for a cursor
-    of another list, of a row source this build does not read, or with a key of another
-    length than its row source's."""
+    """The cursor sent, with the position of its row source in `sources`; 422 for text no
+    cursor is, for a cursor of another list or of a row source this build does not read,
+    and for a key of another length than its row source's or one Postgres cannot hold.
+    Its JSON's parsed size is reserved before it is parsed."""
     if input.cursor is None:
         return None
     try:
-        cursor = rules.decode_cursor(input.cursor)
+        body = rules.cursor_json(input.cursor)
+        admission.reserve_inner_json(body)
+        cursor = rules.decode_cursor(body)
     except ValueError:
         raise ValidationError(_NOT_A_CURSOR) from None
     at = next((i for i, s in enumerate(sources) if s.name == cursor.source), None)
     if cursor.scope != input.scope or cursor.org != org or at is None:
         raise ValidationError(_OTHER_LIST)
-    if len(cursor.key) != sources[at].key_len:
+    source = sources[at]
+    if len(cursor.key) != source.key_len:
+        raise ValidationError(_NOT_A_CURSOR)
+    # Postgres refuses an argument holding a NUL or a lone surrogate, which no stored key
+    # holds: 422, not the statement's refusal.
+    if source.registry is not None and source.registry.on_pg and pg.unstorable(cursor.key):
         raise ValidationError(_NOT_A_CURSOR)
     return at, cursor
+
+
+def _refuse_unstorable(org: str, holders: Sequence[CredentialHolder]) -> None:
+    """With a source read on Postgres, 422 naming `org` or the first holder field it reads
+    that Postgres cannot store: never its 500, nor a name dropped, which widens the read."""
+    on_pg = [s for s in store.sources() if s.on_pg]
+    if not on_pg:
+        return
+    held = {_HOLDER_OF_KIND[s.entry.kind] for s in on_pg if s.entry.kind in _HOLDER_OF_KIND}
+    names = {
+        f"holders[{i}].{field}": getattr(holder, field)
+        for i, holder in enumerate(holders)
+        if holder.kind in held
+        for field in ("namespace", "name")
+    }
+    pg.refuse_unstorable({"org": org, **names})
 
 
 def _wanted(
@@ -630,6 +655,7 @@ async def handle_credentials_list(input: CredentialsListInput) -> CredentialsLis
         raise AuthInsufficientError(_DEPLOYMENT_REFUSED)
     if auth is not None and not platform and org != auth.org:
         raise AuthInsufficientError(_OTHER_ORG)
+    _refuse_unstorable(org, input.holders)
     sources = _row_sources()
     first, cursor = _cursor(input, org, sources) or (0, None)
     max_age = int(settings.credential_max_age_days)

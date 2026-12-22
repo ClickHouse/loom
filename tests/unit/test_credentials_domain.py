@@ -4,6 +4,7 @@ of a page."""
 
 from __future__ import annotations
 
+import base64
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -20,6 +21,7 @@ from server.identity.domain.credentials import (
     age_start,
     bot_roles_in_view,
     credential_id,
+    cursor_json,
     cut_uses,
     decode_cursor,
     encode_cursor,
@@ -238,7 +240,9 @@ def test_the_age_starts_where_the_list_and_the_hourly_count_both_read_it() -> No
 
 def test_the_cursor_round_trips_and_refuses_any_other_text() -> None:
     c = Cursor("loom.knowledge_sources.credential_enc", ("acme", "team", "wiki"), "org", "acme")
-    assert decode_cursor(encode_cursor(c)) == c
-    for bad in ("", "not-base64!", encode_cursor(c)[:-3] + "%%%", "eyJpIjogLTF9", "W10"):
-        with pytest.raises(ValueError):
-            decode_cursor(bad)
+    assert decode_cursor(cursor_json(encode_cursor(c))) == c
+    # JSON nested past the parser's recursion limit is no cursor either.
+    nested = base64.urlsafe_b64encode(b"[" * 100_000).decode()
+    for bad in ("", "not-base64!", encode_cursor(c)[:-3] + "%%%", "eyJpIjogLTF9", "W10", nested):
+        with pytest.raises(ValueError, match="not a cursor"):
+            decode_cursor(cursor_json(bad))

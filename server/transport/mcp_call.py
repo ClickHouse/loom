@@ -1485,9 +1485,10 @@ class _AdmittedCall:
 
     def reads_by_address(self) -> bool:
         """Whether the connection's listing tells the reader that a document hit without
-        `next` is read whole by its address, as the `loom_search` description does past
-        its first paragraph: a compact-shaped profile sends that paragraph alone
-        (`mcp_schemas.compact_description`), so its hits keep their `next`."""
+        `next` is read whole by its address, as every `loom_search` description does past
+        its first paragraph (`mcp_descriptions.READ_BY_ADDRESS`): a compact-shaped profile
+        sends that paragraph alone (`mcp_schemas.compact_description`), so its hits keep
+        their `next`."""
         from server.settings import settings
 
         profile = resolve_schema_profile(self.schema_profile, settings.mcp_schema_profile)

@@ -8418,6 +8418,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "deletion_lag_action": "contract",
         "reads_as": "reads_as",
     },
+    "knowledge.source.list_org": {"kinds": "", "states": ""},
     "knowledge.add": {
         "change_note": "",
         "decisions": "",
@@ -8436,6 +8437,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "chars": "",
         "draft": "",
         "draft_id": "",
+        "fresh": "",
         "include_hidden": "",
         "include_turns": "",
         "items": "items",
@@ -21467,6 +21469,7 @@ class KnowledgeGetInput(TypedDict, total=False):
     chars: NotRequired[Optional["CharRange"]]
     reply_unit: NotRequired[Optional[Literal["chars", "passages"]]]
     fields: NotRequired[Optional[list[str]]]
+    fresh: NotRequired[bool]
     include_hidden: NotRequired[bool]
     include_turns: NotRequired[bool]
     turns_cursor: NotRequired[Optional[str]]
@@ -21517,6 +21520,7 @@ class KnowledgeGetBody(TypedDict, total=False):
     chars: NotRequired[Optional["CharRange"]]
     reply_unit: NotRequired[Optional[Literal["chars", "passages"]]]
     fields: NotRequired[Optional[list[str]]]
+    fresh: NotRequired[bool]
     include_hidden: NotRequired[bool]
     include_turns: NotRequired[bool]
     turns_cursor: NotRequired[Optional[str]]
@@ -21533,6 +21537,14 @@ class KnowledgeGetOutput(TypedDict, total=False):
     range: NotRequired[Optional["TextRange"]]
     complete: NotRequired[Optional[bool]]
     evidence: NotRequired[Optional[Literal["complete", "partial"]]]
+    fresh: NotRequired[Optional["Fresh"]]
+    fresh_unavailable: NotRequired[
+        Optional[
+            Literal[
+                "no_binding", "rate_limited", "deadline", "unavailable", "not_permitted", "excluded"
+            ]
+        ]
+    ]
     found: Required[bool]
     source_uri: Required[str]
     title: NotRequired[Optional[str]]
@@ -21603,6 +21615,19 @@ class TextRange(TypedDict, total=False):
     char_end: Required[int]
     line_start: NotRequired[Optional[int]]
     line_end: NotRequired[Optional[int]]
+
+
+class Fresh(TypedDict, total=False):
+    "The item's current state. A `no_access` answer holds nothing else."
+
+    read_at: Required[str]  # date-time as ISO-8601 text
+    changed: Required[bool]
+    state: Required[Literal["present", "gone", "moved", "no_access", "unknown"]]
+    revision: NotRequired[Optional[str]]
+    source_modified_at: NotRequired[Optional[str]]
+    status: NotRequired[Optional[str]]
+    title: NotRequired[Optional[str]]
+    permalink: NotRequired[Optional[str]]
 
 
 class SyncedFrom(TypedDict, total=False):
@@ -21702,6 +21727,14 @@ class FetchItemOut(TypedDict, total=False):
     range: NotRequired[Optional["TextRange"]]
     complete: NotRequired[Optional[bool]]
     evidence: NotRequired[Optional[Literal["complete", "partial"]]]
+    fresh: NotRequired[Optional["Fresh"]]
+    fresh_unavailable: NotRequired[
+        Optional[
+            Literal[
+                "no_binding", "rate_limited", "deadline", "unavailable", "not_permitted", "excluded"
+            ]
+        ]
+    ]
     found: NotRequired[Optional[bool]]
     source_uri: Required[str]
     title: NotRequired[Optional[str]]
@@ -24837,6 +24870,9 @@ class KnowledgeSourceSync(TypedDict, total=False):
     disabled: NotRequired[Optional["KnowledgeSourceDisabled"]]
     probe: NotRequired[Optional["ProbeOut"]]
     failed_counts: NotRequired[Optional["FailedCountsOut"]]
+    health: NotRequired[Optional[Literal["current", "behind", "not_syncing", "paused", "unknown"]]]
+    last_success_age_s: NotRequired[Optional[int]]
+    lag_bound_s: NotRequired[Optional[int]]
     cut_reason: NotRequired[str]
     pending_extract: NotRequired[int]
     last_extracted_at: NotRequired[str]
@@ -25156,6 +25192,10 @@ class KnowledgeSourceListOrgInput(TypedDict, total=False):
     rows: NotRequired[Literal["synced", "live"]]
     page_size: NotRequired[int]
     cursor: NotRequired[Optional[str]]
+    states: NotRequired[
+        Optional[list[Literal["current", "behind", "not_syncing", "paused", "unknown"]]]
+    ]
+    kinds: NotRequired[Optional[list[str]]]
 
 
 class KnowledgeSourceListOrgBody(TypedDict, total=False):
@@ -25165,6 +25205,10 @@ class KnowledgeSourceListOrgBody(TypedDict, total=False):
     rows: NotRequired[Literal["synced", "live"]]
     page_size: NotRequired[int]
     cursor: NotRequired[Optional[str]]
+    states: NotRequired[
+        Optional[list[Literal["current", "behind", "not_syncing", "paused", "unknown"]]]
+    ]
+    kinds: NotRequired[Optional[list[str]]]
 
 
 class KnowledgeSourceListOrgOutput(TypedDict, total=False):
@@ -25178,6 +25222,7 @@ class KnowledgeSourceListOrgOutput(TypedDict, total=False):
     sources: NotRequired[list["OrgSourceRow"]]
     live: NotRequired[list["OrgLiveRow"]]
     next: NotRequired[Optional["NextCall"]]
+    totals: NotRequired[Optional["OrgSourceTotals"]]
     sync_concurrency: NotRequired[Optional[int]]
 
 
@@ -25195,6 +25240,8 @@ class OrgSourceRow(TypedDict, total=False):
     status: NotRequired[str]
     disabled: NotRequired[Optional["KnowledgeSourceDisabled"]]
     dependency_hold: NotRequired[Optional["DependencyHoldOut"]]
+    probe: NotRequired[Optional["ProbeOut"]]
+    last_success_age_s: NotRequired[Optional[int]]
 
 
 class OrgLiveRow(TypedDict, total=False):
@@ -25205,6 +25252,13 @@ class OrgLiveRow(TypedDict, total=False):
     opened_at: NotRequired[Optional[str]]
     outcomes_24h: NotRequired[dict[str, int]]
     org_cap: NotRequired[int]
+
+
+class OrgSourceTotals(TypedDict, total=False):
+    "The sources of every page of the caller's scope together, whatever the filters."
+
+    sources: NotRequired[int]
+    failing: NotRequired[int]
 
 
 class KnowledgeSourceLiveInput(TypedDict, total=False):
@@ -30653,6 +30707,7 @@ class MemoryForFileHit(TypedDict, total=False):
     supersedes_kind: NotRequired[Literal["rule", "decision", ""]]
     matched_files: NotRequired[list[str]]
     source_resource_id: NotRequired[str]
+    source_class: NotRequired[str]
     verification: NotRequired[Literal["human", "process", "stale", "none"]]
     code_state: NotRequired[
         Union[Literal["fresh", "moved", "changed", "unresolved", "missing"], Literal[""]]
