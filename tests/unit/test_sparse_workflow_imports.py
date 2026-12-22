@@ -73,8 +73,8 @@ def _with_conftests(roots: list[Path], repo: Path) -> list[Path]:
 
 def _job_roots(job: dict, repo: Path, run_elsewhere: list[Path]) -> list[Path]:
     """The files a job runs, with the conftests pytest loads for them: those its run steps
-    name, and `run_elsewhere`, which a script one of its steps starts runs. A job that runs
-    none, or names a file that does not exist, fails the check."""
+    name, and `run_elsewhere`, the files run by a script that one of its steps starts. A job
+    that runs none, or names a file that does not exist, fails the check."""
     roots = _run_roots(job, repo) + run_elsewhere
     assert roots, "no run step of the sparse checkout's job names a tests/ file"
     absent = [path.relative_to(repo).as_posix() for path in roots if not path.is_file()]
@@ -277,6 +277,7 @@ def test_a_file_a_list_leaves_out_is_reported_with_its_importer(tmp_path: Path) 
         (["tests/**", "!tests/a.py"], False, False),
         (["!tests/a.py", "tests/**"], False, True),
         (["/tests/a.py"], True, True),
+        (["/tests/**"], True, True),
         (["/tests/"], True, True),
         (["/tests/a"], True, False),
         (["/tests/", "!/tests/a.py"], True, False),
