@@ -533,7 +533,8 @@ async def test_a_private_leg_leaves_a_row_that_names_its_source_and_nothing_it_r
     with private_work():
         for _ in range(3):
             legs = [leg(answers, engine), leg(fails, engine)]
-            results = await broker.run(legs, time.monotonic() + 2, reach())
+            owner = reach(reader="alice@example.com")
+            results = await broker.run(legs, time.monotonic() + 2, owner)
     await _drain()
     assert [(r.state, r.rows) for r in results] == [("searched", 2), ("unavailable", 0)]
     assert broker._breaker(fails).state == "OPEN"

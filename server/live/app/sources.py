@@ -8,7 +8,7 @@ stored value, and a field still unset takes the engine's default. A re-add witho
 credential may change what the source reads, never where or as whom it connects, so a
 stored credential never reaches a host it was not sent for. An `obo` source holds the key
 its grants are signed with, which no caller sends: a re-add may move it, and it gets a new
-key where it moves.
+key when it moves to another upstream (`checklist.upstream`).
 
 A spec is checked and stored pending under its digest, and the answer says what
 approving that digest would change, the outbound hosts it would let the org's live calls
@@ -471,11 +471,16 @@ def _needs_secret(a: EngineAdapter, c: Candidate) -> bool:
 
 def _signing_key_pair(kept: SourceRow | None, candidate: Candidate) -> tuple[str, Candidate]:
     """The sealed key of an `obo` source and the candidate with its public half: the kept
-    head's, which the upstream pinned, else a new key pair. The caller passes no head for
-    a moved target, so a host the key was not pinned for gets a key of its own and a grant
-    it is sent never verifies where the source connected before."""
+    head's while the source connects to the same upstream, which pinned it, else a new
+    key pair. An upstream the key was not pinned for gets a key of its own, so a grant it
+    is sent never verifies where the source connected before."""
     options = json.loads(candidate.engine_json or "{}")
-    if kept is not None and kept.credential_mode == "obo" and kept.credential_enc:
+    if (
+        kept is not None
+        and kept.credential_mode == "obo"
+        and kept.credential_enc
+        and checklist.upstream(kept) == checklist.upstream(candidate)
+    ):
         public = json.loads(kept.engine_json or "{}").get(PUBLIC_KEY_FIELD)
         sealed = kept.credential_enc
     else:
@@ -588,7 +593,7 @@ async def handle_add(input: LiveSourceAddInput) -> LiveSourceRow:
             results = _kept_golden(kept, results, moved=moved)
         sealed = ""
         if candidate.credential_mode == "obo":
-            sealed, candidate = _signing_key_pair(None if moved else kept, candidate)
+            sealed, candidate = _signing_key_pair(kept, candidate)
         elif needed:
             sealed = (
                 kept.credential_enc
@@ -624,7 +629,7 @@ async def handle_rotate(input: LiveSourceRotateInput) -> LiveSourceRow:
     candidate = replace(checklist.candidate_of(old), login=input.login or old.login)
     if candidate.credential_mode == "obo":
         raise ValidationError(_OBO_ROTATE)
-    if not _needs_secret(a, candidate):
+    if not a.needs_secret(candidate):
         raise ValidationError("this source holds no credential")
     # The claim below refuses a head other than `old`, so this holds for the head too.
     moved = _moved(a, candidate, old)

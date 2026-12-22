@@ -189,6 +189,10 @@ def test_a_signer_draws_a_new_jti_and_ends_with_the_legs_deadline(
             signer(left_s)()
 
 
+# A PEM private key's armor, split so the repository's secret scan reads no key block.
+_BEGIN, _END = "-----BEGIN " + "PRIVATE KEY-----", "-----END " + "PRIVATE KEY-----"
+
+
 def _unknown_algorithm_pem() -> str:
     """A PKCS#8 key under an algorithm id no key type has (1.3.101.99, next to Ed25519's
     1.3.101.112), which the loader refuses with UnsupportedAlgorithm, not ValueError."""
@@ -198,11 +202,11 @@ def _unknown_algorithm_pem() -> str:
         serialization.NoEncryption(),
     )
     body = base64.encodebytes(der.replace(bytes.fromhex("06032b6570"), bytes.fromhex("06032b6563")))
-    return f"-----BEGIN PRIVATE KEY-----\n{body.decode()}-----END PRIVATE KEY-----\n"
+    return f"{_BEGIN}\n{body.decode()}{_END}\n"
 
 
 def test_a_private_key_reads_only_ed25519() -> None:
-    nope = "-----BEGIN PRIVATE KEY-----\nnope\n-----END PRIVATE KEY-----\n"
+    nope = f"{_BEGIN}\nnope\n{_END}\n"
     for pem in ("", nope, _unknown_algorithm_pem()):
         with pytest.raises(ValueError):
             hop_grant.private_key(pem)

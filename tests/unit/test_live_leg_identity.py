@@ -1,6 +1,6 @@
-"""Whom a live leg runs as: a `connected` leg only in its owner's own session, an `obo` leg
-only for a person or a bot holding their delegation, and the runner sees that answer and
-a grant signer, never the caller's token."""
+"""Whom a live leg runs as: a `connected` leg only in its owner's own primary session, an
+`obo` leg only for a person or a bot holding their delegation, and the runner sees that
+answer and a grant signer, never the caller's token."""
 
 from __future__ import annotations
 
@@ -16,14 +16,17 @@ from typing import Any
 import pytest
 
 from server.auth import reach
+from server.auth.jwt import AuthInfo
 from server.core.read_envelope import LEG_REASONS, NARROWING_REASONS, REASON_WORDS
 from server.core.secrets_at_rest import seal
+from server.knowledge.app import connected_accounts
 from server.live.app import broker, registrations
 from server.live.app.reach import LiveReach
 from server.live.domain import hop_grant
 from server.live.domain.leg_identity import LegIdentity, ReachView, identity_for
 from server.live.domain.model import LegContext, LegFailure, Registration
 from server.live.store.remote_clickhouse import CREDENTIAL_PURPOSE
+from server.settings import settings
 from tests.fixtures.live.audit import audit_rows
 from tests.fixtures.live.engine import ScriptedEngine
 from tests.fixtures.live.registrations import leg, operation, registration
@@ -31,6 +34,7 @@ from tests.unit.principals import principal
 
 ORG = "acme"
 OWNER = "alice"
+EMAIL = "alice@example.com"
 BOT = "sa:helper"
 CONSENT = "c-1"
 
@@ -38,12 +42,14 @@ CONSENT = "c-1"
 @dataclass(frozen=True)
 class Case:
     """A request's bound reach, and how a `connected` leg owned by `OWNER` and an `obo`
-    leg run for it."""
+    leg run for it; `token` the caller's token fields beside the owner's primary sign-in
+    session's."""
 
     name: str
     bound: reach.Reach | None
     connected: LegIdentity
     obo: LegIdentity
+    token: Mapping[str, Any] = dataclasses.field(default_factory=dict)
 
 
 def _skip(why: typing.Literal["identity", "owner"]) -> LegIdentity:
@@ -68,10 +74,25 @@ CASES: tuple[Case, ...] = (
         LegIdentity(run=True, person=OWNER, audience="user:alice"),
     ),
     Case(
+        "the owner's token with no sign-in session",
+        _bound(person=OWNER),
+        _skip("owner"),
+        _skip("identity"),
+        token={"session_id": ""},
+    ),
+    Case(
+        "a token the owner minted",
+        _bound(person=OWNER),
+        _skip("owner"),
+        _skip("identity"),
+        token={"creator": OWNER, "parents": ("t-1",)},
+    ),
+    Case(
         "another person's own session",
         _bound(person="bob"),
         _skip("owner"),
         LegIdentity(run=True, person="bob"),
+        token={"subject": "bob"},
     ),
     Case(
         "a bot holding the owner's delegation",
@@ -102,24 +123,37 @@ CASES: tuple[Case, ...] = (
 )
 
 
-def _live(bound: reach.Reach | None) -> LiveReach:
-    """The broker's reach of a request whose transport bound `bound`."""
-    auth = principal("viewer", org=ORG, subject=OWNER, service_account=False)
+@pytest.fixture(autouse=True)
+def sign_in(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A server that requires sign-in, where a person's session reads as them."""
+    monkeypatch.setattr(settings, "auth_required", True)
+
+
+def _token(subject: str = OWNER, **fields: Any) -> AuthInfo:
+    """`subject`'s primary sign-in session, with `fields` over it."""
+    fields.setdefault("session_id", "s-1")
+    return principal("viewer", org=ORG, subject=subject, service_account=False, **fields)
+
+
+def _live(bound: reach.Reach | None, auth: AuthInfo | None = None) -> LiveReach:
+    """The broker's reach of a request whose transport bound `bound`, by default for the
+    owner's primary sign-in session."""
+    auth = auth or _token()
     if bound is None:
         return broker.request_reach(auth)
     with reach.bound(bound):
         return broker.request_reach(auth)
 
 
-async def _view(bound: reach.Reach | None) -> ReachView:
-    view = await _live(bound).view()
+async def _view(bound: reach.Reach | None, **token: Any) -> ReachView:
+    view = await _live(bound, _token(**token)).view()
     assert view is not None
     return view
 
 
 @pytest.mark.parametrize("case", CASES, ids=lambda c: c.name)
 async def test_whom_a_person_leg_runs_as(case: Case) -> None:
-    view = await _view(case.bound)
+    view = await _view(case.bound, **case.token)
     assert identity_for("connected", view, owner=OWNER) == case.connected
     assert identity_for("obo", view, owner=OWNER) == case.obo
 
@@ -129,7 +163,8 @@ async def test_whom_a_person_leg_runs_as(case: Case) -> None:
 async def test_a_service_or_unauthenticated_leg_runs_for_every_caller(
     case: Case, mode: typing.Literal["service", "none"]
 ) -> None:
-    assert identity_for(mode, await _view(case.bound), owner=OWNER) == LegIdentity(run=True)
+    view = await _view(case.bound, **case.token)
+    assert identity_for(mode, view, owner=OWNER) == LegIdentity(run=True)
 
 
 def test_the_reach_carries_the_bound_requests_identity() -> None:
@@ -150,23 +185,45 @@ def test_an_owner_with_no_handle_never_matches_a_request_with_no_person() -> Non
     assert identity_for("connected", nobody, owner="") == LegIdentity(run=False, reason="identity")
 
 
-async def test_an_email_spelling_of_the_owner_runs_as_the_owner(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+@pytest.fixture
+def directory(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """The spellings the directory is asked for; it gives `OWNER` for the owner's
+    address."""
     asked: list[str] = []
 
     async def canonical_subject(org: str, subject: str, **kw: Any) -> str:
         asked.append(subject)
         await asyncio.sleep(0)
-        return OWNER if subject == "alice@example.com" else subject
+        return OWNER if subject == EMAIL else subject
 
     monkeypatch.setattr("server.auth.aliases.canonical_subject", canonical_subject)
-    live = _live(_bound(person="alice@example.com"))
-    first, second = await asyncio.gather(live.view(), live.view())
+    return asked
+
+
+async def test_an_email_spelling_of_the_owner_runs_as_the_owner(directory: list[str]) -> None:
+    bound = _bound(person=EMAIL)
+    with reach.bound(bound):
+        live = broker.request_reach(_token(EMAIL))
+        first, second = await asyncio.gather(live.view(), live.view())
     assert first is second and first is not None
     assert identity_for("connected", first, owner=OWNER) == LegIdentity(run=True, person=OWNER)
     # Read once for the request, also when legs ask at once.
-    assert asked == ["alice@example.com"]
+    assert directory == [EMAIL]
+
+
+async def test_the_person_is_named_once_for_the_connected_account_check_and_the_broker(
+    directory: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def standing(*args: Any) -> None:
+        return None
+
+    monkeypatch.setattr(connected_accounts, "_standing", standing)
+    auth = _token(EMAIL, issued_at=int(time.time()))
+    with reach.bound(_bound(person=EMAIL)):
+        assert await connected_accounts.own_subject(auth) == (ORG, OWNER)
+        view = await broker.request_reach(auth).view()
+    assert view is not None and view.primary
+    assert directory == [EMAIL]
 
 
 def test_the_owner_and_credential_reasons_have_words() -> None:
@@ -206,8 +263,12 @@ async def test_a_connected_leg_runs_only_in_its_owners_own_session(
     engine: ScriptedEngine,
 ) -> None:
     reg = registration(credential_mode="connected", owner=OWNER)
-    for bound in (_bound(person="bob"), _bound(mode="strict", person=OWNER, bot=BOT)):
-        result = await _run(engine, reg, _live(bound))
+    for live in (
+        _live(_bound(person="bob")),
+        _live(_bound(mode="strict", person=OWNER, bot=BOT)),
+        _live(_bound(person=OWNER), _token(session_id="")),
+    ):
+        result = await _run(engine, reg, live)
         assert (result.state, result.reason) == ("skipped", "owner")
     result = await _run(engine, reg, _live(_bound(bot=BOT)))
     assert (result.state, result.reason) == ("skipped", "identity")

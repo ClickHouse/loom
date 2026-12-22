@@ -18,7 +18,7 @@ from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from datetime import UTC, datetime
 from typing import Any, SupportsIndex, TypeVar, cast
 
-from server.auth import aliases, authz, claims, revocation, scim
+from server.auth import aliases, authz, claims, reach, revocation, scim
 from server.auth.context import current_auth
 from server.auth.jwt import AuthInfo
 from server.auth.oauth_store import PENDING_TTL, ClickHouseStore, token_id
@@ -210,7 +210,7 @@ async def own_subject(auth: AuthInfo | None) -> tuple[str, str]:
         raise no_own_session()
     if auth.expires_at is not None and auth.expires_at <= time.time():
         raise unavailable()
-    canonical = await aliases.canonical_subject(auth.org, subject)
+    canonical = await reach.handle(auth.org, subject)
     await _standing(
         auth.org,
         canonical,

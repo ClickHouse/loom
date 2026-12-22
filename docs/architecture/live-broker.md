@@ -400,22 +400,27 @@ A registration's credential mode says whose account its legs read.
 is the one rule, asked before any credential is used. It reads the request's bound reach
 ([reading for an audience](sharing.md#reading-for-an-audience)), with the person by login
 handle (`aliases.canonical_subject`), the spelling a connected account's owner is stored
-under, so an email spelling of the owner is the owner:
+under, so an email spelling of the owner is the owner. A person's own primary sign-in
+session is one whose person is whom it reads mirrored documents as (`reader_subject`): a
+token with no sign-in session, one a person minted and one reading as another user are
+not, the same line `connected_accounts.own_subject` holds for a connected account's
+other readers.
 
-| Mode              | Runs for                                                                     | Skipped otherwise                                                                                                                                                                         |
-| ----------------- | ---------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `service`, `none` | every caller the reach admits                                                |                                                                                                                                                                                           |
-| `connected`       | the account owner's own session, with no bot                                 | `owner` for any other request that carries a person: another person, or the owner through a delegation token or a trusted caller acting for them; `identity` for a request with no person |
-| `obo`             | a person's own session, with no bot, and a bot holding a person's delegation | `identity`: a bot alone, or a trusted caller acting for a person, who gave no consent                                                                                                     |
+| Mode              | Runs for                                                                                     | Skipped otherwise                                                                                                                                                                                        |
+| ----------------- | -------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `service`, `none` | every caller the reach admits                                                                |                                                                                                                                                                                                          |
+| `connected`       | the account owner's own primary sign-in session, with no bot                                 | `owner` for any other request that carries a person: another person, or the owner through another token, a delegation token or a trusted caller acting for them; `identity` for a request with no person |
+| `obo`             | a person's own primary sign-in session, with no bot, and a bot holding a person's delegation | `identity`: a bot alone, another token of the person, or a trusted caller acting for a person, who gave no consent                                                                                       |
 
 A delegation lets a bot read what a person reads in Loom; it never drives the person's
 connected account, which only an `obo` leg reads for a bot, under a grant the upstream can
 check. A request under a narrowed audience skips both modes with `audience` before the
 rule runs, and a request with no reach bound skips both with `identity`. `owner` and
-`identity` narrow: the leg is listed, not selected, and the answer stays complete. A
-person whose login handle cannot be read makes the leg `unavailable: reach_unverified`.
-The runner reads whom it runs as from `LegContext.identity`, never the caller's token,
-reach or request headers.
+`identity` narrow: the leg is listed, not selected, and the answer stays complete. The
+bound request reads each login handle once (`reach.handle`), so its connected-account
+check and the broker share one directory read. A person whose login handle cannot be
+read makes the leg `unavailable: reach_unverified`. The runner reads whom it runs as from
+`LegContext.identity`, never the caller's token, reach or request headers.
 
 ### Per-hop grants
 
@@ -440,26 +445,28 @@ claims:
 | `request_id` | the Loom request's id                                                     |
 
 An add of an `obo` registration makes its key pair: the private key is sealed as the
-registration's credential, and a re-add to the same target (`checklist.target`) keeps it,
-so the key the upstream pinned stays valid. The key is the server's, never a caller's
-secret: an add that sends a credential for an `obo` registration is refused, no checklist
-login is handed the key, and `live.source.rotate` refuses one. A new key comes from a
-remove and an add, which also gives the registration a new `source_id`, so the upstream
-pins the new public key and the new audience. A re-add that moves where an `obo`
-registration connects makes a new key too, with the same `source_id`: a grant sent to the
-new host never verifies at the old one, and the new host pins the new public key before
-its legs are accepted. A re-add that moves a registration into `obo` makes a new key, and
-one that moves it out asks for the new mode's credential.
-`live.source.list` shows a namespace admin the public key (`hop_grant_public_key`,
-PEM) and the issuer (`hop_grant_issuer`); other readers see neither. The upstream accepts
-a grant that is signed by that key with `alg` `EdDSA`, carries that issuer and its own
-audience, holds exactly these claims, lives at most 30 s (`exp - iat <= 30`), has an
-`iat` at most 2 s ahead of its clock and an `exp` not yet past, and carries a `jti` it has
-not accepted before, each `jti` held until its grant's `exp` has passed. A key that cannot
-be opened makes the leg `unavailable: credential`, and a registration row the store does
-not answer for makes it `unavailable` with no reason; neither sends anything. The ClickHouse
-engine takes `service` only; an engine adapter that lists `obo` among its modes gets the
-key and the grant with no code of its own.
+registration's credential, and a re-add to the same upstream (`checklist.upstream`: host,
+port, login and replicas) keeps it, so the key the upstream pinned stays valid; a TLS
+change alone keeps it too, since the same upstream verifies the grants. The key is the
+server's, never a caller's secret: an add that sends a credential for an `obo`
+registration is refused, no checklist login is handed the key, and `live.source.rotate`
+refuses one. A new key comes from a remove and an add, which also gives the registration a
+new `source_id`, so the upstream pins the new public key and the new audience. A re-add
+that moves an `obo` registration to another upstream makes a new key too, with the same
+`source_id`: a grant sent to the new host never verifies at the old one, and the new host
+pins the new public key before its legs are accepted. A re-add that moves a registration
+into `obo` makes a new key, and one that moves it out asks for the new mode's credential.
+`live.source.list` shows a namespace admin the public key (`hop_grant_public_key`, PEM)
+and the issuer (`hop_grant_issuer`); other readers see neither. The upstream accepts a
+grant that is signed by that key with `alg` `EdDSA`, carries that issuer and its own
+audience, holds exactly these claims, lives at most 30 s (`exp - iat <= 30`), has an `iat`
+at most 2 s ahead of its clock and an `exp` not yet past, and carries a `jti` it has not
+accepted before, each `jti` held until its grant's `exp` has passed. A key that cannot be
+opened makes the leg `unavailable: credential`, whose `rewrite` asks a namespace admin to
+remove and add the registration, and a registration row the store does not answer for
+makes it `unavailable` with no reason; neither sends anything. The ClickHouse engine takes
+`service` only; an engine adapter that lists `obo` among its modes gets the key and the
+grant with no code of its own.
 
 ## Private work
 
@@ -781,11 +788,12 @@ merges first: each field the caller left out keeps its stored value. One without
 credential may change what the source reads, never where, as whom or in which credential
 mode it connects (`checklist.target`), so a stored credential never reaches a host it was
 not sent for. An `obo` registration holds no caller's credential: a re-add may move it,
-and it gets a new key there ([per-hop grants](#per-hop-grants)). A rotate checks the new credential on the stored target first, so a failed
-rotate keeps the working one. A re-add or rotate that moves the target drops the stored
-golden check, which never ran there, and the registration reads `pending` until its spec
-is approved on the new target. `live.source.add`, `.rotate` and `.remove` are kept off
-MCP: the first two carry a credential, and a person removes a source.
+and it gets a new key on another upstream ([per-hop grants](#per-hop-grants)). A rotate
+checks the new credential on the stored target first, so a failed rotate keeps the working
+one. A re-add or rotate that moves the target drops the stored golden check, which never
+ran there, and the registration reads `pending` until its spec is approved on the new
+target. `live.source.add`, `.rotate` and `.remove` are kept off MCP: the first two carry a
+credential, and a person removes a source.
 
 ### Postgres
 

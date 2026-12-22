@@ -1676,9 +1676,17 @@ def test_the_checklist_target_is_where_and_as_whom() -> None:
         cluster_reads=False,
         limits=Limits(),
     )
-    assert checklist.target(a) == ("clickhouse", "service", "h", 1, True, "l", ("a", "b"))
+    assert checklist.target(a) == ("clickhouse", "service", True, "h", 1, "l", ("a", "b"))
     assert checklist.target(replace(a, objects=("db.x",), database="other")) == checklist.target(a)
     assert checklist.target(replace(a, credential_mode="obo")) != checklist.target(a)
+    # The upstream is where an `obo` source's grants go: TLS and the mode leave it.
+    assert checklist.upstream(a) == ("h", 1, "l", ("a", "b"))
+    assert checklist.upstream(replace(a, secure=False, credential_mode="obo")) == (
+        "h",
+        1,
+        "l",
+        ("a", "b"),
+    )
 
 
 def _obo_engine(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1710,26 +1718,32 @@ async def test_an_obo_source_holds_the_key_its_grants_are_signed_with(
 
 
 @pytest.mark.parametrize(
-    ("field", "value"),
+    ("field", "value", "new_key"),
     [
-        ("host", "db2.example.com"),
-        ("port", 9440),
-        ("login", "other"),
-        ("replica_hosts", ["db2.example.com"]),
+        ("host", "db2.example.com", True),
+        ("port", 9440, True),
+        ("login", "other", True),
+        ("replica_hosts", ["db2.example.com"], True),
+        # The same upstream verifies the grants with or without TLS.
+        ("secure", False, False),
     ],
 )
-async def test_an_obo_source_moved_elsewhere_gets_a_new_key(
-    store: Store, monkeypatch: pytest.MonkeyPatch, field: str, value: Any
+async def test_an_obo_source_gets_a_new_key_only_on_another_upstream(
+    store: Store, monkeypatch: pytest.MonkeyPatch, field: str, value: Any, new_key: bool
 ) -> None:
     _obo_engine(monkeypatch)
+    # A loopback upstream, which takes plain HTTP too.
+    store.addresses["db.example.com"] = "127.0.0.1"
     await handlers.handle_add(_first(credential_mode="obo", credential=None))
     before = store.rows[-1]
-    # No credential is sent, and none is asked for: the key stays with the old target, so
-    # a grant the new one is sent never verifies there.
+    # No credential is sent, and none is asked for: the key stays with the old upstream,
+    # so a grant the new one is sent never verifies there.
     out = await handlers.handle_add(_add(**{field: value}))
     moved = store.rows[-1]
+    assert moved[field] == value != before[field]
     public = json.loads(moved["engine_json"])[handlers.PUBLIC_KEY_FIELD]
-    assert public != json.loads(before["engine_json"])[handlers.PUBLIC_KEY_FIELD]
+    assert (public != json.loads(before["engine_json"])[handlers.PUBLIC_KEY_FIELD]) is new_key
+    assert (moved["credential_enc"] != before["credential_enc"]) is new_key
     private = hop_grant.private_key(unseal(PURPOSE, moved["credential_enc"]))
     assert hop_grant.public_pem(private.public_key()) == public == out.hop_grant_public_key
     assert moved["source_id"] == before["source_id"]
