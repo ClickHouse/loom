@@ -1320,9 +1320,10 @@ def test_no_record_sessions_takes_cursor_capture_out_when_the_hook_fails(
         assert _install("--client", "cursor", "--record-sessions") == 0
         doc = json.loads(path.read_text())
     else:
-        # Capture alone: a hooks.json whose code hook was never installed.
+        # Receipt-owned capture alone: the code hook was never installed.
         wrapper.parent.mkdir(parents=True)
         wrapper.write_text("#!/usr/bin/env bash\n")
+        _record_capture_wrapper(wrapper)
         doc = {"version": 1, "hooks": {"sessionEnd": [capture]}}
     doc["hooks"]["sessionEnd"].append(mine)
     doc["hooks"]["stop"] = [mine]
@@ -1691,6 +1692,8 @@ def test_capture_only_disable_respects_wrapper_ownership_when_hook_setup_fails(
     path.write_text(json.dumps({"version": 1, "hooks": {"sessionEnd": [capture, mine]}}))
     if owned:
         _record_capture_wrapper(wrapper)
+    else:
+        assert not (home / ".loom/install-receipt.json").exists()
     if failure == "no_node":
         monkeypatch.setattr(hooks.shutil, "which", lambda name: None)
     else:
