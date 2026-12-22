@@ -35,6 +35,8 @@ async def env(ch_client: Any, monkeypatch: pytest.MonkeyPatch) -> Any:
     entries = [own, shared]
     monkeypatch.setattr(repos, "registry_repos", lambda: entries)
     monkeypatch.setattr(repos, "_content_stores", {(org, "shared"): store})
+    # a wait for the entry's refresh lease is as long as a pass; these tests wait for no one
+    monkeypatch.setattr("server.workers.registry.pass_deadline_seconds", lambda _name: 0.3)
 
     def no_embedder(*_: Any, **__: Any) -> Any:
         raise AssertionError("the comparison embeds nothing")
@@ -501,13 +503,13 @@ async def test_an_operation_is_refused_while_a_copy_holds_the_claim_and_accepted
 
 async def test_a_pin_is_refused_while_the_index_is_claimed(env: Any) -> None:
     from server.code.app.index import store_pin
-    from server.code.app.index.grants import copy_claim
+    from server.code.app.index.grants import refresh_claim
     from server.core.errors import ValidationError
 
     repo, org, store, _own_cfg, _entries = env
     cfg = repo_config(org=org, namespace="shared", repo=REPO, content_store=store)
     await repo.set_state(org, "shared", "git_head", "a" * 40)
-    async with copy_claim(org, "shared"):
+    async with refresh_claim(org, "shared"):
         with pytest.raises(ValidationError):
             await store_pin.pin(cfg)
 
@@ -561,8 +563,8 @@ async def test_a_batch_that_runs_out_goes_on_at_80_percent_of_what_got_done_unde
         sizes.append((n, str(await repo.get_state(org, "own", store_fill.MARKER_KEY) or "")))
         return await next_batch(repo_, org_, ns, tables, marker, n)
 
-    async def claim(*args: Any) -> Any:
-        taken.append(await take(*args))
+    async def claim(*args: Any, **kwargs: Any) -> Any:
+        taken.append(await take(*args, **kwargs))
         renew = taken[-1].renew
 
         async def counted() -> bool:
@@ -830,13 +832,13 @@ async def test_the_marker_is_read_again_under_the_claim(
     await repo.insert_rows("code_chunks", [_own(org, "b.py", "g", "beta", start=5)])
     take = entry_lock.take_claim
 
-    async def freed_before_the_claim(org_: str, ns: str, name: str) -> Any:
+    async def freed_before_the_claim(org_: str, ns: str, name: str, **kwargs: Any) -> Any:
         await repo.set_state(org, "own", store_fill.MARKER_KEY, "0")
         await repo._ch.execute(
             "DELETE FROM loom.code_chunk_members WHERE org = {o:String} AND namespace = 'own'",
             {"o": org},
         )
-        return await take(org_, ns, name)
+        return await take(org_, ns, name, **kwargs)
 
     monkeypatch.setattr(entry_lock, "take_claim", freed_before_the_claim)
     await store_fill.fill_when_owed(own, repo, pass_budget())
@@ -946,16 +948,16 @@ async def _async(value: Any) -> Any:
 async def test_a_worker_pass_does_not_serve_a_shared_branch_a_pin_holds(
     env: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A ClickHouse worker pass holds no refresh lease: it takes the claim a pin holds while it
-    copies, and a branch whose claim is held waits for the next pass."""
+    """A ClickHouse worker pass holds no refresh lease: it takes the one a pin waits for, and a
+    branch whose lease is held waits for the next pass."""
     from server.code.app.index import ingest_pass
-    from server.code.app.index.grants import copy_claim
+    from server.code.app.index.grants import refresh_claim
     from server.code.app.index.pass_budget import CodeIngestResult
 
     _repo, org, _store, own, entries = env
     ran = _worker_pass(monkeypatch, entries)
 
-    async with copy_claim(org, "shared"):  # the pin's hold
+    async with refresh_claim(org, "shared"):  # the pin's hold
         await ingest_pass._run(CodeIngestResult())
     assert ran == ["own"]
     await ingest_pass._run(CodeIngestResult())
@@ -969,9 +971,9 @@ async def test_a_worker_pass_holds_the_claim_of_the_branch_it_serves_and_no_othe
     """While the pass indexes one shared branch, a pin, a removal or a restriction of another
     shared branch of the pass is not refused, and the branch it serves refuses them."""
     from server.code.app.index import ingest_pass
-    from server.code.app.index.entry_lock import copy_lease_name
-    from server.code.app.index.grants import copy_claim
+    from server.code.app.index.grants import refresh_claim
     from server.code.app.index.pass_budget import CodeIngestResult
+    from server.code.app.ingest import refresh_lease_name
     from server.core import leases
     from server.core.errors import ValidationError
 
@@ -983,15 +985,15 @@ async def test_a_worker_pass_holds_the_claim_of_the_branch_it_serves_and_no_othe
     run_repo = ingest_pass._run_repo
 
     async def serving(cfg: Any, *args: Any) -> None:
-        mine = await leases.has_live_holder(copy_lease_name(org, cfg.namespace))
+        mine = await leases.has_live_holder(refresh_lease_name(org, cfg.namespace))
         during.append((cfg.namespace, mine))
         for ns in ("shared", "shared2"):
             if ns == cfg.namespace:
                 with pytest.raises(ValidationError):  # the branch being served is held
-                    async with copy_claim(org, ns):
+                    async with refresh_claim(org, ns):
                         raise AssertionError("refused")
             else:  # another shared branch of the pass is not
-                async with copy_claim(org, ns):
+                async with refresh_claim(org, ns):
                     pass
         await run_repo(cfg, *args)
 
@@ -1001,15 +1003,15 @@ async def test_a_worker_pass_holds_the_claim_of_the_branch_it_serves_and_no_othe
     assert ran == ["own", "shared", "shared2"]
     assert during == [("own", False), ("shared", True), ("shared2", True)]
     for ns in ("shared", "shared2"):
-        assert not await leases.has_live_holder(copy_lease_name(org, ns)), "given up after"
+        assert not await leases.has_live_holder(refresh_lease_name(org, ns)), "given up after"
 
 
 async def test_a_worker_pass_reads_the_registry_under_the_claim_of_a_shared_branch(
     env: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from server.code.app.index import ingest_pass, repo_registry
-    from server.code.app.index.entry_lock import copy_lease_name
     from server.code.app.index.pass_budget import CodeIngestResult
+    from server.code.app.ingest import refresh_lease_name
     from server.core import leases
 
     _repo, org, _store, _own_cfg, entries = env
@@ -1018,14 +1020,17 @@ async def test_a_worker_pass_reads_the_registry_under_the_claim_of_a_shared_bran
 
     async def read(*_: Any, **kw: Any) -> list[Any]:
         seen.append(
-            (await leases.has_live_holder(copy_lease_name(org, "shared")), kw.get("strict", False))
+            (
+                await leases.has_live_holder(refresh_lease_name(org, "shared")),
+                kw.get("strict", False),
+            )
         )
         return []
 
     monkeypatch.setattr(repo_registry, "refresh_db_repos", read)
     result = CodeIngestResult()
     await ingest_pass._run(result)
-    assert (True, True) in seen, "read strictly, with the claim held"
+    assert (True, True) in seen, "read strictly, with the lease held"
     assert ran == ["own", "shared"]
 
     async def unread(*_: Any, **kw: Any) -> list[Any]:
@@ -1045,8 +1050,9 @@ async def test_a_worker_pass_stops_an_entry_whose_claim_is_lost(
     """The claim a worker pass serves a shared branch under fences the branch's writes: once it
     is lost, a write of the branch fails and the pass goes on with the others."""
     from server.code.app.index import entry_lock, ingest_pass
-    from server.code.app.index.entry_lock import EntryLockLost, copy_lease_name
+    from server.code.app.index.entry_lock import EntryLockLost
     from server.code.app.index.pass_budget import CodeIngestResult
+    from server.code.app.ingest import refresh_lease_name
 
     repo, org, store, own, entries = env
     other = repo_config(org=org, namespace="shared2", repo=REPO, content_store=store)
@@ -1059,7 +1065,7 @@ async def test_a_worker_pass_stops_an_entry_whose_claim_is_lost(
             ran.append(cfg.namespace)
             return
         lease = entry_lock._current.get()
-        assert lease is not None and lease.name == copy_lease_name(org, "shared"), "fenced by it"
+        assert lease is not None and lease.name == refresh_lease_name(org, "shared"), "fenced by it"
         lease.lost = True
         with pytest.raises(EntryLockLost):  # a write of the branch is refused
             await repo.insert_rows("code_chunks", [_own(org, "a.py", "f", "alpha", ns="shared")])

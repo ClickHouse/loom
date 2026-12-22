@@ -139,10 +139,11 @@ def copy_lease_name(org: str, namespace: str) -> str:
     return f"code_store_copy:{_part(org)}/{_part(namespace)}"
 
 
-async def take_claim(org: str, namespace: str, name: str) -> leases.Lease:
-    """The lease `name`, without waiting and without renewal (`EntryLockHeld` while another
-    holds it, `EntryLockUnavailable` when it could not be asked): what `grants.granted` takes."""
-    return await _take_lease(org, namespace, wait=False, name=name)
+async def take_claim(org: str, namespace: str, name: str, *, wait_s: float = 0.0) -> leases.Lease:
+    """The lease `name`, waiting `wait_s` for its holder and without renewal (`EntryLockHeld`
+    while another holds it, `EntryLockUnavailable` when it could not be asked): what
+    `grants.granted` takes."""
+    return await _take_lease(org, namespace, wait=False, name=name, wait_s=wait_s)
 
 
 def copy_busy(namespace: str) -> Exception:
@@ -186,7 +187,9 @@ _all: contextvars.ContextVar[tuple[leases.Lease, ...]] = contextvars.ContextVar(
 )
 
 
-async def _take_lease(org: str, namespace: str, *, wait: bool, name: str = "") -> leases.Lease:
+async def _take_lease(
+    org: str, namespace: str, *, wait: bool, name: str = "", wait_s: float = 0.0
+) -> leases.Lease:
     """The entry's deployment-wide lease (`name`, by default its `scip_entry:` lease).
     `EntryLockHeld` when another process holds it, `EntryLockUnavailable` when it could
     not be taken."""
@@ -195,7 +198,7 @@ async def _take_lease(org: str, namespace: str, *, wait: bool, name: str = "") -
         lease = await leases.take(
             name,
             ttl_s=entry_lease_ttl_s(),
-            wait_s=settings.code_entry_lock_wait_s if wait else 0.0,
+            wait_s=settings.code_entry_lock_wait_s if wait else wait_s,
             poll_s=2.0,
             poll_max_s=30.0,
         )

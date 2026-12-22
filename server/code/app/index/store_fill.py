@@ -5,13 +5,15 @@ pinned nor restricted is held in the store too, so that all the branches are pee
 and the index can switch to the store later without being removed and indexed again. The ingest
 pass of the index copies it in batches of files (`fill_when_owed`):
 
-1. The pass claims the index with a lease of its own (`entry_lock.copy_lease_name`) and reads,
-   under it, what the copy depends on: the marker and the registry row. Pinned, restricted,
+1. The pass holds the entry's refresh lease for the copy (`ingest_pass`), and claims the index
+   with a lease of its own (`entry_lock.copy_lease_name`) for the copy's batches. Under it it
+   reads what the copy depends on: the marker and the registry row. Pinned, restricted,
    shared, gone or being erased, it is not copied; the marker it copies from is the one read
    under the claim (`grants.granted`), and what was read before it is a hint that nothing is
-   owed. While the claim is held `code.repo.remove`, `remove_all`, `set_access` and `pin` on the
-   index are refused with BUSY (`grants.copy_claim`), the freeing leaves the index's marker
-   and member rows alone (`store_sweep`), and an erasure waits (`erasing`).
+   owed. While the pass holds the refresh lease `code.repo.remove`, `remove_all`,
+   `set_access` and `pin` on the index wait for it (`grants.refresh_claim`), the freeing
+   leaves the index's marker and member rows alone (`store_sweep`), and an erasure waits
+   (`erasing`).
 2. A batch is the files whose newest chunk row (live or tombstoned, in every chunk table
    without the prefix twins) is newer than the marker, the oldest first; files of one version
    are not split. It writes as any write does: the member rows, with a tombstone for each chunk

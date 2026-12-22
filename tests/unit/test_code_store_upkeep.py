@@ -132,7 +132,7 @@ async def test_a_replacement_row_goes_to_the_store_only_when_a_member_row_names_
 
     leased: list[str] = []
 
-    async def take_claim(org: str, namespace: str, name: str) -> Any:
+    async def take_claim(org: str, namespace: str, name: str, **_: Any) -> Any:
         leased.append(name)
         return object()
 

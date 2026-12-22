@@ -16,7 +16,7 @@ under it, lets the caller refuse on what was read, and hands out the lease with 
   `Refused`, which the caller maps;
 - a cheap test before the claim ("nothing owed, skip") may stay as a hint, never as an input:
   the work uses `grant.values` alone;
-- every writer of the state a grant reads takes the same name (`granted`, `copy_claim`,
+- every writer of the state a grant reads takes the same name (`granted`, `refresh_claim`,
   `branch_claim`), or the read under the claim proves nothing;
 - a grant is renewed, and its loss stops the work: by default (`fence`) the block is cancelled
   and the code store's writes are fenced by it, together with every other lease the operation
@@ -73,12 +73,13 @@ async def granted[V](
     fence: bool = True,
     renew: bool = True,
     route: Callable[[V], str] | None = None,
+    wait_s: float = 0.0,
 ) -> AsyncIterator[Grant[V]]:
     """Take the lease `name` without waiting, read under it, refuse or grant (the module
     docstring). Renewed for the block; with `fence` its loss cancels the block and fences the
     code store's writes. `route`, with the values read, names the store the block's writes of
     `namespace` go by. Not a transaction."""
-    lease = await entry_lock.take_claim(org, namespace, name)
+    lease = await entry_lock.take_claim(org, namespace, name, wait_s=wait_s)
     async with contextlib.AsyncExitStack() as held:
         if fence:
             await held.enter_async_context(entry_lock.holding(lease))
@@ -95,17 +96,15 @@ async def granted[V](
 
 
 @contextlib.asynccontextmanager
-async def copy_claim[V](
+async def _claim[V](
     org: str,
     namespace: str,
-    read: Callable[[], Awaitable[V]] | None = None,
-    refuse: Callable[[V], str] = _grants_all,
+    name: str,
+    read: Callable[[], Awaitable[V]] | None,
+    refuse: Callable[[V], str],
+    wait_s: float,
     **flags: Any,
 ) -> AsyncIterator[Grant[Any]]:
-    """The claim on an index, the one a copy into its store, a pass over a shared branch, a pin,
-    a removal and an access change hold: a grant on `entry_lock.copy_lease_name`, `BUSY` while
-    another holds it, reading what the operation decides on under it (`read`, `refuse`)."""
-
     async def nothing() -> None:
         return None
 
@@ -115,15 +114,55 @@ async def copy_claim[V](
                 granted(
                     org,
                     namespace,
-                    entry_lock.copy_lease_name(org, namespace),
+                    name,
                     read or nothing,  # type: ignore[arg-type]
                     refuse,
+                    wait_s=wait_s,
                     **flags,
                 )
             )
         except entry_lock.EntryLockHeld:
             raise entry_lock.copy_busy(namespace) from None
         yield grant
+
+
+def copy_claim[V](
+    org: str,
+    namespace: str,
+    read: Callable[[], Awaitable[V]] | None = None,
+    refuse: Callable[[V], str] = _grants_all,
+    **flags: Any,
+) -> contextlib.AbstractAsyncContextManager[Grant[Any]]:
+    """The claim on an index while it is copied into its repository's store, `BUSY` while
+    another holds it: the copy's own batches and its marker (`store_fill`)."""
+    return _claim(
+        org, namespace, entry_lock.copy_lease_name(org, namespace), read, refuse, 0.0, **flags
+    )
+
+
+def refresh_claim[V](
+    org: str,
+    namespace: str,
+    read: Callable[[], Awaitable[V]] | None = None,
+    refuse: Callable[[V], str] = _grants_all,
+    **flags: Any,
+) -> contextlib.AbstractAsyncContextManager[Grant[Any]]:
+    """The entry's refresh lease (`code_refresh`, the one `code.refresh` and the ingest pass
+    hold while they index the entry), as a grant: the lock of whatever writes the branch,
+    waited for as long as a pass may hold it, as `code.refresh` waits. `BUSY` when it stays
+    held."""
+    from server.code.app.ingest import refresh_lease_name
+    from server.workers.registry import pass_deadline_seconds
+
+    return _claim(
+        org,
+        namespace,
+        refresh_lease_name(org, namespace),
+        read,
+        refuse,
+        pass_deadline_seconds("code_ingest"),
+        **flags,
+    )
 
 
 async def route_read(org: str, namespace: str) -> str:
@@ -138,16 +177,16 @@ async def route_read(org: str, namespace: str) -> str:
 @contextlib.asynccontextmanager
 async def branch_claim(org: str, namespace: str) -> AsyncIterator[Grant[str] | None]:
     """The claim a writer of a branch's chunk rows holds for its run: for a branch that shares
-    its repository's store (by the snapshot, a hint), the copy claim, `BUSY` while another
-    holds it, with the route read under it; for a branch with rows of its own, none (None),
-    as upstream's writers have none. A pass, `loom code backfill`, the re-embed and the other
+    its repository's store (by the snapshot, a hint), the refresh lease (`refresh_claim`) with
+    the route read under it; for a branch with rows of its own, none (None), as upstream's
+    writers have none. A pass, `loom code backfill`, the re-embed and the other
     command-line writers of the inventory take it."""
     from server.code.domain.index.repos import content_store_of
 
     if not content_store_of(org, namespace):
         yield None
         return
-    async with copy_claim(
+    async with refresh_claim(
         org, namespace, lambda: route_read(org, namespace), route=lambda store: store
     ) as grant:
         yield grant

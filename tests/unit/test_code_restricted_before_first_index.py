@@ -32,7 +32,7 @@ def _no_copy_in_progress(monkeypatch: pytest.MonkeyPatch) -> None:
     async def free(org: str, namespace: str) -> Any:
         yield
 
-    monkeypatch.setattr(h, "copy_claim", free)
+    monkeypatch.setattr(h, "refresh_claim", free)
 
 
 def _repo(head: str) -> AsyncMock:

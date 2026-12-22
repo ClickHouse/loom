@@ -38,7 +38,7 @@ def _no_copy_in_progress(monkeypatch: pytest.MonkeyPatch) -> None:
     async def free(org: str, namespace: str) -> Any:
         yield
 
-    monkeypatch.setattr(admin, "copy_claim", free)
+    monkeypatch.setattr(admin, "refresh_claim", free)
 
 
 class _CH:
@@ -1605,7 +1605,7 @@ async def test_a_removal_is_refused_while_the_index_is_being_copied_into_its_sto
     async def card(cfg: Any) -> None:
         moved.append(cfg.namespace)
 
-    monkeypatch.setattr(admin, "copy_claim", claimed)
+    monkeypatch.setattr(admin, "refresh_claim", claimed)
     monkeypatch.setattr(admin, "_take_back_card", card)
     with pytest.raises(ValidationError, match="being copied"):
         await admin.handle_code_repo_remove(
@@ -1632,7 +1632,7 @@ async def test_remove_all_refuses_a_branch_that_is_being_copied_and_retires_the_
     async def card(cfg: Any) -> None:
         moved.append(cfg.namespace)
 
-    monkeypatch.setattr(admin, "copy_claim", claimed_in_part)
+    monkeypatch.setattr(admin, "refresh_claim", claimed_in_part)
     monkeypatch.setattr(admin, "_take_back_card", card)
     out = await admin.handle_code_repo_remove_all(_remove_all())
     assert "code-widgets-1-2" not in moved, "the busy branch keeps its card"

@@ -45,6 +45,7 @@ async def pin_env(ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Pat
     await get_client().connect()
     ns = f"pin-{os.urandom(4).hex()}"
     monkeypatch.setattr(repos, "_content_stores", {(ORG, ns): STORE})
+    monkeypatch.setattr("server.workers.registry.pass_deadline_seconds", lambda _name: 0.3)
     monkeypatch.setattr(settings, "code_scip_lock_dir", str(tmp_path))
     monkeypatch.setattr(reg, "refresh_db_repos", AsyncMock(return_value=[]))
     written: list[dict[str, Any]] = []
@@ -86,12 +87,12 @@ async def test_a_pin_without_a_registry_row_changes_nothing(pin_env: Any) -> Non
 
 
 async def test_a_pin_waits_for_the_pass_of_the_branch(pin_env: Any) -> None:
-    from server.code.app.index.entry_lock import EntryLockHeld, pass_lease
+    from server.code.app.index.entry_lock import pass_lease
 
     repo, cfg, written, monkeypatch = pin_env
     monkeypatch.setattr(reg, "live_row", AsyncMock(return_value={"org": ORG}))
     async with pass_lease("code_refresh", ORG, cfg.namespace):
-        with pytest.raises(EntryLockHeld):
+        with pytest.raises(ValidationError, match="retry shortly"):  # it waited, and gave up
             await store_pin.pin(cfg)
     assert written == []
 

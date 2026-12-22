@@ -55,7 +55,7 @@ from server.code.app import pr_decisions_state
 from server.code.app.common import require_code_intel
 from server.code.app.index import repo_registry as reg
 from server.code.app.index.bootstrap import awaits_first_index, restrict_entry
-from server.code.app.index.grants import copy_claim
+from server.code.app.index.grants import refresh_claim
 from server.code.app.repo_scope import trunk_namespace_of
 from server.code.domain import inheritance
 from server.code.domain import pr_decisions as pd
@@ -1268,7 +1268,7 @@ async def _deactivate_branch(
             # row, so a retry after the release still finds the repository; and past the
             # registry row a retry finds no repository to purge, so the namespace delete and
             # the purge's registration after it start with about a minute in hand.
-            await claims.enter_async_context(copy_claim(org, namespace))
+            await claims.enter_async_context(refresh_claim(org, namespace))
             await assert_namespace_not_held(org, namespace, removal="code.repo.remove")
             left = write_deadline.left_s()
             if left is not None and left <= write_deadline.HANDOFF_BEFORE_DEADLINE_S:
@@ -1459,6 +1459,9 @@ async def handle_code_repo_add_branch(input: CodeRepoAddBranchInput) -> CodeRepo
             "`loom code backfill`",
             code="REPO_NOT_INDEXED",
         )
+    # Refused before any remote call when the directory cannot be read; what the branch is
+    # registered with is read again under the claim.
+    await _branch_access(input, src)
     namespace = reg.namespace_for(src.repo, branch, stem)
     if _indexed(input.org, src.repo, src.git_remote, branch):
         raise ValidationError(f"{src.repo} @ {branch} is already indexed here", code="REPO_EXISTS")
@@ -1719,7 +1722,7 @@ async def handle_code_repo_set_access(input: Any) -> Any:
     # The account claim (every directory-row writer's, and an add's); the admins claims
     # order a fan-out write onto this branch before the sync below.
     async with (
-        copy_claim(input.org, input.namespace),
+        refresh_claim(input.org, input.namespace),
         account_change(input.org, input.namespace),
         admins_change(input.org, maintainers.repo_claim_key(str(cfg.repo))),
         admins_change(input.org, input.namespace),

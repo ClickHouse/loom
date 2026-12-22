@@ -26,7 +26,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Any:
     """The lease store: names held, leases taken and released, in order."""
     w = SimpleNamespace(held=set(), events=[], leases=[])
 
-    async def take_claim(org: str, namespace: str, name: str) -> _Lease:
+    async def take_claim(org: str, namespace: str, name: str, **_: Any) -> _Lease:
         if name in w.held:
             raise entry_lock.EntryLockHeld(org, namespace, name)
         w.events.append(f"take {name}")

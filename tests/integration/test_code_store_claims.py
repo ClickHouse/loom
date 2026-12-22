@@ -31,6 +31,7 @@ from server.code.app.index import (
 from server.code.app.index import repo_registry as reg
 from server.code.app.index.entry_lock import EntryLockLost
 from server.code.app.index.pass_budget import CodeIngestResult, pass_budget
+from server.code.app.ingest import refresh_lease_name
 from server.code.domain.index import repos
 from server.code.store.index import CodeRepo, content_store
 from server.core.errors import ValidationError
@@ -62,8 +63,8 @@ async def scene(
     held: list[Any] = []
     take = entry_lock.take_claim
 
-    async def recording(org_: str, namespace: str, name: str) -> Any:
-        held.append(await take(org_, namespace, name))
+    async def recording(org_: str, namespace: str, name: str, **kwargs: Any) -> Any:
+        held.append(await take(org_, namespace, name, **kwargs))
         return held[-1]
 
     monkeypatch.setattr(entry_lock, "take_claim", recording)
@@ -74,6 +75,7 @@ async def scene(
 
     monkeypatch.setattr(CodeRepo, "insert_code_repo_row", insert_row)
     monkeypatch.setattr(settings, "code_scip_lock_dir", str(tmp_path))
+    monkeypatch.setattr("server.workers.registry.pass_deadline_seconds", lambda _name: 0.3)
     monkeypatch.setattr(reg, "refresh_db_repos", AsyncMock(return_value=[]))
 
     async def live_row(cfg: Any, _ch: Any = None) -> dict[str, Any]:
@@ -189,7 +191,7 @@ async def _pass_loses_a_branchs_claim(s: Any) -> None:
             ran.append(cfg.namespace)
             return
         lease = entry_lock._current.get()
-        assert lease is not None and lease.name == entry_lock.copy_lease_name(s.org, "shared")
+        assert lease is not None and lease.name == refresh_lease_name(s.org, "shared")
         lease.lost = True
         with pytest.raises(EntryLockLost):
             await _put(s)
@@ -229,7 +231,7 @@ async def _writer_follows_the_route_the_claim_read(s: Any) -> None:
 
 async def _the_pass_follows_the_route_the_claim_read(s: Any) -> None:
     _strictly_read_as(s, "")
-    claims = ingest_pass._Claims(CodeIngestResult())
+    claims = ingest_pass._Claims(CodeIngestResult(), takes=True)
     try:
         assert await claims.take(s.shared)
         assert content_store.granted_route(s.org, "shared") == ""
@@ -336,14 +338,14 @@ async def test_a_refusal_leaves_nothing_changed(entry: str, scene: Any) -> None:
 
 async def _pin_while_held(s: Any) -> None:
     await _put(s)
-    async with grants.copy_claim(s.org, "shared"):
+    async with grants.refresh_claim(s.org, "shared"):
         with pytest.raises(ValidationError, match="retry shortly"):
             await store_pin.pin(s.shared)
     assert s.published == [] and await _count(s, "code_chunks", "shared") == 0
 
 
 async def _writer_while_held(s: Any) -> None:
-    async with grants.copy_claim(s.org, "shared"):
+    async with grants.refresh_claim(s.org, "shared"):
         with pytest.raises(ValidationError, match="retry shortly"):
             async with grants.branch_claim(s.org, "shared"):
                 raise AssertionError("a second writer of the branch ran")
@@ -351,8 +353,8 @@ async def _writer_while_held(s: Any) -> None:
 
 
 async def _pass_while_held(s: Any) -> None:
-    async with grants.copy_claim(s.org, "shared"):
-        claims = ingest_pass._Claims(CodeIngestResult())
+    async with grants.refresh_claim(s.org, "shared"):
+        claims = ingest_pass._Claims(CodeIngestResult(), takes=True)
         assert await claims.take(s.shared) is False, "the branch waits for the next pass"
         assert content_store.granted_route(s.org, "shared") is None
 

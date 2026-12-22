@@ -5,7 +5,7 @@ in every chunk table, its prefix twins refilled from them, and then its registry
 `content_store`. One direction. A reader that has not heard of the change yet still reads
 the store through the branch's member rows, which stay until the next freeing
 (`store_sweep`) finds the branch no longer shares the store. The branch's passes are held
-off by its entry lock for the copy and its worker pass by the claim the pin holds
+off by its entry lock for the copy and its ingest pass by the refresh lease the pin holds
 (`grants`); the store's lease keeps the freeing from taking what the copy reads.
 """
 
@@ -46,15 +46,13 @@ async def pin(cfg: Any, *, ch: Any | None = None) -> int:
         raise NotBuilt(ns)
     twins = [label for label in mapping() if is_prefix_twin(label)]
     copied = 0
-    # The ingest pass of the entry holds `code_refresh` where a pass is leased: a pass that
-    # wrote through the old rows would not find its writes in the branch's own. A ClickHouse
-    # worker pass holds no such lease and serves a shared branch under its copy claim
-    # (`ingest_pass._Claims`), which the pin takes, and reads the registry row under.
+    # The entry's refresh lease, waited for as `code.refresh` waits: a pass that wrote through
+    # the old rows would not find its writes in the branch's own, so no pass of the entry runs
+    # from here to the publication, and the registry row is read under the lease.
     async with contextlib.AsyncExitStack() as held:
         await held.enter_async_context(entry_lock(org, ns, wait=False))
-        await held.enter_async_context(pass_lease("code_refresh", org, ns))
         grant = await held.enter_async_context(
-            grants.copy_claim(org, ns, lambda: _live_store(cfg, ch))
+            grants.refresh_claim(org, ns, lambda: _live_store(cfg, ch))
         )
         store = grant.values
         if not store:  # rows of its own: nothing to copy

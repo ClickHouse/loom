@@ -40,7 +40,7 @@ def _no_copy_in_progress(monkeypatch: pytest.MonkeyPatch) -> None:
     async def free(org: str, namespace: str) -> Any:
         yield
 
-    monkeypatch.setattr(h, "copy_claim", free)
+    monkeypatch.setattr(h, "refresh_claim", free)
 
     from server.code.app.index import store_sweep
 
@@ -1100,7 +1100,7 @@ async def test_set_access_is_refused_while_the_index_is_being_copied_into_its_st
     monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
     monkeypatch.setattr(nc, "reset", lambda: None)
     monkeypatch.setattr(h, "current_caller", lambda: ("alice", ORG))
-    monkeypatch.setattr(h, "copy_claim", claimed)
+    monkeypatch.setattr(h, "refresh_claim", claimed)
     inp = SimpleNamespace(
         org=ORG,
         namespace="code-weave",
