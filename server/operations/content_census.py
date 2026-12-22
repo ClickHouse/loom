@@ -332,6 +332,7 @@ NOT_CONTENT: dict[str, str] = {
     "server.core.read_envelope:Applied.requested": "not_content:the value the request sent, echoed",
     "server.core.read_envelope:Applied.served": "not_content:the value the read applied to a request field",
     "server.core.read_envelope:Applied.setting": "config",
+    "server.core.read_envelope:AudienceEcho.audience": "not_content:the audience the request sent, echoed",
     "server.core.read_envelope:Coverage.delegation": "enum",
     "server.core.read_envelope:Coverage.facet_counts_scope": "enum",
     "server.core.read_envelope:Coverage.recheck_unavailable": "id",
