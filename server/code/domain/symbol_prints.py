@@ -146,19 +146,17 @@ def _scanner(syntax: CommentSyntax) -> re.Pattern[str]:
 _SCANNERS: Final = {language: _scanner(s) for language, s in COMMENT_SYNTAX.items()}
 _OPERATORS: Final = frozenset("-+*/%=<>!&|^~?.")
 _SIGNS: Final = frozenset("-+")
-# the operator characters that join no operator with a sign after them, but in the cases
-# below: `x = -1` is `x=-1`, while `- -1` is not `--1` and PostgreSQL reads `%-` and `?-`
-# as one operator each. PostgreSQL joins a sign to any operator that holds one of
-# ~ ! @ # % ^ & | ` ? (`!=`, `@>`, `~=`), into one it has not got, so a statement edited
-# between `!= -1` and `!=-1` reads unchanged, as does HCL's `<<-EOT` heredoc opener
-# edited to `<< -EOT`
+# The operator characters after which a space before a sign is layout: `x = -1` prints
+# as `x=-1`. Every other character of `_OPERATORS` keeps that space (`- -1` is not `--1`).
+# Where a language does join one of these with a sign (PostgreSQL's `!=-` or `<->`, HCL's
+# `<<-EOT`), adding or removing that space reads unchanged.
 _BEFORE_SIGN: Final = frozenset("=<>*/")
-# over the lines before they are folded, so a string ends at its line: a string, and
-# whitespace with punctuation on either side of it, which `_kept` drops unless it is
-# between two operator characters that can join. Each whitespace alternative matches a
-# run only from its first character (`(?<!` before a possessive `\s++`): one free to
-# start inside a run would read the rest of it again from each of its characters,
-# quadratic in a run between two words, which neither matches
+# The layout pass. It runs before the text is folded, so a string ends at its line. It
+# matches a string, which `_kept` keeps as written, and whitespace with punctuation on
+# either side, which `_kept` drops unless it lies between two operator characters that can
+# join. Each whitespace alternative starts only at a run's first character (`(?<!\s)`
+# before a possessive `\s++`): one free to start inside a run would read the rest of the
+# run again from each of its characters, quadratic in the run's length.
 _LAYOUT: Final = {
     language: re.compile(
         f"(?P<string>{_strings(COMMENT_SYNTAX[language])})"
