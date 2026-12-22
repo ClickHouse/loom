@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { MemoryDetail, MyNamespaceEntry, WhoAmI } from "../api";
 import { ApiError } from "../lib/errors";
+import { ROLLOUT_LINE } from "../lib/errorWords";
 import { useStore } from "../lib/state";
 import { resetNamespaceRoleCache } from "../lib/namespaceRole";
 import { axeViolations } from "../test/axe";
@@ -28,6 +29,7 @@ const MARKED: MemoryDetail = {
   session_id: "-",
   actor: "human:bob@example.com",
   content_sha256: "abc",
+  recheck_due: false,
   events: [{ ...MERGED, marks: true }],
 };
 const CLEARED: MemoryDetail = {
@@ -615,6 +617,34 @@ describe("MemoryInspector recheck due", () => {
       ),
     );
     expect(due()).toBeVisible();
+  });
+
+  it("refuses a tag or expiry change when the read before it does not answer the recheck time", async () => {
+    // A server from before recheck times answers none of the three fields, the same row
+    // and text otherwise: a write without the time would confirm it on a server that has it.
+    const older: MemoryDetail = {
+      ...DUE,
+      tags: ["release"],
+      recheck_at: undefined,
+      recheck_after_seconds: undefined,
+      recheck_due: undefined,
+    };
+    await openDrawer({ ...DUE, tags: ["release"] });
+    vi.mocked(api.getMemory).mockResolvedValue(older);
+    await userEvent.type(screen.getByLabelText("Add a tag"), "ops{Enter}");
+    await waitFor(() => expect(toastError).toHaveBeenCalledWith("Tag update failed", new Error(ROLLOUT_LINE)));
+    expect(api.setMemory).not.toHaveBeenCalled();
+    expect(due()).toBeVisible();
+    await waitFor(() => expect(screen.queryByText("ops")).toBeNull());
+    cleanup();
+    vi.mocked(toastError).mockClear();
+
+    await openDrawer({ ...DUE, tags: ["release"] });
+    vi.mocked(api.getMemory).mockResolvedValue(older);
+    await userEvent.click(screen.getByRole("button", { name: "Change" }));
+    await userEvent.click(await screen.findByRole("menuitem", { name: "1 hour" }));
+    await waitFor(() => expect(toastError).toHaveBeenCalledWith("Expiry update failed", new Error(ROLLOUT_LINE)));
+    expect(api.setMemory).not.toHaveBeenCalled();
   });
 
   it("sends the time a confirmation moved since the drawer read the memory", async () => {

@@ -25,6 +25,7 @@ const LIVE: MemoryDetail = {
   source_trace: "conversation:t1",
   status: "active",
   agent: "claude-desktop",
+  recheck_due: false,
 };
 
 // The real committedAnyway: a committed write's answer counts as done.

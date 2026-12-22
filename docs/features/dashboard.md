@@ -1176,7 +1176,9 @@ the memory again after it. Adding or removing a tag and changing the expiry rest
 value too, so they read the memory's recheck time again and send it back with the value,
 which leaves the time where it is; when that read fails, finds another memory of the
 key or finds other text, the drawer makes no change and says the memory changed since it
-was opened. Text the drawer's own save wrote while the change waited is not other text:
+was opened. A read that answers no recheck time at all, from a server still on a release
+before recheck times during an upgrade, cannot keep it: the drawer makes no change and says
+that Loom is finishing an upgrade. Text the drawer's own save wrote while the change waited is not other text:
 the change restates the saved text. The write carries the text's hash, so text changed
 after that read refuses it too, and the drawer then reads the memory again. **Save new
 version** holds the memory to the row and the text its editor opened on in the same way: a

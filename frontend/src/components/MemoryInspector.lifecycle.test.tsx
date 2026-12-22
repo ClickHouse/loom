@@ -28,6 +28,7 @@ const LIVE: MemoryDetail = {
   status: "active",
   agent: "claude-desktop",
   user_id: "alice",
+  recheck_due: false,
 };
 
 vi.mock("./Toast", () => ({

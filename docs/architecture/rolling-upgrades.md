@@ -14024,7 +14024,11 @@ in ClickHouse as before.
      `LOOM_MEMORY_ASK_PRECEDENTS_FAST_MAX_AGE_HOURS` after N-1 last reused it. N-1's
      reads carry no `recheck_due` and its guidance never reads the time; its worklist has
      no `recheck_due` kind and answers the name in `unknown_kinds`, so N's Review queue
-     answered by it shows the Other tab with no count. A `memory.get` or
+     answered by it shows the Other tab with no count. A dashboard tag or expiry change
+     restates the value with the recheck time its read before the write found, which
+     keeps it; a read N-1 answers carries no `recheck_due`, so the change is refused with
+     the upgrade line and sends nothing, as N would take the restatement for a
+     confirmation. A `memory.get` or
      `memory.bulk_get` whose `fields` names `recheck_at`, `recheck_after_seconds` or
      `recheck_due` answers 422 on N-1, which knows no such field. A due row's guidance is
      derived per read and adds no value to a closed enum: its step `recheck_source` and

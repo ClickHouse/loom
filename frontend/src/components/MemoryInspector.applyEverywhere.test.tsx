@@ -27,6 +27,7 @@ const SCOPED: MemoryDetail = {
   content_sha256: "ab".repeat(32),
   status: "active",
   agent: "claude-code",
+  recheck_due: false,
 };
 const APPLIED = {
   applied: true,

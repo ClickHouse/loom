@@ -84,7 +84,7 @@ import {
 } from "./DecisionTrust";
 import { RevisionCompare } from "./RevisionCompare";
 import { keepOpenOnToasts, toast, toastError, toastWithId } from "./Toast";
-import { committedAnyway, errorLine, toastCommitted } from "../lib/errorWords";
+import { committedAnyway, errorLine, ROLLOUT_LINE, toastCommitted } from "../lib/errorWords";
 import { IconButton } from "./IconButton";
 import { SkeletonText } from "./Skeleton";
 import {
@@ -1628,6 +1628,16 @@ export function MemoryInspector({
     };
   };
 
+  // The read a tag or expiry change keeps the row's recheck time by (`keptRecheck`). A read
+  // that does not answer the time (`recheck_due`), one a server from before it served during
+  // an upgrade, cannot keep it, and the write without it would confirm the time on a server
+  // that has it: the change is refused.
+  const keptTime = async (d: MemoryDetail) => {
+    const now = await keptRecheck(d);
+    if (now.row.recheck_due === undefined) throw new Error(ROLLOUT_LINE);
+    return now;
+  };
+
   // A refusal because the row went, another row of the key stands, or it holds other text.
   const changedSince = (e: unknown) =>
     (e instanceof Error && e.message === CHANGED_SINCE) ||
@@ -1668,7 +1678,7 @@ export function MemoryInspector({
     let kept: Awaited<ReturnType<typeof keptRecheck>>["kept"] | undefined;
     let sent: string[] = nextTags;
     const write = queueWrite(async () => {
-      const now = await keptRecheck(detail);
+      const now = await keptTime(detail);
       kept = now.kept;
       sent = change(now.tags ?? []);
       return setMemory(rowIdentity(identity, detail), memoryKey, now.row.value, {
@@ -1740,7 +1750,7 @@ export function MemoryInspector({
     if (!detail || setReason) return;
     try {
       await queueWrite(async () => {
-        const now = await keptRecheck(detail);
+        const now = await keptTime(detail);
         return setMemory(rowIdentity(identity, detail), memoryKey, now.row.value, {
           memoryType: detail.memory_type || "semantic",
           tags: now.tags,

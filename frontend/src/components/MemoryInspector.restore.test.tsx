@@ -26,6 +26,7 @@ const SUPERSEDED: MemoryDetail = {
   agent: "claude-desktop",
   user_id: "u1",
   session_id: "s1",
+  recheck_due: false,
 };
 
 vi.mock("./Toast", () => ({ toast: vi.fn(), toastError: vi.fn(), ToastViewport: () => null }));
