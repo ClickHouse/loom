@@ -401,7 +401,7 @@ def test_a_recorded_setting_is_the_value_in_force_of_that_name_alone() -> None:
 
 def test_a_search_query_report_records_the_default_reranker_unasked() -> None:
     """Fails when a `search.query` arm, which the deployment's default reranker ranks when
-    it names none, can write a report that does not record that reranker, so the gate
+    it leaves `rerank` out, can write a report that does not record that reranker, so the gate
     could pair two arms whose reranker changed; or when a `knowledge.search` arm, which
     pins its reranker, reads a setting it was not asked for."""
     rerank, weights = "knowledge_search_rerank_default", "search_fusion_weights"

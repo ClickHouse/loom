@@ -49,7 +49,7 @@ default, which the report counts in `reranked` and records in `settings`
 (`knowledge_search_rerank_default`, read with an admin token as `--setting` reads); an
 arm that names one fails when it did not run as it says, as on `knowledge.search`. A
 reranker pair on this op names `rerank` in both arms, `none` or the reranker in force on
-its baseline: a baseline that names none runs at the default, which may be the
+its baseline: a baseline that leaves `rerank` out runs at the default, which may be the
 treatment's reranker. On either op, `literal_ran` counts the queries whose literal
 passes ran (the knowledge leg's `literal` in `coverage`), and a query whose passes
 failed (`dropped`) fails the run.
@@ -306,14 +306,15 @@ def read_settings(post: SyncPost, names: list[str]) -> dict[str, Any]:
     return out
 
 
-# The deployment's default reranker, which ranks a `search.query` arm that names none.
+# The deployment's default reranker, which ranks a `search.query` arm that leaves `rerank`
+# out.
 QUERY_RERANK_SETTING = "knowledge_search_rerank_default"
 
 
 def settings_to_record(names: list[str], op: Op) -> list[str]:
     """The runtime settings a report records, each once: the `--setting` names, and on
-    `search.query` the default reranker, which ranks an arm that names none, so the gate
-    refuses a pair whose reranker changed between the arms."""
+    `search.query` the default reranker, which ranks an arm that leaves `rerank` out, so
+    the gate refuses a pair whose reranker changed between the arms."""
     rerank = [QUERY_RERANK_SETTING] if op == "search.query" else []
     return list(dict.fromkeys([*names, *rerank]))
 
@@ -415,8 +416,9 @@ def check_reranked(rerank: str, reranked: int) -> None:
 
 def sent_params(op: Op, params: dict) -> dict:
     """The knobs an arm sends through `op`: `params`, and on `knowledge.search` the
-    reranker it names, `none` when it names none, whatever the deployment default. On
-    `search.query` an arm that names none is reranked by the deployment default."""
+    reranker it names, `none` when it leaves `rerank` out, whatever the deployment default.
+    On `search.query` an arm that leaves `rerank` out is reranked by the deployment
+    default."""
     if op == "search.query":
         return dict(params)
     return {**params, "rerank": params.get("rerank") or "none"}
