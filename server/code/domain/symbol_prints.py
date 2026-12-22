@@ -40,9 +40,9 @@ from server.code.domain.anchor import Definition, bare_name
 from server.code.domain.anchor_state import fingerprint
 
 # Bump with any rule below and with any change to the prints a row holds (a tree-sitter
-# lane's `Definition.head_hash` included): rows printed under another version are
-# printed again.
-PRINTS_VERSION: Final = 3
+# lane's `Definition.head_hash` and `docless_own_hash` included): rows printed under
+# another version are printed again.
+PRINTS_VERSION: Final = 4
 
 
 class Prints(NamedTuple):

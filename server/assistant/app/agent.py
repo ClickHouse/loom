@@ -10,6 +10,7 @@ import time
 import uuid
 from collections.abc import AsyncGenerator, AsyncIterator
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Any, Final, Literal
 
 from server.assistant.api.models import NO_OPTIONS, AskOptions
@@ -17,12 +18,12 @@ from server.assistant.app import catalogue, prompt_cache, service
 from server.assistant.app.catalogue import CatalogueRead
 from server.assistant.app.search_results import documents
 from server.assistant.app.tools import Receipt, Tools
-from server.assistant.domain import context, corpus
-from server.assistant.domain.instructions import corpus_block
+from server.assistant.domain import context, corpus, corpus_context, instructions
 from server.assistant.domain.steps import Step, step_of
 from server.code.app.history import holds_tracker_records
 from server.core import cut_deadline
 from server.core.ch import set_query_tag
+from server.core.datetimes import utc_now
 from server.core.errors import AssistantUpstreamError
 from server.llm import agent as models
 from server.llm import endpoint_posture
@@ -395,44 +396,92 @@ def _arguments(call: models.ToolCall, offered: set[str], seen: set[str]) -> dict
 
 
 def _messages(
-    instructions: str, history: list[dict[str, str]], asker: str, options: AskOptions
+    system: str,
+    history: list[dict[str, str]],
+    asker: str,
+    options: AskOptions,
+    now: datetime,
 ) -> list[dict[str, Any]]:
-    """The answer's opening messages: `instructions` as the system block (with the
-    tools, the prefix the provider caches), the history, then the question, which opens
-    with the asker line and ends with any length hint, so neither moves the cached
-    prefix."""
+    """The answer's opening messages: its system block (with the tools, the prefix the
+    provider caches), the history, then the question, which opens with the asker line and
+    ends with any length hint and the current time (`now`), so none of them moves the
+    cached prefix."""
     asked = history[-1]
     content = f"Caller context: {asker}\n\n{asked['content']}"
     if options.answer_chars is not None:
         # Clamped to the output bound, so a large hint never steers the answer past it.
         hint = min(options.answer_chars, settings.assistant_max_output_chars)
         content += f"\n\nWrite about {hint} characters."
+    content += f"\n\n{corpus_context.time_line(now)}"
     return [
-        {"role": "system", "content": instructions},
+        {"role": "system", "content": system},
         *history[:-1],
         {**asked, "content": content},
     ]
 
 
 async def _mode(
-    tools: Tools, history: list[dict[str, str]], instructions: str, state: State
+    tools: Tools,
+    history: list[dict[str, str]],
+    instructed: str,
+    state: State,
+    *,
+    reader_digest: str,
+    mirrored: bool,
 ) -> tuple[context.Plan, frozenset[str], str]:
     """The answer's host plan, the ops it is offered and its system block, as its
     namespace's catalogue decides: in corpus mode the plan of the newest question alone
-    (`corpus.plan`), the corpus roster, and the instructions followed by the corpus
-    block; otherwise `context`'s plan and roster and the instructions alone. Records the
-    catalogue, the mode and the plan's ops on `state`."""
-    state.catalogue = await catalogue.read(tools, [tools.namespace])
+    (`corpus.plan`), the corpus roster, and the corpus system block (`_corpus_system`);
+    otherwise `context`'s plan and roster and the instructions alone, followed by a line
+    saying the catalogue could not be read when it could not. The catalogue is read as
+    `reader_digest` names the reader, under a token that reads mirrored documents when
+    `mirrored` (`catalogue.read`). Records the catalogue, the mode and the plan's ops on
+    `state`."""
+    state.catalogue = await catalogue.read(
+        tools, [tools.namespace], reader_digest=reader_digest, mirrored=mirrored
+    )
     state.corpus = catalogue.corpus_of(state.catalogue)
     questions = [m["content"] for m in history if m["role"] == "user"]
     if state.corpus:
         plan, roster = corpus.plan(questions[-1]), corpus.ROSTER
-        named = {op: tools.name_of(op) for op in ("search.query", "knowledge.get")}
-        system = f"{instructions}\n\n{corpus_block(named)}"
+        system = await _corpus_system(tools, instructed, state.catalogue)
     else:
-        plan, roster, system = context.initial(questions), context.ROSTER, instructions
+        plan, roster = context.initial(questions), context.ROSTER
+        unread = state.catalogue.failed
+        system = f"{instructed}\n\n{corpus_context.CATALOGUE_UNREAD}" if unread else instructed
     state.planned = [op for op, _ in plan]
     return plan, roster, system
+
+
+async def _corpus_system(tools: Tools, instructed: str, read: CatalogueRead) -> str:
+    """A corpus answer's system block: the instructions, the corpus block naming each
+    tool as the answer offers it, the searchable cards of `read` within
+    `assistant_catalog_chars`, then the namespace's guide within `assistant_guide_chars`,
+    or a line saying it could not be read. Nothing in it varies per question or per
+    answer, and the catalogue only with what the caller may read. The catalogue's lines
+    and the guide are fenced as data under headings that say so, each with a nonce drawn
+    from the text it fences alone, so the block stays the same while they do."""
+    named = {op: tools.name_of(op) for op in ("search.query", "knowledge.get")}
+    searchable = [c for c in read.cards if c.get("type") in corpus.CORPUS_CARDS]
+    parts = [
+        instructed,
+        instructions.corpus_block(named),
+        corpus_context.render_catalogue(
+            searchable,
+            settings.assistant_catalog_chars,
+            more=read.more,
+            nonce_of=prompt_fence.new_nonce,
+        ),
+    ]
+    # Read once: the guide is read and rendered under the same bound, and a bound too
+    # small to hold a guide, 0 among them, leaves it out, unread and unnamed.
+    if (bound := settings.assistant_guide_chars) >= corpus_context.GUIDE_MIN_CHARS:
+        text = await catalogue.guide(tools.org, tools.namespace)
+        if text is None:
+            parts.append(corpus_context.GUIDE_UNREAD)
+        elif block := corpus_context.render_guide(text, bound, prompt_fence.new_nonce):
+            parts.append(block)
+    return "\n\n".join(parts)
 
 
 async def run(
@@ -444,18 +493,22 @@ async def run(
     state: State,
     *,
     reads_mirrors: bool = False,
+    reader_digest: str,
     options: AskOptions = NO_OPTIONS,
 ) -> AsyncGenerator[dict[str, Any]]:
     """The answer's host context, then its model turns and the tools they ask for. The
     tools of an answer whose token `reads_mirrors` serve the namespace's mirrored
     documents under it, from whichever mirror holds them when they read, so its turns
-    carry text no namespace names (`endpoint_posture.UNNAMED`). `options` are the
-    request's: a length hint ends the question, after the cached prefix.
+    carry text no namespace names (`endpoint_posture.UNNAMED`). `reader_digest` names who
+    the answer reads as, which keys the catalogue this process keeps (`catalogue.read`).
+    `options` are the request's: a length hint ends the question, after the cached
+    prefix, and the current time ends it after that.
 
     The namespace's catalogue decides the mode first (`_mode`): where it holds a document
     corpus, the answer plans from the newest question alone, is offered the corpus roster
-    and is told how to search and read documents after the instructions; otherwise it
-    plans and is offered tools as `context` says."""
+    and is told how to search and read documents, which sources it can search and what
+    the namespace's guide says, after the instructions; otherwise it plans and is offered
+    tools as `context` says."""
     set_query_tag("assistant.native")
     tools = Tools(org, namespace, token, state.run_id)
     state.receipts = tools.receipts
@@ -466,8 +519,15 @@ async def run(
     definition = service.current_definition()
     state.model = definition.model
     sends_search_results = definition.provider in models.SEARCH_RESULT_PROVIDERS
-    plan, roster, system = await _mode(tools, history, definition.instructions, state)
-    messages = _messages(system, history, asker, options)
+    plan, roster, system = await _mode(
+        tools,
+        history,
+        definition.instructions,
+        state,
+        reader_digest=reader_digest,
+        mirrored=reads_mirrors,
+    )
+    messages = _messages(system, history, asker, options, utc_now())
     # Built once and sent unchanged on every turn: the same tools in the same order.
     # Fixed here, before any tool result exists: nothing a result says adds a tool.
     descriptors = tools.descriptors(roster)

@@ -30,6 +30,7 @@ from server.code.app.search.shared import (
     page_plan,
 )
 from server.code.app.search.state import CodeSearchResult
+from server.code.app.search_cursor import ServedPool
 from server.code.app.search_legs import MODEL_LEG_MIN_MS, resolve_deadline_ms
 from server.code.app.spans import (
     code_span,
@@ -191,7 +192,7 @@ async def _code_search(input: CodeSearchInput) -> CodeSearchOutput:
             hit = await memo.get(org, ns, memo_key)
         if hit is not None:
             return await _replay_memo_hit(
-                hit, input, across, embedding_model=embedding_model, started=started
+                hit, input, across, embedding_model=embedding_model, started=started, scope=scope
             )
 
     res = await run_search(
@@ -377,7 +378,7 @@ async def _finish_search(
     )
 
     as_of = await across.after()
-    next_cursor = _issue_search_cursor(
+    next_cursor, pool = _issue_search_cursor(
         input,
         org,
         ns,
@@ -421,6 +422,7 @@ async def _finish_search(
         partial=res.partial,
         partial_reason=res.partial_reason,
     )
+    out._pool = pool
     # The history items hold the bound tracker's records: a watching caller learns the
     # tracker they were read from.
     if code_history.holds_tracker_records(res.history):
@@ -474,6 +476,7 @@ async def _replay_memo_hit(
     *,
     embedding_model: str,
     started: float,
+    scope: SearchScope,
 ) -> CodeSearchOutput:
     """A memo hit replayed with the current freshness block, traced and stamped on the span like
     a computed search."""
@@ -488,6 +491,7 @@ async def _replay_memo_hit(
         as_of=await across.after(),
         trace_run_id=trace_run_id,
     )
+    out._pool = _memo_pool(input, out, across, embedding_model=embedding_model, scope=scope)
     # The coverage is this call's, not the stored search's
     out.note = await embedding_coverage_note(across.repo, org, ns)
     # this call's own wall (the memo probe), not the stored computation's
@@ -526,6 +530,82 @@ async def _replay_memo_hit(
         memo_stale=bool(out.as_of.get("memo_stale")),
     )
     return out
+
+
+# What a search said of its confidence, which its pool keeps for the pages served from it.
+_POOL_CALIBRATION = (
+    "retrieval_risk",
+    "retrieval_confidence",
+    "route_agreement",
+    "calibration_explanation",
+    "top_similarity",
+    "score_explanation",
+)
+
+
+def _pool_calibration(answer: Any) -> dict[str, Any]:
+    """The calibration of `answer` (a search's result or a served answer) its pool keeps."""
+    return {name: getattr(answer, name) for name in _POOL_CALIBRATION}
+
+
+def _memo_pool(
+    input: CodeSearchInput,
+    out: CodeSearchOutput,
+    across: AsOfAcross,
+    *,
+    embedding_model: str,
+    scope: SearchScope,
+) -> ServedPool | None:
+    """The pool a memoized answer's units were served from, the head of it in its order:
+    the one its cursor names, or, for an answer whose pool held no more than its page,
+    which no cursor named, one of its own units, stored only when a cut needs it. None for
+    an answer served from no pool (an abstention, a symbol route's definitions) or with
+    the tier off."""
+    from server.code.app import search_cursor as paging
+
+    if not paging.enabled() or out.abstain or not out.results:
+        return None
+    if any(u.kind == "symbol" for u in out.results):
+        return None
+    ph = _search_params_hash(input, embedding_model)
+    route = out.route.removesuffix("+memo")
+    at = list(range(len(out.results)))
+    if out.next_cursor:
+        try:
+            fields = paging.decode(out.next_cursor, kind="s", params=ph)
+        except paging.CursorError:
+            return None
+        return ServedPool(
+            org=across.org,
+            ns=across.ns,
+            pool_id=str(fields["r"]),
+            params=ph,
+            indexed_commit=str(fields.get("c") or ""),
+            issued=int(fields["t"]),
+            at=at,
+            route=route,
+        )
+    payload = paging.search_pool_payload(
+        query=input.query,
+        route=route,
+        model=embedding_model,
+        params=ph,
+        served=len(out.results),
+        pool=list(out.results),
+        calibration=_pool_calibration(out),
+        degraded=[],
+        shipment=across.applied,
+    )
+    return ServedPool(
+        org=across.org,
+        ns=across.ns,
+        pool_id=f"{out.trace_run_id}.{paging.search_scope_digest(scope)}",
+        params=ph,
+        indexed_commit=str(out.as_of.get("memo_commit") or ""),
+        at=at,
+        route=route,
+        row=payload,
+    )
 
 
 def _units_tier(units: list[Any]) -> str:
@@ -575,18 +655,20 @@ def _issue_search_cursor(
     scope: SearchScope,
     degraded: Sequence[str] = (),
     shipment: str | None = None,
-) -> str:
-    """Store the ranked pool (fire-and-forget) and return the cursor for
-    the page after the served one; "" when nothing remains, the search
-    abstained (the agent was told to grep), the route ranked no pool
-    (symbol routes) or the tier is off. `shipment`: `AsOfAcross.applied` of the
-    search, kept with the pool."""
+) -> tuple[str, ServedPool | None]:
+    """The cursor for the page after the served one, the ranked pool stored for it
+    (fire-and-forget), and the pool the served units came from, where a reply budget's
+    cut continues (`search_cursor.ServedPool`). The cursor is "" when nothing remains,
+    and the pool is then held unstored, for a cut to store. Neither for a search that
+    abstained (the agent was told to grep), a route that ranked no pool (symbol routes)
+    or with the tier off. `shipment`: `AsOfAcross.applied` of the search, kept with the
+    pool."""
     from server.code.app import search_cursor as paging
 
     pool = list(getattr(res, "pool", []) or [])
     served = len(res.units)
-    if not paging.enabled() or res.abstain or res.failure_reason or len(pool) <= served:
-        return ""
+    if not paging.enabled() or res.abstain or res.failure_reason or not pool:
+        return "", None
     ph = _search_params_hash(input, embedding_model)
     # Older replicas carry the opaque pool id through to the next cursor.
     pool_id = f"{run_id}.{paging.search_scope_digest(scope)}"
@@ -597,28 +679,24 @@ def _issue_search_cursor(
         params=ph,
         served=served,
         pool=pool,
-        calibration={
-            "retrieval_risk": res.retrieval_risk,
-            "retrieval_confidence": res.retrieval_confidence,
-            "route_agreement": res.route_agreement,
-            "calibration_explanation": res.calibration_explanation,
-            "top_similarity": res.top_similarity,
-            "score_explanation": res.score_explanation,
-        },
+        calibration=_pool_calibration(res),
         degraded=list(degraded),
         shipment=shipment,
     )
-    paging.put_pool(
-        org,
-        ns,
-        paging.pool_key("s", pool_id),
-        payload,
+    held = paging.ServedPool(
+        org=org,
+        ns=ns,
+        pool_id=pool_id,
+        params=ph,
         indexed_commit=indexed_commit,
+        # The served units are the head of the pool, in its order.
+        at=list(range(served)),
         route=res.route,
+        row=payload,
     )
-    return paging.encode(
-        kind="s", run_id=pool_id, offset=served, params=ph, indexed_commit=indexed_commit
-    )
+    if len(pool) <= served:
+        return "", held
+    return held.cursor_from(served), held
 
 
 async def _serve_search_page(
@@ -740,43 +818,53 @@ async def _serve_search_page(
     # by the state that block was made from, after the page's own reads: a shipment that
     # reached its end while the page was read is one applied since the pool was ranked
     last = across.applied_after
-    return (
-        CodeSearchOutput(
-            results=units,
-            next_cursor=next_cursor,
-            has_more=has_more,
-            route=route,
-            as_of=paging.disclose(
-                as_of,
-                page_commit=str(row["indexed_commit"] or ""),
-                offset=offset,
-                fallback="",
-                # a pool an earlier build ranked carries no shipment and is not judged by it
-                applied_since=payload.get("shipment", last) != last,
-            ),
-            retrieval_risk=calib.get("retrieval_risk") or "low",
-            retrieval_confidence=float(calib.get("retrieval_confidence") or 0.0),
-            route_agreement=float(calib.get("route_agreement") or 0.0),
-            calibration_explanation=str(calib.get("calibration_explanation") or ""),
-            tokens_returned=tokens,
-            score_explanation=str(calib.get("score_explanation") or "") + ", page=pool",
-            retrieval_work=with_stage_ms(
-                {
-                    "lexical_queries": 0,
-                    "vector_queries": 0,
-                    "symbol_queries": 0,
-                    "embedding_calls": 0,
-                    "page_read": 1,
-                    "body_rows": len(rows),
-                    "excluded_units": max(0, next_offset - offset - len(entries)),
-                }
-            ),
-            trace_run_id=trace_run_id,
-            top_similarity=float(calib.get("top_similarity") or 0.0),
+    page = CodeSearchOutput(
+        results=units,
+        next_cursor=next_cursor,
+        has_more=has_more,
+        route=route,
+        as_of=paging.disclose(
+            as_of,
+            page_commit=str(row["indexed_commit"] or ""),
+            offset=offset,
+            fallback="",
+            # a pool an earlier build ranked carries no shipment and is not judged by it
+            applied_since=payload.get("shipment", last) != last,
         ),
-        "",
-        offset,
+        retrieval_risk=calib.get("retrieval_risk") or "low",
+        retrieval_confidence=float(calib.get("retrieval_confidence") or 0.0),
+        route_agreement=float(calib.get("route_agreement") or 0.0),
+        calibration_explanation=str(calib.get("calibration_explanation") or ""),
+        tokens_returned=tokens,
+        score_explanation=str(calib.get("score_explanation") or "") + ", page=pool",
+        retrieval_work=with_stage_ms(
+            {
+                "lexical_queries": 0,
+                "vector_queries": 0,
+                "symbol_queries": 0,
+                "embedding_calls": 0,
+                "page_read": 1,
+                "body_rows": len(rows),
+                "excluded_units": max(0, next_offset - offset - len(entries)),
+            }
+        ),
+        trace_run_id=trace_run_id,
+        top_similarity=float(calib.get("top_similarity") or 0.0),
     )
+    # Where each served unit stands in the pool, which a cut of this page continues in.
+    at = {str(entry.get("id") or ""): i for i, entry in enumerate(pool[offset:next_offset], offset)}
+    if all(u.unit_id in at for u in units):
+        page._pool = ServedPool(
+            org=org,
+            ns=ns,
+            pool_id=pool_id,
+            params=ph,
+            indexed_commit=str(row["indexed_commit"] or ""),
+            issued=int(fields["t"]),
+            at=[at[u.unit_id] for u in units],
+            route=str(payload.get("route") or ""),
+        )
+    return page, "", offset
 
 
 async def _page_by_research(
@@ -811,6 +899,9 @@ async def _page_by_research(
         remaining_token_budget(budget, history_tokens),
         bodies=plan.bodies,
     )
+    if isinstance(out._pool, ServedPool):
+        # The slice served stands where the offset put it in the pool searched again.
+        out._pool.at = out._pool.at[offset : offset + len(out.results)]
     out.tokens_returned += history_tokens
     if offset:
         # the pick's word and its cause sentence are of the first units, on the first page

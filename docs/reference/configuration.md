@@ -94,6 +94,8 @@ Native assistant admission, tool and model budgets.
 | `LOOM_ASSISTANT_PROMPT_CACHE_TTL` | `'1h' \| '5m'` | `'5m'` | live | How long the provider keeps a marked prefix: `5m` (its default, sent as no ttl) or `1h`; a model that refused the ttl is sent none. |
 | `LOOM_ASSISTANT_PROMPT_CACHE_WAIT_S` | `float` | `10.0` | live | Seconds an answer's first model call waits, at most, for the answer writing the same prompt prefix to the provider's cache to begin its response; 0 sends at once. |
 | `LOOM_ASSISTANT_TURN_KEY_WINDOW_S` | `int` | `3600` | live | Seconds a completed answer's turn key keeps refusing a repeat of its question, at most the idempotency store's 24 h row lifetime, so its marker expires with the row. |
+| `LOOM_ASSISTANT_CATALOG_CHARS` | `int` | `12000` | live | Characters of the source catalogue in a corpus answer's system block; past it, item descriptions, then item names, then counts and dates are left out, and a line says so. |
+| `LOOM_ASSISTANT_GUIDE_CHARS` | `int` | `8000` | live | Characters of the namespace guide in a corpus answer's system block, its heading and fence included, cut at a line break with a note when longer; 0, or a bound too small to hold the heading and the fence, leaves the guide out. |
 | `LOOM_ANSWER_JUDGE_MAX_INPUT_TOKENS` | `int` | `32000` | live | The online answer judge's input token budget, which its fingerprint names (`answer_judge.fingerprint_in_force`). |
 
 ## Auth

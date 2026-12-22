@@ -218,7 +218,9 @@ async def test_an_answer_is_cut_at_its_ttl_and_its_tool_calls_see_that_cut(
     monkeypatch.setattr(runtime, "_afford", _afford)
     monkeypatch.setattr(agent, "run", _run)
     monkeypatch.setattr(runtime, "_ended", _ended)
-    ticket = runtime.Ticket(org="o", namespace="n", token="t", slot=0, asker="")
+    ticket = runtime.Ticket(
+        org="o", namespace="n", token="t", slot=0, asker="", reader_digest="reader"
+    )
     answer = runtime.Answer()
     started = loop.time()
     chunks = runtime._stream(ticket, [], answer, live=False, options=NO_OPTIONS)
@@ -263,7 +265,9 @@ async def test_an_answer_whose_step_outlives_its_ttl_is_cut_at_its_state_s_end(
     monkeypatch.setattr(settings, "assistant_answer_ttl_s", 90)
     monkeypatch.setattr(runtime, "_afford", _afford)
     monkeypatch.setattr(agent, "run", _run)
-    ticket = runtime.Ticket(org="o", namespace="n", token="t", slot=0, asker="")
+    ticket = runtime.Ticket(
+        org="o", namespace="n", token="t", slot=0, asker="", reader_digest="reader"
+    )
     answer = runtime.Answer()
     with idle_time(loop, clock):
         with pytest.raises(AssistantUpstreamError) as cut:
