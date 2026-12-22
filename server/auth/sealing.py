@@ -63,9 +63,9 @@ async def unwrap_once(*, backoff: bool = True) -> None:
     on stdout hold the root. Anything else leaves it unavailable, and the next refresh waits
     the next step of the backoff. With `backoff=False`, for a try ahead of the boot's own
     (`boot.require_embedder_before_enrolling`), a failure is not counted and the next
-    refresh tries at once, unless the key manager did not answer within the bound: a hung
-    one holds the boot once, not twice. One run at a time per process. Logs the exit
-    status only, never the command's output."""
+    refresh tries at once, unless the key manager did not answer within the bound: that is
+    counted, so the next refresh waits the first backoff step. One run at a time per
+    process. Logs the exit status only, never the command's output."""
     global _unwrap_lock, _failures, _retry_at
     if settings.sealing_secret or not settings.sealing_kms_key or sealing_root():
         return

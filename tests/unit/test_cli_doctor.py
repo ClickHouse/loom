@@ -481,14 +481,21 @@ def test_the_doctor_does_not_check_a_saved_configuration_its_secret_does_not_ope
 
 
 @pytest.mark.doctor_models_read
+@pytest.mark.parametrize(
+    "refusal",
+    ["", "the root LOOM_SEALING_KMS_KEY unwraps equals LOOM_JWT_SECRET"],
+    ids=["not-unwrapped", "root-refused"],
+)
 def test_a_saved_configuration_under_a_sealing_root_not_unwrapped_leaves_which_serves_unread(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, refusal: str
 ) -> None:
     """A server holds model work while the key manager has not unwrapped the sealing root a
     saved configuration is sealed under, so which embedder serves is not known: the doctor
     grades it as a read of which serves that failed, naming why, on the embedder line and
-    the session line. Fails with the 503 stopping the doctor, or graded as an envelope no
-    root opens."""
+    the session line, and names the refusal where the root the key manager answered is
+    refused. Fails with the 503 stopping the doctor, graded as an envelope no root opens,
+    or a refused root blamed on the key manager."""
+    from server.auth import sealing
     from server.cli import doctor
     from server.core.secrets_at_rest import SealingUnavailable
     from server.insights.app import provider_credentials
@@ -501,7 +508,8 @@ def test_a_saved_configuration_under_a_sealing_root_not_unwrapped_leaves_which_s
         raise SealingUnavailable()
 
     monkeypatch.setattr(provider_credentials, "open_configuration", sealed)
-    why = str(SealingUnavailable())
+    monkeypatch.setattr(sealing, "configuration_refusal", lambda: refusal)
+    why = refusal or str(SealingUnavailable())
     assert doctor._doctor_models_served() == doctor._Served(None, unread=why)
     lines = {n: (g, d) for n, g, d in doctor._problem_checks(doctor._doctor_problems())}
     grade, detail = lines["problem:embedder_key_missing"]

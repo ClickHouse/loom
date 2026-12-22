@@ -1310,6 +1310,29 @@ def test_a_configuration_held_sealed_grades_the_environments_embedder_as_unread(
     assert (unread in missing["message"]) == held
 
 
+def test_a_configuration_held_behind_a_refused_root_names_the_refusal(
+    health_client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Where the root the key manager answered is refused (one equal to LOOM_JWT_SECRET),
+    the configuration stays held sealed, and the warn names that refusal, as the
+    `sealing_root` problem does, not a key manager that did not answer. Fails with the
+    unread reason left at `SealingUnavailable`'s."""
+    from server.auth import sealing
+    from server.insights.app import provider_runtime
+    from server.settings import settings
+
+    refusal = "the root LOOM_SEALING_KMS_KEY unwraps equals LOOM_JWT_SECRET"
+    monkeypatch.setattr(settings, "embedding_model", "text-embedding-3-small")
+    monkeypatch.setattr("server.embedding.embedder.provider_key", lambda p: "")
+    monkeypatch.setattr("server.embedding.embedder.gateway.keyless", lambda: False)
+    monkeypatch.setattr(provider_runtime, "_sealed_held", "c2")
+    monkeypatch.setattr(sealing, "configuration_refusal", lambda: refusal)
+    body = health_client.get("/v1/health").json()
+    [missing] = [p for p in body["problems"] if p["code"] == "embedder_key_missing"]
+    assert missing["severity"] == "warn"
+    assert f"could not be read ({refusal})" in missing["message"]
+
+
 @pytest.mark.parametrize("held", [False, True], ids=["applied", "held-sealed"])
 def test_a_configuration_held_sealed_grades_the_environments_fake_as_a_warn(
     health_client: TestClient, monkeypatch: pytest.MonkeyPatch, held: bool

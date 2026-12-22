@@ -1383,6 +1383,7 @@ def _doctor_models_served() -> _Served:
     deployment's runtime overrides are adopted first (`_doctor_overrides`), whichever doctor
     line asks first: it grades as a running server's configuration refresh does, while a
     boot checks before it adopts them."""
+    from server.auth import sealing
     from server.core.secrets_at_rest import SealingUnavailable
     from server.insights.app.provider_credentials import open_configuration
     from server.insights.app.provider_runtime import gateway_refusal, setup_embedder
@@ -1399,7 +1400,8 @@ def _doctor_models_served() -> _Served:
     except ValueError:
         return _Served(False)
     except SealingUnavailable as e:
-        return _Served(None, unread=str(e))
+        # A root the key manager answered that is refused says why, as `sealing_root` does.
+        return _Served(None, unread=sealing.configuration_refusal() or str(e))
     if refusal := gateway_refusal(setup):
         return _Served(True, refused=refusal)
     return _Served(False, setup_embedder(setup))

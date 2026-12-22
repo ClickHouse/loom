@@ -2155,7 +2155,8 @@ async def require_embedder_before_enrolling(ch: Any) -> None:
     does not open, or a reset whose embedding settings differ from the environment's.
     The committed envelope may be sealed under a sealing root, which the key manager is
     asked to unwrap first (`sealing.unwrap_once`), a failure left uncounted so the boot's
-    sealing refresh after enrolling asks again at once. Return otherwise; rows that cannot
+    sealing refresh after enrolling asks again at once, unless the key manager did not
+    answer within the bound, which counts. Return otherwise; rows that cannot
     be read, and an envelope sealed under a root the key manager does not unwrap, leave the
     refusal to `require_embedder`, which stays the authority: a configuration committed
     after this read decides there.

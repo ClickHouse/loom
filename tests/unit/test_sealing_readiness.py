@@ -155,18 +155,21 @@ def test_a_key_manager_root_equal_to_the_signing_root_is_refused(
     assert result.reason in problem.message
 
 
+@pytest.mark.parametrize("backoff", [True, False], ids=["counted", "ahead-of-the-boot"])
 def test_a_hung_key_manager_is_stopped_and_the_next_unwrap_waits_its_backoff(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, backoff: bool
 ) -> None:
     """Many refreshes (one per source turn, one per keyring interval) call a failing key
-    manager once per backoff step, not once each."""
+    manager once per backoff step, not once each. A key manager that did not answer within
+    the bound is counted on the try ahead of the boot's own too (`backoff=False`), so the
+    boot's refresh waits that step instead of holding the boot a second bound."""
     _key_manager(monkeypatch, "import time; time.sleep(30)")
     monkeypatch.setattr(sealing, "_UNWRAP_TIMEOUT_S", 0.2)
     clock = [1000.0]
     # The module's clock only: the event loop keeps its own, which the timeout runs on.
     monkeypatch.setattr(sealing, "time", SimpleNamespace(monotonic=lambda: clock[0]))
     started = time.monotonic()
-    asyncio.run(sealing.unwrap_once())
+    asyncio.run(sealing.unwrap_once(backoff=backoff))
     assert time.monotonic() - started < 10
     assert sealing_state() == "unavailable"
     calls: list[int] = []
@@ -202,32 +205,6 @@ def test_a_try_ahead_of_the_boots_leaves_the_boots_own_try_to_run(
     _key_manager(monkeypatch, f"print({ROOT!r})")
     asyncio.run(sealing.refresh())
     assert sealing_state() == ("unavailable" if backoff else "ready")
-
-
-def test_a_try_ahead_of_the_boots_counts_a_key_manager_that_did_not_answer(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A key manager that did not answer within the bound is counted on the try ahead of the
-    boot's own too, so the boot's refresh waits its backoff step instead of holding the boot
-    a second bound. Fails when the uncounted try leaves that refresh to run it again."""
-    _key_manager(monkeypatch, "import time; time.sleep(30)")
-    monkeypatch.setattr(sealing, "_UNWRAP_TIMEOUT_S", 0.2)
-    clock = [1000.0]
-    monkeypatch.setattr(sealing, "time", SimpleNamespace(monotonic=lambda: clock[0]))
-    asyncio.run(sealing.unwrap_once(backoff=False))
-    assert sealing_state() == "unavailable"
-    calls: list[int] = []
-
-    async def answered() -> str:
-        calls.append(1)
-        return ROOT
-
-    monkeypatch.setattr(sealing, "_unwrapped", answered)
-    asyncio.run(sealing.refresh())
-    assert calls == []
-    clock[0] += sealing._BACKOFF_S[0]
-    asyncio.run(sealing.refresh())
-    assert (calls, sealing_state()) == ([1], "ready")
 
 
 def test_a_cancelled_unwrap_stops_the_key_manager(monkeypatch: pytest.MonkeyPatch) -> None:
