@@ -1445,7 +1445,7 @@ def _collect(batches: list[list[dict[str, Any]]]) -> Any:
 def test_past_the_queue_bound_an_answers_rows_are_dropped_and_counted(
     monkeypatch: pytest.MonkeyPatch, written: list[list[dict[str, Any]]]
 ) -> None:
-    monkeypatch.setattr(read_batch, "_MAX_QUEUED_ROWS", 1)
+    monkeypatch.setattr(read_batch, "MAX_QUEUED_ROWS", 1)
 
     def two() -> None:
         rr.note_memory("n", "a", version=1, sha256=SHA)
@@ -1607,7 +1607,7 @@ def test_each_kind_of_loss_is_logged_at_most_once_a_minute_with_its_total(
         rr.note_memory("n", "b", version=2, sha256=SHA)
 
     monkeypatch.setattr(rr.RECEIPTS, "insert", _down)
-    monkeypatch.setattr(read_batch, "_MAX_QUEUED_ROWS", 1)
+    monkeypatch.setattr(read_batch, "MAX_QUEUED_ROWS", 1)
     fits, too_many = _op(_note_k), _op(two)
 
     def lose() -> None:

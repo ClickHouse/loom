@@ -597,7 +597,9 @@ async def _handled_within_budget(
     that does not fit its budget or whose receipts must be committed first and were not
     once its post-handler rows are written, answer as the handler's failure
     (`_handler_failed`); a success's telemetry and ledger row follow the fit, so a refused
-    reply counts in no search metric, as over HTTP, and the row records the cut."""
+    reply counts in no search metric, as over HTTP, and the row records the cut. Either
+    row's time counts the commit of the receipts the call held (`held_commit_ms`), as a
+    direct read's counts the commit inside its handler."""
     op, arguments, auth, request_id = call.op, call.arguments, call.auth, call.request_id
 
     def failed(e: BaseException, elapsed_ms: int) -> dict[str, Any]:
@@ -636,7 +638,8 @@ async def _handled_within_budget(
         try:
             response = await _success_response(call, result, elapsed_ms, idem, mentor_hint)
         except (ReplyBudgetTooSmallError, ReceiptsUnavailable) as e:
-            return failed(e, elapsed_ms)
+            return failed(e, elapsed_ms + read_receipts.held_commit_ms())
+        elapsed_ms += read_receipts.held_commit_ms()
     _record_success_telemetry(call, result)
     _emit_success(op, arguments, elapsed_ms, request_id, result)
     return response

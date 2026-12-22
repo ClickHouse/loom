@@ -1820,8 +1820,8 @@ class BackendUnavailableError(LoomServerError):
     A read that `audit_reads_required` covers answers it with `reason:
     "read_receipts_unavailable"` and a 5 s wait when its read receipts could not be
     committed before the reply (the receipt store, or a majority of the receipt table's
-    replicas, did not confirm them, or an older replica could not erase them yet): nothing
-    was served, so resend the read.
+    replicas, did not confirm them, or not every live replica is known to be able to erase
+    them yet): nothing was served, so resend the read.
 
     The router sends the code without raising this class; on an operator change it means
     the change may have been made.

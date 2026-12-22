@@ -923,8 +923,9 @@ async def _finish_success(
     budget and the receipts of what it carries; then the ledger row (which ticks the
     request metrics and records the cut), the retrieval-quality metrics and the op.ok log
     line. A body that does not fit its budget is refused with its ledger row, and so is a
-    read whose receipts must be committed before the reply and were not. Returns the
-    response body."""
+    read whose receipts must be committed before the reply and were not. Either row's time
+    counts the commit of the receipts the call held (`held_commit_ms`), as a direct read's
+    counts the commit inside its handler. Returns the response body."""
     request_id, raw_body, auth, identity = call.request_id, call.raw_body, call.auth, call.identity
     from server.observability import metrics as _metrics
 
@@ -959,7 +960,7 @@ async def _finish_success(
             op,
             request_id,
             raw_body,
-            elapsed_ms,
+            elapsed_ms + read_receipts.held_commit_ms(),
             success=False,
             error_code=refused.code,
             error=refused,
@@ -968,6 +969,7 @@ async def _finish_success(
         raise HTTPException(
             refused.status_code, detail=detail, headers=refused.headers()
         ) from refused
+    elapsed_ms += read_receipts.held_commit_ms()
 
     _emit_event(
         op,

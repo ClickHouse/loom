@@ -9,8 +9,9 @@ the warnings of a change (`settings_changes.change`), the settings list's `notic
 - `fleet_not_ready`: `audit_reads_required` other than `off` is in force while a live
   process may run a release that ignores it (`setting_gates`), as a value set in a
   process's environment can be, or after a rollback.
-- `advice_unavailable`: the replica layout could not be read, or the settings list's
-  reads of the notices failed or ran past their bound, so the first one is unknown.
+- `advice_unavailable`: the replica layout could not be read, so the first notice is
+  unknown; or the settings list's reads of the notices failed or ran past their bound, so
+  neither the fleet's release nor the layout is known, and the notice says so.
 """
 
 from __future__ import annotations
@@ -39,6 +40,11 @@ REPLICA_DOWN_TEXT = (
 SHAPE_UNREAD_TEXT = (
     "{setting}={value}: the ClickHouse replica layout could not be read, so whether one "
     "replica's loss refuses every read it covers is not known."
+)
+NOTICES_UNREAD_TEXT = (
+    "{setting}={value}: its notices could not be read, so whether every live process runs "
+    "the release that applies it, and whether one replica's loss refuses every read it "
+    "covers, are not known."
 )
 FLEET_TEXT = (
     "{setting}={value} is in force, and not every live process is known to run the "
@@ -89,14 +95,18 @@ async def standing(
 async def standing_within(timeout_s: float) -> list[dict[str, Any]]:
     """`standing` for this process's values, or the `advice_unavailable` notice when its
     reads raise or run past `timeout_s` while `audit_reads_required` is not "off": a
-    value in force is never shown without a notice because the reads behind it failed."""
+    value in force is never shown without a notice because the reads behind it failed.
+    Either read may be the one that failed, so the notice names both the fleet's release
+    and the replica layout as unknown."""
     try:
         async with asyncio.timeout(timeout_s):
             return await standing()
     except Exception as e:  # noqa: BLE001 — an unread notice says so, never fails the list
         log.info("settings: notices unread: %s", error_summary(e))
         required = settings.audit_reads_required
-        return [] if required == "off" else [_unread(AUDIT_READS_REQUIRED_SETTING, required)]
+        if required == "off":
+            return []
+        return [_unread(AUDIT_READS_REQUIRED_SETTING, required, NOTICES_UNREAD_TEXT)]
 
 
 async def _receipt_layout(name: str, value: Any, ch: _CHClient | None) -> list[dict[str, Any]]:
@@ -114,10 +124,10 @@ async def _receipt_layout(name: str, value: Any, ch: _CHClient | None) -> list[d
     return [{"code": "receipts_refused_while_replica_down", "setting": name, "text": text}]
 
 
-def _unread(name: str, value: Any) -> dict[str, Any]:
-    """The notice of `name`=`value` when the replica layout was not read, so what one
-    replica's loss means for it is not known."""
-    text = SHAPE_UNREAD_TEXT.format(setting=name, value=value)
+def _unread(name: str, value: Any, template: str = SHAPE_UNREAD_TEXT) -> dict[str, Any]:
+    """The notice of `name`=`value` when what `template` names was not read: the replica
+    layout by default, so what one replica's loss means for it is not known."""
+    text = template.format(setting=name, value=value)
     return {"code": "advice_unavailable", "setting": name, "text": text}
 
 

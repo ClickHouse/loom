@@ -122,8 +122,8 @@ each cause but one, at most once a minute:
 
 - `read receipts not committed to <table>`: no quorum or the store did not confirm the
   insert, with the ClickHouse error;
-- `read receipts not written`: a live replica is older than the receipts' migration, or
-  the list of live replicas was not read;
+- `read receipts not written: … (the read was refused)`: a live replica is older than
+  the receipts' migration, or the list of live replicas was not read;
 - `read receipts of <op> not recorded (the read was refused`: the rows could not be built.
 
 A read refused because too many of the process's receipts already waited on their commit

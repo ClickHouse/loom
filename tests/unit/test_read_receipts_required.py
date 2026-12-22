@@ -322,17 +322,31 @@ def test_a_quorum_timeout_refuses_the_read_after_one_attempt(
 
 
 def test_a_covered_read_is_refused_while_a_replica_cannot_erase_its_receipts(
-    stored: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+    stored: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
+    """Fails too when the running total of served answers not recorded counts the refused
+    read, which served nothing, or the gate's line does not say the read was refused."""
     monkeypatch.setattr(
         instances, "live_rows", lambda: [{"schema_version": store.MIGRATION_V2 - 1}]
     )
-    with pytest.raises(ReceiptsUnavailable) as refused:
+    with (
+        caplog.at_level(logging.WARNING, logger=rr.__name__),
+        pytest.raises(ReceiptsUnavailable) as refused,
+    ):
         _read(auth_shapes("b1")["own"])
     assert receipt_commit.BEHIND in refused.value.message
     assert stored.committed == [] and stored.queued == [] and stored.refused == [store.TABLE]
+    assert rr._unrecorded == 0
+    assert [r.getMessage() for r in caplog.records if r.name == rr.__name__] == [
+        f"read receipts not written: a live replica is older than migration {store.MIGRATION_V2} "
+        "(the read was refused)"
+    ]
     # the gate is asked for an answer with rows only
     assert _read(auth_shapes("b1")["own"], _op(lambda: None, "none")) == "none"
+    # a served answer the closed gate leaves without receipts is counted
+    monkeypatch.setattr(settings, "read_receipts_enabled", True)
+    _read(person())
+    assert rr._unrecorded == 1
 
 
 def test_a_covered_read_whose_receipts_cannot_be_built_is_refused(
@@ -358,11 +372,75 @@ def test_a_covered_read_whose_receipts_cannot_be_built_is_refused(
 def test_past_the_rows_waiting_in_this_process_a_read_is_refused_at_once(
     stored: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(read_batch, "_MAX_QUEUED_ROWS", 0)
+    monkeypatch.setattr(read_batch, "MAX_QUEUED_ROWS", 0)
     with pytest.raises(ReceiptsUnavailable) as refused:
         _read(auth_shapes("b1")["own"])
     assert receipt_commit.TOO_MANY in refused.value.message
     assert stored.committed == [] and stored.waits == []
+
+
+@pytest.mark.parametrize("held", [False, True])
+def test_the_commit_runs_on_the_requests_context(
+    stored: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, held: bool
+) -> None:
+    """Fails when a covered read's commit, direct or held for a reply budget, runs outside
+    the request's context: its statement would carry no query tag and no request id, so
+    it would count in no ledger row."""
+    from server.core.ch import current_query_tag, set_query_tag
+    from server.core.logging_config import request_id_var
+
+    seen: list[tuple[str, str | None]] = []
+
+    async def insert_committed(_table: str, _rows: list[dict[str, Any]], **_kw: Any) -> None:
+        seen.append((current_query_tag(), request_id_var.get()))
+
+    monkeypatch.setattr(store, "insert_committed", insert_committed)
+    op = _memory_op("a")
+
+    async def go() -> None:
+        set_query_tag("op:memory.search")
+        request_id_var.set("req-1")
+        await op(_INPUT)
+        await rr.flush_deferred({"results": [{"memory_key": "a"}]})
+
+    if held:
+        _budgeted(auth_shapes("b1")["own"], go)
+    else:
+        _read(auth_shapes("b1")["own"], lambda _input: go())
+    assert seen == [("op:memory.search", "req-1")]
+
+
+def test_a_held_commit_is_timed_refused_or_not(
+    stored: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the time a held answer's commit waited is not kept for the ledger row,
+    whether the commit succeeds or refuses the read: a read under a reply budget would
+    record a shorter latency than the same read answered directly."""
+    outcomes: list[Exception | None] = [None, RuntimeError("quorum not reached")]
+
+    async def slow(_table: str, _rows: list[dict[str, Any]], **_kw: Any) -> None:
+        await asyncio.sleep(0.05)
+        if failure := outcomes.pop(0):
+            raise failure
+
+    monkeypatch.setattr(store, "insert_committed", slow)
+    op = _memory_op("a")
+    waited: list[int] = []
+
+    async def go() -> None:
+        assert rr.held_commit_ms() == 0
+        await op(_INPUT)
+        await rr.flush_deferred({"results": [{"memory_key": "a"}]})
+        waited.append(rr.held_commit_ms())
+        await op(_INPUT)
+        with pytest.raises(ReceiptsUnavailable):
+            await rr.flush_deferred({"results": [{"memory_key": "a"}]})
+        waited.append(rr.held_commit_ms())
+
+    _budgeted(auth_shapes("b1")["own"], go)
+    # each insert waits 50 ms; the refused flush's wait adds to the first
+    assert waited[0] >= 45 and waited[1] - waited[0] >= 45
+    assert rr.held_commit_ms() == 0, "outside the request nothing is held"
 
 
 def test_an_op_run_inside_another_commits_nothing_itself(stored: SimpleNamespace) -> None:
@@ -438,7 +516,8 @@ def test_over_http_a_refused_read_answers_503_with_a_retry_hint_and_no_reply(
     stored: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when a read whose receipts were not committed is answered over HTTP, directly
-    or after its reply was fitted to a budget, or its refusal carries no retry hint."""
+    or after its reply was fitted to a budget, its refusal carries no retry hint, or its
+    ledger row leaves out the commit's wait on either path."""
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
 
@@ -473,7 +552,15 @@ def test_over_http_a_refused_read_answers_503_with_a_retry_hint_and_no_reply(
         return [Item(MEMORY, row.namespace, row.pattern_id) for row in out.rows]
 
     async def down(_table: str, _rows: list[dict[str, Any]], **_kw: Any) -> None:
+        await asyncio.sleep(0.05)
         raise RuntimeError("quorum not reached")
+
+    latencies: list[int] = []
+    emit = http._emit_event
+
+    def emitted(op: Any, request_id: str, raw_body: Any, latency_ms: int, **kw: Any) -> None:
+        latencies.append(latency_ms)
+        emit(op, request_id, raw_body, latency_ms, **kw)
 
     op = OPERATIONS_BY_NAME["blacklist.list"]
 
@@ -490,6 +577,7 @@ def test_over_http_a_refused_read_answers_503_with_a_retry_hint_and_no_reply(
     monkeypatch.setattr(authz, "_lookup_grant", no_grant)
     monkeypatch.setattr(blacklist, "list_for_scope", rows)
     monkeypatch.setattr(store, "insert_committed", down)
+    monkeypatch.setattr(http, "_emit_event", emitted)
     app = FastAPI()
     http.attach(app)
     token = mint_token(
@@ -515,6 +603,8 @@ def test_over_http_a_refused_read_answers_503_with_a_retry_hint_and_no_reply(
             )
             assert "rows" not in answer.json()
     assert stored.queued == [] and stored.refused == [store.TABLE, store.TABLE]
+    # each refused commit waited 50 ms
+    assert len(latencies) == 2 and min(latencies) >= 45
 
 
 def test_over_mcp_a_refused_read_answers_an_error_and_no_hits(
@@ -522,8 +612,8 @@ def test_over_mcp_a_refused_read_answers_an_error_and_no_hits(
 ) -> None:
     """Fails when a search whose receipts were not committed answers its hits over MCP,
     directly or after its reply was fitted to a budget, answers other than the retryable
-    503 a handler's failure answers, or marks the session as having the reading rule it
-    never sent."""
+    503 a handler's failure answers, marks the session as having the reading rule it
+    never sent, or leaves the commit's wait out of its ledger row on either path."""
     from server.core.read_envelope import Coverage, LegCoverage
     from server.memory.app.loom_search import handler as handler_mod
     from server.transport import mcp_call, mcp_tools
@@ -531,7 +621,15 @@ def test_over_mcp_a_refused_read_answers_an_error_and_no_hits(
     from tests.unit.test_loom_search_mcp_render import _make_harness, _principal
 
     async def down(_table: str, _rows: list[dict[str, Any]], **_kw: Any) -> None:
+        await asyncio.sleep(0.05)
         raise RuntimeError("quorum not reached")
+
+    latencies: list[int] = []
+    handler_failed = mcp_call._handler_failed
+
+    def timed(*args: Any, elapsed_ms: int, **kw: Any) -> dict[str, Any]:
+        latencies.append(elapsed_ms)
+        return handler_failed(*args, elapsed_ms=elapsed_ms, **kw)
 
     _make_harness(monkeypatch)
     # A memory hit read as a reader block with instructions: an answer that prints the
@@ -569,6 +667,7 @@ def test_over_mcp_a_refused_read_answers_an_error_and_no_hits(
     monkeypatch.setattr(handler_mod, "search_sections", sections)
     monkeypatch.setattr(settings, "audit_reads_required", "all")
     monkeypatch.setattr(store, "insert_committed", down)
+    monkeypatch.setattr(mcp_call, "_handler_failed", timed)
     try:
         for arguments in ({"query": "q"}, {"query": "q", "reply_chars": 3_000}):
             params = {"name": "loom_search", "arguments": arguments}
@@ -585,3 +684,5 @@ def test_over_mcp_a_refused_read_answers_an_error_and_no_hits(
     finally:
         mcp_tools._INSTRUCTED.clear()
     assert stored.queued == [] and len(stored.refused) == 2
+    # each refused commit waited 50 ms
+    assert len(latencies) == 2 and min(latencies) >= 45

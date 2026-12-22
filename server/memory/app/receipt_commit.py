@@ -34,7 +34,7 @@ log = logging.getLogger(__name__)
 UNCONFIRMED: Final = "the receipt store did not confirm them"
 NO_QUORUM: Final = "a majority of the receipt table's replicas did not confirm them"
 TOO_MANY: Final = "too many receipts are waiting to be stored"
-BEHIND: Final = "an older replica could not erase them yet"
+BEHIND: Final = "not every live replica is known to be able to erase them yet"
 UNBUILT: Final = "they could not be built"
 # not a setting: a replica restart outlasts one second, and a caller backs off this long
 _RETRY_AFTER_S: Final = 5
@@ -92,7 +92,7 @@ async def commit_receipts(queue: read_batch.Table, rows: list[dict[str, Any]]) -
     with (`_NO_QUORUM_CODES`)."""
     table = queue.name
     held = _in_flight.get(table, 0)
-    if held + len(rows) > read_batch._MAX_QUEUED_ROWS:
+    if held + len(rows) > read_batch.MAX_QUEUED_ROWS:
         raise refused(queue, TOO_MANY)
     _in_flight[table] = held + len(rows)
     started = time.perf_counter()

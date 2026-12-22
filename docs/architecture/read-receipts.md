@@ -1451,7 +1451,8 @@ so the read batch's rows never share a covered read's part. The commit is a stat
 of the request: it carries the op's query tag and counts in the request's ledger row.
 Under a reply budget the commit runs when the transport has fitted the reply, before it
 sends it (`flush_deferred`), so a read cut to its budget commits the rows of the items
-it kept and is refused as a direct read is.
+it kept and is refused as a direct read is. The ledger row's `latency_ms` counts the
+commit's wait on both paths, served or refused.
 
 What acknowledges the commit depends on where the receipt tables live:
 
@@ -1466,7 +1467,8 @@ A covered read whose receipts are not committed answers 503 `BACKEND_UNAVAILABLE
 reason `read_receipts_unavailable` and `retry_after_s` 5, and serves no part of its
 answer: no quorum confirmed the insert within its wait, the store refused it, its rows
 would bring those of the process waiting on such inserts into the table past 10,000, the
-rows could not be built, or an older replica could not erase them yet ([rolling
+rows could not be built, or not every live replica is known to be able to erase them
+yet: one is older, or the process has no recent read of the replica list ([rolling
 upgrades](#rolling-upgrades)). The refused read's rows never join the read batch, and
 nothing sends them again: a resent read is a new request with receipts of its own. While
 fewer replicas are active than the quorum needs, as on two replicas with one stopped,
@@ -1558,8 +1560,8 @@ When reads answer and this returns nothing, the server log says why:
 
 | Log line                                                              | Meaning                                                                                                                                                                                                                                             |
 | --------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `read receipts not written: a live replica is older than migration …` | A replica of an older build still serves. The line carries the answers not recorded since the process started.                                                                                                                                      |
-| `read receipts not written: no recent read of the replica list`       | The process's heartbeat has no recent read of the list of live replicas. The line carries the answers not recorded since the process started.                                                                                                       |
+| `read receipts not written: a live replica is older than migration …` | A replica of an older build still serves. The line carries the answers not recorded since the process started, or says the read was refused for a read `audit_reads_required` covers.                                                               |
+| `read receipts not written: no recent read of the replica list`       | The process's heartbeat has no recent read of the list of live replicas. The line carries the answers not recorded since the process started, or says the read was refused for a read `audit_reads_required` covers.                                |
 | `loom.read_receipts rows dropped past the queue bound`                | The store is slower than the reads. The line carries the rows dropped since the process started. `loom.read_receipts_private` has a line of its own.                                                                                                |
 | `loom.read_receipts insert failed`                                    | An insert failed. The line carries the inserts failed since the process started, the rows this insert lost and the error. `loom.read_receipts_private` has a line of its own.                                                                       |
 | `read-receipt note failed`                                            | A note raised. The read answered, and that revision was not noted.                                                                                                                                                                                  |

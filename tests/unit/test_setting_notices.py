@@ -166,7 +166,8 @@ async def test_notices_the_list_cannot_read_in_time_say_so(
     monkeypatch: pytest.MonkeyPatch, cut: str
 ) -> None:
     """Fails when Deployment settings shows a value in force with no notice because the
-    reads behind its notices raised or ran past their bound, or shows one for "off"."""
+    reads behind its notices raised or ran past their bound, shows one for "off", or
+    blames the replica layout alone when the fleet's read may be the one that failed."""
     import asyncio
 
     async def standing(*_a: Any, **_k: Any) -> list[dict[str, Any]]:
@@ -179,7 +180,11 @@ async def test_notices_the_list_cannot_read_in_time_say_so(
     monkeypatch.setattr(settings, "audit_reads_required", "bots")
     [notice] = await setting_notices.standing_within(0.01)
     assert (notice["code"], notice["setting"]) == ("advice_unavailable", REQUIRED)
-    assert notice["text"].startswith(f"{REQUIRED}=bots: ") and "could not be read" in notice["text"]
+    assert notice["text"] == setting_notices.NOTICES_UNREAD_TEXT.format(
+        setting=REQUIRED, value="bots"
+    )
+    assert "every live process runs the release" in notice["text"]
+    assert "one replica's loss" in notice["text"]
     monkeypatch.setattr(settings, "audit_reads_required", "off")
     assert await setting_notices.standing_within(0.01) == []
 
