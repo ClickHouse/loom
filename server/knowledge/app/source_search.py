@@ -13,12 +13,24 @@ from server.core.ch import query_tag, sequential_reads, set_query_tag
 from server.core.datetimes import parse_iso_dt
 from server.core.diagnostics import private_work
 from server.knowledge.app import coverage_tally
-from server.knowledge.app.search import HybridSearchQuery, _common_where, literal_dropped
+from server.knowledge.app.search import (
+    HybridSearchQuery,
+    _common_where,
+    literal_dropped,
+    rewrite_dropped,
+    rewrite_query,
+)
 from server.knowledge.app.source_access import Admitted, ReadPlan
 from server.knowledge.domain.access_list import candidate_keys
 from server.knowledge.domain.search_order import copy_position
 from server.knowledge.store import source_candidates as store
 from server.observability import degradations
+
+# The legs whose failed discovery drops their own pool alone, and how each records it.
+_ADDITIVE: dict[store.Leg, Callable[[], None]] = {
+    "literal": literal_dropped,
+    "rewrite": rewrite_dropped,
+}
 
 
 @dataclass(frozen=True)
@@ -53,9 +65,9 @@ async def collect_leg(
     past the bound (`ReadPlan.stale_sources`) from a statement of its own, closed at
     `limit` rows (`_count_stale`): the stream never reads them.
 
-    A failed statement leaves every mirror unread, except the literal leg's: that leg
-    is additive, so its failure drops its own pool and the other legs still serve, as
-    on the ordinary scan (`search.literal_scan`)."""
+    A failed statement leaves every mirror unread, except the literal and rewrite legs':
+    each is additive, so its failure drops its own pool and the other legs still serve,
+    as on the ordinary scan (`search.literal_scan`, `search.rewrite_search`)."""
     sources = _asked(plan.discovery_sources, query)
     stale = _asked(plan.stale_sources, query) if coverage_tally.counting() else {}
     if not (sources or stale) or limit <= 0:
@@ -79,10 +91,10 @@ async def collect_leg(
                 after = query.after if leg == "recent" else None
                 await _count_stale(plan, query, leg, stale, limit=limit, after=after)
     except Exception:  # noqa: BLE001 — a discovery failure invalidates every mirror leg
-        if leg == "literal":
+        if leg in _ADDITIVE:
             # An additive leg: it drops alone, named without its error as `mirror_unread`
             # is, since the read spans copies the caller may not see.
-            literal_dropped()
+            _ADDITIVE[leg]()
             return []
         degradations.partial("knowledge", "mirror_unread")
         plan.failed = plan.unread = True
@@ -114,13 +126,19 @@ def _statement(
     """The discovery statement of `leg` over the copies of `sources` in their mirrors,
     ended at `limit` rows when one is given, of copies written in the second of
     `written_after` or after when one is given. The literal leg's keeps the copies
-    holding one of the query's literal terms."""
+    holding one of the query's literal terms; the rewrite leg's ranks by the query's
+    rewrite vector and measures each copy from the query too (`search.rewrite_query`), so
+    discovery and both counts rank that leg alike."""
     # served: hidden_text.served
     mirrors = tuple(sorted({ns for ns, _sid in sources}))
     # A mirror copy of a source assigned to a worker subject is judged by its own list's
     # age (`ReadPlan.current`), so this read takes the scope without the copy stamp check
     # of `search._where`.
-    leg_query = replace(query, namespaces=mirrors, literal_leg=leg == "literal")
+    leg_query = replace(
+        rewrite_query(query) if leg == "rewrite" else query,
+        namespaces=mirrors,
+        literal_leg=leg == "literal",
+    )
     where, params = _common_where(leg_query)
     where.append("hasAny(tags, {source_tags:Array(String)})")
     params.update(
@@ -147,6 +165,7 @@ def _statement(
         limit=limit,
         list_all=query.list_all,
         written_after=written_after,
+        measured_from=leg_query.measured_from,
     )
 
 

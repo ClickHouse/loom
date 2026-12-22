@@ -16,13 +16,13 @@
 -- Do NOT hand-edit. Edit schemas/migrations/*.sql and re-dump.
 -- CI verifies this file matches what migrations would produce.
 --
--- Counts: 298 tables + 8 views + 29 materialized views.
+-- Counts: 299 tables + 8 views + 29 materialized views.
 
 CREATE DATABASE IF NOT EXISTS `loom`;
 CREATE DATABASE IF NOT EXISTS `loom_telemetry`;
 
 -- ======================================================================
--- Tables (298)
+-- Tables (299)
 -- ======================================================================
 
 -- loom.acl_versions
@@ -2226,6 +2226,28 @@ CREATE TABLE IF NOT EXISTS loom.decision_sources
 ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, namespace, agent, user_id, session_id, memory_key, doc_namespace, source_uri)
 SETTINGS index_granularity = 256, non_replicated_deduplication_window = 1000;
+
+-- loom.delegation_consents
+CREATE TABLE IF NOT EXISTS loom.delegation_consents
+(
+    `org` LowCardinality(String),
+    `bot_id` String,
+    `person_id` String,
+    `consent_id` String,
+    `ns_roles` Array(Tuple(
+        String,
+        String)),
+    `granted_at` DateTime64(3),
+    `expires_at` DateTime64(3),
+    `revoked` UInt8 DEFAULT 0,
+    `revoked_by` String DEFAULT '',
+    `revoked_at` Nullable(DateTime64(3)) DEFAULT NULL,
+    `version` UInt64
+)
+ENGINE = ReplacingMergeTree(version)
+ORDER BY (org, bot_id, person_id, consent_id)
+TTL toDateTime(expires_at) + toIntervalDay(365)
+SETTINGS index_granularity = 8192, non_replicated_deduplication_window = 1000;
 
 -- loom.delete_version_checks
 CREATE TABLE IF NOT EXISTS loom.delete_version_checks

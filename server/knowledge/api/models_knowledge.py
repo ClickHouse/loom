@@ -83,6 +83,8 @@ from server.knowledge.api.models_docset import (
     LiteralOutcome,
     LiteralPass,
     LiteralText,
+    Preference,
+    Rewrite,
     SeenRef,
     SourceKind,
     SourceName,
@@ -633,10 +635,12 @@ class KnowledgeSearchInput(ReplyChars, PerItemInput):
     # compares; one earlier than `since` is refused (DATE_RANGE_EMPTY). Unset = no upper
     # bound.
     until: AwareDatetime | None = None
-    # The date `since` and `until` compare: modified (the source's last change, else the
-    # write time) or created (when the document was created at its source; a document
-    # with no creation time is left out and counted in `coverage.trimmed.no_created_at`).
-    date: DateBasis = "modified"
+    # The date `since` and `until` compare: unset, each document's own (a recording copy's
+    # meeting start, every other document's last change); modified, the source's last
+    # change, else the write time; created, when the document was created at its source (a
+    # document with no creation time is left out and counted in
+    # `coverage.trimmed.no_created_at`).
+    date: DateBasis | None = None
     # Keep only documents from these sources, by name, their mirrored copies included; a
     # name the caller cannot read is refused (`unknown_source`). At most
     # `search_sources_max` names. Empty = every source.
@@ -727,6 +731,18 @@ class KnowledgeSearchInput(ReplyChars, PerItemInput):
         fail_fast=True,
         json_schema_extra=MCP_HIDDEN,
     )
+    # Bounded ranking preferences of the hits ranked by relevance: recent (a newer
+    # passage ranks higher, by a decay on its age; never a filter), current (a passage of a
+    # document neither replaced nor archived), authoritative (a passage ranks higher by its
+    # source's grade: most for primary, less for authoritative and corroborating, not at
+    # all unrated). Not applied to an order by date. Empty = none.
+    prefer: list[Preference] = Field(
+        default_factory=list, max_length=3, json_schema_extra=MCP_HIDDEN
+    )
+    # on: also rank hits by a model's hypothetical answer to the query, when the
+    # deployment allows it (`search_rewrite_enabled`); served off otherwise, and named in
+    # `applied`. Default off.
+    rewrite: Rewrite = Field(default="off", json_schema_extra=MCP_HIDDEN)
     # Directory scope: only chunks whose source_uri starts
     # with one of these prefixes. A subtree of a hierarchical corpus
     # (`docs/guides/`, `repo://x/src/`) becomes a primary-key range on

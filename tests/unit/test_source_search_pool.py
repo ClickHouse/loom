@@ -476,3 +476,82 @@ async def test_a_failed_left_out_count_names_no_count_and_leaves_no_mirror_unrea
     assert plan.failed and not plan.unread
     assert entry is not None and entry.left_out is None
     assert len(read) == (0 if fails == "statement" else 64)
+
+
+async def test_the_rewrite_leg_ranks_copies_by_the_rewrite_and_admits_them_as_every_leg(
+    world, monkeypatch
+):
+    """Fails when the rewrite leg over mirrored copies ranks by the query's vector rather
+    than the rewrite's, measures no distance from the query, or keeps a copy the access
+    check refuses or the reader may not discover."""
+    plan, q, _sizes, _opened, _closed, _install = world
+    plan.discoverable = lambda item: not item.candidate["source_uri"].startswith("gdrive:2#")
+    asked = []
+
+    @asynccontextmanager
+    async def candidates(sql, params):
+        asked.append((sql, params))
+
+        async def rows():
+            for i, admitted in ((0, True), (1, False), (2, True), (3, True)):
+                yield row(i, admitted=admitted)
+
+        yield rows()
+
+    monkeypatch.setattr(app.store, "candidates", candidates)
+    rewritten = replace(q, rewrite_vec=[0.5, 0.5])
+    out = await app.collect_leg(plan, rewritten, "rewrite", limit=10)
+    assert [r.candidate["source_uri"] for r in out] == ["gdrive:0#" + SID, "gdrive:3#" + SID]
+    ((sql, params),) = asked
+    assert (params["q"], params["from_q"]) == ([0.5, 0.5], [1.0])
+    assert "AS query_distance" in sql and "ORDER BY distance ASC" in sql
+
+
+async def test_a_failed_rewrite_leg_drops_its_own_pool_alone(world):
+    """Fails when the rewrite leg's failed statement over mirrored copies leaves every
+    mirror unread, or leaves no trace of the drop for the answer's `applied`."""
+    plan, q, _sizes, _opened, closed, install = world
+
+    async def rows(_leg):
+        yield row(0)
+        raise RuntimeError("synthetic private backend error")
+
+    install(rows)
+    degradations.begin()
+    with lexical_leg.reporting() as report:
+        rewritten = replace(q, rewrite_vec=[0.5, 0.5])
+        assert await app.collect_leg(plan, rewritten, "rewrite", limit=100) == []
+    assert not plan.failed and not plan.unread and closed == ["semantic"]
+    assert report.rewrite_dropped and not report.literal_dropped
+    assert degradations.current() == ["knowledge: rewrite_dropped"]
+
+
+async def test_a_left_out_count_ranks_the_rewrite_leg_by_the_rewrite(world, monkeypatch):
+    """Fails when the count of the copies the per-item scope leaves out ranks the rewrite
+    leg by the query's vector, which leaves the copies only the rewrite ranks first
+    uncounted, or measures no distance from the query."""
+    plan, q, _sizes, _opened, _closed, _install = world
+    plan.discovery_sources = {}
+    plan.left_out_sources = {(MIRROR, SID): "docs"}
+    plan.check_left_out = plan.check
+    bound: dict[tuple[float, ...], list[float] | None] = {}
+
+    @asynccontextmanager
+    async def candidates(sql, params):
+        bound[tuple(params["q"])] = params.get("from_q")
+        first = 10 if params["q"] == [0.5, 0.5] else 0
+
+        async def rows():
+            for i in range(first, first + 100):
+                yield row(i)
+
+        yield rows()
+
+    monkeypatch.setattr(app.store, "candidates", candidates)
+    with per_item_scope.bound(_counting_scope()):
+        rewritten = replace(q, rewrite_vec=[0.5, 0.5])
+        await app.count_left_out(plan, rewritten, legs=("semantic", "rewrite"))
+        entry = per_item_scope.applied_entry()
+    # Two copies a leg (`q.top_k`): the query ranks 0 and 1 first, the rewrite 10 and 11.
+    assert entry is not None and entry.left_out == 4
+    assert bound == {(1.0,): None, (0.5, 0.5): [1.0]}

@@ -163,6 +163,23 @@ def check_glossary(*, search_mode: str, order: str) -> None:
         )
 
 
+class Ranked(Protocol):
+    """The fields of a hit a search ranked by relevance orders by."""
+
+    @property
+    def matched_by(self) -> Sequence[str]: ...
+    @property
+    def score(self) -> float: ...
+    @property
+    def similarity(self) -> float: ...
+
+
+def relevance_key(hit: Ranked) -> tuple[bool, float, float]:
+    """The key a search ranked by relevance orders its hits by, largest first: the
+    literal matches first, then the score, then the similarity."""
+    return ("literal" in hit.matched_by, hit.score, hit.similarity)
+
+
 def newest_first(
     dated_at: datetime | None, namespace: str, source_uri: str, doc_version: int
 ) -> tuple[datetime, str, str, int]:
@@ -191,6 +208,7 @@ __all__ = [
     "UNSCORED_SOURCE",
     "Listing",
     "Order",
+    "Ranked",
     "RecentClamp",
     "check_glossary",
     "check_recent",
@@ -201,4 +219,5 @@ __all__ = [
     "newest_first",
     "order_for",
     "recent_words",
+    "relevance_key",
 ]

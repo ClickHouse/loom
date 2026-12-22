@@ -286,8 +286,7 @@ async def text_floors(
         {
             (str(r["agent"]), str(r["user_id"]), str(r["session_id"]), str(r["memory_key"]), sha)
             for r in rows
-            # A fixed-width hash read as text keeps its padding.
-            if hash_is_set(sha := hash_text(r.get("content_sha256")).rstrip("\x00"))
+            if hash_is_set(sha := hash_text(r.get("content_sha256")))
         }
     )
     floors: dict[str, int] = {}

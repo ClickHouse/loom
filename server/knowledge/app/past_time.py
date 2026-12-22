@@ -646,9 +646,9 @@ def _query_at(
 
 async def _ranked_at(input: KnowledgeSearchInput, query: search.HybridSearchQuery) -> list[Any]:
     """The legs' fused hits over the chunks `query` reads."""
-    from server.knowledge.app.search_legs import collect
+    from server.knowledge.app.search_legs import collect, read_fusion
 
-    legs = await collect(query, input.search_mode, lexical_weight=input.lexical_weight)
+    legs = await collect(query, input.search_mode, fusion=read_fusion(input.lexical_weight))
     hits, _ = await legs.read(await legs.ranked())
     return hits
 

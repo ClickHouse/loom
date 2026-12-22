@@ -979,6 +979,71 @@ def test_n_writes_no_archive_import_job_until_every_process_runs_the_migration(
     assert clock.t <= mixed_version.REOPEN_WAIT_S + 2
 
 
+_SCOPE_GATE = "334_recording_scope_gate.sql"
+_KEY_REFUSED = (422, {"code": "CREDENTIAL_REFUSED"})
+
+
+@pytest.mark.parametrize(
+    ("carried", "answers", "failures"),
+    [
+        # Refused beside N-1, and once more until the fleet read drops N-1.
+        pytest.param((), [_ROLLOUT, _ROLLOUT, _KEY_REFUSED], 0, id="waits-for-the-fleet"),
+        pytest.param((), [_ROLLOUT], 1, id="refused-once-n-1-stops"),
+        pytest.param((), [_KEY_REFUSED], 1, id="taken-beside-n-1"),
+        pytest.param(
+            (), [(503, {**_ROLLOUT[1], "reason": "busy"}), _KEY_REFUSED], 1, id="another-reason"
+        ),
+        pytest.param((), [_ROLLOUT, (422, {"code": "BAD_CONFIG"})], 1, id="refused-before-probe"),
+        pytest.param((_SCOPE_GATE,), [_ROLLOUT], 0, id="base-carries-the-migration"),
+    ],
+)
+def test_n_adds_no_recording_source_by_scope_until_every_process_runs_the_migration(
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+    carried: tuple[str, ...],
+    answers: list[tuple[int, dict[str, object]]],
+    failures: int,
+) -> None:
+    """Fails when N takes a recording add that reads people beside a replica of a base
+    build without the scope's marker migration, when its refusal is not 503 `OVERLOADED`
+    `rollout_incomplete` with a 30-second retry, or when the add does not reach the probe,
+    which refuses its placeholder credential, within REOPEN_WAIT_S of the base build's
+    stop. The base build starts again after, nothing is asked beside a base build that
+    carries the migration, and the last answer of `answers` repeats."""
+    migrations = tmp_path / "schemas" / "migrations"
+    migrations.mkdir(parents=True)
+    for name in carried:
+        (migrations / name).write_text("SELECT 1;\n")
+    clock = ManualClock()
+    monkeypatch.setattr(mixed_version, "time", clock)
+    queued, steps = list(answers), []
+
+    def answer(build: str, op: str, body: dict[str, object]) -> tuple[int, dict[str, object]]:
+        assert (build, op) == ("N", "knowledge.source.add")
+        config = body["config"]
+        assert isinstance(config, dict) and config["scope"] == "users"
+        assert config["participants_notified"] is True and body["credential"] == "{}"
+        steps.append(build)
+        return queued.pop(0) if len(queued) > 1 else queued[0]
+
+    scenario = object.__new__(mixed_version.Scenario)
+    scenario.builds = {  # type: ignore[dict-item]
+        "N-1": SimpleNamespace(
+            tree=tmp_path, stop=lambda: steps.append("stop"), start=lambda: steps.append("start")
+        )
+    }
+    scenario.org, scenario.failures = "org", []
+    scenario.ident = {"org": "org", "namespace": "mixed", "agent": "gate"}
+    scenario.answer = answer  # type: ignore[method-assign]
+    scenario.recording_scope_waits_for_the_fleet()
+    assert len(scenario.failures) == failures, scenario.failures
+    if carried:
+        assert steps == []
+        return
+    assert steps[:2] == ["N", "stop"] and steps[-1] == "start"
+    assert clock.t <= mixed_version.REOPEN_WAIT_S + 2
+
+
 @pytest.mark.parametrize(
     ("known", "old_serves", "old_status", "failures"),
     [
