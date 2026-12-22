@@ -570,9 +570,9 @@ async def test_a_person_erased_between_the_call_and_its_page_is_withheld_and_the
 ) -> None:
     """A transcript in which one person speaks ranks among the hits a cut `search.query`
     left out. A speaker erasure of that person, requested from its preview and finished
-    between the call and its page, rewrites the transcript and keeps the person's words
-    out of later syncs: the page serves none of it, counts it `changed_since_page`, serves
-    the others in order and leaves one receipt per hit it serves."""
+    between the call and its page, rewrites the transcript: the page serves none of it,
+    counts it `changed_since_page`, serves the others in order and leaves one receipt per
+    hit it serves."""
     from loom.erasure import speaker_request_from_preview
 
     from server.knowledge.domain.discussion import Participant

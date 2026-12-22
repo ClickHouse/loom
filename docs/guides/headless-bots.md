@@ -570,7 +570,7 @@ person's live grants reach; a search names and counts nothing of the others. Wit
 `namespaces`, the search reads those alone, and counts a name it cannot read in
 `namespaces_unread_count` as it counts a name that does not exist. The catalogue's
 [usage order](../features/unified-search.md#catalogue-cards) counts the cards the bot read
-for one person only on that person's searches.
+for one person only on the bot's searches for that person.
 
 The connection runs no write and no `assistant.ask` for any token, so a synced document
 that tells the bot to delete a memory or revoke a grant gets the read-only refusal

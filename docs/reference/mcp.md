@@ -773,12 +773,12 @@ idempotent) answers `UNKNOWN_OP` with an `error` that names the read-only connec
 `?toolset=core+context`, with `did_you_mean`, `ops` and `hint`, and nothing runs. A
 direct `tools/call` of such an op's tool by name gets the same refusal at the same point,
 before the call's namespace screen or anything else of the call runs, so the answer is
-the same whatever org or namespace the call names: the read-only rule binds the
-connection, whatever the token's role, and the same for a bot's own token, a trusted bot
-acting for a person and a bot holding a person's delegation. An op kept off MCP answers
+the same whatever org or namespace the call names. The read-only rule binds the
+connection for every token: any role, a bot's own token, a trusted bot acting for a
+person and a bot holding a person's delegation. An op kept off MCP answers
 `OP_NOT_ON_MCP` on both paths instead. Each refusal is a ledger row of the op with its
-code. HTTP has no toolset and serves each op by role. `readonly` keeps its own rule: every op that
-is not hidden stays callable by tool name there.
+code. HTTP has no toolset and serves each op by role. `readonly` keeps its own rule:
+every op that is not hidden stays callable by tool name there.
 
 `core+context` and `coding+context` list the other roster's tools, and `loom_fetch` and
 `loom_query` with their fixed sets, and their `loom_search` lists the fixed set followed by

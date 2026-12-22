@@ -5,13 +5,13 @@ HTTP router in this process on a server that requires a token
 30 days rises among the cards it is shown, and no other read moves it: not another
 subject's, not one in another org, not one of another kind or from before the window, not
 one filed under the subject for another person, an audience or a bot, not a bot's reads
-for another person, nor for the person when the bot is not asking, and not a fetch another
-party made under the subject, which leaves no receipt.
-The statement that counts the reads names only the cards the caller is shown, never one
-of a namespace it does not read. A card the query names stays first. With receipts off,
-with the weight at 0 and for a request whose receipts do not name the party it reads for
-(a token pinned to an end user), nothing is read and the order is the one with no
-prior."""
+for another person, nor for the person when the bot is not asking, whether the bot acts
+for the person or holds their delegation, and not a fetch another party made under the
+subject, which leaves no receipt. The statement that counts the reads names only the
+cards the caller is shown, never one of a namespace it does not read. A card the query
+names stays first. With receipts off, with the weight at 0 and for a request whose
+receipts do not name the party it reads for (a token pinned to an end user), nothing is
+read and the order is the one with no prior."""
 
 from __future__ import annotations
 
@@ -21,9 +21,10 @@ from typing import Any
 
 import pytest
 
-from tests.integration._archived import served, token  # noqa: F401 — fixture reuse
+from tests.integration._archived import post, served, token  # noqa: F401 — fixture reuse
+from tests.integration._delegation import add_grant, add_namespace
 from tests.integration._eventually import eventually
-from tests.integration._resources import unique_org
+from tests.integration._resources import delegation_token, unique_org
 
 DESCRIPTION = "Quarterly ledger review notes kept by the finance team."
 NAMES = ("ledger-notes", "ledger-plans", "ledger-specs", "ledger-calls", "ledger-mail")
@@ -58,16 +59,6 @@ async def _world(org: str, ns: str, other: str) -> None:
     await _source(org, other, HIDDEN)
     assert await catalog_section.refresh_index(org, ns)
     assert await catalog_section.refresh_index(org, other)
-
-
-async def post(
-    client: Any, bearer: str, op: str, body: dict[str, Any], *, acting_for: str = ""
-) -> Any:
-    """`op` as `bearer`, which acts for the subject `acting_for` names when set."""
-    headers = {"Authorization": f"Bearer {bearer}"}
-    if acting_for:
-        headers["X-Loom-On-Behalf-Of"] = acting_for
-    return await client.post(f"/v1/{op}", json=body, headers=headers, timeout=60.0)
 
 
 def _read(ch: Any, org: str, ns: str, name: str, actor: str, n: int, **over: Any) -> None:
@@ -224,42 +215,83 @@ async def test_a_card_the_query_names_stays_first_and_nothing_is_read_without_th
     assert len(_usage_reads(ch_client, org)) == asked
 
 
+async def _delegating(org: str, ns: str, bot: str, people: tuple[str, ...]) -> None:
+    """`ns` registered, the bot `bot` a viewer of it, and a live viewer grant on it for
+    each of `people`, as a delegation token of the bot for one of them needs to read it."""
+    from server.auth import machines
+    from server.core.ch import get_client
+    from server.identity.app import account_admin
+
+    ch = get_client()
+    await add_namespace(ch, org, ns, classification="standard")
+    _, public = machines.generate_key()
+    made = account_admin.bot_from(
+        name=bot, org=org, namespace_roles=[f"{ns}=viewer"], public_key_pem=public.decode()
+    )
+    await account_admin.create_bot(made, by="usage-test", replace=False)
+    for person in people:
+        await add_grant(ch, org, ns, person, "viewer")
+
+
+@pytest.mark.parametrize("through", ["acting_for", "delegation"])
 async def test_a_bots_card_reads_for_one_person_move_only_that_persons_order(
-    served: Any, mint_test_token: Any, ch_client: Any, prior: Any, monkeypatch: pytest.MonkeyPatch
+    served: Any,
+    mint_test_token: Any,
+    ch_client: Any,
+    prior: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    through: str,
 ) -> None:
-    """A trusted bot fetches a card for one person: the bot's searches for that person
-    lift it, and its searches for another person, as itself, and the person's own searches
-    keep the order with no prior, since their receipts name another principal set."""
+    """A bot fetches a card for one person, as a trusted caller acting for them or with
+    their delegation token: the bot's searches for that person lift it, and its searches
+    for another person, as itself, and the person's own searches keep the order with no
+    prior, since their receipts name another principal set."""
     from server.core import instances
 
     org, tag = unique_org("catalog-usage-bot"), uuid.uuid4().hex[:6]
     ns, other = f"usage-{tag}", f"usage-other-{tag}"
     await _world(org, ns, other)
-    subject = f"sa:usagebot{tag}"
-    monkeypatch.setattr(prior, "trusted_callers", subject)
-    bot = mint_test_token(org=org, namespaces=[ns], roles=["viewer"], subject=subject)
+    name = f"usagebot{tag}"
+    bot = mint_test_token(org=org, namespaces=[ns], roles=["viewer"], subject=f"sa:{name}")
     first, second = f"p1-{tag}@example.com", f"p2-{tag}@example.com"
     own = mint_test_token(
         org=org, namespaces=[ns], roles=["viewer"], subject=first, is_service_account=False
     )
-    baseline = await _names(served, bot, org, ns, acting_for=first)
+    # The bearer and the `X-Loom-On-Behalf-Of` subject the bot reads for each person with.
+    if through == "acting_for":
+        monkeypatch.setattr(prior, "trusted_callers", f"sa:{name}")
+        sent = {person: (bot, person) for person in (first, second)}
+    else:
+        monkeypatch.setattr(prior, "auth_delegation_enabled", True)
+        await _delegating(org, ns, name, (first, second))
+        sent = {
+            person: (delegation_token(org, person, name, {ns: "viewer"}), "")
+            for person in (first, second)
+        }
+
+    async def names_for(person: str) -> list[str]:
+        bearer, acting_for = sent[person]
+        return await _names(served, bearer, org, ns, acting_for=acting_for)
+
+    baseline = await names_for(first)
     last = baseline[-1]
     monkeypatch.setattr(instances, "every_live_replica_at", lambda _migration: True)
+    bearer, acting_for = sent[first]
     for _ in range(5):
         fetched = await post(
             served,
-            bot,
+            bearer,
             "knowledge.get",
             {"org": org, "namespace": ns, "source_uri": f"catalog://{ns}/{last}"},
-            acting_for=first,
+            acting_for=acting_for,
         )
         assert fetched.status_code == 200 and fetched.json()["found"] is True, fetched.text[:300]
 
     async def lifted() -> list[str] | None:
-        names = await _names(served, bot, org, ns, acting_for=first)
+        names = await names_for(first)
         return names if names.index(last) < baseline.index(last) else None
 
     await eventually(lifted, interval=0.5, description="the bot's reads for the person land")
-    assert await _names(served, bot, org, ns, acting_for=second) == baseline
+    assert await names_for(second) == baseline
     assert await _names(served, bot, org, ns) == baseline
     assert await _names(served, own, org, ns) == baseline

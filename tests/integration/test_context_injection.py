@@ -21,12 +21,7 @@ import pytest
 
 from tests.integration._consolidation import process_stores
 from tests.integration._eventually import eventually
-from tests.integration._resources import (
-    audit_rows,
-    past_rate_limit,
-    settled_audit_rows,
-    unique_org,
-)
+from tests.integration._resources import past_rate_limit, settled_audit_rows, unique_org
 
 pytestmark = pytest.mark.asyncio
 
@@ -125,7 +120,7 @@ async def test_an_injected_write_on_context_is_refused_and_changes_nothing(
         after = await _post(c, writer, "memory.get", memory)
         assert (after["found"], after["version"]) == (True, kept["version"]), after
         assert (await _post(c, admin, "grants.list", at))["rows"] == grants
-    assert audit_rows(ch_client, org) == audit
+    assert await settled_audit_rows(ch_client, org) == audit
 
     # Each call, by each token, is ledgered as refused.
     expected = sorted(

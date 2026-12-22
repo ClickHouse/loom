@@ -26,7 +26,6 @@ import pytest
 from server.transport.mcp_schemas import listing_hash
 from tests.integration._eventually import eventually
 from tests.integration._resources import (
-    audit_rows,
     past_rate_limit,
     past_rate_limit_sync,
     settled_audit_rows,
@@ -307,7 +306,7 @@ async def test_a_viewers_read_is_served_and_every_write_and_ask_is_refused_uncha
     planted = tenant.post("memory.get", {"agent": "toolset-bot", "memory_key": "planted"})
     assert not planted.get("found")
     assert admin_tenant.post("grants.list", {})["rows"] == grants_before
-    assert audit_rows(ch_client, tenant.org) == audit_before
+    assert await settled_audit_rows(ch_client, tenant.org) == audit_before
 
 
 async def test_the_ledger_rows_name_the_agent_its_run_the_scope_and_the_turn(

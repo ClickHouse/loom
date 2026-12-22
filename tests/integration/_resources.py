@@ -6,9 +6,9 @@ row of every org it minted when the session ends, straight from ClickHouse
 across every MergeTree table with an `org` column, then counts again to prove
 nothing is left. Only ids of the minted shape are ever purged, so a shared
 dev stack keeps every other tenant's rows. `memory_rows` reads a tenant's
-memory rows for a check that an op wrote nothing, and `audit_rows` and
-`settled_audit_rows` its audit rows. `minted_identity` gives a test a
-fresh org and a writer token for it. `remove_worker_sources` deletes the source
+memory rows for a check that an op wrote nothing, and `settled_audit_rows` its audit
+rows. `minted_identity` gives a test a fresh org and a writer token for it, and
+`delegation_token` a bot's token for a person. `remove_worker_sources` deletes the source
 registry rows a test wrote for a source worker, which the restore drills would verify,
 remove or refuse, and `worker_history_orgs` names the orgs that hold one. `past_rate_limit`
 sends a call again after a rate limit refuses it, the namespace's, the org's or the
@@ -115,6 +115,17 @@ def minted_identity(mint_test_token: Callable[..., str], label: str) -> dict[str
     subject = f"{label}@loom.test"
     token = mint_test_token(org=org, namespaces=["*"], subject=subject)
     return {"org": org, "namespace": label, "subject": subject, "token": token}
+
+
+def delegation_token(org: str, person: str, bot: str, ns_roles: dict[str, str]) -> str:
+    """A token that reads as `person` for bot `bot` under a new consent, with the claims
+    the token exchange mints (`consent.token_claims`)."""
+    from server.auth.consent import token_claims
+    from server.auth.jwt import mint_token
+
+    since = int(time.time())
+    claims = token_claims(person, f"sa:{bot}", uuid.uuid4().hex, ns_roles, since=since, ttl=300)
+    return mint_token(person, org, list(ns_roles), [], **claims)
 
 
 def minted_orgs() -> frozenset[str]:
@@ -430,7 +441,7 @@ def memory_rows(client: Any, org: str) -> list[tuple[Any, ...]]:
     ]
 
 
-def audit_rows(client: Any, org: str) -> list[tuple[str, str]]:
+def _audit_rows(client: Any, org: str) -> list[tuple[str, str]]:
     """The org's loom.audit_log rows as `(event_type, request_id)`, in order, for a "wrote
     nothing" check that compares two of these."""
     rows = client.query(
@@ -442,14 +453,14 @@ def audit_rows(client: Any, org: str) -> list[tuple[str, str]]:
 
 
 async def settled_audit_rows(client: Any, org: str) -> list[tuple[str, str]]:
-    """`audit_rows` once two reads a second apart agree: a row lands after the answer of
+    """`_audit_rows` once two reads a second apart agree: a row lands after the answer of
     the call that wrote it."""
     from tests.integration._eventually import eventually
 
     async def settled() -> tuple[list[tuple[str, str]]] | None:
-        first = audit_rows(client, org)
+        first = _audit_rows(client, org)
         await asyncio.sleep(1)
-        return (first,) if first == audit_rows(client, org) else None
+        return (first,) if first == _audit_rows(client, org) else None
 
     (rows,) = await eventually(settled, max_wait=30, description="the audit rows settle")
     return rows
