@@ -873,9 +873,9 @@ def test_status_returns_the_stamp_maps_a_complete_snapshot_recorded(repo: _Repo)
 
 
 def test_status_returns_stamp_maps_only_while_a_delta_at_them_applies(repo: _Repo) -> None:
-    """A delta at the stamps and settings the status returns applies. An entry whose
-    snapshot recorded other stamps turns local, its pass heals onto this build's, and it
-    turns external again: no delta applies until a complete snapshot, even one from an
+    """While the status returns maps, a delta at them and the settings applies. An entry
+    whose snapshot recorded other stamps turns local, its pass heals onto this build's, and
+    it turns external again: no delta applies until a complete snapshot, even one from an
     indexer that moved to this build's stamps too, so the status returns no maps."""
     cfg = _cfg()
 
@@ -909,7 +909,8 @@ def test_status_returns_stamp_maps_only_while_a_delta_at_them_applies(repo: _Rep
     assert out.extractor_stamp == current
     assert (out.stage_stamps, out.language_stamps) == ({}, {})
     assert refusal(delta_at(out))
-    # an indexer at this build's stamps, the rows' own, is refused too: the maps are not
+    # an indexer at this build's stamps, which the healed rows are at, is refused too: the
+    # recorded maps are not at them
     assert refusal(kit.header(cfg, base_sha=kit.BASE, settings=out.settings))
 
 

@@ -963,7 +963,7 @@ are therefore never of two extractors, and an external entry's stages count as c
 on its recorded stamps whatever the running ones are. Stage convergence,
 `code.index_status` and `code.paths_status` take them from `index_shipment_stamps` while
 the combined stamp is the one the apply wrote (last, its detail marked `shipment`).
-Otherwise, before a complete snapshot has recorded that row and after a pass of this
+Otherwise, before a complete snapshot has recorded that row, or after a pass of this
 deployment recorded its own stamps while the entry was local, the first two take the
 per-stage and per-family rows, and `code.paths_status` returns no maps: no delta applies
 then, so a sender ships a complete snapshot. Only constructor coverage, which needs the
