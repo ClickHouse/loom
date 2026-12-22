@@ -627,9 +627,10 @@ async def mark_unmoved_rows(
     """Mark stale, at the commit of `named`, a batch the tier's `applying_key` names whose
     move is owed (`named_batch`), each file of the tier `watermark` moves with a compiler
     row version written since the batch's `since` (`scip_paths_written_since`), a
-    tombstone included, and each whose mark of the tier was ended since
-    (`scip_marks_written_since`), as an apply that finds a file's rows unchanged ends its
-    mark and writes one of them again, none for a file a row of which holds its commit
+    tombstone included, and each whose mark of the tier was ended since, or given a
+    build's mark of the batch's commit for a row it did not compile, which a later move
+    would end (`scip_marks_written_since`), as an apply that finds a file's rows unchanged
+    ends its mark and writes one of them again, none for a file a row of which holds its commit
     already or, by a late delta, one a later build wrote (`scip_delta._apply_file`,
     `_agreeing`), so every file an apply listed, written
     or not, `MARKS_PAGE` at a time: the files the batch may have written,
@@ -639,16 +640,18 @@ async def mark_unmoved_rows(
     mark stands under any later move, until a delta of the tier applies or deletes the
     file."""
     from server.code.domain.index.compiler_tiers import TIERS
-    from server.code.domain.index.state import MARKS_PAGE, SCIP_STALE_PREFIX
+    from server.code.domain.index.state import MARKS_PAGE, REVISION_MARK, SCIP_STALE_PREFIX
     from server.core.ch import own_write_reads
 
     tier = next(t.producer for t in TIERS if t.watermark_key == watermark)
     prefix = f"{SCIP_STALE_PREFIX}{tier}:"
     since = named.since
     value = named.commit or named.batch_id  # a mark holds a value; an empty one is none
+    # a build's mark of the apply's commit, which a later move would end (`end_tied_marks`)
+    revision = REVISION_MARK + named.commit if named.commit else ""
     reads: tuple[Callable[[str], Awaitable[list[str]]], ...] = (
         lambda after: repo.scip_marks_written_since(
-            org, namespace, tier, since, limit=MARKS_PAGE, after=after
+            org, namespace, tier, since, limit=MARKS_PAGE, after=after, revision=revision
         ),
         lambda after: repo.scip_paths_written_since(
             org, namespace, since, tier, limit=MARKS_PAGE, after=after

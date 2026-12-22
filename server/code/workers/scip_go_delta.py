@@ -999,11 +999,15 @@ async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipGoDeltaResu
     result.modules_skipped.extend(f"{cfg.namespace}: {line}" for line in broken + unreachable)
     await _retire(repo, cfg, target, unowned)
     owed = await _retire_owed(repo, cfg, kept, batch_commit, target)
-    # Before the watermark: a pass stopped in between runs the window again.
-    if still_failing or retry:
+    # Before the watermark: a pass stopped in between runs the window again, and each module
+    # it retried from its base, its marks ended under no move (`_end_unbuilt`); once the
+    # move lands, only the modules still failing stay owed.
+    if (owing_retry := {**retry, **still_failing}) != retry:
+        await repo.set_state(cfg.org, cfg.namespace, RETRY, json.dumps(owing_retry, sort_keys=True))
+    await _move_watermark(repo, cfg, target, stamp, kept, owed, past)
+    if owing_retry != still_failing:
         value = json.dumps(still_failing, sort_keys=True) if still_failing else ""
         await repo.set_state(cfg.org, cfg.namespace, RETRY, value)
-    await _move_watermark(repo, cfg, target, stamp, kept, owed, past)
     result.deltas_applied += 1
     logger.info(
         "code_scip_go_delta: %s %s..%s: %d module deltas",

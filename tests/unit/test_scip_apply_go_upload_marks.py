@@ -210,7 +210,15 @@ class _Uploads:
         return sorted(p for p in rows if self.rows_at.get(p, 0) >= version)[:limit]
 
     async def scip_marks_written_since(
-        self, org: str, ns: str, tier: str, version: int, *, limit: int, after: str = ""
+        self,
+        org: str,
+        ns: str,
+        tier: str,
+        version: int,
+        *,
+        limit: int,
+        after: str = "",
+        revision: str = "",
     ) -> list[str]:
         marked = (p for p, at in self.marks_at.items() if at >= version and p > after)
         return sorted(marked)[:limit]
