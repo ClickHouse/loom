@@ -411,7 +411,7 @@ def test_the_journal_files() -> None:
         "334_recording_scope_gate.sql",
         "335_delegation_consents.sql",
         "336_delegation_gate.sql",
-        "336_ingestion_failure_class_route_format.sql",
+        "337_ingestion_failure_class_route_format.sql",
     ]
 
 

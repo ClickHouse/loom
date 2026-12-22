@@ -14029,8 +14029,8 @@ in ClickHouse as before.
      checks the gate; the mixed-version gate checks the 503 while N-1 serves and the answer
      once it stops.
 
-627. **The route format an ingest job is queued with**
-     (`336_ingestion_failure_class_route_format.sql`; additive column). N queues each
+628. **The route format an ingest job is queued with**
+     (`337_ingestion_failure_class_route_format.sql`; additive column). N queues each
      ingest job with `route_format`, the format its run routes it by
      (`job_routes.route_format`; '' for a job no extractor service takes), as a
      ClickHouse column and a key of the Postgres row, and its ingest queue read leaves
