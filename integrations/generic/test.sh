@@ -202,6 +202,15 @@ if (cd "$REPO" && "$PYTHON" -c 'import server.cli' 2>/dev/null); then
   [[ "$ERR" == *"item 1 missing role/content"* ]] || fail "no item diagnostic: $ERR"
   no_leak
   pass
+
+  CASE="dry run through the real CLI names a .env it cannot load"
+  printf 'ZZ_INGEST_TEST=a\0b\n' >"$WORK/bad.env"
+  EXTRA_ENV="LOOM_ENV_FILE=$WORK/bad.env" BIN="$WORK/real-loom" run --dry-run "$WORK/t.json"
+  [[ $CODE -eq 2 ]] || fail "exit $CODE, want 2"
+  [[ "$ERR" == *"✗ cannot load $WORK/bad.env: "* ]] || fail "no stop line: $ERR"
+  [[ "$ERR" == *"dry run failed (loom exit 2)"* ]] || fail "no dry-run line: $ERR"
+  no_leak
+  pass
 else
   echo "skip real-CLI dry run: $PYTHON cannot import server.cli (set PYTHON to a Loom virtualenv's python)"
 fi
