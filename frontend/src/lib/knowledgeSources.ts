@@ -39,7 +39,7 @@ export interface KnowledgeSourceSync {
   last_synced_at: string;
   /** ok · failed · rate_limited · credential_invalid · credential_revoked · provider_removed ·
    *  upstream_budget_unavailable · dependency_hold · upstream_disabled; "" = never run, or released by a
-   *  passing check and not synced since. A source assigned to a worker subject also answers importing ·
+   *  passing check or probe and not synced since. A source assigned to a worker subject also answers importing ·
    *  needs_reconnect · blocked · revoked. */
   status: string;
   /** Only on an assigned source: why it is `blocked` or `failed`; "" on any other status. */

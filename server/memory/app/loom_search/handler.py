@@ -20,7 +20,7 @@ from server.core.request_work import mirror_marked
 from server.knowledge.app import bm25 as knowledge_bm25
 from server.knowledge.domain.documents import check_search_limits
 from server.knowledge.domain.search_match import check_every_token
-from server.memory.api.models_loom_search import SearchInput, SearchOutput
+from server.memory.api.models_loom_search import SEARCH_HIT_FIELDS, SearchInput, SearchOutput
 from server.memory.app.loom_search import parked
 from server.memory.app.loom_search.fanout import (
     ANSWER_MATCHES,
@@ -44,6 +44,7 @@ from server.memory.app.search.output import page_expired_output
 from server.memory.app.search_pages import PAGE_VERSION
 from server.memory.domain.search_types import RecentNote
 from server.observability import metrics
+from server.operations import read_projection
 
 
 def _page_expired(input: SearchInput) -> SearchOutput:
@@ -71,6 +72,8 @@ async def handle_search(input: SearchInput) -> SearchOutput:
     if input.reviewed_only and input.bodies == "unit":
         # Refused before any read: a unit body is document text, which no review covers.
         raise ValidationError("reviewed_only cannot be combined with bodies")
+    # The transport projects the hits once their receipts are committed.
+    read_projection.resolve_names(SEARCH_HIT_FIELDS, input.fields)
     # Refused before any leg runs, so no section answers it as its own error.
     date_window.window(input)  # refuses `until` earlier than `since`
     if input.match == "all":

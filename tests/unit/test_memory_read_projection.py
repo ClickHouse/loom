@@ -186,6 +186,10 @@ def test_unknown_field_is_a_422_not_a_silent_drop() -> None:
         )
     assert ei.value.status_code == 422
     assert ei.value.extra["unknown_fields"] == ["nope"]
+    assert (ei.value.extra["reason"], ei.value.extra["field"]) == ("unknown_field", "nope")
+    assert ei.value.message == (
+        "fields: unknown field nope; known_fields lists the fields this op serves."
+    )
 
 
 def test_empty_fields_means_no_projection() -> None:

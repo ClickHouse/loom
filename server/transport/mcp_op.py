@@ -471,6 +471,9 @@ _INSTEAD: dict[str, str] = {
     "knowledge.source.list_org": operator_read(
         "on the dashboard's Health → Sources page", "the CLI's `loom call` with this operation"
     ),
+    "credentials.list": operator_read(
+        "on the dashboard's Users → Credentials", "the CLI's `loom call` with this operation"
+    ),
     "erasure.suppressions_remove": (
         "a namespace admin removes a words-kept-out entry on the Erasures tab of Holds and "
         "erasures, under Words kept out after erasures, or with `loom erasure suppressions "

@@ -115,6 +115,7 @@ from server.memory.domain import prompt_fence
 from server.memory.domain.read_receipts import ReceiptedDocument
 from server.observability import degradations
 from server.observability.budget_shape import note_budget_shape
+from server.operations.read_projection import FETCH_ALWAYS
 from server.operations.read_projection import resolve as _resolve_projection
 
 if TYPE_CHECKING:
@@ -1061,16 +1062,14 @@ async def handle_knowledge_get(input: KnowledgeGetInput) -> KnowledgeGetOutput:
     (`catalog_fetch`); any other is a document's."""
     from server.knowledge.app import catalog_fetch, source_access
 
+    # Before any read: an unknown field name is refused alike for every address.
+    keep = _resolve_projection(KnowledgeGetOutput, input.fields, always=FETCH_ALWAYS)
     address = catalog_fetch.card_of(input)
     # The card is read before its refused fields are checked: an address that names no
     # card the reader is shown is a document's, which takes them.
     card = await catalog_fetch.get(input, address) if address is not None else None
     if card is not None:
-        catalog_fetch.check(input)
-        _check_lines(input)
-        _check_chars(input)
-        _fit_page(card, input)
-        return card
+        return _card_answer(card, input, keep)
     if input.include_hidden:  # before any read
         document_rules.require_person("include_hidden")
     past = input.known_as_of is not None or input.revision is not None
@@ -1079,7 +1078,7 @@ async def handle_knowledge_get(input: KnowledgeGetInput) -> KnowledgeGetOutput:
     _check_chars(input)
     _check_machine(input, past=past)
     if past:  # marks describe the document now: a read of the past carries none
-        return await _past_answer(input)
+        return await _past_answer(input, keep)
     key = (input.namespace, input.source_uri)
     # Beside the row's read: the namespace's own document is the usual answer.
     marks_task = asyncio.create_task(_marks(input.org, key))
@@ -1129,6 +1128,7 @@ async def handle_knowledge_get(input: KnowledgeGetInput) -> KnowledgeGetOutput:
         if row is not None and row.namespace == input.namespace:  # a mirrored copy is held by none
             await legal_holds.fill_document_rows(input.org, [output], namespace=row.namespace)
         # Last, so the page is measured with every other field the answer carries.
+        output._projection = keep
         _fit_page(output, input)
         return output
     finally:
@@ -1137,13 +1137,14 @@ async def handle_knowledge_get(input: KnowledgeGetInput) -> KnowledgeGetOutput:
         _drop(drafts_task)
 
 
-async def _past_answer(input: KnowledgeGetInput) -> KnowledgeGetOutput:
+async def _past_answer(input: KnowledgeGetInput, keep: frozenset[str] | None) -> KnowledgeGetOutput:
     """The namespace's own document as recorded at `known_as_of` or `revision`
-    (`past_time.get_past`), paged by characters when that is its text and a passage at a
-    time when it is the passages of an earlier ingestion."""
+    (`past_time.get_past`), projected to `keep`, paged by characters when that is its text
+    and a passage at a time when it is the passages of an earlier ingestion."""
     from server.knowledge.app import past_time
 
     output = await past_time.get_past(input)
+    output._projection = keep
     unit = _PAST_UNITS.get(output.as_recorded)
     if unit is not None and input.reply_unit not in (None, unit):
         # The document was written again between two pages and the answer changed
@@ -1620,12 +1621,28 @@ def _passages_out(passages: Sequence[hidden_text.ServedPassage]) -> list[HiddenP
     ]
 
 
+def _card_answer(
+    card: KnowledgeGetOutput, input: KnowledgeGetInput, keep: frozenset[str] | None
+) -> KnowledgeGetOutput:
+    """The answer of `card`, the catalogue card the read addresses, once the fields a card
+    refuses are checked: projected to `keep` and paged as a document's answer is."""
+    from server.knowledge.app import catalog_fetch
+
+    catalog_fetch.check(input)
+    _check_lines(input)
+    _check_chars(input)
+    card._projection = keep
+    _fit_page(card, input)
+    return card
+
+
 def _fit_page(output: KnowledgeGetOutput, input: KnowledgeGetInput) -> None:
     """Serve in `output` the page of the span the read asks for (`chars`, `lines`, else
     the whole text) from `reply_offset`, cut to what the reply budget leaves once every
     other field is filled: its text, its passages, the `range` it covers, whether the
     pages read cover the whole text and, for a cut, the `cut.next` that reads on. With no
-    budget the page is the rest of the span. An answer with no text is left as it is.
+    budget, or `fields` that leave `content` out, the page is the rest of the span. An
+    answer with no text is left as it is.
     Raises `ReplyBudgetTooSmallError` when the budget leaves no room for the text."""
     served = output._served
     if served is None:
@@ -1664,8 +1681,9 @@ def _planned(
     input: KnowledgeGetInput,
 ) -> fetch_page.Page:
     """The page of `req` in `text` that `budget` leaves room for once every other field of
-    `output` is measured; with no budget, the rest of the span."""
-    if budget.chars is None:
+    `output` is measured; with no budget, or none of the text served, the rest of the span."""
+    keep = output._projection
+    if budget.chars is None or (keep is not None and "content" not in keep):
         return fetch_page.plan_page(text, req, None)
     assert budget.bound_by is not None  # a budget that holds chars names what set it
     without = _without_text(output, input, req, fenced=budget.fences_copied_text)
@@ -1776,6 +1794,8 @@ def _next_call(
         arguments["machine_authored"] = input.machine_authored
     if input.reply_chars is not None:
         arguments["reply_chars"] = input.reply_chars
+    if input.fields:
+        arguments["fields"] = list(input.fields)
     if input.chars is not None:
         arguments["chars"] = input.chars.model_dump()
     if input.lines is not None:
@@ -1798,10 +1818,10 @@ def _fit_passages(output: KnowledgeGetOutput, input: KnowledgeGetInput) -> None:
     passages, and `reply_set` digests the passages read. A continuation whose `reply_set`
     names other passages, or a page of the text the read answered before the document was
     written again, counts nothing of these: they are served from the first, with
-    `set_changed`, and the pages after count from there. With no budget the page is every
-    passage from the offset. A passage is never clipped: one that alone overflows refuses
-    with `ReplyBudgetTooSmallError`. The passages are digested only for a `reply_set` to
-    compare or a cut to name."""
+    `set_changed`, and the pages after count from there. With no budget, or `fields` that
+    leave `passages` out, the page is every passage from the offset. A passage is never
+    clipped: one that alone overflows refuses with `ReplyBudgetTooSmallError`. The
+    passages are digested only for a `reply_set` to compare or a cut to name."""
     budget = current_budget()
     if budget.chars is None and input.reply_offset is None:
         return  # nothing to cut, skip or compare
@@ -1812,7 +1832,8 @@ def _fit_passages(output: KnowledgeGetOutput, input: KnowledgeGetInput) -> None:
         output.set_changed = True
     offset = 0 if changed else input.reply_offset or 0
     rest = output.passages = held[offset:]
-    if budget.chars is None or not rest:
+    keep = output._projection
+    if budget.chars is None or not rest or (keep is not None and "passages" not in keep):
         return
     assert budget.bound_by is not None  # a budget that holds chars names what set it
     skeleton = output.model_copy(

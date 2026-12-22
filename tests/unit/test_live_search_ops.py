@@ -475,7 +475,7 @@ async def test_the_section_serves_search_rows_beside_connected_sources(
     upstream.rows = {"logs": [_row(0), _row(1, "file:///etc/passwd")]}
     result = await _LiveSection().run(_plan())
     assert isinstance(result.value, LiveSearchResults)
-    assert result.value.results == [] and [r.id for r in result.value.rows] == ["e0"]
+    assert result.value.results == [] and [r.id for r in result.value.op_results] == ["e0"]
     assert (result.leg.state, result.leg.reason) == ("searched", None)
     assert [(c.leg, c.state, c.hits) for c in result.legs] == [("live:logs", "searched", 1)]
     assert result.withheld == {"unplaceable": 1}
@@ -508,7 +508,7 @@ async def test_the_section_lists_connected_legs_before_search_legs(
         ("live:logs", "searched"),
     ]
     assert result.leg.state == "partial"
-    assert result.value is not None and result.value.rows[0].content == ""
+    assert result.value is not None and result.value.op_results[0].content == ""
 
 
 async def test_a_source_filter_runs_no_search_operation(
@@ -537,7 +537,7 @@ async def test_a_source_filter_runs_no_search_operation(
 
 def _payload(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     return SearchOutput.model_validate(
-        {"live": {"rows": list(rows)}, "coverage": SEARCHED}
+        {"live": {"op_results": list(rows)}, "coverage": SEARCHED}
     ).model_dump(mode="json")
 
 
@@ -595,10 +595,10 @@ def test_mcp_renders_rows_under_the_live_hits_fenced() -> None:
     assert fenced is not None, line
     assert fenced[2] == "Gateway timeout https://events.example.com/0 upstream timed out"
     resp = lean_results.fence_structured({"jsonrpc": "2.0", "id": 1, "result": answer}, "codex")
-    (hit,) = resp["result"]["structuredContent"]["live"]["rows"]
+    (hit,) = resp["result"]["structuredContent"]["live"]["op_results"]
     assert hit["source_class"] == "external" and hit["url"] == row["url"]
     assert hit["title"].startswith("<<data title ") and hit["content"].startswith("<<data content ")
     lean = search_answer(payload, {"query": "timeout", "bodies": "none"}, "team")
     assert "timed out" not in lean["content"][0]["text"]
-    assert "content" not in lean["structuredContent"]["live"]["rows"][0]
-    assert payload["live"]["rows"][0]["content"] == "upstream  timed out"
+    assert "content" not in lean["structuredContent"]["live"]["op_results"][0]
+    assert payload["live"]["op_results"][0]["content"] == "upstream  timed out"

@@ -147,6 +147,7 @@ from server.knowledge.domain import failures, kinds, rate_budget, recording_scop
 from server.knowledge.domain import slack as slack_domain
 from server.knowledge.domain import source_controls as controls_domain
 from server.knowledge.domain import source_exclusions as exclusions
+from server.knowledge.domain import source_probe_state as probe_state
 from server.knowledge.domain import source_worker_schedule as schedule
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain import store_check as check_domain
@@ -2622,7 +2623,9 @@ async def release_disabled(src: KnowledgeSource, checked_at: str) -> None:
     def release(detail: dict[str, Any]) -> bool:
         if not domain.clear_disabled(detail):
             return False
-        detail["probe"] = {"status": "ok", "at": checked_at, "failures": 0, "reason": ""}
+        # A passing probe's record owes nothing to the last one.
+        passed = probe_state.next_record(None, "ok", "", datetime.fromisoformat(checked_at))
+        detail["probe"] = probe_state.as_detail(passed)
         detail.update(release_request(detail))
         return True
 
@@ -2662,15 +2665,20 @@ def _probed_of(src: KnowledgeSource) -> int:
     return len(domain.channel_items(src.items)) if src.kind == "slack" else len(src.items)
 
 
-async def probe_config(src: KnowledgeSource) -> dict[str, Any]:
+async def probe_config(
+    src: KnowledgeSource, detail: dict[str, Any] | None = None
+) -> dict[str, Any]:
     """The config a probe of a stored source checks against: a slack source's from its
     row or its sync state's copy (`slack_sources.config_of`), so a token of another
-    workspace is refused even after an older build rewrote the row."""
+    workspace is refused even after an older build rewrote the row. `detail`, the members
+    of that state a caller already read, spares the read."""
     if src.kind != "slack":
         return src.config
     from server.knowledge.app.slack_sources import config_of
 
-    return config_of(src, domain.json_object((await _read_state(src)).get("detail", "")))
+    if detail is None:
+        detail = domain.json_object((await _read_state(src)).get("detail", ""))
+    return config_of(src, detail)
 
 
 async def handle_knowledge_source_rotate(

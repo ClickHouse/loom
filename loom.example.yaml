@@ -941,6 +941,12 @@ settings:
   # signing-key rotate` waits out two of the slowest process's. [restart]
   # jwt_keyring_refresh_seconds: 30.0
 
+  # Days a stored credential may go unrotated before credentials.list and Users ->
+  # Credentials mark it overdue and LoomCredentialRotationDue fires; the age counts from
+  # the owning scope's last rotation, which a reseal keeps. 0 = no mark and no alert.
+  # [live]
+  # credential_max_age_days: 0
+
   # This cell's name (1 to 32 of a-z, 0-9, '-') behind a router, "" = not a cell; set,
   # the process serves only while its cell's rows accept it
   # (docs/architecture/cells.md). [restart]
@@ -4154,10 +4160,16 @@ settings:
   # BACKEND_UNAVAILABLE. [live]
   # knowledge_source_probe_timeout_s: 20.0
 
-  # Seconds between two golden-parameter probes of one approved operation of a ready
-  # live source; the live_registration_check worker passes every 60 s and probes the
-  # operations this spacing makes due. [live]
+  # Seconds between two scheduled probes: of one approved operation of a ready live
+  # source (the live_registration_check worker), and of one document source whose last
+  # turn failed or whose upstream API is turned off (knowledge_source_probes). Both
+  # workers pass every 60 s and probe what this spacing makes due. [live]
   # source_probe_interval_seconds: 300
+
+  # Seconds one scheduled probe of a document source may take in all; past it the
+  # probe's status is timeout. A request's probe (add, update, check, rotate) keeps
+  # knowledge_source_probe_timeout_s. [live]
+  # source_probe_timeout_s: 120.0
 
   # The knowledge_source_sync worker: pulls each registered document source's changed
   # files into its namespace's documents. Off by default: it needs each source's
@@ -6257,7 +6269,9 @@ settings:
 
   # Above this top_k a search that pinned no `bodies` serves excerpts, and per-hit
   # explanation / score_components ride only under `explain: true`. Keys, order and
-  # scores are unchanged. 0 = never. [live]
+  # scores are unchanged. 0 = never. Deprecated: the next minor release removes this
+  # setting; a search that pins no `bodies` then serves the write-time clip at every
+  # `top_k`, and an unset `explain` is off at every `top_k`. [live]
   # memory_search_excerpt_bodies_k: 15
 
   # Seconds loom_search's read of the scoped repository's decisions may take; a slower
