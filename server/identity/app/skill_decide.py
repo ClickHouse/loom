@@ -333,7 +333,7 @@ async def _rehearse(input: SkillDecideInput, actor: str) -> SkillDecideOutput:
     """A dry run: the rows read with sequential consistency and no claim, judged as the
     decision would be, and the state its row would leave. Nothing is written."""
     with sequential_reads():
-        rows = await repo.skill_acts(input.org, input.namespace, input.name)
+        rows = await repo.held_skill_acts(input.org, input.namespace, input.name)
     judged = await _judge(input, rows, actor)
     plan = judged.plan
     state = fold([*rows, _row(input, plan, actor)]) if plan is not None else judged.state
@@ -353,7 +353,7 @@ async def handle_skill_decide(input: SkillDecideInput) -> SkillDecideOutput:
         if not held:
             raise OverloadedError("another skill of this namespace is being written; retry shortly")
         with own_write_reads():
-            rows = await repo.skill_acts(input.org, input.namespace, input.name)
+            rows = await repo.held_skill_acts(input.org, input.namespace, input.name)
         judged = await _judge(input, rows, actor)
         state = judged.state
         if judged.plan is not None:

@@ -39,7 +39,7 @@ from collections import Counter
 from collections.abc import Awaitable, Callable
 from typing import Any
 
-from server.core import ch_params
+from server.core import ch_params, label_scope
 from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now_seconds
 from server.core.errors import ValidationError
@@ -74,8 +74,13 @@ _IDENT_JOIN = (
 # `memory_key IN` is a secondary-key filter inside the namespace. Every check that reads
 # loom.memory or loom.memory_embeddings carries it.
 _KEYS = "(empty({keys:Array(String)}) OR memory_key IN {keys:Array(String)})"
+# Where a check names its namespaces: the whole label condition of the request (`_LABEL`)
+# where versions are resolved, the names alone (`_LABEL_KEYS`) before an argMax that tests
+# the condition in its HAVING. `_validate` renders both into each statement.
+_LABEL = "{label}"
+_LABEL_KEYS = "{label_keys}"
 _LIVE = (
-    "FROM loom.memory FINAL WHERE org = {org:String} AND namespace = {ns:String} "
+    f"FROM loom.memory FINAL WHERE org = {{org:String}} AND {_LABEL} "
     f"AND tombstoned_at IS NULL AND {_KEYS}"
 )
 
@@ -104,7 +109,7 @@ _CHECKS: dict[str, tuple[str, str, str]] = {
         FROM (SELECT {_IDENT}, memory_id, arraySort(entities) AS ents {_LIVE}) AS a
         INNER JOIN (SELECT {_IDENT}, arraySort(entities) AS ents
                     FROM loom.memory_embeddings FINAL
-                    WHERE org = {{org:String}} AND namespace = {{ns:String}}
+                    WHERE org = {{org:String}} AND {_LABEL}
                       AND tombstoned_at IS NULL AND {_KEYS}) AS b
           ON {_IDENT_JOIN}
         WHERE a.ents != b.ents
@@ -123,17 +128,19 @@ _CHECKS: dict[str, tuple[str, str, str]] = {
         f"""
         WITH m AS (
             SELECT {_IDENT}, argMax(status, version) AS ms,
-                   argMax(memory_id, version) AS mid
+                   argMax(memory_id, version) AS mid, {label_scope.NEWEST_LABEL}
             FROM loom.memory
-            WHERE org = {{org:String}} AND namespace = {{ns:String}} AND tombstoned_at IS NULL
+            WHERE org = {{org:String}} AND {_LABEL_KEYS} AND tombstoned_at IS NULL
               AND {_KEYS}
-            GROUP BY {_IDENT}),
+            GROUP BY {_IDENT}
+            HAVING {_LABEL}),
         e AS (
-            SELECT {_IDENT}, argMax(status, version) AS es
+            SELECT {_IDENT}, argMax(status, version) AS es, {label_scope.NEWEST_LABEL}
             FROM loom.memory_embeddings
-            WHERE org = {{org:String}} AND namespace = {{ns:String}} AND tombstoned_at IS NULL
+            WHERE org = {{org:String}} AND {_LABEL_KEYS} AND tombstoned_at IS NULL
               AND {_KEYS}
-            GROUP BY {_IDENT})
+            GROUP BY {_IDENT}
+            HAVING {_LABEL})
         SELECT count() OVER () AS total, m.memory_key AS memory_key,
                toString(m.mid) AS memory_id, m.session_id AS session_id, m.ms AS memory_status,
                e.es AS embedding_status
@@ -152,7 +159,7 @@ _CHECKS: dict[str, tuple[str, str, str]] = {
         SELECT count() OVER () AS total, a.memory_key AS memory_key,
                a.created_at AS created_at
         FROM (SELECT {_IDENT}, created_at FROM loom.memory_embeddings FINAL
-              WHERE org = {{org:String}} AND namespace = {{ns:String}}
+              WHERE org = {{org:String}} AND {_LABEL}
                 AND tombstoned_at IS NULL AND embedding_dim > 0 AND {_KEYS}) AS a
         LEFT ANTI JOIN (SELECT {_IDENT} {_LIVE}) AS b
           ON {_IDENT_JOIN}
@@ -174,7 +181,7 @@ _CHECKS: dict[str, tuple[str, str, str]] = {
               AND sensitivity != 'high'
               AND created_at < now() - INTERVAL {{grace:UInt32}} SECOND) AS a
         LEFT ANTI JOIN (SELECT {_IDENT} FROM loom.memory_embeddings FINAL
-                        WHERE org = {{org:String}} AND namespace = {{ns:String}}
+                        WHERE org = {{org:String}} AND {_LABEL}
                           AND tombstoned_at IS NULL AND embedding_dim > 0 AND {_KEYS}) AS b
           ON {_IDENT_JOIN}
         ORDER BY age_seconds DESC
@@ -326,6 +333,8 @@ _CHECKS: dict[str, tuple[str, str, str]] = {
         """,
     ),
 }
+# Each check's detail sentence.
+_DETAILS = {name: detail for name, (_, detail, _) in _CHECKS.items()}
 
 
 # What every `code_unlinked_*` check reads (`code_unlinked.unlinked`).
@@ -640,8 +649,8 @@ def _code_unlinked(params: dict[str, Any]) -> Callable[[str], Awaitable[list[dic
 
 def meaning(check: str) -> str:
     """The detail sentence of a check; '' for a check this build does not know."""
-    if check in _CHECKS:
-        return _CHECKS[check][1]
+    if check in _DETAILS:
+        return _DETAILS[check]
     if check in _CODE_UNLINKED:
         return _CODE_UNLINKED[check][1]
     return {
@@ -738,8 +747,11 @@ async def _validate(input: NamespaceValidateInput, rules: RuleLog) -> NamespaceV
             )
         )
 
+    # The checks over the memory tables read what the request's label scope admits.
+    names, keyed = await label_scope.terms(params, org=input.org, targets=[input.namespace])
     # CH client is per-call; checks run sequentially like namespace.summary.
     for name, (severity, detail, sql) in _CHECKS.items():
+        sql = sql.replace(_LABEL_KEYS, keyed).replace(_LABEL, names)
         await run(name, severity, detail, functools.partial(ch.query_all, sql, params=params))
     await run("code_links_stale", *_CODE_LINKS_STALE, functools.partial(_code_links_stale, params))
     # Named in `skipped`, not counted as zero, where no ref can mark: a report of nothing

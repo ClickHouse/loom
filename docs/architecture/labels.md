@@ -309,6 +309,39 @@ namespace version as they were, so one reader's `memory.list` counts, query spel
 code search directories are never served to another. A search document carries its memory
 row's label set and removals, which the search legs test on the document.
 
+`label_scope.terms` gives a read both forms of one scope: the whole condition for the
+rows it serves and the names alone for the tables beside them that hold no label column
+(ledgers, projections, parses, the graph tables), and for a read before version
+resolution.
+
+The other labelled tables follow the same placement:
+
+- `conversations` is append-only, so a turn's condition applies to each row. A turn the
+  condition hides reads as deleted in a session's numbering, so a window and a hit's ref
+  number the same turns. The saved-state projection (`conversation_states`) and the
+  presence checks that only decide which source serves a session read the names alone.
+  `conversation_embeddings` takes the condition after `FINAL`.
+- A record query takes the condition on each record after `FINAL`, and reads its field
+  rows by the names alone. A query at a past record bound applies it to the version at
+  the bound, so a hidden one is absent, and a record history to each version.
+- The session brief listing takes each brief's newest version, then the condition on it;
+  a get, a delete and a close read a hidden brief as missing. A save reads the newest
+  version whatever the caller may see (`held_current`), so it continues the revision
+  count and carries the label columns.
+- The skill reads that serve take the condition; a save, a decision and a delete read
+  every act (`held_namespace_acts`, `held_skill_acts`), since a skill's next act number
+  counts them all.
+- The ClickHouse report reads that serve take the condition after `FINAL`. `latest` is
+  shared with the writes and reads every report; `report_refs.served_report` applies
+  `admits` to the one report a get serves. A Postgres report head holds no label column,
+  so there is nothing to test there.
+- A working-memory get applies `admits` to the block's newest row, which the writes share;
+  a render and the scratchpad reads take the condition after `FINAL`. The Postgres blocks
+  hold the label columns as columns, and their reads apply `admits` after the fetch: a
+  hidden block reads as missing and takes a place of the read's limit.
+- A namespace snapshot, the evidence export and the run manifest read only the rows the
+  condition admits: an export holds what its caller may read.
+
 `tests/unit/test_label_scope_reads.py` fails for a function that reads a labelled or
 dependent table without the condition and is not listed in its `LABEL_SCOPE_EXEMPT` with a
 reason, and for a converted read that keeps a namespace term of its own.

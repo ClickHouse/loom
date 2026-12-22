@@ -2559,6 +2559,14 @@ label: an older build rewrites such rows without the columns and serves the name
 ([labels](../architecture/labels.md#rolling-upgrades)). This release writes neither;
 `SELECT count() FROM loom.namespace_label_settings FINAL WHERE notEmpty(default_label)`
 answers 0 while no setting names one.
+Do not roll back past the build whose conversation, record, session brief, skill, report and
+working-memory reads take their namespace condition from `label_scope` while any row
+carries a `reach_removed` entry: an older build reads those tables with the plain namespace
+filter and serves a row whose removal lapsed to a reader who does not hold the removed
+namespace ([reading labelled rows](../architecture/labels.md#reading-labelled-rows)). This
+release writes no removal: `SELECT count() FROM loom.memory WHERE notEmpty(reach_removed)`
+answers 0 while no version of a memory row carries one, and so does the same statement over
+each table `label_scope.LABELLED_TABLES` and `label_scope.DEPENDENT_TABLES` name.
 Do not roll back past the build that adds the document bucket while any catalog row
 names an object in it: an older build answers those downloads `410 BLOB_GONE`, its
 erasure deletes the rows and cannot reach their objects, and its sweep never walks the

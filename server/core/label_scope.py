@@ -84,6 +84,14 @@ DEPENDENT_COLUMNS_DDL: Final = (
 )
 
 
+# The label columns of a group's newest version, each under its column's name: a read that
+# resolves versions with argMax tests the label condition (`namespaces_sql`) in its HAVING,
+# where these names stand for the aggregates.
+NEWEST_LABEL: Final = (
+    "argMax(reach_removed, version) AS reach_removed, argMax(label_set_id, version) AS label_set_id"
+)
+
+
 def head_defaults() -> dict[str, Any]:
     """`HEAD_COLUMNS` as a new row stores them: fresh lists, never shared."""
     return {c: list(v) if isinstance(v, tuple) else v for c, v in HEAD_COLUMNS.items()}
@@ -537,6 +545,25 @@ async def where(
     """`namespaces_sql` of the current request's `scope(org, targets)`."""
     return namespaces_sql(
         await scope(org, targets), params, column=column, alias=alias, prefix=prefix
+    )
+
+
+async def terms(
+    params: dict[str, Any],
+    *,
+    org: str,
+    targets: Iterable[str] | None,
+    column: str = "namespace",
+    alias: str = "",
+) -> tuple[str, str]:
+    """`namespaces_sql` and `key_sql` of the current request's `scope(org, targets)`: the
+    whole condition, for the labelled rows a statement reads, and the names alone, for a
+    table beside them that holds no label column (a ledger, a projection, a link table)
+    or a step before version resolution."""
+    current = await scope(org, targets)
+    return (
+        namespaces_sql(current, params, column=column, alias=alias),
+        key_sql(current, params, column=column, alias=alias),
     )
 
 

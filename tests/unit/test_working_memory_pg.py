@@ -84,7 +84,7 @@ class Store:
         self.fetched = args
         return [
             {"block_key": k[6], **{c: v[c] for c in ("content", "char_limit", "version")}}
-            | {"updated_at": v["updated_at"]}
+            | {"updated_at": v["updated_at"], "namespace": k[1]}
             for k, v in sorted(self.rows.items())
         ]
 
@@ -96,7 +96,7 @@ class _Conn:
 
     def head(self, key: tuple[Any, ...]) -> dict[str, Any] | None:
         row = self.rows.get(tuple(key[:7]))
-        return None if row is None else {"block_key": key[6], **row}
+        return None if row is None else {"block_key": key[6], "namespace": key[1], **row}
 
     async def fetchval(self, sql: str, *args: Any) -> Any:
         self.store._run(sql)

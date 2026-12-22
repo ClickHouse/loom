@@ -595,8 +595,8 @@ async def test_skill_usage_statement_shape() -> None:
 
     columns = acts.split(" FROM ", 1)[0].removeprefix("SELECT ").split(", ")
     assert "op_names" in columns and not {"content", "files", "origin", "note"} & set(columns)
-    assert "WHERE org = {org:String} AND namespace = {ns:String} " in acts
-    assert acts_params == {"org": ORG, "ns": NAMESPACE} and NAMESPACE not in acts
+    assert "WHERE org = {org:String} AND (namespace = {ls_t0:String}) " in acts
+    assert acts_params == {"org": ORG, "ls_t0": NAMESPACE} and NAMESPACE not in acts
 
 
 def _event(

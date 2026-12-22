@@ -9,6 +9,10 @@ the act it dates; `origins` takes the rows it reads by name and `seq`. None but 
 selects `content` or `files`.
 `remove_below` is the one statement that removes rows: its caller names them, and it
 is a mutation nobody waits for.
+
+A read that serves a caller reads the acts the request's label scope admits
+(`label_scope.where`); a write's reads (`held_namespace_acts`, `held_skill_acts`) read
+every act, so the act it writes follows the last one stored.
 """
 
 from __future__ import annotations
@@ -19,6 +23,7 @@ from collections.abc import Sequence
 from datetime import datetime
 from typing import Any
 
+from server.core import label_scope
 from server.core.ch_names import split_table
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 
@@ -52,16 +57,33 @@ async def insert_rows(rows: list[dict[str, Any]], *, ch: _CHClient | None = None
 async def namespace_acts(
     org: str, namespaces: list[str], *, ch: _CHClient | None = None
 ) -> list[dict[str, Any]]:
-    """Every act on every skill of `namespaces`, without text, by namespace, name and
-    `seq`."""
+    """Every act on every skill of `namespaces` the request's label scope admits, without
+    text, by namespace, name and `seq`."""
     if not namespaces:
         return []
     ch = ch or _default_client()
+    params: dict[str, Any] = {"org": org}
+    names = await label_scope.where(params, org=org, targets=namespaces)
     rows: list[dict[str, Any]] = await ch.query_all(
         f"SELECT {_LIST_COLUMNS} FROM loom.skills "
-        "WHERE org = {org:String} AND namespace IN {ns:Array(String)} "
+        f"WHERE org = {{org:String}} AND {names} "
         "ORDER BY namespace, name, seq",
-        params={"org": org, "ns": namespaces},
+        params=params,
+    )
+    return rows
+
+
+async def held_namespace_acts(
+    org: str, namespace: str, *, ch: _CHClient | None = None
+) -> list[dict[str, Any]]:
+    """Every act on every skill of one namespace, as a write decides on them: without
+    text, by name and `seq`."""
+    ch = ch or _default_client()
+    rows: list[dict[str, Any]] = await ch.query_all(
+        f"SELECT {_LIST_COLUMNS} FROM loom.skills "
+        "WHERE org = {org:String} AND namespace = {ns:String} "
+        "ORDER BY name, seq",
+        params={"org": org, "ns": namespace},
     )
     return rows
 
@@ -69,15 +91,17 @@ async def namespace_acts(
 async def usage_acts(
     org: str, namespace: str, *, ch: _CHClient | None = None
 ) -> list[dict[str, Any]]:
-    """Every act on every skill of one namespace as a usage report folds it: what a
-    listing reads, and the operation names each row stored. Without text, by name and
-    `seq`."""
+    """Every act on every skill of one namespace the request's label scope admits, as a
+    usage report folds it: what a listing reads, and the operation names each row stored.
+    Without text, by name and `seq`."""
     ch = ch or _default_client()
+    params: dict[str, Any] = {"org": org}
+    names = await label_scope.where(params, org=org, targets=[namespace])
     rows: list[dict[str, Any]] = await ch.query_all(
         f"SELECT {_LIST_COLUMNS}, op_names FROM loom.skills "
-        "WHERE org = {org:String} AND namespace = {ns:String} "
+        f"WHERE org = {{org:String}} AND {names} "
         "ORDER BY name, seq",
-        params={"org": org, "ns": namespace},
+        params=params,
     )
     return rows
 
@@ -86,16 +110,19 @@ async def origins(
     org: str, namespace: str, pairs: Sequence[tuple[str, int]], *, ch: _CHClient | None = None
 ) -> list[dict[str, Any]]:
     """The `origin` of the rows of one namespace that `pairs` names, each by its
-    skill's name and its `seq`: a read by the table's whole key, a row a pair. Its
-    caller takes each pair from a fold, so a row removed since is not answered."""
+    skill's name and its `seq`: a read by the table's whole key, a row a pair, of the
+    rows the request's label scope admits. Its caller takes each pair from a fold, so a
+    row removed since is not answered."""
     if not pairs:
         return []
     ch = ch or _default_client()
+    params: dict[str, Any] = {"org": org, "pairs": [tuple(pair) for pair in pairs]}
+    names = await label_scope.where(params, org=org, targets=[namespace])
     rows: list[dict[str, Any]] = await ch.query_all(
         "SELECT name, seq, origin FROM loom.skills "
-        "WHERE org = {org:String} AND namespace = {ns:String} "
+        f"WHERE org = {{org:String}} AND {names} "
         "AND (name, seq) IN {pairs:Array(Tuple(String, UInt32))}",
-        params={"org": org, "ns": namespace, "pairs": [tuple(pair) for pair in pairs]},
+        params=params,
     )
     return rows
 
@@ -121,13 +148,10 @@ async def last_acts_but(
     if not namespaces:
         return []
     ch = ch or _default_client()
-    scope = "org = {org:String} AND namespace IN {ns:Array(String)}"
-    params: dict[str, Any] = {
-        "org": org,
-        "ns": namespaces,
-        "skipped": list(skipped),
-        "every": list(every),
-    }
+    params: dict[str, Any] = {"org": org, "skipped": list(skipped), "every": list(every)}
+    # Both levels read the acts the request's label scope admits: a skill's highest `seq`
+    # is that of its acts the caller may read.
+    scope = "org = {org:String} AND " + await label_scope.where(params, org=org, targets=namespaces)
     if names is not None:
         scope += " AND name IN {names:Array(String)}"
         params["names"] = list(names)
@@ -150,10 +174,12 @@ async def first_acts(
     the oldest of the acts named `act` was; None where there is none. No text is
     read."""
     ch = ch or _default_client()
+    params: dict[str, Any] = {"org": org, "act": act}
+    names = await label_scope.where(params, org=org, targets=[namespace])
     row: dict[str, Any] | None = await ch.query_one(
         "SELECT minOrNull(at) AS first, minOrNullIf(at, act = {act:String}) AS first_of_act "
-        "FROM loom.skills WHERE org = {org:String} AND namespace = {ns:String}",
-        params={"org": org, "ns": namespace, "act": act},
+        f"FROM loom.skills WHERE org = {{org:String}} AND {names}",
+        params=params,
     )
     if row is None:
         return None, None
@@ -163,7 +189,24 @@ async def first_acts(
 async def skill_acts(
     org: str, namespace: str, name: str, *, ch: _CHClient | None = None
 ) -> list[dict[str, Any]]:
-    """Every act on one skill, without its text, by `seq`."""
+    """Every act on one skill the request's label scope admits, without its text, by
+    `seq`."""
+    ch = ch or _default_client()
+    params: dict[str, Any] = {"org": org, "name": name}
+    names = await label_scope.where(params, org=org, targets=[namespace])
+    rows: list[dict[str, Any]] = await ch.query_all(
+        f"SELECT {_SKILL_COLUMNS} FROM loom.skills "
+        f"WHERE org = {{org:String}} AND {names} AND name = {{name:String}} "
+        "ORDER BY seq",
+        params=params,
+    )
+    return rows
+
+
+async def held_skill_acts(
+    org: str, namespace: str, name: str, *, ch: _CHClient | None = None
+) -> list[dict[str, Any]]:
+    """Every act on one skill, as a write decides on them: without its text, by `seq`."""
     ch = ch or _default_client()
     rows: list[dict[str, Any]] = await ch.query_all(
         f"SELECT {_SKILL_COLUMNS} FROM loom.skills "
@@ -180,12 +223,14 @@ async def acts_of(
     """Every act on each of `names`, without its text, by `seq`: one statement for
     them all. A name with no act is absent."""
     ch = ch or _default_client()
+    params: dict[str, Any] = {"org": org, "names": list(names)}
+    scoped = await label_scope.where(params, org=org, targets=[namespace])
     rows = await query_all_sliced(
         ch,
         f"SELECT name, {_SKILL_COLUMNS} FROM loom.skills "
-        "WHERE org = {org:String} AND namespace = {ns:String} "
+        f"WHERE org = {{org:String}} AND {scoped} "
         "AND name IN {names:Array(String)} ORDER BY name, seq",
-        {"org": org, "ns": namespace, "names": list(names)},
+        params,
         "names",
     )
     out: dict[str, list[dict[str, Any]]] = {}
@@ -205,14 +250,16 @@ async def contents(
     content hash) the fold named as a `save` row, by name and revision number: one
     statement for them all. A revision no row holds is absent."""
     ch = ch or _default_client()
+    params: dict[str, Any] = {"org": org, "revisions": [tuple(r) for r in revisions]}
+    names = await label_scope.where(params, org=org, targets=[namespace])
     rows = await query_all_sliced(
         ch,
         "SELECT name, revision, content FROM loom.skills "
-        "WHERE org = {org:String} AND namespace = {ns:String} "
+        f"WHERE org = {{org:String}} AND {names} "
         "AND (name, seq, revision, content_sha256) "
         "IN {revisions:Array(Tuple(String, UInt32, UInt32, String))} "
         "LIMIT 1 BY name, revision",
-        {"org": org, "ns": namespace, "revisions": [tuple(r) for r in revisions]},
+        params,
         "revisions",
     )
     return {(str(r["name"]), int(r["revision"])): str(r["content"]) for r in rows}
@@ -232,19 +279,20 @@ async def body(
     fold named as its `save` row: the one at `seq` that holds both the number and the
     hash. None when no row does."""
     ch = ch or _default_client()
+    params: dict[str, Any] = {
+        "org": org,
+        "name": name,
+        "seq": seq,
+        "rev": revision,
+        "sha": content_sha256,
+    }
+    names = await label_scope.where(params, org=org, targets=[namespace])
     row: dict[str, Any] | None = await ch.query_one(
         "SELECT content, files FROM loom.skills "
-        "WHERE org = {org:String} AND namespace = {ns:String} AND name = {name:String} "
+        f"WHERE org = {{org:String}} AND {names} AND name = {{name:String}} "
         "AND seq = {seq:UInt32} AND revision = {rev:UInt32} AND content_sha256 = {sha:String} "
         "LIMIT 1",
-        params={
-            "org": org,
-            "ns": namespace,
-            "name": name,
-            "seq": seq,
-            "rev": revision,
-            "sha": content_sha256,
-        },
+        params=params,
     )
     return row
 

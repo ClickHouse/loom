@@ -10,6 +10,7 @@ from typing import Any, Final, NamedTuple
 
 from fastapi import HTTPException
 
+from server.core import label_scope
 from server.core.repo_base import _CHClient, _default_client
 from server.memory.domain.record_values import FIELD_RE, TRUE_TOKENS
 
@@ -22,26 +23,26 @@ def _live_record(alias: str = "") -> str:
 _OP_SQL = {"eq": "=", "ne": "!=", "gt": ">", "gte": ">=", "lt": "<", "lte": "<="}
 
 
-def _build_record_query(input: Any) -> tuple[str, dict[str, Any]]:
-    """Build (sql, params) for memory.record.query with no time field. Pure (no I/O)
+def _build_record_query(input: Any, label: label_scope.LabelScope) -> tuple[str, dict[str, Any]]:
+    """Build (sql, params) for memory.record.query with no time field, the records `label`
+    (the request's label scope of the namespace) admits after FINAL. Pure (no I/O)
     so the predicate logic is unit-testable. Every value is parameterized; field names
     are validated against FIELD_RE; ops and states come from fixed allowlists,
     so no caller input is interpolated into SQL.
 
     Predicates are AND-composed as one `sumIf(...) > 0` HAVING term each
     (`_predicate_terms`) over a single record/fields JOIN."""
-    where = [
-        "r.org = {org:String}",
-        "r.namespace = {ns:String}",
-        "r.schema_name = {schema:String}",
-        _live_record("r."),
-    ]
     params: dict[str, Any] = {
         "org": input.org,
-        "ns": input.namespace,
         "schema": input.schema_name,
         "lim": input.limit + 1,
     }
+    where = [
+        "r.org = {org:String}",
+        label_scope.namespaces_sql(label, params, alias="r"),
+        "r.schema_name = {schema:String}",
+        _live_record("r."),
+    ]
     having = _row_terms(_predicate_terms(input, params))
     if not having:
         # Zero predicates: plain record scan, no JOIN / GROUP BY needed.
@@ -202,29 +203,39 @@ def _predicate_terms(input: Any, params: dict[str, Any]) -> list[_Term]:
     return terms
 
 
+# The namespace names alone (`key_sql`), which prune the history before a record's row
+# at the bound is chosen, and the whole label condition (`namespaces_sql`) on that row:
+# `_build_record_query_at` puts the request's own in their places.
+_LABEL_KEYS = "{label_keys}"
+_LABEL_NAMES = "{label_names}"
+_FIELD_KEYS = "{field_keys}"
+
 # Each record of a schema as it stood at the record bound `k`: `s` is its newest row at
 # or below the bound. The columns go through a tuple because `argMax` skips a null
 # argument, which would take `valid_to` from an older row than `status`. A record
 # first written above the bound is not counted.
-_AS_OF_SOURCE = """
-    SELECT memory_key, record_id,
+_AS_OF_SOURCE = f"""
+    SELECT namespace, memory_key, record_id,
            argMaxIf(tuple(memory_id, record_json, status, valid_at, valid_to, tombstoned_at,
-                          created_at, version, user_id), version, version <= {k:UInt64}) AS s,
+                          created_at, version, user_id, reach_removed, label_set_id),
+                    version, version <= {{k:UInt64}}) AS s,
            argMax(cityHash64(record_json), version) AS latest_hash,
            min(version) AS first_version,
-           minIf(version, version > {k:UInt64}) AS next_version,
+           minIf(version, version > {{k:UInt64}}) AS next_version,
            argMax(tombstoned_at IS NOT NULL, version) AS retired_now
     FROM loom.memory_record_versions FINAL
-    WHERE org = {org:String} AND namespace = {ns:String} AND schema_name = {schema:String}
-    GROUP BY memory_key, record_id
-    HAVING first_version <= {k:UInt64}"""
+    WHERE org = {{org:String}} AND {_LABEL_KEYS} AND schema_name = {{schema:String}}
+    GROUP BY namespace, memory_key, record_id
+    HAVING first_version <= {{k:UInt64}}"""
 
+# The label condition applies to the row at the bound: a hidden one is absent.
 _AT_K = f"""
-    SELECT memory_key, record_id, s.1 AS memory_id, s.2 AS record_json, s.3 AS status,
-           s.4 AS valid_at, s.5 AS valid_to, s.6 AS tombstoned_at, s.7 AS created_at,
-           s.8 AS version, s.9 AS user_id, latest_hash, first_version, next_version,
-           retired_now
-    FROM ({_AS_OF_SOURCE})"""
+    SELECT namespace, memory_key, record_id, s.1 AS memory_id, s.2 AS record_json,
+           s.3 AS status, s.4 AS valid_at, s.5 AS valid_to, s.6 AS tombstoned_at,
+           s.7 AS created_at, s.8 AS version, s.9 AS user_id, s.10 AS reach_removed,
+           s.11 AS label_set_id, latest_hash, first_version, next_version, retired_now
+    FROM ({_AS_OF_SOURCE})
+    WHERE {_LABEL_NAMES}"""
 
 # The record that applied at the world time `as_of`, one a logical key: among the records
 # counted at the bound that had started by then, the one first written last. A record
@@ -233,7 +244,7 @@ _DECIDERS = f"""
     SELECT * FROM ({_AT_K}) AS a
     WHERE coalesce(a.valid_at, a.created_at) <= {{as_of:DateTime}}
     ORDER BY a.first_version DESC, a.record_id DESC
-    LIMIT 1 BY a.memory_key,
+    LIMIT 1 BY a.namespace, a.memory_key,
                if(a.memory_key = '', a.record_id, toUUID('00000000-0000-0000-0000-000000000000'))"""
 
 # What `_live_record` serves, at the bound.
@@ -250,16 +261,16 @@ _SERVED_AS_OF = (
 # latest, which hold the served row's values while its JSON is the record's latest. A
 # record whose JSON a rewrite changed after the bound is judged by the JSON it served
 # (`_json_terms`): the field rows it had then are gone.
-_FIELDS_PASS = """r.record_id IN (
+_FIELDS_PASS = f"""r.record_id IN (
         SELECT f.record_id FROM loom.memory_record_fields AS f FINAL
-        WHERE f.org = {org:String} AND f.namespace = {ns:String}
-          AND f.schema_name = {schema:String}
+        WHERE f.org = {{org:String}} AND {_FIELD_KEYS}
+          AND f.schema_name = {{schema:String}}
         GROUP BY f.record_id
         HAVING """
 
 
 def _build_record_query_at(
-    input: Any, record_ns: int, world: datetime | None
+    input: Any, record_ns: int, world: datetime | None, label: label_scope.LabelScope
 ) -> tuple[str, dict[str, Any]]:
     """(sql, params) for memory.record.query at the record bound `record_ns`, read from
     the records' version history. With no `world` a record is served when its state at
@@ -267,10 +278,10 @@ def _build_record_query_at(
     applied at that world time, one a logical key (`_DECIDERS`). Each row carries the
     version row chosen, whether a later version exists (`since`, `next_version`), and
     under `world` where its start came from (`valid_basis`). Pure, with every value
-    bound, as `_build_record_query` is."""
+    bound, as `_build_record_query` is. `label` is the request's label scope of the
+    namespace: a record whose row at the bound it leaves out is not served."""
     params: dict[str, Any] = {
         "org": input.org,
-        "ns": input.namespace,
         "schema": input.schema_name,
         "lim": input.limit + 1,
         "k": int(record_ns),
@@ -299,6 +310,11 @@ def _build_record_query_at(
         f"WHERE {served}{fields} "
         "ORDER BY r.version DESC, r.record_id "
         "LIMIT {lim:UInt32}"
+    )
+    sql = (
+        sql.replace(_LABEL_KEYS, label_scope.key_sql(label, params))
+        .replace(_FIELD_KEYS, label_scope.key_sql(label, params, alias="f"))
+        .replace(_LABEL_NAMES, label_scope.namespaces_sql(label, params))
     )
     return sql, params
 
@@ -338,14 +354,17 @@ async def record_heads(
 ) -> dict[str, bool]:
     """The current row of each of `records`, a `(memory_key, record_id)` each, by record
     id: whether it is tombstoned. A record with no current row is absent. The pairs
-    complete the table's sort key, so the read is a keyed one."""
+    complete the table's sort key, so the read is a keyed one. A current row the
+    request's label scope leaves out reads as absent."""
     ch = ch or _default_client()
+    params: dict[str, Any] = {"org": org, "schema": schema_name, "pairs": list(records)}
+    names = await label_scope.where(params, org=org, targets=[namespace])
     rows = await ch.query_all(
         "SELECT toString(record_id) AS rid, tombstoned_at IS NOT NULL AS retired "
-        "FROM loom.memory_records FINAL "
-        "WHERE org = {org:String} AND namespace = {ns:String} AND schema_name = {schema:String} "
+        f"FROM loom.memory_records FINAL WHERE org = {{org:String}} AND {names} "
+        "AND schema_name = {schema:String} "
         "AND (memory_key, record_id) IN {pairs:Array(Tuple(String, UUID))}",
-        {"org": org, "ns": namespace, "schema": schema_name, "pairs": list(records)},
+        params,
     )
     return {str(r["rid"]): bool(r["retired"]) for r in rows}
 
@@ -388,14 +407,18 @@ async def record_field_states(
     ch: _CHClient | None = None,
 ) -> dict[str, dict[str, str]]:
     """The state of each field of each of `record_ids`, records of `schema_name`, by
-    record id then field name."""
+    record id then field name. The records were served under the request's label scope,
+    so their field rows are read by the namespace's names alone."""
     ch = ch or _default_client()
+    params: dict[str, Any] = {"org": org, "schema": schema_name, "ids": record_ids}
+    label = await label_scope.scope(org, [namespace])
     rows = await ch.query_all(
         "SELECT toString(record_id) AS rid, field_name, value_state "
         "FROM loom.memory_record_fields FINAL "
-        "WHERE org = {org:String} AND namespace = {ns:String} AND schema_name = {schema:String} "
+        f"WHERE org = {{org:String}} AND {label_scope.key_sql(label, params)} "
+        "AND schema_name = {schema:String} "
         "AND record_id IN {ids:Array(UUID)} AND tombstoned_at IS NULL",
-        {"org": org, "ns": namespace, "schema": schema_name, "ids": record_ids},
+        params,
     )
     states: dict[str, dict[str, str]] = {}
     for row in rows:

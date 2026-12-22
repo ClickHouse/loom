@@ -23,6 +23,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
+from server.core import label_scope
 from server.memory.domain.context_layout import label_part, one_item
 from server.observability import degradations
 
@@ -160,8 +161,11 @@ async def fetch_manifest_rows(
     """Recent sessions of the identity from the episodic plane, the run
     ledger and the digest table. Agent `*`/`-` drops the agent predicate;
     user_id `-`/empty drops the user predicate."""
-    where = ["org = {org:String}", "namespace = {ns:String}"]
-    params: dict[str, Any] = {"org": org, "ns": namespace, "lim": int(limit)}
+    params: dict[str, Any] = {"org": org, "lim": int(limit)}
+    # The episodic rows under the request's label condition (after FINAL); the digests,
+    # which hold no label column, by the namespace's names alone.
+    names, keyed = await label_scope.terms(params, org=org, targets=[namespace])
+    where = ["org = {org:String}"]
     if agent and agent not in ("*", "-"):
         where.append("agent = {agent:String}")
         params["agent"] = agent
@@ -181,7 +185,7 @@ async def fetch_manifest_rows(
                           {_MAX_FILES}) AS files,
                arraySlice(groupUniqArrayIf(actor, actor != ''), 1, 3) AS actors
         FROM loom.memory FINAL
-        WHERE {scope}
+        WHERE {names} AND {scope}
           AND memory_type = 'episodic'
           AND has(tags, 'observation')
           AND tombstoned_at IS NULL
@@ -208,7 +212,7 @@ async def fetch_manifest_rows(
             SELECT org, namespace, agent, user_id, session_id, summary_text, key_facts,
                    derived_from, version, length(derived_from) AS derived_n
             FROM loom.session_summaries FINAL
-            WHERE {scope}
+            WHERE {keyed} AND {scope}
               AND session_id IN {{sids:Array(String)}}
               AND tombstoned_at IS NULL
             LIMIT 1 BY session_id

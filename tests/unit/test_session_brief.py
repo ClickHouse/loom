@@ -508,7 +508,7 @@ class _MemCH:
         if "/* session_brief_list:2 */" in sql:
             newest = self._newest()
             return [{"brief_key": k, "sections": newest[k]["sections"]} for k in p["keys"]]
-        assert "/* session_brief_list:1 */" in sql and "LIMIT 1 BY brief_key" in sql
+        assert "/* session_brief_list:1 */" in sql and "LIMIT 1 BY namespace, brief_key" in sql
         return self._listing(sql, p)
 
     def _closed(self, head: dict[str, Any]) -> bool:
