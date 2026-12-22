@@ -1,6 +1,7 @@
 """Saved credentials are applied before clients and jobs use model settings."""
 
 import asyncio
+import importlib.machinery
 import json
 import logging
 import os
@@ -521,6 +522,8 @@ def test_an_apply_keeps_the_served_local_embedder_only_while_its_settings_name_i
     from server.embedding.local import LocalEmbedder
 
     fastembed = types.ModuleType("fastembed")
+    # A spec, as an installed package has, so `importlib.util.find_spec` finds it.
+    fastembed.__spec__ = importlib.machinery.ModuleSpec("fastembed", None)
     fastembed.TextEmbedding = object  # type: ignore[attr-defined]
     monkeypatch.setitem(sys.modules, "fastembed", fastembed)
     monkeypatch.setattr(runtime.embedder, "settings", runtime.settings)
