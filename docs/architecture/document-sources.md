@@ -1490,11 +1490,11 @@ the new value.
 
 Each pass counts three things, which name no org, namespace or source:
 
-| Count             | Sources                                                                                                |
-| ----------------- | ------------------------------------------------------------------------------------------------------ |
-| `expired_silent`  | Expired by this pass while `ok`, `importing` or `failed`: their worker stopped.                        |
-| `expired_waiting` | Expired by this pass while `needs_reconnect`, `blocked`, `revoked` or paused: a person must act.       |
-| `silent_over_day` | Silent: still inside the bound, not paused, `ok` or `importing`, and not verified for more than a day. |
+| Count             | Sources                                                                                                               |
+| ----------------- | --------------------------------------------------------------------------------------------------------------------- |
+| `expired_silent`  | Expired by this pass while `ok`, `importing` or `failed`: their worker stopped.                                       |
+| `expired_waiting` | Expired by this pass while `needs_reconnect`, `blocked`, `revoked`, `upstream_disabled` or paused: a person must act. |
+| `silent_over_day` | Silent: still inside the bound, not paused, `ok` or `importing`, and not verified for more than a day.                |
 
 "Silent" has one definition, `silent` in
 `server/knowledge/domain/source_worker_schedule.py`, which the pass and the source list

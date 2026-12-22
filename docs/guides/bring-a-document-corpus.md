@@ -155,16 +155,18 @@ digest is a revision, accepted only once a qualification turn of the revision pr
 qualification turns can never have a new digest approved. To move to a new digest:
 
 1. The service lists both digests in each claim, the assigned one beside the new one,
-   with `features: ["qualify_revision"]`. A claim that lists only the new digest is
-   answered `none`.
+   with `features: ["qualify_revision"]`, and on a mirrored source `qualify_canary` too.
+   A claim that lists only the new digest is answered `none`.
 2. A namespace administrator asks for the qualification with `knowledge.source.sync_now`,
    `qualify: true` and the new `profile_digest`.
 3. On the claim whose `source.qualify.revision` is true, which names the new digest as
    `source.profile_digest`, the service lists nothing and puts no document but the
-   access probe the claim names; any other put is refused with 422 `revision_turn`. Its
-   last commit says `done` and carries a `qualification` report of the new digest at
-   `stage: live`, each capability word once, and the revision's contract as
-   `revision_contract`.
+   access probe `source.qualify.canary` names on a mirrored source; any other put is
+   refused with 422 `revision_turn`. Its last commit says `done` and carries a
+   `qualification` report of the new digest at `stage: live`, each capability word
+   once, the revision's contract as `revision_contract` and, after the probe,
+   `canary_put: true`. Without the probe a mirrored source's `document_permissions`
+   word counts as failed.
 4. The administrator assigns the source again with the new `--profile-digest`, the
    other fields unchanged.
 
@@ -238,9 +240,9 @@ answers only their copies, so the service fetches and puts only a document whose
 revision Loom does not hold or whose copy is not searchable, and on a mirrored source
 also one whose `access_checked_at` is older than half the claim's
 `permission_lag_bound_s`: a list older than the bound admits nobody, so an unchanged
-document is put again with its list read anew. Without
-`document_ids` it pages every copy (send each answer's `next` back as `after` until it
-is empty), which a full turn does once to find the copies its listing no longer named.
+document is put again with its list read anew. Without `document_ids` it pages every
+copy (send each answer's `next` back as `after` until it is empty), which a full turn
+does once to find the copies its listing no longer named.
 Skipping what Loom holds saves calls: `put` and `commit` share one bucket per namespace,
 40 calls refilled at one every two seconds by default.
 
@@ -248,9 +250,9 @@ Skipping what Loom holds saves calls: `put` and `commit` share one bucket per na
 `LOOM_KNOWLEDGE_SOURCE_SYNC_MAX_PASS_SECONDS` after its claim, 600 seconds by default,
 and no call makes it longer. A listing that does not fit commits `listing: partial`
 with a `checkpoint`; the source shows `importing`, and the next claim answers that
-checkpoint at once. `knowledge.source.worker.renew`
-renews the turn's share of the upstream's request budget, for a service that asks for
-one with `budget_want_rps` and paces its upstream calls to it
+checkpoint at once. `knowledge.source.worker.renew` renews the turn's share of the
+upstream's request budget, for a service that asks for one with `budget_want_rps` and
+paces its upstream calls to it
 ([pacing](../architecture/document-sources.md#a-worker-subjects-turn)). A service that
 sends no budget field paces itself.
 
@@ -264,9 +266,8 @@ at most. After `reconnect_required`, `tool_not_allowed`, `server_off`,
 `mapping_changed` or `upstream_disabled` (the upstream's admin turned its API off; an
 optional `disabled_action` says what that admin does to turn it back on), no turn starts
 until a person acts on the source. A service sends `upstream_disabled` only once a claim
-answer's `server_features` lists it.
-`access_revoked` retires every copy of the source, and no turn starts until the source
-is assigned again
+answer's `server_features` lists it. `access_revoked` retires every copy of the source,
+and no turn starts until the source is assigned again
 ([turn errors](../architecture/document-sources.md#a-worker-subjects-turn)).
 
 Removals ride a commit's `observations`. `gone` (the upstream deleted the document) and
@@ -280,8 +281,7 @@ from a checkpoint names only part of it, so it sends no `absent` and no
 listed, and its `absence_checked` would clear a held retirement. At the end of a full
 listing read whole in the turn, the service names each copy the listing did not
 contain, at most 40 a commit (`LOOM_KNOWLEDGE_SOURCE_RETIRE_DOCUMENTS_PER_PASS`), and
-its last commit sends
-`absence_checked`, which says that it compared every copy:
+its last commit sends `absence_checked`, which says that it compared every copy:
 
 ```json
 {
