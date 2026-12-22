@@ -1100,7 +1100,10 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   token whose read scope is its own session reads only that session.
   Without one its entry says `unproven`: the apply leaves the copy's head of
   its key, names the line of the file that holds the entry, and exits 3; delete the key if
-  its writer did. A delete no op call made (the extraction's forget, a procedure's
+  its writer did. When the copy holds no live row of the key, and rows a backup copied
+  before the delete hold its value, it leaves them, names the line and exits 3 too; write
+  the key again and delete it if its writer did, which retires them.
+  A delete no op call made (the extraction's forget, a procedure's
   supersession), or older than the audit log keeps, is unproven too. A delete of a row stored with no hash is told by the hash of its value;
   once a redaction replaced that value, any such tombstone in a scope with a point refusal
   is matched, and needs a call as above. Neither holds for the tombstone `memory.move`
@@ -1350,24 +1353,31 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
 
 The apply runs an erasure again under its own id, tombstones a key the copy still serves
 at a version older than its delete or sweep, over a lock the copy holds (the delete came
-after its unlock, which the restore lost), first writing that head's history row where the
-copy lacks it (a redaction of its version, or of a version it copies, then reaches the row
-and the tombstone, which copies its text and names that head's version in its trace, so
-the redaction scrubs it on every run, past a later version of other text the copy's
-history holds when the backup copied it after the head, and under a placeholder hash),
-finishes a tombstone an earlier apply of the file wrote and stopped after (it retires the
-rows derived from the value and writes the audit row), retires what a backup holds derived
-from a deleted key when the copy holds no live row of it, one that copied `loom.memory`
-before the key was written or the derived tables before the delete and `loom.memory` after
-it, which holds the store's tombstone, as the file's deletes of the key retired it and no
-later write's (its search rows below the tombstone of the one that removed the newest
-version, the active records of a kind its writer wrote below it, by the types of the rows
-the deletes removed, and its `memory.set` chunks that no live head of the copy writes and
-a procedure's runs, made by the last of them, to its second, a later write's in that
-second too; the dry run counts them), retires with a `memory.delete_version` it carries
-over a head older than the version it checked the key's `memory.set` chunks no live head
-of the copy writes, created by the delete's time, which a backup that copied `loom.memory`
-before that version was written and the chunks after holds, and scrubs again a version the
+after its unlock, which the restore lost), retiring what was derived from the value as the
+delete retired it, below its version and by its time (a backup that copied the derived
+tables after a later write of the key holds that write's rows, which stay), first writing
+that head's history row where the copy lacks it (a redaction of its version, or of a
+version it copies, then reaches the row and the tombstone, which copies its text and names
+that head's version in its trace, so the redaction scrubs it on every run, past a later
+version of other text the copy's history holds when the backup copied it after the head,
+and under a placeholder hash), finishes a tombstone an earlier apply of the file wrote and
+stopped after (it retires the rows derived from the value and writes the audit row),
+retires what a backup holds derived from a deleted key when the copy holds no live row of
+it, one that copied `loom.memory` before the key was written or the derived tables before
+the delete and `loom.memory` after it, which holds the store's tombstone, as the file's
+deletes of the key retired it and no later write's (its search rows below the tombstone of
+the one that removed the newest version, the active records of a kind its writer wrote
+below it, by the types of the rows the deletes removed, and its `memory.set` chunks that
+no live head of the copy writes and a procedure's runs, made by the last of them, to its
+second, a later write's in that second too, and the live search rows of a summary built
+from the key that the copy holds tombstoned; the dry run counts them), retires so, within
+the delete's own version and time, what a backup that copied the derived tables before a
+delete and `loom.memory` after a later write of the key holds of the deleted value, and
+keeps that later head and its chunks, retires with a `memory.delete_version` it carries
+over a head older than the version it checked, and with a `memory.delete`, whose head may
+be of a type that writes no chunks, the key's `memory.set` chunks no live head of the copy
+writes, created by the delete's time, which a backup that copied `loom.memory` before the
+removed value was written and the chunks after holds, and scrubs again a version the
 copy holds unredacted, or holds scrubbed by a redaction that may not have reached its
 derived rows and no apply has ended since, in place when it is the copy's head (the write
 that replaced it was lost with the restore), read by the head's own mark when the copy

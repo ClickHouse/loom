@@ -24,15 +24,16 @@ BEFORE = datetime(2000, 1, 1, 0, 0, 10)
 def copy(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     """The copy's rows derived from the key, and every write and count asked for."""
     held: dict[str, Any] = {"versions": [], "chunks": 0, "records": 0, "runs": 0, "asked": []}
-    held["unserved"] = []
+    held |= {"unserved": [], "heads": [], "summaries": 0, "summarized": []}
 
     async def live(keys: list[Any], **_: Any) -> list[dict[str, Any]]:
         assert keys == [KEY]
         return [{"version": v} for v in held["versions"]]
 
     async def heads_chunks(key: Any, head: Any, *, unserved: bool) -> frozenset[tuple[int, str]]:
-        assert key == KEY and head is None
+        assert key == KEY
         held["unserved"].append(unserved)
+        held["heads"].append(head)
         return frozenset({(0, "kept")})
 
     async def chunks(*, apply: bool, keep: Any, user_id: str, before: Any, **_: Any) -> int:
@@ -64,6 +65,11 @@ def copy(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         assert key == KEY
         held["asked"].append(("vectors", version))
 
+    async def summaries(org: str, ns: str, key: str, *, apply: bool, **_: Any) -> int:
+        assert (org, ns, key) == ("acme", "shop", "k")
+        held["summarized"].append(apply)
+        return int(held["summaries"])
+
     monkeypatch.setattr(handlers, "get_client", lambda: None)
     monkeypatch.setattr(memory_repo, "live_rows_for_keys", live)
     monkeypatch.setattr(set_chunks, "copy_heads_chunks", heads_chunks)
@@ -71,12 +77,15 @@ def copy(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr(memory_repo, "close_writer_records", records)
     monkeypatch.setattr(memory_repo, "delete_procedure_runs_before", runs)
     monkeypatch.setattr(memory_repo, "tombstone_embeddings_for_key", vectors)
+    monkeypatch.setattr(memory_repo, "retire_tombstoned_dependents", summaries)
     return held
 
 
-async def _retire(kinds: tuple[str, ...], *, apply: bool, checked: bool = False) -> bool:
+async def _retire(
+    kinds: tuple[str, ...], *, apply: bool, checked: bool = False, head: Any = None
+) -> bool:
     return await handlers.retire_headless(
-        KEY, kinds, version=10, before=BEFORE, checked=checked, apply=apply
+        KEY, kinds, version=10, before=BEFORE, checked=checked, apply=apply, head=head
     )
 
 
@@ -109,6 +118,27 @@ async def test_a_later_write_s_search_row_stays(copy: dict[str, Any]) -> None:
     copy["versions"] = [10, 12]
     assert not await _retire(("semantic",), apply=True)
     assert copy["asked"] == [("chunks", True)]
+
+
+async def test_a_later_head_keeps_its_own_chunks(copy: dict[str, Any]) -> None:
+    """Under a later head of the key the copy holds, the chunks its value writes are kept
+    with those of the other heads."""
+    head = object()
+    copy["chunks"] = 1
+    assert await _retire(("semantic",), apply=True, head=head)
+    assert copy["heads"] == [head]
+
+
+@pytest.mark.parametrize("apply", [False, True])
+async def test_a_tombstoned_summary_s_live_search_rows_go(
+    copy: dict[str, Any], apply: bool
+) -> None:
+    """A summary built from the key, which the delete tombstoned, keeps a live search row
+    in a copy whose search rows were copied before the delete: it is retired, and a dry
+    run counts it and writes nothing."""
+    copy["summaries"] = 1
+    assert await _retire(("episodic",), apply=apply)
+    assert copy["summarized"] == [apply]
 
 
 @pytest.mark.parametrize(

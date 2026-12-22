@@ -1299,6 +1299,12 @@ def _chunk_rows(value: Any) -> list[dict[str, Any]]:
     ]
 
 
+def _after_the_chunks() -> datetime:
+    """The time of a delete a carry bounds the chunks it retires by: after the chunks
+    `_chunk_rows` seeds were created."""
+    return datetime.now(UTC).replace(tzinfo=None, microsecond=0) + timedelta(minutes=1)
+
+
 async def _seed_long_value_with_chunks(
     ch: KeptCH,
 ) -> tuple[int, list[dict[str, Any]], list[dict[str, Any]]]:
@@ -1686,15 +1692,14 @@ async def test_a_carried_delete_retires_the_chunks_its_delete_retired(
     trace = restore_carry_trace(
         "2026-01-02T00:00:00+00:00", head + 1, head if checked else None, head
     )
+    deleted = _after_the_chunks()
     if finish:
         tombstone = existing.model_copy(
             update={"version": head + 1, "source_trace": trace, "tombstoned_at": datetime.now()}
         )
-        await hm.retire_tombstoned(tombstone, before=datetime(2026, 1, 2))
+        await hm.retire_tombstoned(tombstone, before=deleted)
     else:
-        await hm.carry_tombstone(
-            existing, expire_reason="", trace=trace, before=datetime(2026, 1, 2)
-        )
+        await hm.carry_tombstone(existing, expire_reason="", trace=trace, before=deleted)
     kept = sorted(r["content"] for r in newer) if checked else []
     assert await _live_chunk_contents(ch) == kept
 
@@ -1790,17 +1795,16 @@ async def test_a_carried_delete_that_cannot_put_a_shared_passage_back_fails_and_
         ("retire", set_chunks, "tombstone_set_chunks"),
     ):
         monkeypatch.setattr(module, name, functools.partial(faulted, op, getattr(module, name)))
+    deleted = _after_the_chunks()
     with pytest.raises(RuntimeError, match="refused the query"):
-        await hm.carry_tombstone(
-            existing, expire_reason="", trace=trace, before=datetime(2026, 1, 2)
-        )
+        await hm.carry_tombstone(existing, expire_reason="", trace=trace, before=deleted)
     if fails == "restore":
         assert kept[0]["content"] not in await _live_chunk_contents(ch)
     key = memory_repo.identity_key({**_ID, "memory_key": _KEY})
     rows = await memory_repo.memory_rows_by_identity_keys([key], ch=ch, include_tombstoned=True)
     tombstone = rows[key]
     assert tombstone.tombstoned_at is not None and tombstone.source_trace == trace
-    await hm.retire_tombstoned(tombstone, before=datetime(2026, 1, 2))
+    await hm.retire_tombstoned(tombstone, before=deleted)
     assert await _live_chunk_contents(ch) == sorted(r["content"] for r in kept)
 
 

@@ -36,6 +36,7 @@ from server.memory.domain.temporal_sql import SERVED_STATUSES
 from server.memory.domain.webhook_events import memory_change
 from server.memory.store import pg_memory, pg_publish
 from server.memory.store.embeddings import (
+    live_rows_for_keys,
     mirror_status_to_embeddings,
     reemit_embedding_rows_for_keys,
     reject_embedding_rows,
@@ -50,6 +51,7 @@ from server.memory.store.reads import heads_by_ids, memory_rows_by_identity_keys
 from server.memory.store.records import tombstone_kind_records
 from server.memory.store.redaction import delete_by_key
 from server.memory.store.rows import (
+    IDENTITY_COLUMNS,
     IdentityKey,
     MemoryRow,
     _hydrate,
@@ -1059,7 +1061,7 @@ async def downgrade_consolidated_dependents(
     Returns (tombstoned, downgraded), the rows written. Best effort, a failed write logged,
     unless `strict` (`loom restore-carry`, under the ClickHouse authority, whose next run
     finishes the delete): it raises, and it retires what an earlier strict call left
-    (`_retire_tombstoned_dependents`)."""
+    (`retire_tombstoned_dependents`)."""
     ch = ch or _default_client()
     written: set[IdentityKey] = set()
     tombstoned = downgraded = 0
@@ -1074,19 +1076,20 @@ async def downgrade_consolidated_dependents(
     else:
         _log.warning("summaries of %s kept changing; some are left as they were", source_key)
     if strict:
-        await _retire_tombstoned_dependents(org, namespace, source_key, ch=ch)
+        await retire_tombstoned_dependents(org, namespace, source_key, ch=ch)
     return tombstoned, downgraded
 
 
-async def _retire_tombstoned_dependents(
-    org: str, namespace: str, source_key: str, *, ch: _CHClient
-) -> None:
+async def retire_tombstoned_dependents(
+    org: str, namespace: str, source_key: str, *, ch: _CHClient, apply: bool = True
+) -> int:
     """Retire the vectors of each tombstoned summary built from `source_key`, below its
     tombstone's version: a strict call that raised once a summary's tombstone landed left
-    them, and `consolidated_dependents_of` reads live summaries only. A summary whose
-    vectors are retired already gets no write; a redacted one's are its purge's
-    (`_write_dependents`). Read on ClickHouse, the authority `loom restore-carry` runs
-    under."""
+    them, a backup that copied the search rows before a delete of the key and loom.memory
+    after holds them live, and `consolidated_dependents_of` reads live summaries only. A
+    summary whose vectors are retired already gets no write; a redacted one's are its
+    purge's (`_write_dependents`). Without `apply`, counted and left. Returns the search
+    rows retired. Read on ClickHouse, the authority `loom restore-carry` runs under."""
     rows = await ch.query_all(
         f"""
         SELECT org, namespace, agent, user_id, session_id, memory_key, version
@@ -1098,10 +1101,16 @@ async def _retire_tombstoned_dependents(
         """,
         params={"org": org, "ns": namespace, "srctag": f"src:{source_key}"},
     )
-    if rows:
-        with sequential_reads():
-            retired = [(identity_key(r), int(r["version"])) for r in rows]
-            await retire_vectors_for_keys(retired, ch=ch, bare=True)
+    if not rows:
+        return 0
+    retired = {identity_key(r): int(r["version"]) for r in rows}
+    with sequential_reads():
+        if apply:
+            return await retire_vectors_for_keys(list(retired.items()), ch=ch, bare=True)
+        live = await live_rows_for_keys(
+            list(retired), ch=ch, sequential=True, columns=(*IDENTITY_COLUMNS, "version")
+        )
+    return sum(int(r["version"]) < retired[identity_key(r)] for r in live)
 
 
 async def _judge_dependents(

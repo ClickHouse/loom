@@ -276,10 +276,15 @@ async def tombstone_row_chunks_fail_open(
     return await tombstone_set_chunks_fail_open(**_row_chunks(row, only_its_own), ch=ch)
 
 
-async def tombstone_row_chunks(row: Any, *, ch: Any = None, only_its_own: bool = False) -> int:
+async def tombstone_row_chunks(
+    row: Any, *, ch: Any = None, only_its_own: bool = False, before: datetime | None = None
+) -> int:
     """`tombstone_row_chunks_fail_open` with a chunk failure raised: `loom restore-carry`
-    fails the entry, and its next run finishes the delete."""
-    return await tombstone_set_chunks(**_row_chunks(row, only_its_own), ch=ch, strong=True)
+    fails the entry, and its next run finishes the delete. `before`: only those created by
+    then, the time of the delete it carries."""
+    return await tombstone_set_chunks(
+        **_row_chunks(row, only_its_own), ch=ch, strong=True, before=before
+    )
 
 
 async def copy_heads_chunks(
