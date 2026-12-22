@@ -3258,7 +3258,7 @@ async def _servable(f: dict[str, Any], run: Pass) -> bool:
                 raise  # it names the service (`ExtractorUnavailable.url`)
     supported = run.formats[fmt]
     if supported is None:
-        raise extractors.ExtractorUnavailable("its capabilities could not be read")
+        raise extractors.ExtractorUnavailable("the extractor's capabilities could not be read")
     return supported
 
 

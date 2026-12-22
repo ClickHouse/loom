@@ -1284,7 +1284,7 @@ def test_a_hold_that_ends_partway_through_a_pass_reads_the_capabilities_again(
 
     async def upsert(inp: Any, *a: Any, **kw: Any) -> Any:
         out = await written(inp, *a, **kw)
-        if inp.source_uri == _uri("doc1"):  # between the two PDFs
+        if inp.source_uri == _uri("doc1"):  # after pdf1b, before pdf2
             if back:
                 world.extractor_down = False
                 dependency_holds.service_answered(_PDF_ROUTE)  # another caller's read

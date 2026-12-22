@@ -395,11 +395,11 @@ format no extractor takes is.
   A turn that cannot read the capabilities of the service a format is routed to
   (`source_sync._fetchable`) asks that service's outage check: down, the service is held
   as after a failed extraction, again by each pass that finds it still down, and the
-  format's files wait, a file reached after the hold ended reading the capabilities
-  again; up, the turn ends `failed`, and the pass asks no more of that format. Only item
-  failures, dependency failures while the dependency served other items, and calls that
-  reached a held extractor service count toward the three passes after which an item is
-  given up.
+  format's files wait, and a file the pass reaches after the hold ends reads the
+  capabilities again; up, the turn ends `failed`, and the pass asks no more of that
+  format. Only item failures, dependency failures while the dependency served other
+  items, and calls that reached a held extractor service count toward the three passes
+  after which an item is given up.
 - **The sync pass** a shared hold stops starts no other source and marks itself behind,
   so the next pass runs after `knowledge_source_sync_held_interval_seconds` (60 s), not
   the sync interval or its idle interval. A pass that left files for an extractor
