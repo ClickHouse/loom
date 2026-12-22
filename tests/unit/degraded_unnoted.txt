@@ -77,6 +77,8 @@ server/code/app/index/pr_overlay.py::_index_head::1                             
 server/code/app/index/pr_overlay.py::_parsed_facts::1                                  noted_by_caller  # returns the failure: _note_left_out counts it in overlay_note
 server/code/app/index/pr_overlay.py::_state_generation::1                              cache_fallback  # the names are read, nothing kept
 server/code/app/index/registry.py::ensure_registered::1                                write
+server/code/app/index/repo_registry.py::_decide_operator_routes::1                     logged_only_nonanswer  # an entry left undecided: its own writes wait for its next writer
+server/code/app/index/repo_registry.py::settle_operator_routes::1                      logged_only_nonanswer  # decided again at the next registry read
 server/code/app/index/retire.py::refresh_code_views::1                                 write
 server/code/app/index/review_brief_build.py::_denylist::1                              settings  # the repository config, read in process: the default refuses fewer files
 server/code/app/index/review_brief_build.py::build_for_merge::1                        write

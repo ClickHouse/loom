@@ -171,6 +171,20 @@ async def test_a_replacement_row_goes_to_the_store_only_when_a_member_row_names_
     assert inserted.landed == {("o", "b")}, "the branch that names the vector, no other"
 
 
+def _shared(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
+    """An entry that shares its repository's store, by the snapshot."""
+    monkeypatch.setitem(repos._content_stores, ("o", "n"), STORE)
+    return SimpleNamespace(
+        org="o",
+        namespace="n",
+        label="o/n",
+        repo="r/x",
+        content_store=STORE,
+        pinned=False,
+        classification="standard",
+    )
+
+
 def _registry(monkeypatch: pytest.MonkeyPatch, order: list[str], *, readable: bool = True) -> None:
     """The registry's strict read: `refresh_db_repos(strict=True)` raises when it cannot read."""
     from server.code.app.index import repo_registry
@@ -206,7 +220,7 @@ async def test_the_registry_is_read_again_once_the_pass_holds_its_leases(
     order: list[str] = []
     _leases(monkeypatch, order)
     _registry(monkeypatch, order, readable=readable)
-    cfg = SimpleNamespace(org="o", namespace="n", label="o/n")
+    cfg = _shared(monkeypatch)
     result = SimpleNamespace(errors=[], tier_failed=lambda *a: order.append("failed"))
 
     async with ingest_pass._refresh_leases([cfg], result) as leased:
@@ -228,7 +242,7 @@ async def test_no_write_starts_on_a_registry_snapshot_that_could_not_be_read_aga
 
     if pg_mode and not single:
         pytest.skip("the Postgres worker pass reads under its leases, above")
-    cfg = SimpleNamespace(org="o", namespace="n", label="o/n")
+    cfg = _shared(monkeypatch)
     order: list[str] = []
     _registry(monkeypatch, order, readable=False)
     served = AsyncMock()
@@ -254,3 +268,35 @@ async def test_no_write_starts_on_a_registry_snapshot_that_could_not_be_read_aga
     assert served.await_count == 0
     assert len(result.errors) == 1 and result.errors[0].startswith("o/n: registry unread")
     assert entry_lock and domain_repos  # imported for the monkeypatches above
+
+
+@pytest.mark.parametrize("pg_mode", [True, False], ids=["postgres", "clickhouse"])
+async def test_a_pass_over_entries_no_store_holds_serves_them_on_the_last_snapshot(
+    monkeypatch: pytest.MonkeyPatch, pg_mode: bool
+) -> None:
+    """Upstream's entries, none of which shares or is held in a store, are served as on main:
+    the registry is not read again under their leases, and a registry that cannot be read
+    leaves them to the last snapshot."""
+    order: list[str] = []
+    _leases(monkeypatch, order)
+    _registry(monkeypatch, order, readable=False)
+    monkeypatch.setattr(repos, "registry_repos", lambda: [])
+    cfg = SimpleNamespace(
+        org="o",
+        namespace="n",
+        label="o/n",
+        repo="r/x",
+        content_store="",
+        pinned=False,
+        classification="standard",
+    )
+    result = SimpleNamespace(errors=[], tier_failed=lambda *a: order.append("failed"))
+
+    if pg_mode:
+        async with ingest_pass._refresh_leases([cfg], result) as leased:
+            assert list(leased) == [("o", "n")]
+    else:
+        assert await ingest_pass._registry_read_again([cfg], result)
+
+    assert "registry:True:True" not in order and "failed" not in order
+    assert result.errors == []

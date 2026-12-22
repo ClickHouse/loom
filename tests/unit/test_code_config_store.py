@@ -97,6 +97,36 @@ async def test_the_decision_is_made_once_per_entry(configured) -> None:
     assert configured["asked"] == ["code-api-main"], "one read for the entry, whatever the calls"
 
 
+async def test_an_entry_whose_read_fails_waits_alone_and_its_writer_decides_it(
+    configured,
+) -> None:
+    """A failed read leaves only its own entry undecided: the others are decided and write. The
+    undecided one is decided by its next writer (`grants.route_decided`), with rows of its own
+    when its namespace holds them."""
+    from server.code.app.index import grants
+
+    down = {"code-api-dev"}
+
+    async def holds(_ch: Any, org: str, ns: str) -> bool:
+        if ns in down:
+            raise RuntimeError("ClickHouse is down")
+        return ns in configured["own"]
+
+    configured["monkeypatch"].setattr(content_store, "holds_own_rows", holds)
+    await configured["configure"](
+        _entry("code-api-main"), _entry("code-api-dev"), own=("code-api-dev",)
+    )
+
+    assert repos.content_store_of(ORG, "code-api-main") == STORE
+    assert not repos.route_undecided(ORG, "code-api-main")
+    assert repos.route_undecided(ORG, "code-api-dev")
+    assert not await grants.route_decided(ORG, "code-api-dev"), "still down: it waits"
+
+    down.clear()
+    assert await grants.route_decided(ORG, "code-api-dev")
+    assert repos.content_store_of(ORG, "code-api-dev") == "", "it keeps rows of its own"
+
+
 async def test_an_access_row_does_not_hide_the_route_of_its_entry(configured) -> None:
     await configured["configure"](_entry("code-api-main"))
     access = repo_config(
@@ -193,11 +223,10 @@ async def test_a_grant_to_an_end_user_of_a_shared_operator_entry_needs_a_pin(
         _entry("code-api-main"), _entry("code-api-dev"), own=("code-api-dev",)
     )
 
-    class _NoRow:
-        async def content_store_of(self, org: str, namespace: str) -> str:
-            return ""
+    async def read(**_: Any) -> list[Any]:  # the registry, read strictly: no row of its own
+        return []
 
-    monkeypatch.setattr("server.code.store.index.CodeRepo", _NoRow)
+    monkeypatch.setattr(reg, "refresh_db_repos", read)
     with pytest.raises(ValidationError) as refused:
         await grants._refuse_outside_org_rule(ORG, "code-api-main", "user:alice")
     assert "pin it first" in str(refused.value)

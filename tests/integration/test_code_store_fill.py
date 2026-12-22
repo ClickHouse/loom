@@ -475,7 +475,7 @@ async def test_an_operation_that_holds_the_claim_keeps_a_copy_from_starting(env:
     assert await _store_rows(repo, org, store) == {"alpha": 3072}
 
 
-async def test_an_operation_is_refused_while_a_copy_holds_the_claim_and_accepted_after_it_lapsed(
+async def test_a_second_copy_is_refused_while_a_copy_holds_the_claim_and_accepted_after_it_lapsed(
     env: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     import asyncio
@@ -501,7 +501,7 @@ async def test_an_operation_is_refused_while_a_copy_holds_the_claim_and_accepted
     await claim.release()
 
 
-async def test_a_pin_is_refused_while_the_index_is_claimed(env: Any) -> None:
+async def test_a_pin_is_refused_while_the_branch_refresh_lease_is_held(env: Any) -> None:
     from server.code.app.index import store_pin
     from server.code.app.index.grants import refresh_claim
     from server.core.errors import ValidationError
@@ -945,6 +945,10 @@ async def _async(value: Any) -> Any:
     return value
 
 
+async def _nothing(*_: Any, **__: Any) -> None:
+    return None
+
+
 async def test_a_worker_pass_does_not_serve_a_shared_branch_a_pin_holds(
     env: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -968,8 +972,9 @@ async def test_a_worker_pass_does_not_serve_a_shared_branch_a_pin_holds(
 async def test_a_worker_pass_holds_the_claim_of_the_branch_it_serves_and_no_other(
     env: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """While the pass indexes one shared branch, a pin, a removal or a restriction of another
-    shared branch of the pass is not refused, and the branch it serves refuses them."""
+    """While the pass indexes one entry of the store, a pin, a removal or a restriction of
+    another entry of the pass is not refused, and the entry it serves refuses them: a shared
+    branch, and an index with rows of its own the pass copies into the store."""
     from server.code.app.index import ingest_pass
     from server.code.app.index.grants import refresh_claim
     from server.code.app.index.pass_budget import CodeIngestResult
@@ -987,7 +992,7 @@ async def test_a_worker_pass_holds_the_claim_of_the_branch_it_serves_and_no_othe
     async def serving(cfg: Any, *args: Any) -> None:
         mine = await leases.has_live_holder(refresh_lease_name(org, cfg.namespace))
         during.append((cfg.namespace, mine))
-        for ns in ("shared", "shared2"):
+        for ns in ("own", "shared", "shared2"):
             if ns == cfg.namespace:
                 with pytest.raises(ValidationError):  # the branch being served is held
                     async with refresh_claim(org, ns):
@@ -1001,9 +1006,52 @@ async def test_a_worker_pass_holds_the_claim_of_the_branch_it_serves_and_no_othe
     await ingest_pass._run(CodeIngestResult())
 
     assert ran == ["own", "shared", "shared2"]
-    assert during == [("own", False), ("shared", True), ("shared2", True)]
-    for ns in ("shared", "shared2"):
+    assert during == [("own", True), ("shared", True), ("shared2", True)]
+    for ns in ("own", "shared", "shared2"):
         assert not await leases.has_live_holder(refresh_lease_name(org, ns)), "given up after"
+
+
+async def test_a_pin_or_a_restriction_of_an_index_the_pass_copies_is_refused_busy(
+    env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A ClickHouse worker pass copies an index with rows of its own into its repository's
+    store under the index's refresh lease, so a pin of the index, or a restriction, which take
+    that lease, are refused busy while the copy runs, and nothing of theirs is written."""
+    from server.code.app.index import history_bound, ingest_pass, tier_lags
+    from server.code.app.index.pass_budget import CodeIngestResult, RepoPass
+    from server.code.app.ingest import refresh_lease_name
+    from server.core import leases
+    from server.core.errors import ValidationError
+
+    repo, org, store, own, entries = env
+    await repo.insert_rows("code_chunks", [_own(org, "a.py", "f", "alpha")])
+    ran = _worker_pass(monkeypatch, entries)
+    during: list[bool] = []
+
+    async def plan(cfg: Any, *_: Any) -> Any:
+        ran.append(cfg.namespace)
+        if cfg.namespace != "own":
+            return None
+        return RepoPass(cfg=cfg, repo=repo, head="a" * 40, watermark="a" * 40, self_service=False)
+
+    async def copying(cfg: Any, repo_: Any, budget: Any) -> None:
+        during.append(await leases.has_live_holder(refresh_lease_name(org, cfg.namespace)))
+        with pytest.raises(ValidationError) as busy:  # pin, set_access and removal take it
+            async with grants.refresh_claim(org, cfg.namespace):
+                raise AssertionError("the copy holds the index")
+        assert busy.value.to_detail()["code"] == "BUSY"
+        await fill(cfg, repo_, budget)
+
+    fill = store_fill.fill_when_owed
+    monkeypatch.setattr(ingest_pass, "_run_repo", plan)
+    monkeypatch.setattr(store_fill, "fill_when_owed", copying)
+    monkeypatch.setattr(tier_lags, "publish", _nothing)
+    monkeypatch.setattr(history_bound, "publish", _nothing)
+    await ingest_pass._run(CodeIngestResult())
+
+    assert during == [True], "the copy runs under the index's refresh lease"
+    assert await _store_rows(repo, org, store) == {"alpha": 3072}
+    assert not await leases.has_live_holder(refresh_lease_name(org, "own")), "given up after"
 
 
 async def test_a_worker_pass_reads_the_registry_under_the_claim_of_a_shared_branch(

@@ -389,3 +389,33 @@ BUSY: dict[str, Driver] = {
 @pytest.mark.parametrize("entry", list(BUSY))
 async def test_a_second_writer_of_a_branch_is_refused_busy(entry: str, scene: Any) -> None:
     await BUSY[entry](scene)
+
+
+async def test_a_request_waits_for_the_lease_no_longer_than_its_write_deadline_allows(
+    scene: Any,
+) -> None:
+    """With the wait of a whole pass (not shortened for the test), a pin in a request whose
+    write deadline leaves a second past the share kept for the writes is refused busy at
+    once, with nothing published, instead of holding the request for the pass."""
+    import asyncio
+    import time
+
+    from server.core import write_deadline
+
+    s = scene
+    s.mp.setattr("server.workers.registry.pass_deadline_seconds", lambda _name: 900.0)
+    holder = await entry_lock.take_claim(s.org, "shared", refresh_lease_name(s.org, "shared"))
+    token = write_deadline._deadline.set(
+        time.monotonic() + write_deadline.HANDOFF_BEFORE_DEADLINE_S + 1.0
+    )
+    try:
+        started = time.monotonic()
+        with pytest.raises(ValidationError) as busy:
+            async with asyncio.timeout(60):
+                await store_pin.pin(s.shared)
+        assert busy.value.to_detail()["code"] == "BUSY"
+        assert time.monotonic() - started < 30
+    finally:
+        write_deadline._deadline.reset(token)
+        await holder.release()
+    assert s.published == [], "nothing published"

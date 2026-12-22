@@ -251,10 +251,13 @@ async def settle_operator_routes(ch: Any | None = None) -> None:
     them, one with none reads the repository's store, from its first backfill on. A restricted
     entry, or one another instance indexes, keeps rows of its own. The answer is the same in
     every process (the server's, a worker's, `loom code backfill`'s): an index that exists has
-    its rows, so a server that cannot read a store never meets an entry that holds one."""
+    its rows, so a server that cannot read a store never meets an entry that holds one. Each
+    entry is decided by its own read: one whose read fails stays undecided, and its writes
+    wait, until the next registry read or its next writer decides it; the others are not held
+    up."""
     try:
         await _decide_operator_routes(ch)
-    except Exception:  # an undecided entry keeps rows of its own; the next read decides again
+    except Exception:  # the next read decides again
         logger.warning(
             "code_repos: the routes of the operator entries are not decided", exc_info=True
         )
@@ -276,7 +279,11 @@ async def _decide_operator_routes(ch: Any | None) -> None:
     with sequential_reads():
         for c in todo:
             shares = c.classification != "restricted" and c.indexer != "external"
-            own = not shares or await content_store.holds_own_rows(ch, c.org, c.namespace)
+            try:
+                own = not shares or await content_store.holds_own_rows(ch, c.org, c.namespace)
+            except Exception:  # this entry stays undecided; the rest are not
+                logger.warning("code_repos: %s: its route is not decided", c.label, exc_info=True)
+                continue
             routes[(c.org, c.namespace)] = (
                 "" if own else content_stores.store_namespace(c.org, c.repo)
             )

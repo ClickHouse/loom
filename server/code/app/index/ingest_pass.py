@@ -276,13 +276,13 @@ async def _refresh_leases(
 
 class _Claims:
     """The route of the branches a pass writes into the repository's store, and, for a
-    ClickHouse poller's pass (`takes`), their refresh lease (`code.refresh`'s, the one a
-    Postgres pass holds for every entry): taken without waiting right before the branch's
-    commits are indexed, with the registry read strictly under it (`grants.granted`), kept
-    renewed, and given up after the branch's last unit of the pass, its post-steps included.
-    A branch whose lease is held waits for the next pass. The branch's writes go by the route
-    that read gave, not by the snapshot. A pin, a removal or a restriction of another branch
-    is not held up."""
+    ClickHouse poller's pass (`takes`), the entry's refresh lease (`code.refresh`'s, the one a
+    Postgres pass holds for every entry) of each entry that shares the store or is copied into
+    it (`store_fill`): taken without waiting right before the entry's commits are indexed, with
+    the registry read strictly under it (`grants.granted`), kept renewed, and given up after
+    the entry's last unit of the pass, its post-steps (the copy) included. An entry whose lease
+    is held waits for the next pass. A shared branch's writes go by the route that read gave,
+    not by the snapshot. A pin, a removal or a restriction of another entry is not held up."""
 
     def __init__(self, result: CodeIngestResult, *, takes: bool) -> None:
         self._takes = takes
@@ -293,18 +293,22 @@ class _Claims:
 
     async def take(self, cfg: Any) -> bool:
         """False when the branch must wait for the next pass: its claim is held, or its
-        registry could not be read (an error of this pass). True for a branch with rows of
-        its own, which no pin copies."""
+        registry could not be read (an error of this pass). True at once for an entry that
+        neither shares nor is held in a store: upstream's entries take no lease here."""
         from server.code.app import ingest
         from server.code.app.index import grants
         from server.code.domain.index.repos import content_store_of
 
+        if not await grants.route_decided(cfg.org, cfg.namespace):
+            logger.info("code_ingest: %s: its route is not decided; it waits", cfg.label)
+            return False
         shared = content_store_of(cfg.org, cfg.namespace)
-        if not shared:
+        if not _in_store(cfg):
             return True
         stack = contextlib.AsyncExitStack()
         if not self._takes:  # the lease is held, and the registry read again under it
-            stack.enter_context(content_store.routed(cfg.org, cfg.namespace, shared))
+            if shared:
+                stack.enter_context(content_store.routed(cfg.org, cfg.namespace, shared))
             self._held[(cfg.org, cfg.namespace)] = stack
             return True
         try:
@@ -351,13 +355,22 @@ def _unread(cfg: Any, result: CodeIngestResult, e: Exception) -> None:
     result.tier_failed(cfg, "ingest", caller_text(e))
 
 
+def _in_store(cfg: Any) -> bool:
+    """Whether `cfg` shares its repository's store or is held in it (`store_fill.store_of`), by
+    the snapshot: what the refresh lease must cover in a ClickHouse poller's pass."""
+    from server.code.domain.index.repos import content_store_of
+
+    return bool(content_store_of(cfg.org, cfg.namespace) or store_fill.store_of(cfg))
+
+
 async def _registry_read_again(entries: list[Any], result: CodeIngestResult) -> bool:
     """Read the registry again, now, so that the snapshot that routes a write is not older
-    than the lease the entries are held under. False when the read failed (the snapshot is
-    stale): every entry is an error of this pass and waits for the next."""
+    than the lease the entries are held under. Only when one of them shares or is held in a
+    store; otherwise the last snapshot serves, as it does on main. False when the read failed
+    (the snapshot is stale): every entry is an error of this pass and waits for the next."""
     from server.code.app.index.repo_registry import refresh_db_repos
 
-    if not entries:
+    if not any(_in_store(cfg) for cfg in entries):
         return True
     try:
         await refresh_db_repos(force=True, strict=True)

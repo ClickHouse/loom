@@ -146,13 +146,22 @@ async def take_claim(org: str, namespace: str, name: str, *, wait_s: float = 0.0
     return await _take_lease(org, namespace, wait=False, name=name, wait_s=wait_s)
 
 
+def refresh_busy(namespace: str) -> Exception:
+    """The refusal of an operation that found the entry's refresh lease held past its wait."""
+    from server.core.errors import ValidationError
+
+    return ValidationError(
+        f"{quoted_name(namespace)} is being indexed or changed by another operation; retry shortly",
+        code="BUSY",
+    )
+
+
 def copy_busy(namespace: str) -> Exception:
     """The refusal of an operation that found the index's claim held."""
     from server.core.errors import ValidationError
 
     return ValidationError(
-        f"{quoted_name(namespace)} is being copied into its repository's store or served by a "
-        "pass over it; retry shortly",
+        f"{quoted_name(namespace)} is being copied into its repository's store; retry shortly",
         code="BUSY",
     )
 

@@ -103,6 +103,7 @@ async def _claim[V](
     read: Callable[[], Awaitable[V]] | None,
     refuse: Callable[[V], str],
     wait_s: float,
+    busy: Callable[[str], Exception],
     **flags: Any,
 ) -> AsyncIterator[Grant[Any]]:
     async def nothing() -> None:
@@ -122,7 +123,7 @@ async def _claim[V](
                 )
             )
         except entry_lock.EntryLockHeld:
-            raise entry_lock.copy_busy(namespace) from None
+            raise busy(namespace) from None
         yield grant
 
 
@@ -136,7 +137,14 @@ def copy_claim[V](
     """The claim on an index while it is copied into its repository's store, `BUSY` while
     another holds it: the copy's own batches and its marker (`store_fill`)."""
     return _claim(
-        org, namespace, entry_lock.copy_lease_name(org, namespace), read, refuse, 0.0, **flags
+        org,
+        namespace,
+        entry_lock.copy_lease_name(org, namespace),
+        read,
+        refuse,
+        0.0,
+        entry_lock.copy_busy,
+        **flags,
     )
 
 
@@ -148,11 +156,10 @@ def refresh_claim[V](
     **flags: Any,
 ) -> contextlib.AbstractAsyncContextManager[Grant[Any]]:
     """The entry's refresh lease (`code_refresh`, the one `code.refresh` and the ingest pass
-    hold while they index the entry), as a grant: the lock of whatever writes the branch,
-    waited for as long as a pass may hold it, as `code.refresh` waits. `BUSY` when it stays
-    held."""
+    hold while they index the entry), as a grant: the lock of whatever writes the branch. It is
+    waited for as long as a pass may hold it, and within a request no longer than the request
+    leaves its writes (`refresh_wait_s`). `BUSY` when it stays held, with nothing changed."""
     from server.code.app.ingest import refresh_lease_name
-    from server.workers.registry import pass_deadline_seconds
 
     return _claim(
         org,
@@ -160,9 +167,25 @@ def refresh_claim[V](
         refresh_lease_name(org, namespace),
         read,
         refuse,
-        pass_deadline_seconds("code_ingest"),
+        refresh_wait_s(),
+        entry_lock.refresh_busy,
         **flags,
     )
+
+
+def refresh_wait_s() -> float:
+    """How long a claim waits for the refresh lease: as long as an ingest pass may hold it, and
+    in a request at most until `HANDOFF_BEFORE_DEADLINE_S` before its write deadline, the
+    share the removal keeps for its writes; none once that is past. Each wait of a request
+    draws on the same deadline, so `code.repo.remove_all`'s branches share it."""
+    from server.core import write_deadline
+    from server.workers.registry import pass_deadline_seconds
+
+    wait_s = pass_deadline_seconds("code_ingest")
+    left = write_deadline.left_s()
+    if left is None:
+        return wait_s
+    return max(0.0, min(wait_s, left - write_deadline.HANDOFF_BEFORE_DEADLINE_S))
 
 
 async def route_read(org: str, namespace: str) -> str:
@@ -174,6 +197,17 @@ async def route_read(org: str, namespace: str) -> str:
     return content_store_of(org, namespace)
 
 
+async def route_decided(org: str, namespace: str) -> bool:
+    """Whether `namespace` has a route to write by: a configuration entry the registry's last
+    read left undecided is decided now (`repo_registry.settle_operator_routes`)."""
+    from server.code.app.index.repo_registry import settle_operator_routes
+    from server.code.domain.index.repos import route_undecided
+
+    if route_undecided(org, namespace):
+        await settle_operator_routes()
+    return not route_undecided(org, namespace)
+
+
 @contextlib.asynccontextmanager
 async def branch_claim(org: str, namespace: str) -> AsyncIterator[Grant[str] | None]:
     """The claim a writer of a branch's chunk rows holds for its run: for a branch that shares
@@ -183,6 +217,7 @@ async def branch_claim(org: str, namespace: str) -> AsyncIterator[Grant[str] | N
     command-line writers of the inventory take it."""
     from server.code.domain.index.repos import content_store_of
 
+    await route_decided(org, namespace)  # still undecided: its writes are refused
     if not content_store_of(org, namespace):
         yield None
         return

@@ -144,3 +144,22 @@ async def test_the_route_a_grant_read_is_the_blocks_until_the_claim_is_given_up(
         assert content_store.chunk_source("o", "n").store == "crs-x"
         assert content_store.chunk_source("o", "other").store == ""
     assert content_store.granted_route("o", "n") is None
+
+
+@pytest.mark.parametrize(
+    ("left", "wait"),
+    [(None, 900.0), (2000.0, 900.0), (100.0, 40.0), (30.0, 0.0)],
+    ids=["no request", "a long request", "a short one", "past the share kept for writes"],
+)
+def test_a_wait_for_the_refresh_lease_ends_before_the_request_s_writes_must(
+    monkeypatch: pytest.MonkeyPatch, left: float | None, wait: float
+) -> None:
+    """As long as a pass may hold the lease, and in a request at most until the share of its
+    write deadline its writes keep (`HANDOFF_BEFORE_DEADLINE_S`): each wait of the request, the
+    branches of `code.repo.remove_all` included, draws on what is left."""
+    from server.core import write_deadline
+
+    monkeypatch.setattr("server.workers.registry.pass_deadline_seconds", lambda _name: 900.0)
+    monkeypatch.setattr(write_deadline, "left_s", lambda: left)
+
+    assert grants.refresh_wait_s() == wait
