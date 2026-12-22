@@ -118,24 +118,28 @@ async def _reconcile(args: argparse.Namespace) -> int:
     from server.code.store.index import CodeRepo
     from server.core import leases
     from server.core.ch import get_client
+    from server.embedding.embedder import get_embedder
 
     cfg = _local_entry(_repo_cfg(args))
-    # Without --heal it only reads; with it, it writes the entry `_repo_cfg` resolved.
-    if args.heal:
-        await connect_declared(get_client(), orgs=(cfg.org,))
-    else:
-        await connect_declared(get_client(), org_free=reads("reads"))
-    repo = CodeRepo()
     if not args.heal:
-        await _stale_at_head(repo, cfg, args)
+        await connect_declared(get_client(), org_free=reads("reads"))
+        await _stale_at_head(CodeRepo(), cfg, args)
         return 0
+    # Before the connect and the lease: a heal refused for its embedder records no org and
+    # waits for no refresh.
+    embedder = get_embedder()
+    if "fake" in embedder.model_name:
+        print("refusing to heal with the fallback embedder; set OPENAI_API_KEY", file=sys.stderr)
+        return 2
+    await connect_declared(get_client(), orgs=(cfg.org,))
+    repo = CodeRepo()
     try:
         async with contextlib.AsyncExitStack() as stack:
             # Before the head is resolved, as in a backfill: the heal writes at the head it
             # finds once it holds the entry, not at one the holder it waited for moved past.
             if not await _held_refresh_lease(stack, cfg.org, cfg.namespace):
                 return 1
-            return await _heal_stale(repo, cfg, args)
+            return await _heal_stale(repo, cfg, args, embedder)
     except leases.LeaseLost as e:
         return _refresh_lease_lost(e)
 
@@ -177,11 +181,10 @@ async def _stale_at_head(repo: Any, cfg: Any, args: argparse.Namespace) -> tuple
     return head, found.stale
 
 
-async def _heal_stale(repo: Any, cfg: Any, args: argparse.Namespace) -> int:
+async def _heal_stale(repo: Any, cfg: Any, args: argparse.Namespace, embedder: Any) -> int:
     """`reconcile --heal`, under the entry's refresh lease: the stale paths at the head and
     the dependents an earlier heal owes."""
     from server.code.app.index.dependents import read_owed
-    from server.embedding.embedder import get_embedder
 
     head, stale = await _stale_at_head(repo, cfg, args)
     todo = stale[: args.limit] if args.limit else stale
@@ -190,10 +193,6 @@ async def _heal_stale(repo: Any, cfg: Any, args: argparse.Namespace) -> int:
     owed = await read_owed(repo, cfg.org, cfg.namespace)
     if not todo and not owed:
         return 0
-    embedder = get_embedder()
-    if "fake" in embedder.model_name:
-        print("refusing to heal with the fallback embedder; set OPENAI_API_KEY", file=sys.stderr)
-        return 2
     return await _heal_owing(repo, cfg, head, todo, owed, embedder)
 
 

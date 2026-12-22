@@ -145,6 +145,29 @@ def test_under_clickhouse_alone_a_backfill_goes_on_when_the_lease_store_does_not
 
 
 @_MODES
+def test_a_backfill_refused_for_its_embedder_does_not_wait_for_the_lease(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Any,
+    capsys: pytest.CaptureFixture[str],
+    postgres: bool,
+) -> None:
+    _store, plan = _harness(monkeypatch, tmp_path, _PATHS)
+    monkeypatch.setattr(pg, "enabled", lambda: postgres)
+    lease = _held_lease(monkeypatch)
+    seen: list[str] = []
+    _recorded(monkeypatch, lease, seen)
+    monkeypatch.setattr(
+        "server.embedding.embedder.get_embedder",
+        lambda: SimpleNamespace(model_name="fake-ngram-8"),
+    )
+    assert _backfill(embed=True) == 2
+    assert lease["taken"] == []
+    assert seen == []
+    assert plan["batches"] == []
+    assert "refusing to backfill with the fallback embedder" in capsys.readouterr().err
+
+
+@_MODES
 def test_a_backfill_that_loses_the_lease_stops_at_once(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Any,
@@ -282,3 +305,23 @@ def test_a_heal_whose_lease_stays_held_writes_nothing(
     assert _reconcile() == 1
     assert seen == []
     assert f"the refresh lease {_NAME} stayed held" in capsys.readouterr().err
+
+
+@_MODES
+def test_a_heal_refused_for_its_embedder_does_not_wait_for_the_lease(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Any,
+    capsys: pytest.CaptureFixture[str],
+    postgres: bool,
+) -> None:
+    """Refused before the lease, the fetch and the stale-path scan, even with nothing
+    stale or owed."""
+    monkeypatch.setattr(pg, "enabled", lambda: postgres)
+    seen = _reconcile_harness(monkeypatch, tmp_path, [], {})
+    monkeypatch.setattr(
+        "server.embedding.embedder.get_embedder",
+        lambda: SimpleNamespace(model_name="fake-ngram-8"),
+    )
+    assert _reconcile() == 2
+    assert seen == []
+    assert "refusing to heal with the fallback embedder" in capsys.readouterr().err

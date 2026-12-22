@@ -478,26 +478,12 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
     if not await asyncio.to_thread(os.path.isdir, git_dir):
         print(f"git dir {git_dir} missing — {init_hint(args)}", file=sys.stderr)
         return 2
-    # Before the head is resolved: the run indexes the head it finds once it holds the entry.
-    if not await _held_refresh_lease(stack, org, ns):
-        return 1
-
-    head = await _backfill_head(git_dir, cfg, args)
-    prefixes = cfg.path_prefixes
-    repair = _is_repair(args)
-    paths, tree = await _backfill_paths(cfg, args, head)
-    print(
-        f"backfill: {cfg.org}/{cfg.namespace} branch={cfg.git_branch} "
-        f"{len(paths)} files at {head[:12]} (prefixes {prefixes}"
-        + (f", vectors reused from {cfg.embed_reuse_from}" if cfg.embed_reuse_from else "")
-        + ")"
-    )
 
     from server.embedding.embedder import get_embedder
 
-    embedder = None
-    if args.embed:
-        embedder = get_embedder()
+    # Before the lease: a run refused for its embedder does not wait for a refresh first.
+    embedder = get_embedder() if args.embed else None
+    if embedder is not None:
         if "fake" in embedder.model_name and not getattr(args, "allow_fake_embedder", False):
             print(
                 f"refusing to backfill with the fallback embedder {embedder.model_name!r}: "
@@ -514,6 +500,21 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
                 file=sys.stderr,
             )
             return 2
+    # Before the head is resolved: the run indexes the head it finds once it holds the entry.
+    if not await _held_refresh_lease(stack, org, ns):
+        return 1
+
+    head = await _backfill_head(git_dir, cfg, args)
+    prefixes = cfg.path_prefixes
+    repair = _is_repair(args)
+    paths, tree = await _backfill_paths(cfg, args, head)
+    print(
+        f"backfill: {cfg.org}/{cfg.namespace} branch={cfg.git_branch} "
+        f"{len(paths)} files at {head[:12]} (prefixes {prefixes}"
+        + (f", vectors reused from {cfg.embed_reuse_from}" if cfg.embed_reuse_from else "")
+        + ")"
+    )
+    if embedder is not None:
         print(f"embedding inline with {embedder.model_name}")
     else:
         model = get_embedder().model_name
