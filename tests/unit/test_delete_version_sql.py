@@ -1410,6 +1410,8 @@ async def test_a_deleted_passage_is_not_restored_through_a_newer_heads_chunks(
 
 
 _PAST = datetime(2020, 1, 1)
+# The time of the delete an apply's tombstone carries (`restore_carry_trace`).
+_CARRIED_AT = datetime(2026, 1, 2)
 
 
 _DELETER = {**_ID, "user_id": "u1", "session_id": "s1"}
@@ -1690,16 +1692,18 @@ async def test_a_carried_delete_retires_the_chunks_its_delete_retired(
     head, _removed, newer = await _seed_long_value_with_chunks(ch)
     existing = await _read_back(ch)
     trace = restore_carry_trace(
-        "2026-01-02T00:00:00+00:00", head + 1, head if checked else None, head
+        "2026-01-02T00:00:00+00:00", head + 1, head if checked else None, head, _CARRIED_AT
     )
     deleted = _after_the_chunks()
     if finish:
         tombstone = existing.model_copy(
             update={"version": head + 1, "source_trace": trace, "tombstoned_at": datetime.now()}
         )
-        await hm.retire_tombstoned(tombstone, before=deleted)
+        await hm.retire_tombstoned(tombstone, before=deleted, types={"semantic"})
     else:
-        await hm.carry_tombstone(existing, expire_reason="", trace=trace, before=deleted)
+        await hm.carry_tombstone(
+            existing, expire_reason="", trace=trace, before=deleted, types={"semantic"}
+        )
     kept = sorted(r["content"] for r in newer) if checked else []
     assert await _live_chunk_contents(ch) == kept
 
@@ -1737,14 +1741,18 @@ async def test_a_carried_delete_version_over_an_older_head_retires_the_checked_v
     await ch.insert("loom.memory_chunks", _chunk_rows(checked_value) + kept)
     existing = await _read_back(ch)
     checked = head + 2_000_000_000
-    trace = restore_carry_trace("2026-01-02T00:00:00+00:00", checked + 1, checked, head)
+    trace = restore_carry_trace(
+        "2026-01-02T00:00:00+00:00", checked + 1, checked, head, _CARRIED_AT
+    )
     if finish:
         tombstone = existing.model_copy(
             update={"version": checked + 2, "source_trace": trace, "tombstoned_at": datetime.now()}
         )
-        await hm.retire_tombstoned(tombstone, before=deleted)
+        await hm.retire_tombstoned(tombstone, before=deleted, types={"semantic"})
     else:
-        await hm.carry_tombstone(existing, expire_reason="", trace=trace, before=deleted)
+        await hm.carry_tombstone(
+            existing, expire_reason="", trace=trace, before=deleted, types={"semantic"}
+        )
     assert await _live_chunk_contents(ch) == sorted(r["content"] for r in kept)
 
 
@@ -1772,7 +1780,7 @@ async def test_a_carried_delete_that_cannot_put_a_shared_passage_back_fails_and_
     kept = _chunk_rows(other_value)
     await ch.insert("loom.memory_chunks", _chunk_rows(removed_value) + kept)
     existing = await _read_back(ch)
-    trace = restore_carry_trace("2026-01-02T00:00:00+00:00", head + 1, head, head)
+    trace = restore_carry_trace("2026-01-02T00:00:00+00:00", head + 1, head, head, _CARRIED_AT)
     # The nth call of each op the carry's first run makes, and what it does instead.
     faults = {
         "restore": {("restore", 1): "raise"},
@@ -1797,14 +1805,16 @@ async def test_a_carried_delete_that_cannot_put_a_shared_passage_back_fails_and_
         monkeypatch.setattr(module, name, functools.partial(faulted, op, getattr(module, name)))
     deleted = _after_the_chunks()
     with pytest.raises(RuntimeError, match="refused the query"):
-        await hm.carry_tombstone(existing, expire_reason="", trace=trace, before=deleted)
+        await hm.carry_tombstone(
+            existing, expire_reason="", trace=trace, before=deleted, types={"semantic"}
+        )
     if fails == "restore":
         assert kept[0]["content"] not in await _live_chunk_contents(ch)
     key = memory_repo.identity_key({**_ID, "memory_key": _KEY})
     rows = await memory_repo.memory_rows_by_identity_keys([key], ch=ch, include_tombstoned=True)
     tombstone = rows[key]
     assert tombstone.tombstoned_at is not None and tombstone.source_trace == trace
-    await hm.retire_tombstoned(tombstone, before=deleted)
+    await hm.retire_tombstoned(tombstone, before=deleted, types={"semantic"})
     assert await _live_chunk_contents(ch) == sorted(r["content"] for r in kept)
 
 

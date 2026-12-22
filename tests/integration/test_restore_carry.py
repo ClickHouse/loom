@@ -1425,6 +1425,21 @@ async def test_a_delete_carried_over_an_older_head_keeps_a_later_write_s_rows(
         assert held(_REWRITE) == kept, out
         assert await o.served("u", key) is not apply, out
     assert statuses == ["would issue", "issued", "skipped: deleted in the copy"]
+    # A record of the applied copy names the delete at its own time, not the apply's, and
+    # an apply of it to the copy leaves the later write's rows too.
+    again = tmp_path / "again.jsonl"
+    assert await restore_carry.export(store, again, orgs={o.org}) == 0
+    entries = [json.loads(x) for x in again.read_text().splitlines()]
+    deletes = [e for e in entries if e.get("kind") == "memory_delete"]
+    made = {e["at"] for e in map(json.loads, record.read_text().splitlines()) if "memory_key" in e}
+    assert {e["at"] for e in deletes} == made, deletes
+    with pipeline_actor(cli_actor("restore-carry")):
+        rc = await restore_carry.apply_record(
+            again, point, apply=True, ch=store, backup_end=ended, orgs={o.org}
+        )
+    out = capsys.readouterr().out
+    assert rc == 0, out
+    assert held(_REWRITE) == kept, out
 
 
 @pytest.mark.parametrize("case", ["a later decision", "an episodic head before it"])

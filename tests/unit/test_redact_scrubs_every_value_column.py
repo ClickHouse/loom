@@ -31,6 +31,9 @@ from tests.unit.clickhouse_local import CLICKHOUSE, run
 from tests.unit.memory_rows import projection_row
 from tests.unit.schema_ddl import column_names
 
+# The time of the delete an apply's tombstone carries (`restore_carry_trace`).
+_CARRIED_AT = datetime(2026, 1, 2)
+
 SECRET = "ssn 078-05-1120"
 _MID = "33333333-3333-3333-3333-333333333333"
 
@@ -419,7 +422,7 @@ async def test_a_carried_tombstone_is_scrubbed_past_other_text(over: int, reache
     from tests.unit.test_profile_redaction import _StatefulLocalCH
 
     org, namespace, agent, user_id, session_id, key = _KEY
-    trace = restore_carry_trace("2026-01-02T00:00:00+00:00", 8, None, over)
+    trace = restore_carry_trace("2026-01-02T00:00:00+00:00", 8, None, over, _CARRIED_AT)
     tables = ("memory", "memory_versions")
     tombstone = [
         f"INSERT INTO loom.{t} (org, namespace, agent, user_id, session_id, memory_key, "
@@ -428,7 +431,7 @@ async def test_a_carried_tombstone_is_scrubbed_past_other_text(over: int, reache
         f"'semantic', '{SECRET}', '{_MID}', '0', 7, toDateTime(1700000000), '{trace}')"
         for t in tables
     ]
-    written = restore_carry_trace("2026-01-02T00:00:00+00:00", 8, None, 1)
+    written = restore_carry_trace("2026-01-02T00:00:00+00:00", 8, None, 1, _CARRIED_AT)
     tombstone += [
         f"INSERT INTO loom.{t} (org, namespace, agent, user_id, session_id, memory_key, "
         "memory_type, value, memory_id, content_sha256, version, source_trace) "

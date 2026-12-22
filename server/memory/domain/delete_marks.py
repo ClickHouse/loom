@@ -67,6 +67,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Iterable
+from datetime import UTC, datetime
 
 from server.memory.domain.record_kinds import state_value
 
@@ -100,29 +101,35 @@ def delete_version_checked(trace: str | None) -> int | None:
     return int(checked) if trace.startswith(DELETE_VERSION_TRACE) and checked.isdigit() else None
 
 
-def restore_carry_trace(exported_at: str, version: int, checked: int | None, copied: int) -> str:
+def restore_carry_trace(
+    exported_at: str, version: int, checked: int | None, copied: int, deleted_at: datetime
+) -> str:
     """The trace of the tombstone an apply of the record exported at `exported_at` writes
-    for the delete of `version`, a memory.delete_version of `checked` when given, over
-    the copy's head at version `copied`, whose text it holds."""
+    for the delete of `version`, a memory.delete_version of `checked` when given, made at
+    `deleted_at` (naive UTC, to the second), over the copy's head at version `copied`,
+    whose text it holds."""
     carried = f"{int(version)}" if checked is None else f"{int(version)}:{int(checked)}"
-    return f"{RESTORE_CARRY_TRACE}{exported_at}@{carried}/{int(copied)}"
+    at = int(deleted_at.replace(tzinfo=UTC).timestamp())
+    return f"{RESTORE_CARRY_TRACE}{exported_at}@{carried}/{int(copied)}/{at}"
 
 
-def _carried_parts(trace: str | None) -> tuple[int, int | None, int] | None:
+def _carried_parts(trace: str | None) -> tuple[int, int | None, int, int | None] | None:
     """A `loom restore-carry` tombstone's trace as the version, the checked version (None
-    for none) and the copied head's version it names; None for any other trace. An export
-    time holds no `@` and no `/`."""
+    for none), the copied head's version and the delete's time (Unix seconds, None in a
+    trace an earlier build wrote) it names; None for any other trace. An export time
+    holds no `@` and no `/`."""
     trace = trace or ""
     if not trace.startswith(RESTORE_CARRY_TRACE):
         return None
     _, sep, carried = trace.rpartition("@")
     carried, slash, copied = carried.partition("/")
+    copied, timed, at = copied.partition("/")
     version, colon, checked = carried.partition(":")
     if not (sep and slash and version.isdigit() and copied.isdigit()):
         return None
-    if colon and not checked.isdigit():
+    if (colon and not checked.isdigit()) or (timed and not at.isdigit()):
         return None
-    return int(version), int(checked) if colon else None, int(copied)
+    return int(version), int(checked) if colon else None, int(copied), int(at) if timed else None
 
 
 def restore_carry_delete(trace: str | None) -> tuple[int, int | None] | None:
@@ -137,6 +144,16 @@ def restore_carry_copied(trace: str | None) -> int | None:
     whose text it holds; None for any other trace."""
     parts = _carried_parts(trace)
     return None if parts is None else parts[2]
+
+
+def restore_carry_deleted_at(trace: str | None) -> datetime | None:
+    """The time (UTC, to the second) of the delete a `loom restore-carry` tombstone carries,
+    which bounds what its carry retired; None for any other trace and for one that names
+    none."""
+    parts = _carried_parts(trace)
+    if parts is None or parts[3] is None:
+        return None
+    return datetime.fromtimestamp(parts[3], UTC)
 
 
 def cascade_trace(cause: str) -> str:

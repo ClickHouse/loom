@@ -1157,14 +1157,20 @@ def _delete_entry(org: str, r: dict[str, Any], proven: bool) -> dict[str, Any]:
     """A tombstone's `memory_delete` entry. A memory.delete_version names the version it
     checked, and removed no later one: a write it did not see is written again above its
     tombstone (`write_fence`). An apply's tombstone stands for the delete it carried, at
-    that delete's version: a copy's head of a later one is a rewrite the delete never
-    removed. One that is not `proven` says so (`_proofs`)."""
-    from server.memory.domain.delete_marks import delete_version_checked, restore_carry_delete
+    that delete's version and time: a copy's head of a later one is a rewrite the delete
+    never removed, and a row written after the delete and before the apply is one too.
+    One that is not `proven` says so (`_proofs`)."""
+    from server.memory.domain.delete_marks import (
+        delete_version_checked,
+        restore_carry_delete,
+        restore_carry_deleted_at,
+    )
 
     at, trace = r.pop("tombstoned_at"), r.pop("source_trace")
     r["checked"] = delete_version_checked(trace)
     if (carried := restore_carry_delete(trace)) is not None:
         r["version"], r["checked"] = carried
+        at = restore_carry_deleted_at(trace) or at
     entry = {"kind": "memory_delete", "at": _when(at), "org": org, **r}
     return entry if proven else entry | {"unproven": True}
 
@@ -2950,14 +2956,16 @@ def _key_carries(path: Path) -> dict[str, Any]:
 def _trace(run: _Apply, e: dict[str, Any], copied: int) -> str:
     """The `source_trace` of the tombstone the apply writes for the entry over the copy's
     head at version `copied`: the record's, the delete of its key the record holds that
-    removed the newest version, which a later export reads (`_entries`), and that head,
-    whose text the tombstone holds, which a redaction of it scrubs
-    (`redaction._carried_over`). A later delete of the key is skipped once the first is
-    carried, so its version would be lost."""
+    removed the newest version, which a later export reads (`_entries`), the time of its
+    last delete of the key, which bounds what the carry retires and which that export
+    names the delete at (`_delete_entry`), and that head, whose text the tombstone holds,
+    which a redaction of it scrubs (`redaction._carried_over`). A later delete of the key
+    is skipped once the first is carried, so its version would be lost."""
     from server.memory.domain.delete_marks import restore_carry_trace
     from server.memory.store.rows import identity_key
 
-    return restore_carry_trace(run.record, *run.newest[identity_key(e)], copied)
+    key = identity_key(e)
+    return restore_carry_trace(run.record, *run.newest[key], copied, run.deleted[key][0])
 
 
 def _own_tombstone(run: _Apply, e: dict[str, Any], head: Any) -> bool:
