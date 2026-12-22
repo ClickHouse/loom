@@ -61,6 +61,9 @@ class KnowledgeLiveHit(BaseModel):
     content: str = Field(default="", max_length=200)
     # The source the hit came from, as the request named it.
     source: LiveSourceRef
+    # Read live from an upstream: its title and text are fenced wherever a model reads them
+    # (`prompt_fence.fence_untrusted`).
+    source_class: Literal["external"] = "external"
 
 
 class KnowledgeLiveResults(BaseModel):

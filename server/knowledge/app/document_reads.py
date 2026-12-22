@@ -125,13 +125,15 @@ if TYPE_CHECKING:
     from server.memory.domain.corpus_synthesis import CorpusChunk
 
 _LIST_ALWAYS = frozenset({"namespace", "source_uri"})
-# A topic, a link, a date, anchor and decision warnings, the properties, the living
-# fields, a replacer and the protection come with a list row whatever `fields` names: a
-# reader that asked for one by name would get a 422 from a replica still on a build
-# without it. A projected row carries no key for one that holds null or the value of a
-# document without it, given here (`[]` for `open_drafts`: no draft waits); `properties`
-# is `{}`, not None, for a document parsed with no property.
+# The source class (which the MCP fence reads), a topic, a link, a date, anchor and
+# decision warnings, the properties, the living fields, a replacer and the protection
+# come with a list row whatever `fields` names: a reader that asked for one by name
+# would get a 422 from a replica still on a build without it. A projected row carries no
+# key for one that holds null or the value of a document without it, given here (`[]`
+# for `open_drafts`: no draft waits); `properties` is `{}`, not None, for a document
+# parsed with no property.
 _LIST_WHEN_SET: Mapping[str, object] = {
+    "source_class": "",
     "topic": "",
     "source_link": None,
     "source_modified_at": None,
@@ -716,6 +718,7 @@ def list_entries(
             namespace=r["namespace"],
             source_uri=r["source_uri"],
             title=r["title"] or "",
+            source_class=r["source_class"],
             topic=facts.topics.get((r["namespace"], r["source_uri"]), ""),
             description=r.get("description") or "",
             tags=list(r["tags"]),
@@ -928,7 +931,7 @@ async def handle_knowledge_outline(input: KnowledgeOutlineInput) -> KnowledgeOut
         shown = [r for r in rows if input.include_hidden or not r.hidden]
         chunks = [_outline_chunk(r.chunk_idx, r.content, r.chunk_metadata) for r in shown]
         labels = {r.chunk_idx: r.hidden_reason for r in shown if r.hidden_reason}
-        output = _outline_output(input, doc.title or "", chunks, labels)
+        output = _outline_output(input, doc.title or "", doc.source_class, chunks, labels)
         output.hidden_omitted = len(rows) - len(shown)
         return await anchor_views.outline(output, doc, chunks, anchors, marks)
     if not plan.marked:
@@ -955,7 +958,9 @@ async def handle_knowledge_outline(input: KnowledgeOutlineInput) -> KnowledgeOut
     }
     from server.knowledge.app.source_search_proofs import SearchProofs
 
-    output = _outline_output(input, checked.row.title or "", chunks, labels)
+    output = _outline_output(
+        input, checked.row.title or "", checked.row.source_class, chunks, labels
+    )
     output.hidden_omitted = len(admitted) - len(kept)
     source_publication.retain_document(plan, checked)
     source_publication.retain(
@@ -989,7 +994,9 @@ async def _outline_marks(doc: DocumentRow) -> list[tuple[str, MarkOut]]:
         op="knowledge.outline",
     )
     mode = mark_notes.write_mode(owner, verdicts.get(key, "publish"))
-    outs = marks_read.mark_outs(served, owner=owner, mode=mode)
+    # Over MCP the notes name a copied path by its field, which the reply fences.
+    noted = as_noted(owner, doc.source_class, fenced=current_budget().fences_copied_text)
+    outs = marks_read.mark_outs(served, owner=noted, mode=mode)
     return [(m.section_key, out) for m, out in zip(served.marks, outs, strict=True)]
 
 
@@ -1006,7 +1013,11 @@ def _outline_chunk(idx: int, content: str, metadata: str) -> Chunk:
 
 
 def _outline_output(
-    input: KnowledgeOutlineInput, title: str, chunks: list[Chunk], labels: Mapping[int, str]
+    input: KnowledgeOutlineInput,
+    title: str,
+    source_class: str,
+    chunks: list[Chunk],
+    labels: Mapping[int, str],
 ) -> KnowledgeOutlineOutput:
     """The outline of `chunks`; in `section_content`, a chunk the original hid (`labels`:
     chunk index -> reason) is led by its label on a line of its own."""
@@ -1043,6 +1054,7 @@ def _outline_output(
         found=True,
         source_uri=input.source_uri,
         title=title,
+        source_class=source_class,
         structured=bool(entries),
         chunk_count=len(chunks),
         sections=entries,

@@ -96,12 +96,13 @@ class CodeIngestResult:
         if not self.tier_outcomes.get(key):
             self.tier_outcomes[key] = error
 
-    def fetch_failed(self, cfg: RepoConfig, step: str, why: str) -> None:
+    def fetch_failed(self, cfg: RepoConfig, step: str, remote: str, why: str) -> None:
         """The fetch tier failed at `step` (`clone` or `fetch`): the record names the
-        step and the remote before `why`. Loom's refusal of the remote is recorded
-        alone, so the record and every reader of its error line hold no part of it."""
+        step and `remote` before `why`, both as `gitrepo.failed_read` gives them for
+        the entry. Loom's refusal of the remote is recorded alone, so the record and
+        every reader of its error line hold no part of it."""
         refused = why == UNREAD_REMOTE_REFUSAL
-        self.tier_failed(cfg, "fetch", why if refused else f"{step} {cfg.git_remote}: {why}")
+        self.tier_failed(cfg, "fetch", why if refused else f"{step} {remote}: {why}")
 
     def held(self, cfg: RepoConfig) -> None:
         """A held model call stopped the entry this pass: no failure, not served."""

@@ -778,10 +778,10 @@ async def test_a_fetch_of_a_remote_code_repo_add_does_not_take_records_the_sente
     for text in (record.error, record.fix, tier_health.error_line(record.kind, record.error)):
         assert not any(part in text for part in ("git.example", "v1.made-up", "ssh://"))
     clone = CodeIngestResult()
-    clone.fetch_failed(cfg, "clone", UNREAD_REMOTE_REFUSAL)
+    clone.fetch_failed(cfg, "clone", cfg.git_remote, UNREAD_REMOTE_REFUSAL)
     assert clone.tier_outcomes == {("org-a", "code-api", "fetch"): UNREAD_REMOTE_REFUSAL}
     other = CodeIngestResult()
-    other.fetch_failed(cfg, "clone", "git clone failed (exit 128)")
+    other.fetch_failed(cfg, "clone", cfg.git_remote, "git clone failed (exit 128)")
     assert other.tier_outcomes == {
         ("org-a", "code-api", "fetch"): f"clone {NOT_TAKEN[0]}: git clone failed (exit 128)"
     }

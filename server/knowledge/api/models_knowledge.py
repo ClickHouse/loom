@@ -1472,6 +1472,10 @@ class KnowledgeOutlineOutput(BaseModel):
     source_uri: str
     # Document title.
     title: str = ""
+    # The document's source class: `imported` or `external` for text copied from outside
+    # Loom or read live, whose title and section text an MCP reply fences (not the
+    # headings `sections` lists); '' when nothing was found.
+    source_class: str = ""
     # True when the chunks carry section headings; False means `sections` is empty.
     structured: bool = False
     # How many chunks the document has for the current embedding model.
@@ -1957,6 +1961,10 @@ class _KnowledgeListEntry(ProjectedRow):
     namespace: str
     source_uri: str
     title: str
+    # Its source class: `imported` or `external` for text copied from outside Loom, whose
+    # title, preview, properties and repository path an MCP reply fences. Rides whatever
+    # `fields` names.
+    source_class: str = ""
     # The meeting's topic for a transcript whose store names one; '' otherwise.
     topic: Annotated[str, CONTENT] = ""
     description: Annotated[str, CONTENT] = ""

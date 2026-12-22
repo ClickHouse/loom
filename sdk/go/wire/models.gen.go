@@ -276,6 +276,7 @@ type AnchoredSection struct {
 	SectionPath   *[]string         `json:"section_path,omitempty"`
 	Ordinal       *int64            `json:"ordinal,omitempty"`
 	TextOwner     TextOwner         `json:"text_owner"`
+	SourceClass   *string           `json:"source_class,omitempty"`
 	Mark          Optional[MarkOut] `json:"mark,omitempty"`
 	WriteMode     string            `json:"write_mode"`
 	EditLine      string            `json:"edit_line"`
@@ -6561,6 +6562,7 @@ type CoveringRow struct {
 	SourceURI      string            `json:"source_uri"`
 	Title          string            `json:"title"`
 	TextOwner      TextOwner         `json:"text_owner"`
+	SourceClass    *string           `json:"source_class,omitempty"`
 	Location       string            `json:"location"`
 	Section        string            `json:"section"`
 	SectionPath    *[]string         `json:"section_path,omitempty"`
@@ -7900,6 +7902,7 @@ type DraftOut struct {
 	Namespace         string                   `json:"namespace"`
 	SourceURI         string                   `json:"source_uri"`
 	Title             string                   `json:"title"`
+	SourceClass       *string                  `json:"source_class,omitempty"`
 	Author            string                   `json:"author"`
 	AuthorKind        string                   `json:"author_kind"`
 	SessionID         string                   `json:"session_id"`
@@ -9080,6 +9083,7 @@ type GrepLine struct {
 	ContextBefore *[]string `json:"context_before,omitempty"`
 	ContextAfter  *[]string `json:"context_after,omitempty"`
 	Hidden        *string   `json:"hidden,omitempty"`
+	SourceClass   *string   `json:"source_class,omitempty"`
 }
 
 // GuidanceFreshness is a model used by Loom operations.
@@ -9303,6 +9307,7 @@ type HookDocumentRow struct {
 	SourceURI      string                     `json:"source_uri"`
 	Title          string                     `json:"title"`
 	TextOwner      TextOwner                  `json:"text_owner"`
+	SourceClass    *string                    `json:"source_class,omitempty"`
 	Location       string                     `json:"location"`
 	Section        string                     `json:"section"`
 	SectionPath    *[]string                  `json:"section_path,omitempty"`
@@ -9319,7 +9324,6 @@ type HookDocumentRow struct {
 	Text           *string                    `json:"text,omitempty"`
 	Substituted    *string                    `json:"substituted,omitempty"`
 	AuthorKind     *string                    `json:"author_kind,omitempty"`
-	SourceClass    *string                    `json:"source_class,omitempty"`
 	Pointer        string                     `json:"pointer"`
 	Note           *string                    `json:"note,omitempty"`
 	Checkout       Optional[CheckoutLinesOut] `json:"checkout,omitempty"`
@@ -9711,6 +9715,7 @@ type InspectCount struct {
 type InspectDocument struct {
 	SourceURI        string                       `json:"source_uri"`
 	Title            string                       `json:"title"`
+	SourceClass      *string                      `json:"source_class,omitempty"`
 	Format           string                       `json:"format"`
 	SourceScheme     string                       `json:"source_scheme"`
 	Version          int64                        `json:"version"`
@@ -11180,6 +11185,7 @@ type KnowledgeListEntry struct {
 	Namespace                *string                     `json:"namespace,omitempty"`
 	SourceURI                *string                     `json:"source_uri,omitempty"`
 	Title                    *string                     `json:"title,omitempty"`
+	SourceClass              *string                     `json:"source_class,omitempty"`
 	Topic                    *string                     `json:"topic,omitempty"`
 	Description              *string                     `json:"description,omitempty"`
 	Tags                     *[]string                   `json:"tags,omitempty"`
@@ -11276,12 +11282,13 @@ type KnowledgeListOutput struct {
 
 // KnowledgeLiveHit is a model used by Loom operations.
 type KnowledgeLiveHit struct {
-	ID       string        `json:"id"`
-	Title    string        `json:"title"`
-	URL      string        `json:"url"`
-	Provider string        `json:"provider"`
-	Content  *string       `json:"content,omitempty"`
-	Source   LiveSourceRef `json:"source"`
+	ID          string        `json:"id"`
+	Title       string        `json:"title"`
+	URL         string        `json:"url"`
+	Provider    string        `json:"provider"`
+	Content     *string       `json:"content,omitempty"`
+	Source      LiveSourceRef `json:"source"`
+	SourceClass *string       `json:"source_class,omitempty"`
 }
 
 // KnowledgeLiveResults is a model used by Loom operations.
@@ -11351,6 +11358,7 @@ type KnowledgeOutlineOutput struct {
 	Found            bool                   `json:"found"`
 	SourceURI        string                 `json:"source_uri"`
 	Title            *string                `json:"title,omitempty"`
+	SourceClass      *string                `json:"source_class,omitempty"`
 	Structured       *bool                  `json:"structured,omitempty"`
 	ChunkCount       *int64                 `json:"chunk_count,omitempty"`
 	Sections         *[]OutlineEntry        `json:"sections,omitempty"`
@@ -24489,6 +24497,7 @@ type SourceListOrgOutput struct {
 	Sources               *[]OrgSourceRow    `json:"sources,omitempty"`
 	Live                  *[]OrgLiveRow      `json:"live,omitempty"`
 	Next                  Optional[NextCall] `json:"next,omitempty"`
+	SyncConcurrency       Optional[int64]    `json:"sync_concurrency,omitempty"`
 }
 
 // SourceNote is a model used by Loom operations.
