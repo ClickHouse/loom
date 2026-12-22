@@ -448,11 +448,11 @@ code index: the shunt and the events it records, the prompt's code pointers,
 the blast radius, the test gate and the outcome of a code lookup. **ledger** is the session's own
 record: the run, the code it changes and its usage counters.
 
-| Mode     | Planes               | The plugin's MCP entry lists                                | Ops a session can send                                                                   |
-| -------- | -------------------- | ----------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
-| `both`   | memory, code, ledger | `coding`, less four of its tools                            | every op in the events table                                                             |
-| `memory` | memory, ledger       | the listing without its code tools, and the duplicate check | no `code.*`                                                                              |
-| `code`   | code, ledger         | the code tools alone, bound or unbound                      | `code.*`, `run.begin`, `run.progress`, `run.intent`, `run.complete`, `cost.record_turns` |
+| Mode     | Planes               | The plugin's MCP entry lists                                                              | Ops a session can send                                                                   |
+| -------- | -------------------- | ----------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| `both`   | memory, code, ledger | `coding`, less four of its tools                                                          | every op in the events table                                                             |
+| `memory` | memory, ledger       | the listing without its code tools, and the duplicate check                               | no `code.*`                                                                              |
+| `code`   | code, ledger         | the code tools alone, bound or unbound; on `coding+context` also the four `context` tools | `code.*`, `run.begin`, `run.progress`, `run.intent`, `run.complete`, `cost.record_turns` |
 
 - **Every script names its plane** (`planeEnabled` in
   `lib/loom-client.mjs`). One whose plane is off sends no request and prints

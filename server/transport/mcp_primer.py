@@ -746,8 +746,9 @@ async def _initialize_instructions(
             else f"\n\n**Code index scope for this connection:** `{scope[0]}/{scope[1]}` — "
             "applied to every loom_code_* call that names no namespace."
         )
-    # A coding client needs the workspace name only when it must pass one;
-    # a listing of code tools alone has no call that takes it.
+    # A coding client needs the workspace name only when it must pass one, and the
+    # code plane never must: its calls fill in a namespace they leave out, and
+    # `loom_search` takes none.
     if code_only_listing(toolset, schema_profile):
         workspace = ""
     elif coding:

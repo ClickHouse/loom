@@ -51,16 +51,17 @@ bounds its replies:
   `coding` that names one of those two lists it and each runs through `loom_op`;
   all three stay callable by name. `LOOM_MCP_SCHEMA_PROFILE` does not take it.
 - `?mode=` narrows a `plugin` connection on a toolset with a `coding` part to one
-  plane, for a plugin installed in that mode. `mode` narrows every part but `context`:
-  on a toolset with a `context` part, such as `coding+context`, the `context` tools
-  (`loom_search`, `loom_fetch`, `loom_query` and `loom_op`) stay in either plane, each
-  as the listing of both planes describes it. `memory` lists that listing without
-  its `code.*` tools, whichever part holds them, and loads none up front. `code` lists the `code.*` tools
-  alone, or beside the `context` tools, with the repository header or without it, and
-  no prompt and no resource. The startup paragraph says that plane's sentence, and in `code` it is
-  the whole of the instructions: the caller's authored profile is not read. The
-  value is trimmed and read in any case. `both`, any other value, and a `mode`
-  beside another profile change nothing.
+  plane, for a plugin installed in that mode. `mode` narrows every part but
+  `context`: on a toolset with a `context` part, such as `coding+context`, the
+  `context` tools (`loom_search`, `loom_fetch`, `loom_query` and `loom_op`) stay in
+  either plane, each as the listing of both planes describes it. `memory` lists that
+  listing without its `code.*` tools, whichever part holds them, and loads none up
+  front. `code` lists the `code.*` tools alone, or beside the `context` tools, with
+  the repository header or without it, and no prompt and no resource. The startup
+  paragraph says that plane's sentence, and in `code` it is the whole of the
+  instructions: the caller's authored profile is not read. The value is trimmed and
+  read in any case. `both`, any other value, and a `mode` beside another profile
+  change nothing.
 - The `X-Loom-Tool-Loading: on-demand` request header asks a `plugin` connection
   to mark no tool schema for up-front loading: every tool stays listed for the
   client's tool search, and the startup paragraph says nothing about the code
@@ -107,11 +108,12 @@ The coding-agent plugins send the `X-Loom-Code-Scope` header for a checkout they
 resolve to a repository, so those connections are bound. The Codex plugin's URL
 names no profile and the Claude Code plugin's names `plugin`, so both list the
 memory tools; the Claude Code plugin's connection declares no `resources`
-capability and answers `resources/list` with no entry, and installed in code
-mode (`?mode=code`) it lists the code tools alone and its `initialize` and
-`server/discover` answers declare the `tools` capability alone. The lists of a `coding` connection whose URL carries
-`schema_profile=compact` follow that header, so their `cacheScope` is `private`
-with the header or without it.
+capability and answers `resources/list` with no entry, and installed in code mode
+(`?mode=code`) it lists the code tools alone, or beside the `context` tools on a
+toolset with a `context` part, and its `initialize` and `server/discover` answers
+declare the `tools` capability alone. The lists of a `coding` connection whose URL
+carries `schema_profile=compact` follow that header, so their `cacheScope` is
+`private` with the header or without it.
 
 With the automatic loading policy, a connection on the `coding` toolset loads
 `code.edit_context` and `code.grep` up front, and `code.symbol` outside the
