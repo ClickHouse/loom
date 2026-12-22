@@ -56,6 +56,7 @@ KIND_NOUNS: Final[Mapping[str, str]] = MappingProxyType(
         "gdrive": "Google Drive",
         "notion": "Notion",
         "linear": "Linear",
+        "github": "GitHub issues",
     }
 )
 # Item types as a count names them: (one, many).
@@ -64,6 +65,7 @@ TYPE_NOUNS: Final[Mapping[str, tuple[str, str]]] = MappingProxyType(
         "meeting_transcript": ("meeting transcript", "meeting transcripts"),
         "slack_thread": ("Slack thread", "Slack threads"),
         "slack_channel_day": ("Slack channel day", "Slack channel days"),
+        "issue_thread": ("issue", "issues"),
         "other_document": ("document", "documents"),
     }
 )
@@ -77,6 +79,7 @@ KEPT_WHILE: Final[Mapping[str, str]] = MappingProxyType(
         "slack": "while Slack has them",
         "notion": "while Notion has them",
         "linear": "while Linear has them",
+        "github": "until someone deletes them in Loom",
     }
 )
 # What a recording source that follows the store keeps, after "kept".

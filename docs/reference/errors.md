@@ -1097,7 +1097,7 @@ Raised in `server/router/app.py`. Category `configuration`, retryable: no.
 
 #### `NO_ROOT_SECRET`
 
-Raised in `server/knowledge/app/sources.py`.
+HTTP 422, raised as `server.core.secrets_at_rest.NoSealingRoot`. 422 — this deployment has no sealing root (`LOOM_SEALING_SECRET` or `LOOM_SEALING_KMS_KEY`), so a write that seals a value, such as a credential, stored nothing. Category `configuration`, retryable: no.
 
 #### `NO_SIGNING_KEY`
 

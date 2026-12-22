@@ -587,7 +587,7 @@ async def test_the_export_finds_a_revoked_subject_with_a_capital_past_ascii(
     assert found == [{"subject": f"élodie-{u}@example.com", "reason": "deactivated"}]
 
 
-async def test_reseal_check_waits_for_the_sessions_another_root_opens(
+async def test_reseal_counts_the_sessions_whose_grant_opens_only_with_the_previous_root(
     admin: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from server.cli import secrets as secrets_cli
@@ -595,19 +595,21 @@ async def test_reseal_check_waits_for_the_sessions_another_root_opens(
     u = uuid.uuid4().hex[:8]
     store = oauth_store.ClickHouseStore()
     now = int(time.time())
-    monkeypatch.setattr(settings, "jwt_secret", "r" * 40)
-    monkeypatch.setattr(settings, "jwt_secret_previous", "")
+    # Two sessions signed in under the root replaced, past one page of the scan.
+    monkeypatch.setattr(settings, "sealing_secret", "r" * 40)
     await store._save_refresh_grant(f"rid-a-{u}", _grant("acme", f"fam-a-{u}", exp=now + 20 * DAY))
+    await store._save_refresh_grant(f"rid-b-{u}", _grant("acme", f"fam-b-{u}", exp=now + 31 * DAY))
     # A session with no identity provider token holds nothing sealed.
     plain = {**_grant("acme", f"fam-c-{u}", exp=now + 25 * DAY), "upstream_refresh": ""}
     await store._save_refresh_grant(f"rid-c-{u}", plain)
-    # The root replaced: the session sealed under it waits, and one sealed since does not.
-    monkeypatch.setattr(settings, "jwt_secret", "s" * 40)
-    monkeypatch.setattr(settings, "jwt_secret_previous", "r" * 40)
-    await store._save_refresh_grant(f"rid-b-{u}", _grant("acme", f"fam-b-{u}", exp=now + 31 * DAY))
-    assert await secrets_cli._lapsing_grants() == now + 20 * DAY
-    monkeypatch.setattr(secrets_cli, "_PG_BATCH", 1)  # a page per grant
-    assert await secrets_cli._lapsing_grants() == now + 20 * DAY
+    monkeypatch.setattr(settings, "sealing_secret_previous", "r" * 40)
+    monkeypatch.setattr(settings, "sealing_secret", "s" * 40)
+    # One refreshed since, under the sealing root: not counted.
+    await store._save_refresh_grant(f"rid-d-{u}", _grant("acme", f"fam-d-{u}", exp=now + 40 * DAY))
+    monkeypatch.setattr(secrets_cli, "_PG_BATCH", 1)
+    assert await secrets_cli._previous_grants() == (2, now + 31 * DAY)
+    monkeypatch.setattr(settings, "sealing_secret_previous", "")
+    assert await secrets_cli._previous_grants() == (0, 0)
 
 
 async def test_the_reads_and_an_org_deletion_use_their_indexes(

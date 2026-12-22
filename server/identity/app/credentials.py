@@ -207,7 +207,7 @@ class _Roots:
         if keys is None:
             keys = self._keys[sealed.purpose] = root_keys(sealed.purpose)
         root = sealed_root(sealed.purpose, sealed.value, keys)
-        return None if root == "none" and sealing_state()[0] == "unavailable" else root
+        return None if root == "none" and sealing_state() == "unavailable" else root
 
 
 # A row as read, with the value its root is told from; the value is None for a row Loom

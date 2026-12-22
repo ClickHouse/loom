@@ -1149,7 +1149,9 @@ describe("kind words", () => {
     expect(kindLabel("linear")).toBe("Linear");
     expect(kindLabel("notion")).toBe("Notion");
     expect(kindLabel("recording")).toBe("meeting transcripts");
+    expect(kindLabel("github")).toBe("GitHub issues");
     expect(kindLabel("other")).toBe("other");
+    expect(credentialLabel("github")).toMatch(/^GitHub App credential \(JSON: app_id, /);
     expect(credentialLabel("linear")).toMatch(/^Read-only API key/);
     expect(credentialLabel("notion")).toMatch(/^Integration token/);
     expect(credentialLabel("recording")).toMatch(/^Read-only credential/);

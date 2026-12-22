@@ -322,11 +322,13 @@ class Tools:
         if result.get("reason") == "page_expired":
             self.seen = {s: of for s, of in self.seen.items() if of != search}
 
-    async def read_op(self, op: str, body: dict[str, Any], *, max_bytes: int) -> dict[str, Any]:
-        """`op`'s answer to `body`, posted to `/v1/<op>` under the answer's token and run:
-        a read the host makes for itself, which the model is never offered and which
-        leaves no receipt. A refusal, an answer over `max_bytes` or one that is no object
-        raises."""
+    async def read_op(
+        self, op: str, body: dict[str, Any], *, max_bytes: int
+    ) -> tuple[dict[str, Any], int]:
+        """`op`'s answer to `body` and its size in bytes, posted to `/v1/<op>` under the
+        answer's token and run: a read the host makes for itself, which the model is never
+        offered and which leaves no receipt. A refusal, an answer over `max_bytes` or one
+        that is no object raises."""
 
         async def requested() -> httpx.Response:
             async with self._client() as client:
@@ -349,7 +351,7 @@ class Tools:
             raise AssistantUpstreamError(
                 "an assistant read returned a malformed answer", reason="tool_failed"
             )
-        return answer
+        return answer, len(response.content)
 
     def _client(self) -> httpx.AsyncClient:
         """A client of the server's own app, under the answer's token and run."""

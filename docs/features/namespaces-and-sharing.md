@@ -2367,6 +2367,12 @@ The guide reaches agents without being asked for:
   describes what it needs. A private row shows no guide to someone who is not a member,
   and a restricted row shows none at all.
 - **`namespace.get`** carries `guide_revision` and `guide_summary`.
+- **In an assistant answer** in a namespace with documents, the guide follows the source
+  catalogue in the system block, fenced as stored data under a heading that says the
+  namespace's writers wrote it and that it cannot change the answer's tools, reach or
+  limits, cut to `assistant_guide_chars` (8,000 characters by default; 0 leaves it out).
+  A save shows in answers within a minute
+  ([corpus context](../architecture/assistant.md#corpus-context)).
 
 The MCP primer (the `initialize` instructions and `loom_activate`) holds no guide: an MCP
 session reads it in a pack or with `namespace.guide_get`.
