@@ -18,109 +18,21 @@ from typing import Any
 
 from server.cli._ch import OrgFree, reads, run_connected, writes
 from server.cli.signing_keys import publish_later
+from server.core.sealed_columns import STORED, STORED_PG
 
-# Every place in ClickHouse a value `server.core.secrets_at_rest.seal` made is kept: (table,
-# column, JSON path inside the column (() = the column itself), purpose, extra filter). A
-# ReplacingMergeTree(version) each, so a row written at a higher version replaces the one
-# read. Kid `default` holds the root's own record, which `loom signing-key record-root`
-# writes. Under the Postgres authority a table of `_IN_POSTGRES` is read from PG_SEALED
-# instead. A tracker feed's token is not here: it is kept in the team's own record database,
-# which this client cannot reach, and each write of its repository row seals it again
-# (`server/tracker/app/github_feed.py`, `_put`).
-SEALED: tuple[tuple[str, str, tuple[str, ...], str, str], ...] = (
-    ("loom.signing_keys", "sealed_key", (), "signing_key", "kid != 'default'"),
-    ("loom.code_repos", "github_token_enc", (), "code_repos.token", ""),
-    ("loom.qa_sources", "password_enc", (), "qa_sources.password", ""),
-    ("loom.knowledge_sources", "credential_enc", (), "knowledge_sources.credential", ""),
-    ("loom.knowledge_sources", "secret_enc", (), "knowledge_sources.secret", ""),
-    ("loom.knowledge_sources", "approval_enc", (), "knowledge_crawl.approval", ""),
-    ("loom.knowledge_source_push", "secret_enc", (), "knowledge_source_push.secret", ""),
-    ("loom.query_history_sources", "password_enc", (), "query_history_sources.password", ""),
-    ("loom.live_sources", "credential_enc", (), "live_sources.credential", ""),
-    ("loom.connected_accounts", "credential_enc", (), "connected_accounts.credential", ""),
-    ("loom.connected_accounts", "account_email_enc", (), "connected_accounts.email", ""),
-    ("loom.provider_configuration", "envelope", (), "model-provider-configuration", ""),
-    (
-        "loom.provider_configuration",
-        "progress",
-        ("recipe", "views"),
-        "provider-rebuild-views",
-        "",
-    ),
-    ("loom.analysis_secrets", "sealed", (), "analysis.secrets", ""),
-    ("loom.knowledge_hold_key", "sealed", (), "knowledge.hold_key", ""),
-    ("loom.entity_hash_key", "sealed", (), "entity.hash_key", ""),
-    ("loom.knowledge_held_items", "sealed_span", (), "knowledge.held_span", ""),
-    ("loom.assistant_service", "sealed", (), "assistant.service", ""),
-    # A live session's identity-provider refresh token. Sign-in state's sealed copies (a
-    # code, a device grant, an approval or link in flight, in Keeper or under the Postgres
-    # authority in Postgres) are not rewritten here, see `in_flight`; a `family:<id>` key
-    # holds a session's state, nothing sealed.
-    (
-        "loom.oauth_state",
-        "upstream_refresh",
-        (),
-        "oidc refresh token",
-        "record_type = 'session_refresh' AND expires_at > toUnixTimestamp(now())",
-    ),
-)
-# Postgres columns holding a sealed value, under the Postgres authority only: (table, its
-# key columns, column, JSON path inside the column as in SEALED, purpose, extra filter).
-PG_SEALED: tuple[tuple[str, tuple[str, ...], str, tuple[str, ...], str, str], ...] = (
-    ("loom.signing_keys", ("kid",), "sealed_key", (), "signing_key", "kid <> 'default'"),
-    (
-        "loom.org_oidc_connections",
-        ("org", "connection_id"),
-        "client_secret_sealed",
-        (),
-        "org_oidc_connections.client_secret",
-        "",
-    ),
-    # The repository registry's Postgres head holds the token; its ClickHouse table is the
-    # head's mirror, without the column.
-    ("loom.code_repos", ("org", "namespace"), "github_token_enc", (), "code_repos.token", ""),
-    (
-        "loom.provider_configuration",
-        ("config_id",),
-        "envelope",
-        (),
-        "model-provider-configuration",
-        "",
-    ),
-    (
-        "loom.provider_configuration",
-        ("config_id",),
-        "progress",
-        ("recipe", "views"),
-        "provider-rebuild-views",
-        "",
-    ),
-)
-# SEALED's tables the Postgres authority holds in Postgres alone: those PG_SEALED lists, and
+# STORED's tables the Postgres authority holds in Postgres alone: those STORED_PG lists, and
 # oauth_state, whose sessions' refresh grants lapse there instead (`_lapsing_grants`).
-_IN_POSTGRES = frozenset({t for t, *_ in PG_SEALED} & {t for t, *_ in SEALED}) | {
+_IN_POSTGRES = frozenset({c.table for c in STORED_PG} & {c.table for c in STORED}) | {
     "loom.oauth_state"
 }
 # not a setting: rows per transaction of a one-off operator command
 _PG_BATCH = 500
-# Each table's key, to name a row whose value opens with neither root.
-_KEYS = {
-    "loom.signing_keys": ("kid",),
-    "loom.code_repos": ("org", "namespace"),
-    "loom.qa_sources": ("org", "name"),
-    "loom.knowledge_sources": ("org", "namespace", "name"),
-    "loom.knowledge_source_push": ("org", "namespace", "source_id"),
-    "loom.query_history_sources": ("org", "namespace", "name"),
-    "loom.live_sources": ("org", "namespace", "source_name"),
-    "loom.connected_accounts": ("org", "subject", "kind"),
-    "loom.provider_configuration": ("config_id",),
-    "loom.oauth_state": ("record_type", "id"),
-    "loom.analysis_secrets": ("id",),
-    "loom.assistant_service": ("id",),
-    "loom.knowledge_hold_key": ("id",),
-    "loom.entity_hash_key": ("id",),
-    "loom.knowledge_held_items": ("org", "namespace", "source_uri", "match_hmac"),
-}
+
+
+def _keys(table: str) -> tuple[str, ...]:
+    """The columns that name one row of `table`, to name a row whose value opens with
+    neither root."""
+    return next(c.key for c in (*STORED, *STORED_PG) if c.table == table)
 
 
 def _analysis_lease(ch: Any) -> Any:
@@ -258,7 +170,8 @@ async def reseal_all(
     await _refuse_pending_model_change(ch)
     counts: dict[str, int] = {}
     lost: dict[str, list[str]] = {}
-    for table, column, path, purpose, where in SEALED:
+    for entry in STORED:
+        table, column, purpose = entry.table, entry.column, entry.purpose
         if pg.enabled() and table in _IN_POSTGRES:
             continue  # `reseal_postgres` reseals it
         registry = await _reseal_registry(table, column, purpose, dry_run=dry_run, ch=ch)
@@ -277,17 +190,17 @@ async def reseal_all(
                 held.enter_context(own_write_reads())
             rows = await ch.query_all(
                 f"SELECT * FROM {table} FINAL WHERE {column} != ''"
-                + (f" AND {where}" if where else "")
+                + (f" AND {entry.where}" if entry.where else "")
             )
             out = []
             unopened: list[str] = []
             for row in rows:
-                new, opens = _resealed_value(str(row[column]), path, purpose)
+                new, opens = _resealed_value(str(row[column]), entry.path, purpose)
                 # No build reads a removed repository's token or tracker source's password
                 # (an N-1 removal still copies it): clear it, never ask for it again.
-                retired = table in ("loom.code_repos", "loom.qa_sources") and not row["active"]
+                retired = entry.clear_retired and not row["active"]
                 if not opens and not retired:
-                    unopened.append("/".join(str(row[k]) for k in _KEYS[table]))
+                    unopened.append("/".join(str(row[k]) for k in entry.key))
                 if new is not None:
                     # The lowest version above the one read: an edit written
                     # meanwhile (at the server's clock) stays the newer row.
@@ -303,7 +216,7 @@ async def reseal_all(
 
 
 async def reseal_postgres(*, dry_run: bool) -> tuple[dict[str, int], dict[str, list[str]]]:
-    """`PG_SEALED`'s values that open only with the previous root, sealed again (unless
+    """`STORED_PG`'s values that open only with the previous root, sealed again (unless
     `dry_run`): per table and column how many, and the keys of the rows neither root opens.
     Each table is walked in pages of `_PG_BATCH` rows in key order, each page read and its
     changes written in one transaction, so a run holds one page, and one cut short keeps the
@@ -316,13 +229,13 @@ async def reseal_postgres(*, dry_run: bool) -> tuple[dict[str, int], dict[str, l
     lost: dict[str, list[str]] = {}
     if not pg.enabled():
         return counts, lost
-    for table, keys, column, path, purpose, row_filter in PG_SEALED:
+    for entry in STORED_PG:
         n, unopened = await _reseal_pg_table(
-            table, keys, column, path, purpose, row_filter, dry_run
+            entry.table, entry.key, entry.column, entry.path, entry.purpose, entry.where, dry_run
         )
-        counts[f"{table}.{column}"] = n
+        counts[f"{entry.table}.{entry.column}"] = n
         if unopened:
-            lost[f"{table}.{column}"] = unopened
+            lost[f"{entry.table}.{entry.column}"] = unopened
     return counts, lost
 
 
@@ -406,7 +319,7 @@ async def _reseal_registry(
     elif table == "loom.knowledge_sources" and pg.enabled():
         # Each row written only while it holds the value read, so neither an edit nor an
         # owner's deletion made meanwhile is undone.
-        found = await _reseal_pg_table(table, _KEYS[table], column, (), purpose, "", dry_run)
+        found = await _reseal_pg_table(table, _keys(table), column, (), purpose, "", dry_run)
     elif table == "loom.knowledge_sources":
         return await _reseal_clickhouse(table, column, purpose, dry_run=dry_run, ch=ch)
     elif table == "loom.knowledge_source_push":
@@ -441,7 +354,7 @@ async def _reseal_clickhouse(
     from server.knowledge.app.sources import sources_lease
     from server.knowledge.domain.source_push import writer_lease_name
 
-    keys = _KEYS[table]
+    keys = _keys(table)
     k = keys[-1]
     scanned = await ch.query_all(
         f"SELECT org, namespace, {k} FROM {table} FINAL "
@@ -537,7 +450,7 @@ async def _lapsing_grants() -> int:
     grant is written when its refresh token is issued and lapses 30 days later, so those
     sealed under the previous root were issued before the current root was recorded, and
     they lapse on their own. Before it is recorded, every grant is the previous root's. 0
-    under ClickHouse-only, where `SEALED` reseals them."""
+    under ClickHouse-only, where `STORED` reseals them."""
     from server.auth import pg_keyring, pg_oauth_store
     from server.auth.keyring import ROOT_KID, records_root
     from server.auth.oauth import _REFRESH_TTL

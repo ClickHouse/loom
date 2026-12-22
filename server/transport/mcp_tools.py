@@ -37,7 +37,7 @@ from server.knowledge.domain.session_refs import (
 from server.knowledge.domain.snippet import SNIPPET_MAX, SNIPPET_MIN
 from server.knowledge.domain.synced_from import HITS_HEADER, document_part, imported_line
 from server.knowledge.domain.text_owner import named_path
-from server.memory.api.models_loom_search import SearchInput, SearchOutput, SectionName
+from server.memory.api.models_loom_search import BODIES, SearchInput, SearchOutput, SectionName
 from server.memory.api.models_search import MemorySearchInput
 from server.memory.app.loom_search.answer_first import held_back_note
 from server.memory.app.loom_search.tracker_leg import tracker_text_lines
@@ -280,7 +280,7 @@ _UNLISTED_SEARCH_FIELDS: dict[str, frozenset[str]] = {
 }
 
 
-# search.query names no body budget: its memory leg spends memory.search's default.
+# The body budget `bodies: "unit"` spends when the call sends none: memory.search's default.
 _UNIT_BUDGET_TOKENS = MemorySearchInput.model_fields["body_budget_tokens"].default
 
 
@@ -414,13 +414,12 @@ def _synthetic_tool_descriptors_core() -> list[dict[str, Any]]:
                     **_SECTION_OPTIONS,
                     "bodies": {
                         "type": "string",
-                        "enum": ["full", "excerpt", "none", "unit"],
-                        "default": "excerpt",
+                        "enum": list(BODIES),
                         "description": (
-                            "Memory: excerpt (200 chars), full (1,200 chars; a "
-                            "summary its head), unit (whole values within "
-                            f"{_UNIT_BUDGET_TOKENS:,} tokens), "
-                            "or none (keys, scores). More via memory.get."
+                            "Memory: unset or full is the stored clip (1,200 chars; a "
+                            "summary its head), excerpt (200 chars), unit (whole values "
+                            f"in {_UNIT_BUDGET_TOKENS:,} tokens), none (keys, scores). "
+                            "More via memory.get."
                         ),
                     },
                     **_SHAPING_OPTIONS,
@@ -1246,7 +1245,7 @@ def _memory_section_lines(
         quiet = event or lbl.startswith(served_label.UPSTREAM_MARK)
         code = "" if quiet else code_change.hit_note(h)
         by = author_label([writer]) if writer else ""
-        why = why_note(h) if explain else (h.get("explanation") or "").replace("\n", " ").strip()
+        why = why_note(h) if explain else ""
         rest = rest_mark(h)
         said = served_label.lead(lbl) + (f"{lead} " if lead else "")
         note = ""
@@ -1258,7 +1257,7 @@ def _memory_section_lines(
             f"{excerpt}{rest}{note}"
             # A step beside the label would be a second instruction on one line.
             + (f" [use: {step}]" if (step := _next_step(h)) and not lbl else "")
-            + ((f" [why: {why}]" if explain else f" ({why})") if why else "")
+            + (f" [why: {why}]" if why else "")
         )
         out.extend(f"    {line}" for line in check_lines(h.get("check_flags") or ()))
         for claim in claims:

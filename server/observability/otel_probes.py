@@ -456,8 +456,8 @@ def hold_slack_follow(rows: list[tuple[str, str, str]]) -> None:
 def _slack_follow_fresh() -> bool:
     """Whether this process holds a reading of the source sync worker's no older than
     twice the longest gap between the ends of two passes: the longer of the sync interval
-    and the idle interval, plus a whole pass. Only the process that runs the worker does
-    (the workers child by default)."""
+    and the idle interval, plus a whole pass. Only a process that runs the worker does:
+    every workers pod, else the workers child, each reading every Slack source."""
     held = _slack_follow
     gap = max(
         settings.knowledge_source_sync_interval_seconds,

@@ -554,10 +554,11 @@ of every listing, callable by name:
 over HTTP, the same sections without the text summary). Over MCP it runs the same
 path as every registry tool (caller defaults, session run, authorization, restricted
 access audit, traffic class, history policy, rate limit, idempotency) and keeps its
-own listed schema, its lenient options (an out-of-range `top_k` or an unknown
-`recipe` / `bodies` is clamped, not refused) and a text summary beside the lean
-result. `Operation.mcp_tool` names it, so no second `loom_search_query` tool is
-listed or callable. See
+own listed schema, its lenient options (an out-of-range `top_k` or
+`body_budget_tokens` and an unknown `recipe` are clamped, and an unknown `bodies` or a
+`body_budget_tokens` that is no whole number is left unset, not refused) and a text
+summary beside the lean result. `Operation.mcp_tool` names it, so no second
+`loom_search_query` tool is listed or callable. See
 [unified search](../features/unified-search.md#searchquery-over-http-and-the-sdks).
 
 `loom_search` passes a document search its query, `top_k`, `tags`, `tags_every`,
@@ -579,6 +580,10 @@ with a `coding` or `tasks` part does not list it; a call that sends it is served
 ([shaping a reply](../features/unified-search.md#shaping-a-reply)); the text summary is
 rendered from the whole hits. A toolset with a `coding` or `tasks` part does not list
 them; a call that sends them is served.
+
+`body_budget_tokens` caps the tokens `bodies: "unit"` spends on whole memory values
+([sections](../features/unified-search.md#sections-the-deadline-and-coverage)). No
+listing names it; a call that sends it is served.
 
 `reviewed_only: true` keeps only the memory rows a person other than their writer
 verified. The answer's text counts the memory hits as verified by another person and
@@ -988,8 +993,9 @@ arguments."` followed by each field error, every unknown key with the field
   `A "…" where you sent a value hides that value: send your own value there again.`,
   and `structuredContent` has no member for it: where the example reads `…` in
   place of a value the caller sent, the retry sends that value. A repository
-  reference (a `repo`, `repos`, `repo_name`, `document_repo` or `source.repo`
-  an op reads as one) is shown as the op reads it, without the user info of a URL
+  reference (a `repo`, `repos`, `code_repos`, `repo_name`, `document_repo` or
+  `source.repo` an op reads as one) is shown as the op reads it, without the
+  user info of a URL
   ([how Loom reads a repository reference](../features/code-index/repositories.md#how-loom-reads-a-repository-reference)),
   in the text and in `structuredContent`, and the line about a hidden value
   is not added for it. The value of a legal hold target (an entry of `targets`

@@ -1820,7 +1820,7 @@ Add a repository's branch as a new read-only index.
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
-| `repo` | `str` | required | GitHub owner/name or an HTTPS/SSH Git URL. |
+| `repo` | `str` | required | GitHub owner/name or an HTTPS/SSH Git URL; on a single-user server also an absolute path, or its file:// URL, under a directory LOOM_CODE_LOCAL_ROOTS lists. |
 | `branch` | `str` | `''` | Blank asks the remote for its symbolic default branch. |
 | `name` | `str` | `''` | The stem of the index's namespace: `code-<name>` for a `main` or `master` branch, `code-<name>-<branch>` for any other, in place of the last segment of the repository's path. |
 | `join_policy` | `Literal['open', 'approval']` | `'open'` | `open`: any org member joins at once; `approval`: a maintainer approves each request. |
@@ -1843,11 +1843,11 @@ Add a repository's branch as a new read-only index.
 | --- | --- | --- |
 | `org` | `str` | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | The namespace the op reads or writes. |
-| `repo` | `str` | Stable repository identity. |
+| `repo` | `str` | Stable repository identity: owner/name on GitHub, host/owner/name on another host, `local/<10 hex>/<name>` for a repository added by path. |
 | `remote` | `str` |  |
 | `provider` | `str` |  |
 | `branch` | `str` | The branch the new index follows. |
-| `join_policy` | `str` | The join policy as registered (`approval` for a restricted repository, `closed` for a branch of a closed one or a name taken back from a closed one). |
+| `join_policy` | `str` | The join policy as registered (`approval` for a restricted repository and for a path `code.repo.add` registers, `closed` for a branch of a closed one or a name taken back from a closed one). |
 | `classification` | `str` | The classification as registered: `standard` or `restricted`. |
 | `index_stage` | `str` | queued at creation; the worker moves it (see CodeRepoSummary.stage) |
 | `my_role` | `str` | `admin` when the caller became the index's first maintainer (a delegated token: the account that created it did); '' for a caller with no subject. |
@@ -1872,11 +1872,11 @@ Index another branch of a repository the caller maintains.
 | --- | --- | --- |
 | `org` | `str` | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | The namespace the op reads or writes. |
-| `repo` | `str` | Stable repository identity. |
+| `repo` | `str` | Stable repository identity: owner/name on GitHub, host/owner/name on another host, `local/<10 hex>/<name>` for a repository added by path. |
 | `remote` | `str` |  |
 | `provider` | `str` |  |
 | `branch` | `str` | The branch the new index follows. |
-| `join_policy` | `str` | The join policy as registered (`approval` for a restricted repository, `closed` for a branch of a closed one or a name taken back from a closed one). |
+| `join_policy` | `str` | The join policy as registered (`approval` for a restricted repository and for a path `code.repo.add` registers, `closed` for a branch of a closed one or a name taken back from a closed one). |
 | `classification` | `str` | The classification as registered: `standard` or `restricted`. |
 | `index_stage` | `str` | queued at creation; the worker moves it (see CodeRepoSummary.stage) |
 | `my_role` | `str` | `admin` when the caller became the index's first maintainer (a delegated token: the account that created it did); '' for a caller with no subject. |
@@ -1894,7 +1894,7 @@ What a Git remote shows before anything is written — every branch with its hea
 | --- | --- | --- | --- |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `org` | `str` | required | The org adding the repository. |
-| `repo` | `str` | required | GitHub owner/name or an HTTPS/SSH Git URL. |
+| `repo` | `str` | required | GitHub owner/name or an HTTPS/SSH Git URL; on a single-user server also an absolute path, or its file:// URL, under a directory LOOM_CODE_LOCAL_ROOTS lists. |
 | `access_token` | `str` | `''` | Token for a private HTTPS remote; used once. |
 | `git_proxy_identity` | `str` | `''` | The user name this read presents to the deployment's git proxy; only a platform admin may set it. |
 | `query` | `str` | `''` | Case-insensitive substring of the branch name to match. |
@@ -1903,7 +1903,7 @@ What a Git remote shows before anything is written — every branch with its hea
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `org` | `str` | The tenant (first element of the identity tuple). |
-| `repo` | `str` | Stable repository identity. |
+| `repo` | `str` | Stable repository identity: owner/name on GitHub, host/owner/name on another host, `local/<10 hex>/<name>` for a repository added by path. |
 | `remote` | `str` |  |
 | `provider` | `str` |  |
 | `warnings` | `list[str]` |  |

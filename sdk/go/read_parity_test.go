@@ -61,6 +61,9 @@ var parityCalls = map[string]parityCall{
 	"cost.summary": typedCall(func(ctx context.Context, c *Client, in CostSummaryInput) (*CostSummaryOutput, error) {
 		return c.Cost.Summary(ctx, in)
 	}),
+	"credentials.list": typedCall(func(ctx context.Context, c *Client, in CredentialsListInput) (*CredentialsListOutput, error) {
+		return c.Credentials.List(ctx, WithInput(in))
+	}),
 	"delegation.list": typedCall(func(ctx context.Context, c *Client, in DelegationListInput) (*DelegationListOutput, error) {
 		return c.Delegation.List(ctx, WithInput(in))
 	}),
@@ -83,7 +86,7 @@ var parityCalls = map[string]parityCall{
 		return c.Knowledge.CitationsCheck(ctx, in)
 	}),
 	"knowledge.get": typedCall(func(ctx context.Context, c *Client, in KnowledgeGetInput) (*KnowledgeGetOutput, error) {
-		return c.Knowledge.Get(ctx, in.SourceURI, WithInput(in))
+		return c.Knowledge.Get(ctx, "", WithInput(in))
 	}),
 	"knowledge.list": typedCall(func(ctx context.Context, c *Client, in KnowledgeListInput) (*KnowledgeListOutput, error) {
 		return c.Knowledge.List(ctx, WithInput(in))

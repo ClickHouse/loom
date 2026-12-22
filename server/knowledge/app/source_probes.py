@@ -1,6 +1,8 @@
 """The probe of a document source: an authenticated check and listing with the
-credential, before anything is stored (add, update, rotate) or on request (check),
-bounded as a whole by LOOM_KNOWLEDGE_SOURCE_PROBE_TIMEOUT_S.
+credential, before anything is stored (add, update, rotate), on request (check), or on
+the probe schedule for a failing source (`scheduled_probes`). A request's probe is
+bounded as a whole by LOOM_KNOWLEDGE_SOURCE_PROBE_TIMEOUT_S, a scheduled one by
+LOOM_SOURCE_PROBE_TIMEOUT_S.
 
 Each kind has one probe function, over the items its caller checks (`sample` picks
 them). It answers a `Probe` or raises `SourceUnreachable` / `CredentialRefused`; the
@@ -111,6 +113,10 @@ def _no_answer(failure: Exception) -> bool:
     upstream did not answer: a 5xx, or no answer at all, which the clients raise for a
     timeout or a failed connection too (`failures.dependency_of`)."""
     return failures.dependency_of(failure) == "upstream"
+
+
+class SourceTimedOut(SourceUnreachable):
+    """The probe ran past its time bound."""
 
 
 class CredentialRefused(Exception):
@@ -425,9 +431,10 @@ async def _probe_users(
 def unknown_user_refusal(found: Probe) -> BadConfigError | None:
     """The refusal of a probe that found a person the store does not know, naming their
     index in `config.users`, never their value; None when it found none. An add and an
-    update refuse with it, and a check answers it as unreachable. A rotation goes on: the
-    walk counts such a person (`users_gone`), who must not hold back the credential that
-    replaces a revoked one."""
+    update refuse with it, a check answers it as unreachable, and a scheduled probe
+    records it as failed (`unknown_user`). A rotation goes on: the walk counts such a
+    person (`users_gone`), who must not hold back the credential that replaces a revoked
+    one."""
     if found.unknown_user is None:
         return None
     return BadConfigError(
@@ -552,14 +559,16 @@ async def probe(
     *,
     items: list[dict[str, Any]],
     private: bool = False,
+    limit_s: float | None = None,
 ) -> Probe:
     """The kind's probe of `items`, with the options `config` holds (`include`, a
-    recording's provider and ids), bounded by LOOM_KNOWLEDGE_SOURCE_PROBE_TIMEOUT_S as a
-    whole, its waits for the upstream budget included. `private`: a slack source of
-    private channels (`_probe_slack`); no other kind takes it."""
+    recording's provider and ids), bounded as a whole, its waits for the upstream budget
+    included, by `limit_s`, else LOOM_KNOWLEDGE_SOURCE_PROBE_TIMEOUT_S. SourceTimedOut
+    past it. `private`: a slack source of private channels (`_probe_slack`); no other kind
+    takes it."""
     if private and kind != "slack":
         raise ValueError(f"a {kind} source has no private channels to probe")
-    limit = float(settings.knowledge_source_probe_timeout_s)
+    limit = float(settings.knowledge_source_probe_timeout_s if limit_s is None else limit_s)
     try:
         async with asyncio.timeout(limit):
             with upstream_draw.step(deadline=time.monotonic() + limit):
@@ -567,7 +576,7 @@ async def probe(
                     return await _probe_slack(items, config, credential, private=True)
                 return await PROBES[kind](items, config, credential)
     except TimeoutError:
-        raise SourceUnreachable(
+        raise SourceTimedOut(
             f"the source did not answer within {limit:g} s", unanswered=True
         ) from None
 
@@ -606,6 +615,7 @@ __all__ = [
     "PROBES",
     "CredentialRefused",
     "Probe",
+    "SourceTimedOut",
     "SourceUnreachable",
     "probe",
     "resolve",

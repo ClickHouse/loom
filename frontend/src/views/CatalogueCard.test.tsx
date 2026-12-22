@@ -1,13 +1,15 @@
-// One catalogue card as the server answered it: its headline in words, its items (the
-// first ten, Show all, a mirrored item by name), the summary line that names it, its probe
-// for an admin and a viewer, the withheld description, and the admin block's spend, rate
-// and lint, which show only when the answer carries them.
+// One catalogue card as the server answered it: its headline in words, a failed
+// registration's state, its items (the first ten, Show all, a mirrored item by name), the
+// summary line that names it, its probe for an admin and a viewer, the withheld
+// description, and the admin block's spend, rate and lint, which show only when the answer
+// carries them.
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { CatalogCard, CatalogItem, KnowledgeCatalogOutput } from "../api/catalog";
 import fixture from "../api/catalog.fixture.json";
 import { CLOCK_WORDS, MIRRORED_SPEND_NOTE, TIER_WORDS } from "../lib/catalogCard";
 import { rateWords } from "../lib/knowledgeSources";
+import { badgeState } from "../test/badgeState";
 import { act, cleanup, render, screen, within } from "../test/rtl";
 import { CatalogueCard, DESCRIPTION_WITHHELD } from "./CatalogueCard";
 
@@ -44,6 +46,14 @@ describe("CatalogueCard", () => {
     expect(card).toHaveTextContent("Content: Current · at");
     expect(card).toHaveTextContent("within 15m 0s");
     expect(card).toHaveTextContent("Discoverability: Does not apply");
+  });
+
+  // Fails when a live registration whose operation failed its scheduled probe three times
+  // reads as a neutral code rather than a failure.
+  it("shows a failed registration's state in words, in the danger tone", () => {
+    const card = show({ ...RUNBOOKS, type: "registration", name: "orders", state: "failed" });
+    expect(card.textContent).toMatch(/^ordersFailed/);
+    expect(badgeState(card, "Failed")).toBe("danger");
   });
 
   // Fails when a card with no archive date, which every source card the server sends
@@ -165,6 +175,16 @@ describe("CatalogueCard", () => {
     const viewer = show(VIEWER.sources[0]);
     expect(viewer).not.toHaveTextContent(/Last 30 days|Rate:/);
     expect(within(viewer).queryByRole("list", { name: "Lint findings" })).toBeNull();
+  });
+
+  // Fails when a card's mode advice shows no line, or a card without advice (an older
+  // server's, which sends no field) shows one.
+  it("shows each move of its mode advice, and none without advice", () => {
+    expect(show(RUNBOOKS)).toHaveTextContent("Move documents from rolling (28 days) to live:");
+    cleanup();
+    expect(show({ ...RUNBOOKS, mode_advice: undefined })).not.toHaveTextContent(/^Move /m);
+    cleanup();
+    expect(show(PRIVATE)).not.toHaveTextContent("Move documents");
   });
 
   // Fails when an admin's card with no spend (its ledger read failed), no rate (a

@@ -499,8 +499,10 @@ workers:
   pgDedicatedLongMax: 2
   # Further workers StatefulSets, each serving the shard group of its `name`: the code
   # namespaces in its `repos` run on its pods (a group of one pod is a pin), the others on the
-  # workers StatefulSet (docs/operations/code-index-operations.md#shard-groups). `replicaCount`
-  # (1), `resources` and `claim` default to the workers'; `env` takes `LOOM_CODE_*` settings.
+  # workers StatefulSet (docs/operations/code-index-operations.md#shard-groups). Document
+  # sources sync on every workers pod of every group, so a group's pods also run source turns,
+  # with their model, embedder and upstream calls. `replicaCount` (1), `resources` and `claim`
+  # default to the workers'; `env` takes `LOOM_CODE_*` settings.
   #   groups: [{name: heavy, replicaCount: 2, repos: [code-loom]}]
   groups: []
 
