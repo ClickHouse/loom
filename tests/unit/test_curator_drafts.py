@@ -958,8 +958,9 @@ async def test_none_applied_after_the_gate_leaves_the_question_draftable(
 ) -> None:
     """LOOM_LLM_PROVIDER=none applied after the gate read a provider, so the client is
     refused at the second question: it and the one after stay `draftable`, the model
-    work ends `no_provider`, and no failure is noted. Fails when the refusal is a model
-    error, which ends the question for the pass and notes a failure."""
+    work ends `no_provider` counting only the call it sent, and no failure is noted.
+    Fails when the refusal is a model error, which ends the question for the pass and
+    notes a failure, or the refused client counts as a call."""
     from server.core.errors import LLMDisabledError
 
     answering = world.model
@@ -973,7 +974,12 @@ async def test_none_applied_after_the_gate_leaves_the_question_draftable(
     walked = world.walk(*[(_gap(n), [_hit()]) for n in range(3)])
     work = await world.step(walked)
     assert _codes(walked) == ["drafted", "draftable", "draftable"]
-    assert (work.code, len(world.prompts), world.failures) == ("no_provider", 1, [])
+    assert (work.code, len(world.prompts), work.llm_calls, world.failures) == (
+        "no_provider",
+        1,
+        1,
+        [],
+    )
 
 
 async def test_a_busy_fence_does_not_suppress_the_question(world: _World) -> None:

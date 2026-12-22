@@ -341,13 +341,15 @@ async def _ask(
         operation=OPERATION,
         capture_level=capture,
     )
+    # Built before the count: a client `none` refuses sends no call.
+    llm = llm_client.get_llm_client()
     started = time.monotonic()
     spend = cost_accumulator.begin_op()
     work.llm_calls += 1
     try:
         with genai.llm_stage("curator_advice"), customer.for_org(org, namespace=namespace):
             out = await asyncio.wait_for(
-                llm_client.get_llm_client().complete(
+                llm.complete(
                     OPINION_SYSTEM,
                     opinion_user(guide, text, new_nonce(guide, text)),
                     max_tokens=llm_max_tokens("curator_advice"),

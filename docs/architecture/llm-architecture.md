@@ -986,13 +986,17 @@ transports mark each read request (`Operation.read_only`) while its handler runs
 the gate the fast posture and `context.pack` use. Of the other guards, the LLM legs check
 `no_llm_call()`, which reads the same mark and also holds under `LOOM_LLM_PROVIDER=none`;
 the asks' refusal, `memory.brief`, the default and namespace rerankers (which need not be an
-LLM) and `namespace.tune` read `reads_llm_free()`. The steps an LLM-free read skips:
+LLM) read `reads_llm_free()`, and `namespace.tune` and the document search's rewrite leg
+read it and the `none` setting apart, to name the one that skipped them. The steps an
+LLM-free read skips:
 
 - `memory.search`, `search.query` (the MCP `loom_search` tool), `context.pack` and every read built on
   them: no HyDE, graph triples, retry judge, LLM count intent or verb synonyms. The
   spelling-fix and set-expansion embeddings are skipped, so a plain search or pack embeds its query once.
 - `code.search`: no HyDE, model-named concept expansion or query expansion; its memo keeps LLM-free
   answers apart.
+- `knowledge.search`: no rewrite; a request that asks for one is served without it, and
+  `applied` names `reads_llm_free`.
 - Reranking: a reranker is a model call, and an LLM-free read makes only the ones it names. A
   namespace's `rerank_endpoint` and the code and knowledge search defaults
   (`LOOM_CODE_SEARCH_RERANK_DEFAULT`, `LOOM_KNOWLEDGE_SEARCH_RERANK_DEFAULT`) do not run; a

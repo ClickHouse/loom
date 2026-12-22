@@ -3,10 +3,11 @@
 `LOOM_READS_LLM_FREE` makes every read op (`Operation.read_only`) LLM-free. The
 transports mark the request while they run its handler, and every read path
 that could call a model reads the mark: memory.search through `_is_llm_free`, the
-other planes' LLM legs through `no_llm_call()` (`namespace.tune` reads its two checks
-apart, to say which one skipped it), and the legs that only embed or call a rerank
-endpoint through `reads_llm_free()`. An op whose purpose is a model's answer (an ask's
-synthesis) refuses with 409 `READS_LLM_FREE` instead of answering without one.
+other planes' LLM legs through `no_llm_call()` (`namespace.tune` and the document
+search's rewrite leg read its two checks apart, to say which one skipped them), and
+the legs that only embed or call a rerank endpoint through `reads_llm_free()`. An op
+whose purpose is a model's answer (an ask's synthesis) refuses with 409
+`READS_LLM_FREE` instead of answering without one.
 
 `no_llm_call()` reads the same mark and also holds under `LOOM_LLM_PROVIDER=none`,
 which runs no server-side LLM job but keeps the embedder and the rerank endpoints:

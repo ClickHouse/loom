@@ -589,12 +589,18 @@ async def test_the_links_after_none_applies_mid_pass_are_neither_read_nor_judged
     world, monkeypatch
 ) -> None:
     """Once LOOM_LLM_PROVIDER=none applies at one judgement, the memory's later changed
-    links are not read or judged, and spend no judgement of the budget. Fails without
-    the loop's check, which reads and judges the next link."""
+    links are not read or judged, and spend no judgement of the budget: they stay due,
+    with no stamp. Fails without the loop's check, which reads and judges the next link,
+    or with the check after the read."""
     from server.core.errors import LLMDisabledError
     from server.settings import settings
 
     judged: list[str] = []
+    read: list[str] = []
+
+    async def texts(files, claim, link, head):
+        read.append(link["qualified_name"])
+        return code_link_policy._Texts("old", "new", Definition("a.py", "a.f", "f"))
 
     async def judge(claim, link, texts, head, budget, *, writer=""):
         judged.append(link["qualified_name"])
@@ -603,12 +609,13 @@ async def test_the_links_after_none_applies_mid_pass_are_neither_read_nor_judged
         raise LLMDisabledError("LOOM_LLM_PROVIDER=none")
 
     monkeypatch.setattr(code_link_policy, "_judge", judge)
+    monkeypatch.setattr(code_link_policy, "_texts", texts)
     _checked_long_ago(monkeypatch)
     world.rows["a"] = _row("a")
     world.states["a"] = ["changed", "changed"]
     world.policy["agent-a"] = code_change.REVISE
     result = await _apply()
-    assert (result.errors, judged) == ([], ["a.f0"])
+    assert (result.errors, read, judged, world.cleared) == ([], ["a.f0"], ["a.f0"], [])
 
 
 @pytest.mark.asyncio

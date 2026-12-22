@@ -178,13 +178,15 @@ async def _ask(
         capture_level=capture,
     )
     texts = [str(p.content) for p in material.passages]
+    # Built before the count: a client `none` refuses sends no call.
+    llm = llm_client.get_llm_client()
     started = time.monotonic()
     spend = cost_accumulator.begin_op()
     work.llm_calls += 1
     try:
         with genai.llm_stage("curator_answer"), customer.for_org(org, namespace=namespace):
             out = await asyncio.wait_for(
-                llm_client.get_llm_client().complete(
+                llm.complete(
                     DRAFT_SYSTEM,
                     draft_user(question, texts, new_nonce(question, *texts)),
                     max_tokens=llm_max_tokens("curator_answer"),
