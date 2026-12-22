@@ -239,6 +239,7 @@ UNBOUNDED: dict[str, str] = {
     "server/observability/budget.py::_waiting": "in-flight: stale keys the background read takes within a second",
     "server/observability/events_stream.py::_dropped": _CODE_KEYED,
     "server/observability/metrics.py::_read_batch_tables": "code-keyed: one per read batch table",
+    "server/observability/metrics.py::_rerank_started": "code-keyed: one per endpoint name an admin set in the live LOOM_RERANK_ENDPOINTS_JSON since start, each builtin kind and other",
     "server/observability/instance.py::_cache": _CODE_KEYED,
     "server/observability/metrics_gauges.py::_worker_failure_streaks": _CODE_KEYED,
     "server/observability/metrics_gauges.py::_worker_partial_failures": _CODE_KEYED,

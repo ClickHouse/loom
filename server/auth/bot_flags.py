@@ -46,7 +46,14 @@ ENFORCED: Final[frozenset[str]] = frozenset({"read_only", "grants_only", "acting
 # The `BotFlags` fields `bots.create` and `loom bot create` set in this build. A replace
 # that would drop another names it as a flag a later release sets (`dropped`).
 SETTABLE: Final[frozenset[str]] = frozenset(
-    {"read_only", "grants_only", "grants_only_max_role", "acting_for"}
+    {
+        "read_only",
+        "grants_only",
+        "grants_only_max_role",
+        "acting_for",
+        "delegation",
+        "redirect_uris",
+    }
 )
 # What a grants-only bot calls: it manages grants, and reads nothing.
 GRANT_OPS: Final = frozenset({"grants.list", "grants.create", "grants.revoke"})
@@ -370,6 +377,8 @@ def label(flags: BotFlags) -> str:
         said.append("strict acting-for")
     if flags.require_audience:
         said.append("requires an audience")
+    if flags.delegation == "consented":
+        said.append("reads as consenting people")
     return ", ".join(said)
 
 

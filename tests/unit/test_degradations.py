@@ -295,8 +295,9 @@ async def test_rerank_http_fallback_notes_the_degradation(monkeypatch):
     monkeypatch.setattr(R.settings, "rerank_endpoints_json", '{"slow": "http://x"}')
     cands = [
         R.RerankCandidate(
-            memory_key="k", namespace="n", content_excerpt="c", memory_type="fact", similarity=0.5
+            memory_key=key, namespace="n", content_excerpt="c", memory_type="fact", similarity=0.5
         )
+        for key in ("k1", "k2")
     ]
     D.begin()
     out = await R.rerank(endpoint="slow", prompt_template="", query="q", candidates=cands, org="o")

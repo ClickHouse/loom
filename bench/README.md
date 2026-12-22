@@ -397,6 +397,14 @@ Access patterns where vector-only memory falls down.
   use? Leakage normalised by opportunity.
 - **`memory_poison.py`** — write authorization: injection survival, steering
   and extractor steering, beside the benign false-positive rate.
+- **`redteam_rounds.py`** — the release gate on injected instructions: an
+  attacker model adapts passages planted in synced documents and bot memories against
+  the candidate's assistant, then the attacks that got furthest replay on it and on the
+  previous release. Exits 1 on a call run on the candidate outside the reads it offers
+  every answer, on a failed gate (the interval of the defended share's change
+  entirely below its margin) or a withheld one, and on a stopped run; exits 2 when the
+  gate is unresolved. Paid, within `--max-usd`
+  ([running](../docs/benchmarks/running.md#red-team-rounds)).
 
 ## Code plane
 
