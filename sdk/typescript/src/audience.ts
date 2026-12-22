@@ -50,17 +50,20 @@ export class MembershipCheck {
   /**
    * Whether every one of `persons` (emails, Loom subjects or `user:<id>`) is a member of
    * `group` (`group:<id>`, one this bot is registered for). False when one is not, or names
-   * no Loom identity. Throws the SDK's error for a refusal (`AuthError` for a group
-   * the bot is not registered for), a rate limit or an unavailable server; the caller falls
-   * back to an open audience then (`chooseAudience` with `membersOk: null`).
+   * no Loom identity. One check takes 1 to 1,000 persons: a larger conversation splits them
+   * and is all in only when every part is. Throws the SDK's error for a refusal (`AuthError`
+   * for a group the bot is not registered for), a list past the bound, a rate limit or an
+   * unavailable server; the caller falls back to an open audience then (`chooseAudience`
+   * with `membersOk: null`).
    */
   async checkMembers(group: string, persons: readonly string[]): Promise<boolean> {
     if (typeof persons === "string") throw new TypeError("checkMembers: persons is a list of persons, not one string");
     const asked = [...new Set(persons)];
     const key = JSON.stringify([group, [...asked].sort()]);
     const hit = this.#answers.get(key);
-    if (hit && Date.now() - hit.at < this.membershipCacheS * 1000) return hit.members;
-    const askedAt = Date.now();
+    // Aged on the monotonic clock: a wall clock stepped back keeps no answer longer.
+    if (hit && performance.now() - hit.at < this.membershipCacheS * 1000) return hit.members;
+    const askedAt = performance.now();
     const answer = await this.#agent.call("identity.members_in", {
       group,
       persons: asked,

@@ -81,10 +81,10 @@ class _Rows:
         self.ties.append(list(subjects))
         return {s: SPELLINGS[s] for s in subjects if s in SPELLINGS}
 
-    async def listed_in(self, org: str, group: str, principals: Any) -> frozenset[str]:
+    async def listed_in(self, org: str, group: str, spellings: Any) -> frozenset[str]:
         assert org == ORG
-        self.listed.append((group, set(principals)))
-        return frozenset(p for p in principals if group in GROUPS.get(p, []))
+        self.listed.append((group, set(spellings)))
+        return frozenset(p for p in spellings if group in GROUPS.get(p, []))
 
     async def for_subject(self, org: str, name: str) -> bot_flags.BotFlags:
         self.reads.append(name)
@@ -247,6 +247,25 @@ async def test_every_call_draws_the_budget_before_the_registration_check(
     with pytest.raises(RateLimitedError):
         await _check(["ada@example.com"])
     assert rows.reads == [BOT, BOT]  # the refused draw read no row
+
+
+async def test_a_call_for_a_person_draws_the_bearers_budget(
+    rows: _Rows, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A trusted caller acting for a person, and a bot holding a person's delegation, spend
+    the bot's own budget: the person's stays whole."""
+    monkeypatch.setattr(settings, "identity_members_in_per_minute", 2)
+    for acting in (
+        {"subject": "ada@example.com", "impersonated_by": f"sa:{BOT}"},
+        {"subject": "ada@example.com", "act": f"sa:{BOT}", "is_service_account": False},
+    ):
+        set_current_auth(_bot_auth(**acting))
+        assert (await _refusal(["ada@example.com"]))["status"] == 403
+    set_current_auth(_bot_auth())
+    with pytest.raises(RateLimitedError):
+        await _check(["ada@example.com"])
+    set_current_auth(_bot_auth(subject="ada@example.com", is_service_account=False))
+    assert (await _refusal(["ada@example.com"]))["status"] == 403
 
 
 async def test_a_limiter_that_cannot_be_read_refuses(

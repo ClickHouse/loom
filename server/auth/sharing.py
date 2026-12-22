@@ -167,15 +167,15 @@ async def groups_of(org: str, principal: str) -> list[str]:
     return members.get(principal, [])
 
 
-async def listed_in(org: str, group: str, principals: Collection[str]) -> frozenset[str]:
-    """Those of `principals` the live group `group` (`group:<id>`) lists. Under Postgres one
-    read of the group's member rows for them all; else from the org's memberships,
-    read once for every principal and cached as `groups_of` reads them."""
+async def listed_in(org: str, group: str, spellings: Collection[str]) -> frozenset[str]:
+    """Those of `spellings` (principals) the live group `group` (`group:<id>`) lists. Under
+    Postgres one read of the group's member rows for them all; else from the org's
+    memberships, read once for every principal and cached as `groups_of` reads them."""
     if pg.enabled():
-        listed = await pg_groups.listed(org, principal_id(group, GROUP), list(principals))
+        listed = await pg_groups.listed(org, principal_id(group, GROUP), list(spellings))
         return frozenset(listed)
     members = await grant_cache.org_value(grant_cache.GROUPS, org, _load_groups)
-    return frozenset(p for p in principals if group in members.get(p, ()))
+    return frozenset(p for p in spellings if group in members.get(p, ()))
 
 
 async def holds_own_grant(org: str, subject: str, ceiling: Sequence[str]) -> bool:

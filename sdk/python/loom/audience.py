@@ -118,10 +118,11 @@ class MembershipCheck:
     async def check_members(self, group: str, persons: Sequence[str]) -> bool:
         """Whether every one of `persons` (emails, Loom subjects or `user:<id>`) is a
         member of `group` (`group:<id>`, one this bot is registered for). False when one
-        is not, or names no Loom identity. Raises the SDK's error for a refusal
-        (`AuthInsufficient` for a group the bot is not registered for), a rate limit or
-        an unavailable server; the caller falls back to an open audience then
-        (`choose_audience` with `members_ok=None`)."""
+        is not, or names no Loom identity. One check takes 1 to 1,000 persons: a larger
+        conversation splits them and is all in only when every part is. Raises the SDK's
+        error for a refusal (`AuthInsufficient` for a group the bot is not registered for),
+        a list past the bound, a rate limit or an unavailable server; the caller falls back
+        to an open audience then (`choose_audience` with `members_ok=None`)."""
         if isinstance(persons, str):
             raise TypeError("check_members: persons is a list of persons, not one string")
         key = (group, frozenset(persons))

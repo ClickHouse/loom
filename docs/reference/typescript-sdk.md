@@ -159,8 +159,8 @@ server; on the stock stack's fake providers it abstains or returns a stub.
   `X-Loom-Audience` over the client's `audience` and require its echo; calls through
   `client` directly are not scoped, and a call's own `audience` option wins.
   `agent.audience.checkMembers(group, persons)` calls `identity.members_in` with the bot's
-  own token, kept `membershipCacheS` for the exact set of persons; a refusal rejects and is
-  never kept. `chooseAudience({ group, membersOk, openPrincipal, conversationPublic })`
+  own token for 1 to 1,000 persons, kept `membershipCacheS` for the exact set of persons; a
+  refusal rejects and is never kept. `chooseAudience({ group, membersOk, openPrincipal, conversationPublic })`
   picks the audience, null to answer the asker alone, and `agent.coverage.askerNote(reply)`
   returns `WITHHELD_FOR_AUDIENCE` when the reply left out something the asker can read
   because of its audience, else null.

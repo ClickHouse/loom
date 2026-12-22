@@ -165,9 +165,8 @@ async def whoami(request: Request) -> dict[str, object]:
         # Transient: the token may be fine. authenticated=false would make the SPA
         # drop it, so answer 503 and let the client retry.
         raise auth_unavailable(e) from e
-    on_behalf_of = request.headers.get("X-Loom-On-Behalf-Of") or ""
     try:
-        acting = effective_auth(info, on_behalf_of)
+        acting = effective_auth(info, request.headers.get("X-Loom-On-Behalf-Of") or "")
     except PermissionError as e:  # a subject no trusted caller may act for
         raise refused_acting_for(e) from e
     # Who the request reads as, from the token and the header alone: no audience read.
@@ -216,7 +215,7 @@ async def whoami(request: Request) -> dict[str, object]:
     }
     if info.subject.startswith("sa:"):
         body["flags"] = bot_flags.flags_out(info.bot_flags, row=False)
-    if on_behalf_of.strip() and info.subject in settings.trusted_callers_set:
+    if acting is not info:  # the header applied: a trusted caller acts for `acting`
         try:
             held = await sharing.holds_own_grant(acting.org, acting.subject, info.namespaces)
         except Exception:  # noqa: BLE001 — unknown is answered as unknown, never as true

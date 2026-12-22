@@ -272,16 +272,29 @@ async def test_under_postgres_the_spellings_a_revocation_reaches_are_one_head_st
 
 # The Postgres statement of a list's ties (`aliases._ties_in_postgres`), whole.
 _LIST_TIES = (
-    "SELECT DISTINCT n.owner_email, n.contact_email FROM loom.namespaces AS n"
-    " WHERE n.org = $1 AND n.active AND n.contact_email <> ''"
+    "SELECT k.tie_key, t.owner_email, t.contact_email FROM unnest($2::text[]) AS k(tie_key)"
+    " CROSS JOIN LATERAL (SELECT DISTINCT n.owner_email, n.contact_email"
+    " FROM loom.namespaces AS n WHERE n.org = $1 AND n.active AND n.contact_email <> ''"
     " AND (n.password_hash = '' OR EXISTS (SELECT 1 FROM loom.sso_links AS l"
     " WHERE l.org = n.org AND l.namespace = n.namespace"
     " AND l.email = n.contact_email AND l.linked))"
-    ' AND ((loom.email_key(lower(n.owner_email COLLATE "C")) = ANY(loom.email_keys($2::text[]))'
-    ' AND lower(n.owner_email COLLATE "C") = ANY($2::text[]))'
-    ' OR (loom.email_key(lower(n.contact_email COLLATE "C")) = ANY(loom.email_keys($2::text[]))'
-    ' AND lower(n.contact_email COLLATE "C") = ANY($2::text[]))) LIMIT $3'
+    ' AND ((loom.email_key(lower(n.owner_email COLLATE "C")) = loom.email_key(k.tie_key)'
+    ' AND lower(n.owner_email COLLATE "C") = k.tie_key)'
+    ' OR (loom.email_key(lower(n.contact_email COLLATE "C")) = loom.email_key(k.tie_key)'
+    ' AND lower(n.contact_email COLLATE "C") = k.tie_key)) LIMIT 8) AS t'
 )
+
+
+def _head(rows: list[dict[str, str]], asked: list[tuple[str, tuple[Any, ...]]]) -> Any:
+    """A Postgres head holding `rows` that answers `_LIST_TIES`: each key asked with the
+    rows whose handle or address it folds."""
+
+    async def fetch(sql: str, org: str, keys: list[str]) -> list[dict[str, str]]:
+        asked.append((" ".join(sql.split()), (org, keys)))
+        folds = [(r, {al.tie_key(r["owner_email"]), al.tie_key(r["contact_email"])}) for r in rows]
+        return [{"tie_key": k, **r} for k in keys for r, keyed in folds if k in keyed]
+
+    return fetch
 
 
 @pytest.mark.asyncio
@@ -293,14 +306,11 @@ async def test_under_postgres_a_lists_ties_are_one_head_statement(monkeypatch) -
     from server.core import pg
 
     asked: list[tuple[str, tuple[Any, ...]]] = []
-
-    async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
-        asked.append((" ".join(sql.split()), args))
-        return [{"owner_email": "jdoe", "contact_email": "Avery@Example.com"}]
-
     ch = _ch([])
     monkeypatch.setattr(pg, "enabled", lambda: True)
-    monkeypatch.setattr(pg, "fetch", fetch)
+    monkeypatch.setattr(
+        pg, "fetch", _head([{"owner_email": "jdoe", "contact_email": "Avery@Example.com"}], asked)
+    )
     monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
     subjects = ["Avery@example.com", "avery@example.com", "JDoe", "nobody", "sa:bot", "x\x00"]
     assert await al.verified_ties("acme", subjects) == {
@@ -308,7 +318,7 @@ async def test_under_postgres_a_lists_ties_are_one_head_statement(monkeypatch) -
         "avery@example.com": ["avery@example.com", "jdoe"],
         "JDoe": ["JDoe", "Avery@Example.com"],
     }
-    assert asked == [(_LIST_TIES, ("acme", ["avery@example.com", "jdoe", "nobody"], 24))]
+    assert asked == [(_LIST_TIES, ("acme", ["avery@example.com", "jdoe", "nobody"]))]
     ch.query_all.assert_not_awaited()
     asked.clear()
     assert await al.verified_ties("acme", ["sa:bot", ""]) == {}
@@ -329,13 +339,8 @@ async def test_under_postgres_an_email_reaches_its_accounts_other_verified_email
         {"owner_email": "kim", "contact_email": "kim@example.com"},
     ]
     asked: list[tuple[str, tuple[Any, ...]]] = []
-
-    async def fetch(sql: str, org: str, keys: list[str], limit: int) -> list[dict[str, Any]]:
-        asked.append((" ".join(sql.split()), (org, keys, limit)))
-        return [r for r in rows if {r["owner_email"], r["contact_email"]} & set(keys)]
-
     monkeypatch.setattr(pg, "enabled", lambda: True)
-    monkeypatch.setattr(pg, "fetch", fetch)
+    monkeypatch.setattr(pg, "fetch", _head(rows, asked))
     subjects = ["Avery@example.com", "kim@example.com", "kim"]
     assert await al.verified_ties("acme", subjects) == {
         "Avery@example.com": ["Avery@example.com", "jdoe", "a.doe@example.com"],
@@ -344,8 +349,8 @@ async def test_under_postgres_an_email_reaches_its_accounts_other_verified_email
     }
     # kim was asked already: only jdoe's other emails take the second statement.
     assert asked == [
-        (_LIST_TIES, ("acme", ["avery@example.com", "kim@example.com", "kim"], 24)),
-        (_LIST_TIES, ("acme", ["jdoe"], 8)),
+        (_LIST_TIES, ("acme", ["avery@example.com", "kim@example.com", "kim"])),
+        (_LIST_TIES, ("acme", ["jdoe"])),
     ]
 
 

@@ -1040,8 +1040,9 @@ class AuthSettings(BaseModel):
     # link, which the bot shows the person, at most half of auth_delegation_max_days;
     # 0 sends none.
     auth_delegation_renew_notice_days: Annotated[int, LIVE] = Field(default=7, ge=0, le=30)
-    # Membership checks (identity.members_in) one caller may make per minute across the
-    # deployment; past it 429. An unreadable limiter refuses.
+    # Membership checks (identity.members_in) one caller may make across the deployment:
+    # a burst of this many, then this many a minute; past it 429. An unreadable limiter
+    # refuses.
     identity_members_in_per_minute: Annotated[int, LIVE] = Field(default=60, ge=1, le=6000)
 
     # ---- timeouts, budgets and caches ----
@@ -9381,9 +9382,11 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # and 1,460 ms, at a statement p99 of 40 to 43 ms. Priced as statements times the
     # statement p99: 74 at 42 ms, about 3,100 ms.
     "hypothesis.record": 3100,
-    # The bot's row from its memo, one directory statement for the whole list, and the
+    # The bot's row from its memo, one or two directory statements for the whole list (the
+    # persons' accounts, then the other verified emails of the handles found), and the
     # group's members among the persons' spellings, from the org's cached group map (one
-    # read of the group's member rows under Postgres): no write.
+    # read of the group's member rows under Postgres): no write. Priced as statements times
+    # a 40 ms statement p99: four at most, a cold memo and group map included, 160 ms.
     "identity.members_in": 300,
     "inbox.list": 800,
     "inbox.policy_list": 800,

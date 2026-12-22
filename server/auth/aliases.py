@@ -439,61 +439,64 @@ async def _tie_rows(
     org: str, keys: list[str], ch: object | None
 ) -> dict[str, list[dict[str, Any]]]:
     """The accounts tying each of `keys` (each a `tie_key`) by a verified email, as `_rows`
-    reads them, in one decision statement: each key that has one mapped to its rows."""
+    reads them, in one decision statement: each key that has one mapped to its rows, at
+    most `TIE_ROWS` a key, so a key that many accounts share crowds out no other."""
     from server.core import pg
     from server.core.ch import decision_reads, own_write_reads
 
-    limit = TIE_ROWS * len(keys)
     with own_write_reads(), decision_reads():
         if pg.enabled():
-            rows = await _ties_in_postgres(org, keys, limit)
+            rows = await _ties_in_postgres(org, keys)
         else:
-            rows = await _ties_in_clickhouse(org, keys, limit, ch)
-    wanted = set(keys)
+            rows = await _ties_in_clickhouse(org, keys, ch)
     found: dict[str, list[dict[str, Any]]] = {}
     for r in rows:
-        owner, address = str(r.get("owner_email") or ""), str(r.get("contact_email") or "")
-        if account_address_refusal(address.strip()):
+        if account_address_refusal(str(r.get("contact_email") or "").strip()):
             continue  # a stored address that spells another subject, as `_rows` drops it
-        for key in {tie_key(owner), tie_key(address)} & wanted:
-            found.setdefault(key, []).append(r)
+        found.setdefault(str(r["tie_key"]), []).append(r)
     return found
 
 
-async def _ties_in_clickhouse(
-    org: str, keys: list[str], limit: int, ch: object | None
-) -> list[dict[str, Any]]:
-    """The accounts `_rows` reads for each of `keys` (each a `tie_key`), each pair once.
-    A list longer than one form field is bound in several (`ch_params.one_of`)."""
+async def _ties_in_clickhouse(org: str, keys: list[str], ch: object | None) -> list[dict[str, Any]]:
+    """The accounts `_rows` reads for each of `keys` (each a `tie_key`), each pair once a
+    key, keyed by the `tie_key` it matched. A list longer than one form field is bound in
+    several (`ch_params.one_of`)."""
     from server.core import ch_params
     from server.core.ch import get_client
 
     client = ch or get_client()
     by_owner, params = ch_params.one_of("lower(owner_email)", keys, "keys")
     by_contact, _ = ch_params.one_of("lower(contact_email)", keys, "keys")
+    by_key, _ = ch_params.one_of("tie_key", keys, "keys")
     sql = f"""
-        SELECT DISTINCT owner_email, contact_email FROM loom.namespaces FINAL
-        WHERE org = {{org:String}} AND ifNull(active, true) = true
-          AND contact_email != '' AND {VERIFIED_EMAIL_SQL}
-          AND ({by_owner} OR {by_contact})
-        LIMIT {{limit:UInt32}}"""
-    bound = {**params, "org": org, "limit": limit}
-    rows: list[dict[str, Any]] = await client.query_all(sql, params=bound)  # type: ignore[attr-defined]
+        SELECT DISTINCT tie_key, owner_email, contact_email FROM (
+            SELECT arrayJoin([lower(owner_email), lower(contact_email)]) AS tie_key,
+                   owner_email, contact_email
+            FROM loom.namespaces FINAL
+            WHERE org = {{org:String}} AND ifNull(active, true) = true
+              AND contact_email != '' AND {VERIFIED_EMAIL_SQL}
+              AND ({by_owner} OR {by_contact}))
+        WHERE {by_key}
+        LIMIT {TIE_ROWS} BY tie_key"""
+    rows: list[dict[str, Any]] = await client.query_all(sql, params={**params, "org": org})  # type: ignore[attr-defined]
     return rows
 
 
-async def _ties_in_postgres(org: str, keys: list[str], limit: int) -> list[dict[str, Any]]:
-    """`_ties_in_clickhouse` from the registry's and the links' heads."""
+async def _ties_in_postgres(org: str, keys: list[str]) -> list[dict[str, Any]]:
+    """`_ties_in_clickhouse` from the registry's and the links' heads, one indexed read a
+    key."""
     from server.core import pg, pg_grants
-    from server.core.pg_registry import equals_any, folded
+    from server.core.pg_registry import equals, folded
 
     sql = (
-        "SELECT DISTINCT n.owner_email, n.contact_email FROM loom.namespaces AS n"
+        "SELECT k.tie_key, t.owner_email, t.contact_email FROM unnest($2::text[]) AS k(tie_key)"
+        " CROSS JOIN LATERAL (SELECT DISTINCT n.owner_email, n.contact_email"
+        " FROM loom.namespaces AS n"
         f" WHERE n.org = $1 AND n.active AND n.contact_email <> '' AND {pg_grants.VERIFIED_EMAIL}"
-        f" AND ({equals_any(folded('n.owner_email'), '$2::text[]')}"
-        f" OR {equals_any(folded('n.contact_email'), '$2::text[]')}) LIMIT $3"
+        f" AND ({equals(folded('n.owner_email'), 'k.tie_key')}"
+        f" OR {equals(folded('n.contact_email'), 'k.tie_key')}) LIMIT {TIE_ROWS}) AS t"
     )
-    return await pg.fetch_rows(sql, org, keys, limit)
+    return await pg.fetch_rows(sql, org, keys)
 
 
 # `held_by_loom_principal`'s account and grant branches under the ClickHouse authority.

@@ -180,6 +180,23 @@ describe("checkMembers", () => {
     expect(() => new MembershipCheck(a, { membershipCacheS: -1 })).toThrow(RangeError);
   });
 
+  it("ages an answer on the monotonic clock: a wall clock stepped back keeps it no longer", async () => {
+    const { a, sent } = agent(members, { membershipCacheS: 60 });
+    let elapsed = 0;
+    const real = performance.now.bind(performance);
+    vi.spyOn(performance, "now").mockImplementation(() => real() + elapsed);
+    const wall = Date.now();
+    try {
+      await a.audience.checkMembers(GROUP, ["ada@example.com"]);
+      elapsed += 61_000;
+      vi.spyOn(Date, "now").mockReturnValue(wall - 3_600_000);
+      await a.audience.checkMembers(GROUP, ["ada@example.com"]);
+    } finally {
+      vi.restoreAllMocks();
+    }
+    expect(sent).toHaveLength(2);
+  });
+
   it("is shared with the scoped Agent", async () => {
     const { a, sent } = agent(members);
     await a.audience.checkMembers(GROUP, ["ada@example.com"]);

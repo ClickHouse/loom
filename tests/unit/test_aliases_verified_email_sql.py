@@ -192,6 +192,34 @@ async def test_two_statements_tie_a_whole_list_to_every_verified_spelling(
     assert len(sent) == 1  # every handle found was asked
 
 
+# An address that more SSO accounts hold as their verified email than a list of three
+# may read in all: their handles sort between dave's and u-carol's.
+_SHARED = (
+    "INSERT INTO loom.namespaces (org, namespace, owner_email, contact_email, password_hash,"
+    " active, created_at, updated_at) VALUES "
+    + ", ".join(
+        f"('{ORG}', 's-{i:02}', 's-{i:02}', 'team@corp.example', '', 1, now(), now())"
+        for i in range(3 * aliases.TIE_ROWS + 6)
+    )
+)
+
+
+@pytest.mark.asyncio
+async def test_an_address_many_accounts_share_leaves_the_others_their_ties(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Each subject of a list reads at most `TIE_ROWS` accounts of its own, as
+    `verified_tie` reads one: an address shared by more accounts than the whole list may
+    read crowds out no other person's tie."""
+    ch = _CH(*SETUP, _SHARED)
+    monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
+    others = ["dave@corp.example", "carol@corp.example"]
+    tied = await aliases.verified_ties(ORG, ["team@corp.example", *others])
+    for subject in others:
+        assert tied[subject] == (await aliases.verified_tie(ORG, subject, with_aliases=False))[0]
+    assert len(tied["team@corp.example"]) == 1 + aliases.TIE_ROWS
+
+
 @pytest.mark.asyncio
 async def test_a_revocation_still_reaches_an_unverified_email(ch: _CH) -> None:
     # Reaching further fails closed: revoking the address ends the account it signs in to.

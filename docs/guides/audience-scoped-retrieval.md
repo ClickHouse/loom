@@ -225,12 +225,15 @@ The bot is registered for the groups it may check, with
 on `/v1/admin/bots.create`, and checks with its own token, acting for no one. Any other
 caller, a group the bot is not registered for, and a group that does not exist all get the
 same 403 `AUTH_INSUFFICIENT` (`group_not_registered`), so a check never tells whether a
-group exists. Each caller makes at most `LOOM_IDENTITY_MEMBERS_IN_PER_MINUTE` checks a
-minute across the deployment (default 60), refused ones included; past it 429. A
-membership, the bot's row or the limiter that cannot be read answers 503, never an
-answer. A person matches under any verified spelling of their account: the handle, or any
-verified email of it. A check reads the directory in two statements for the whole list, so
-a long list costs about what a short one does.
+group exists. Each caller's checks across the deployment, refused ones included, are a
+burst of `LOOM_IDENTITY_MEMBERS_IN_PER_MINUTE` (default 60), then that many a minute; past
+it 429. A membership, the bot's row or the limiter that cannot be read answers 503, never
+an answer. A person matches under any verified spelling of their account: the handle, or
+any verified email of it. A check takes 1 to 1,000 persons and reads the directory in at
+most two statements for the whole list, so a long list costs about what a short one does.
+A larger conversation splits its members into several checks and is answered under the
+group only when every check answers `all_members`; else it is answered under the open
+principal.
 
 The SDKs do the rest:
 

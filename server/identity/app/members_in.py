@@ -46,8 +46,11 @@ def _own_org(auth: AuthInfo | None) -> str:
 
 
 def _draw(org: str, auth: AuthInfo | None) -> None:
+    """One check from the bearer's budget: a trusted caller acting for someone, or a bot
+    holding a person's delegation, draws its own, not the person's."""
     per_min = settings.identity_members_in_per_minute
-    key = f"members-in:{auth.subject if auth is not None else ''}"
+    bearer = (auth.impersonated_by or auth.act or auth.subject) if auth is not None else ""
+    key = f"members-in:{bearer}"
     try:
         rl = get_limiter().check_named(org, key, Limit(capacity=per_min, rate=per_min / 60))
     except Exception as e:  # a protective limit that cannot be read refuses

@@ -1300,13 +1300,16 @@ class Limiter:
         if store is not None:
             share = _scale_for_replicas(limit, "named", shared=True)
             return self._acquire_shared(store, [(_shared_key("named", org, key, cls=""), share)])
+        # The limit is a live setting and the replica count moves: the bucket is sized to
+        # both at every check, as `_group_bucket` sizes a share, its fill kept and capped.
         share = _scale_for_replicas(limit, "named")
-        bucket = self._bucket(self._named_buckets, (org, key), lambda: share)
-        if (bucket.capacity, bucket.rate) != (share.capacity, share.rate):
-            # The limit is a live setting and the replica count moves: the bucket follows
-            # both, keeping its fill.
+        bucket = _lru_get(self._named_buckets, (org, key))
+        if bucket is None:
+            bucket = TokenBucket(share, clock=self._clock)
+            _lru_put(self._named_buckets, (org, key), bucket)
+        else:
             bucket.capacity, bucket.rate = share.capacity, share.rate
-            bucket.tokens = min(bucket.tokens, share.capacity)
+            bucket.tokens = min(bucket.tokens, bucket.capacity)
         return self._acquire([("subject", bucket)])
 
     def _org_entry(self, org: str, op_class: str, cls: str) -> tuple[str, Limit]:
