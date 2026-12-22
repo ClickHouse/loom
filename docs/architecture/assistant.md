@@ -334,8 +334,9 @@ as a search's own row does. They are counts and states: no source name or filter
 reaches the ledger. A failed answer's row counts the searches it made before it failed.
 The same row carries `out_cache_read_tokens` and `out_cache_write_tokens`, the prompt
 tokens its model turns read from the provider's cache and wrote to it, both lifetimes
-summed ([Prompt caching](#prompt-caching)), and `out_corpus_mode` and `out_planned_ops`,
-whether the answer ran in [corpus mode](#corpus-mode) and the ops of its host plan. The
+summed ([Prompt caching](#prompt-caching)), and `out_catalogue_read`, `out_corpus_mode`
+and `out_planned_ops`, whether the answer read its catalogue, whether it ran in
+[corpus mode](#corpus-mode) and the ops of its host plan. The
 row of an answer that ended carries its completion's `out_cost_status` and `out_outcome`
 too. A mirrored answer's row is marked and keeps none of them
 (`event_args.marked_request_args`).
@@ -625,16 +626,18 @@ queue's Curator tab." The answer reads nothing for them.
 ### Corpus mode
 
 Before it plans, an answer reads its namespace's catalogue: `knowledge.catalog`, posted
-to `/v1/knowledge.catalog` under the answer's token with `include_items` and the
-`items`, `clocks` and `data_sets` parts (`server/assistant/app/catalogue.py`). The read
+to `/v1/knowledge.catalog` under the answer's token with the `items` part alone and
+`include_items: false` (`server/assistant/app/catalogue.py`), the least that lists a
+repository's document sets beside the sources: items are counted, not listed. The read
 is the host's own: the model is not offered it, and it leaves no receipt and no step. A
 request names at most 21 namespaces, the first as `namespace` and the rest as
 `namespaces`. The answer runs in corpus mode when the catalogue holds a `source` card or
 a `repository_set` card: a document source registered on the namespace, or a
 repository whose document set targets it (`server/assistant/domain/corpus.py`). A
 `registration` card alone is no document corpus; it stays among the cards read. When the
-read fails, is refused, answers over 2 MB or answers no object, the failure is logged
-and the answer plans and is offered tools as described above, never with a wider reach.
+read fails, is refused, answers over 2 MB or answers no object, the failure is logged,
+the answer's ledger row says `out_catalogue_read` `failed`, and the answer plans and is
+offered tools as described above, never with a wider reach.
 
 In corpus mode the plan reads the newest question alone, the item the dashboard's line
 names first and its page left out, 500 characters in all. It runs one `search.query` with
@@ -656,24 +659,24 @@ this answer.
 
 `loom_search` offers `query`, `top_k`, `contains`, `contains_whole`, `match`, `order`,
 `since`, `until`, `date`, `tags`, `page`, `sources`, `kinds`, `sections`, `exclude`,
-`collapse_documents`, `bodies`, `snippet_chars`, `literal` and `uri_prefix`.
-`loom_fetch` offers `source_uri`, `items`, `chars`, `lines`, `revision` and `fresh`, in
-both modes, so an answer outside corpus mode also reads a long document a page at a time
-and the revision a citation names. The model is never offered a namespace, the reply
-budget, a live read, `fields` or `format` (the citation check reads results whole), or
-the link and facet options, and a call that names one is refused as outside the tool's
-schema. `reply_chars` is the exception: a reply's `cut.next` names it, and the host
-replaces it. The host sends `loom_search` no namespace; the connection forces
-`namespace_scope: "this"` and `explain: false`, so the search reads the connection's
-default namespace alone, which for an answer's token, `viewer` on one namespace, is the
-answer's. Its memory section records no recall usage and no served row. Its tracker
-section reads every tracker the token may read, so the answer's later turns are judged
-by the trackers the search read, or as text of no single namespace when the call named
-none, as on a later page ([model endpoint posture](security.md#model-endpoint-posture)).
-Every call that takes `reply_chars` is sent the bound on one tool result less
-512 characters, the most the MCP transport adds after it fits a reply (`ignored_args`, a
-request id, a degraded note), so a long document comes back cut within the bound with
-the call that reads on.
+`collapse_documents`, `bodies`, `literal` and `uri_prefix`. `loom_fetch` offers
+`source_uri`, `chars`, `lines` and `revision`, in both modes, so an answer outside corpus
+mode also reads a long document a page at a time and the revision a citation names. An
+option the read surface lists that the op does not take is not offered. The model is
+never offered a namespace, the reply budget, a live read, `fields` or `format` (the
+citation check reads results whole), or the link and facet options, and a call that
+names one is refused as outside the tool's schema. `reply_chars` is the exception: a
+reply's `cut.next` names it, and the host replaces it. The host sends `loom_search` no
+namespace; the connection forces `namespace_scope: "this"` and `explain: false`, so the
+search reads the connection's default namespace alone, which for an answer's token,
+`viewer` on one namespace, is the answer's. Its memory section records no recall usage
+and no served row. Its tracker section reads every tracker the token may read, so the
+answer's later turns are judged by the trackers the search read, or as text of no single
+namespace when the call named none, as on a later page
+([model endpoint posture](security.md#model-endpoint-posture)). Every call that takes
+`reply_chars` is sent the bound on one tool result less 512 characters, the most the MCP
+transport adds after it fits a reply (`ignored_args`, a request id, a degraded note), so
+a long document comes back cut within the bound with the call that reads on.
 
 A `search.query` hit verifies a citation from its own section only: a memory citation
 from a `memory` hit with its key and version, a document citation from a `knowledge` hit
@@ -681,8 +684,9 @@ with its `source_uri` and, where the citation names them, its revision and secti
 address that appears only in a hit's snippet or content, or in a `knowledge` section of
 another op's result, verifies nothing. A route that sends search results sends the
 `knowledge` hits as a document search's. The answer's ledger row carries
-`out_corpus_mode` (`true` or `false`) and `out_planned_ops`, the ops of the host plan,
-comma-joined.
+`out_catalogue_read` (`ok` or `failed`), `out_corpus_mode` (`true` or `false`) and
+`out_planned_ops`, the ops of the host plan, comma-joined, so an answer whose catalogue
+read failed is told apart from one whose namespace holds no corpus.
 
 ## Loom's documentation
 

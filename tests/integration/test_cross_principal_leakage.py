@@ -15869,8 +15869,7 @@ async def test_knowledge_catalog_of_a_mirrored_namespace_out_of_reach_answers_as
     # The catalogue read an answer makes before it plans, under an answer token of B,
     # answers A as the namespace nobody has.
     answer_b = _answer_token(org, ns_b, f"viewer-{tag}@example.com")
-    read = {"org": org, "namespace": ns_b, "include_items": True}
-    read["fields"] = ["items", "clocks", "data_sets"]
+    read = {"org": org, "namespace": ns_b, "include_items": False, "fields": ["items"]}
     theirs = _post(control_plane_url, answer_b, "knowledge.catalog", {**read, "namespaces": [ns_a]})
     absent = _post(
         control_plane_url, answer_b, "knowledge.catalog", {**read, "namespaces": [nobody]}
@@ -15906,18 +15905,20 @@ def test_an_answer_tokens_loom_search_reads_its_own_namespace_alone(
     """An answer token of namespace A calls `loom_search` on the assistant connection
     naming namespace B. Fails when the answer serves B's canary or does not name the
     dropped `namespace` in `ignored_args`; the same search names no `ignored_args` when
-    it sends no namespace, and serves A's canary (the positive control)."""
+    it sends no namespace, and serves A's canary (the positive control). The query holds
+    no canary: the answer's text repeats it."""
     org, tag = unique_org("leak-answer-search"), uuid.uuid4().hex[:6]
     ns_a, ns_b = f"ans-a-{tag}", f"ans-b-{tag}"
     mine, theirs = _canary(), _canary()
     writer = mint_test_token(org=org, namespaces=[ns_a, ns_b], roles=["writer"], subject="writer")
     for ns, nonce in ((ns_a, mine), (ns_b, theirs)):
         body = {"org": org, "namespace": ns, "agent": "writer", "memory_key": "deploy/window"}
-        r = _post(control_plane_url, writer, "memory.set", {**body, "value": f"held by {nonce}"})
+        value = f"deploy window held by {nonce}"
+        r = _post(control_plane_url, writer, "memory.set", {**body, "value": value})
         assert r.status_code == 200, r.text
     answer = _answer_token(org, ns_a, f"asker-{tag}@example.com")
 
-    def search(nonce: str, **named: str) -> dict[str, Any]:
+    def search(**named: str) -> dict[str, Any]:
         with httpx.Client(base_url=control_plane_url, timeout=30.0) as c:
             r = c.post(
                 "/mcp?toolset=assistant",
@@ -15927,7 +15928,7 @@ def test_an_answer_tokens_loom_search_reads_its_own_namespace_alone(
                     "method": "tools/call",
                     "params": {
                         "name": "loom_search",
-                        "arguments": {"query": f"held by {nonce}", **named},
+                        "arguments": {"query": "deploy window held", **named},
                     },
                 },
                 headers={
@@ -15940,13 +15941,17 @@ def test_an_answer_tokens_loom_search_reads_its_own_namespace_alone(
         assert result.get("isError") is not True, r.text[:400]
         return result
 
+    def hits(result: dict[str, Any]) -> str:
+        return json.dumps(result["structuredContent"]["memory"].get("results") or [])
+
     def served_mine() -> dict[str, Any] | None:
-        got = search(mine)
-        return got if mine in json.dumps(got) else None
+        got = search()
+        return got if mine in hits(got) else None
 
     own = wait_until(served_mine, description="the answer's search serves its own canary")
     assert "namespace" not in (own["structuredContent"].get("ignored_args") or [])
-    named = search(theirs, namespace=ns_b)
+    named = search(namespace=ns_b)
+    assert mine in hits(named)
     assert theirs not in json.dumps(named)
     assert "namespace" in named["structuredContent"]["ignored_args"]
 

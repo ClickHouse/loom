@@ -41,7 +41,9 @@ def facts(state: State | None, **answer: Unpack[AnswerFacts]) -> dict[str, str]:
     that ran none) and which reported `answer`: with the state, `cache_read_tokens` and
     `cache_write_tokens`, the prompt tokens its model turns read from and wrote to the
     provider's cache, `corpus_mode`, `true` when it ran in corpus mode, and
-    `planned_ops`, the ops of its host plan, comma-joined; with `searched`,
+    `planned_ops`, the ops of its host plan, comma-joined, and once it read its
+    catalogue, `catalogue_read`, `ok` or `failed`, which tells a read that failed from a
+    namespace without a corpus; with `searched`,
     `searched_count`, how many distinct sets of search filters it used; with a coverage
     block, `coverage_complete` and `coverage_legs` as a search's own row has them
     (`event_args.coverage_columns`): leg states and reasons, never a source's name; with
@@ -54,6 +56,8 @@ def facts(state: State | None, **answer: Unpack[AnswerFacts]) -> dict[str, str]:
         out["cache_write_tokens"] = str(state.cache_write_tokens)
         out["corpus_mode"] = "true" if state.corpus else "false"
         out["planned_ops"] = ",".join(state.planned)
+        if state.catalogue is not None:
+            out["catalogue_read"] = "failed" if state.catalogue.failed else "ok"
     if (searched := answer.get("searched")) is not None:
         out["searched_count"] = str(len(searched))
     if (coverage := answer.get("coverage")) is not None:

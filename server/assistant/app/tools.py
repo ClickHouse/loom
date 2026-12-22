@@ -289,12 +289,14 @@ class Tools:
 
     def _keys(self, op: str, args: dict[str, Any]) -> tuple[str, str]:
         """The signature of the search a call runs or continues, which an expired page
-        frees, and the call's own, which a repeat matches. A search is signed by its
-        normalized query and the filters it sets (`search_filters`), whatever its other
-        arguments, and a cursor or reply position past its first hits adds it. A page of
-        its hits runs no search and serves the one whose reply named it, whatever else the
-        call carries, so it is signed by its handle alone, under that search. Any other
-        call is signed by all its arguments."""
+        frees, and the call's own, which a repeat matches. A plane search (an op named
+        `<plane>.search`) is signed by its normalized query and the filters it sets
+        (`search_filters`), whatever its other arguments, and a cursor or reply position
+        past its first hits adds it. A page of its hits runs no search and serves the one
+        whose reply named it, whatever else the call carries, so it is signed by its handle
+        alone, under that search. Any other call is signed by all its arguments,
+        `search.query` included, whose `contains`, `order` and `sections` choose its hits as
+        its filters do."""
         if handle := page_handle(args):
             own = _signature(op, {"page": handle})
             return self.pages.get(handle, own), own

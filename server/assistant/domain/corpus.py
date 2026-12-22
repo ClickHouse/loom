@@ -20,9 +20,6 @@ _AGGREGATE: Final = re.compile(
 )
 # Words that name Loom itself, which its own documentation answers.
 _LOOM_TERMS: Final = re.compile(r"\bloom\b|\bLOOM_[A-Z0-9_]+\b", re.I)
-# The plan's search: its question and item, at most this many characters.
-_QUERY_CHARS: Final = 500
-
 # The tools a corpus answer is offered: the agent read surface's search and fetch in
 # place of the plane searches, lists and grep, the analysis reads, Loom's documentation,
 # a memory's versions, the namespace's inventory and worklist, which the instructions
@@ -60,7 +57,7 @@ def plan(question: str) -> context.Plan:
     words, item = context.asked(question)
     if context.is_greeting(words):
         return []
-    query = "\n".join(part for part in (item, words) if part)[:_QUERY_CHARS]
+    query = "\n".join(part for part in (item, words) if part)[: context.QUERY_CHARS]
     planned: context.Plan = [("search.query", {"query": query, "top_k": 5, "bodies": "excerpt"})]
     if _AGGREGATE.search(words):
         planned.append(("insights.catalog", {}))
@@ -69,9 +66,4 @@ def plan(question: str) -> context.Plan:
     return planned
 
 
-def roster() -> frozenset[str]:
-    """The ops a corpus answer is offered, whatever its question."""
-    return ROSTER
-
-
-__all__ = ["ROSTER", "is_corpus", "plan", "roster"]
+__all__ = ["ROSTER", "is_corpus", "plan"]

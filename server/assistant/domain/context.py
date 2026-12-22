@@ -23,6 +23,8 @@ _CONFLICTS = re.compile(r"\bconflicts?\b", re.I)
 # The line the dashboard sends before a question: the page it is asked from, then the item
 # "Ask about this" named, if any (frontend/src/views/assistant/pageContext.ts).
 _PAGE_PREFIX = "Context: "
+# The most characters a plan's search query holds: the question's words and item.
+QUERY_CHARS: Final = 500
 # What a greeting or a thanks says, which no read answers.
 _GREETINGS: Final = frozenset({"hi", "hello", "hey", "thanks", "thank you"})
 
@@ -58,7 +60,7 @@ def initial(questions: list[str]) -> Plan:
     conversation. An item's words are searched for and choose no read."""
     question, item = asked(questions[-1])
     before = asked(questions[-2])[0] if len(questions) > 1 else ""
-    query = "\n".join(part for part in (item, question, before) if part)[:500]
+    query = "\n".join(part for part in (item, question, before) if part)[:QUERY_CHARS]
     if is_greeting(question):
         return []
     # Before the count rule: how many rows wait is each kind's total. The words reach past
@@ -186,7 +188,7 @@ DESCRIPTIONS = {
 }
 # The tools an answer is offered outside corpus mode (`corpus.is_corpus`), whatever its
 # question: each described op but `search.query`, which a corpus answer searches through
-# instead (`corpus.roster`). They lead the prompt prefix the provider caches, so they must
+# instead (`corpus.ROSTER`). They lead the prompt prefix the provider caches, so they must
 # not depend on what is asked. Only the host's first reads (`initial`) follow the
 # question.
 ROSTER: Final[frozenset[str]] = frozenset(DESCRIPTIONS) - {"search.query"}

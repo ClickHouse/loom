@@ -22,10 +22,11 @@ whose catalogue holds a document source or a repository's document set, so `run`
 alone do not make a corpus. Name a namespace that registers a source, as an operator's
 corpus namespace does. Each answer reads the catalogue again under its own token, and
 one whose read fails runs outside corpus mode, so `run` confirms each answer's mode from
-its ledger row (`args['out_corpus_mode']` of `agent_events`, found by the reply's
-`run_id`) through ClickHouse's HTTP interface, read-only (`--ch-url`, `--ch-user`,
-`--ch-database`, by default `LOOM_CH_DATABASE` or `loom`, and the password in
-`LOOM_CH_PASSWORD`). A line whose answer did not run in corpus mode is withheld. The run
+its ledger row (`args['out_corpus_mode']` and `args['out_catalogue_read']` of
+`agent_events`, found by the reply's `run_id`) through ClickHouse's HTTP interface,
+read-only (`--ch-url`, `--ch-user`, `--ch-database`, by default `LOOM_CH_DATABASE` or
+`loom`, and the password in `LOOM_CH_PASSWORD`). A line whose answer did not run in
+corpus mode is withheld, saying whether its catalogue read failed. The run
 reads that table once before its first answer, so a wrong address, credential or
 database stops it before it spends. `clean` deletes the documents `build` wrote, by
 address.
@@ -69,6 +70,9 @@ SETS: Final = ("identifiers",)
 CORPUS_CARDS: Final = frozenset({"source", "repository_set"})
 # How long the run waits for the ledger rows of its answers to be written.
 LEDGER_WAIT_S: Final = 120.0
+# Why a line is withheld, by its answer's mode on the ledger (`corpus_modes`); any mode
+# but these and `true` ran outside corpus mode.
+_OUTSIDE: Final = {"unread": "the answer could not read its catalogue"}
 
 Verdict = Literal["pass", "fail", "withheld"]
 _EXIT: Final[dict[Verdict, int]] = {"pass": 0, "fail": 1, "withheld": 3}
@@ -162,11 +166,13 @@ def judge(line: Line, answer: Mapping[str, Any]) -> Judged:
 
 def in_corpus_mode(judged: Sequence[Judged], modes: Mapping[str, str]) -> list[Judged]:
     """`judged`, each line whose answer's ledger row does not say it ran in corpus mode
-    (`modes`: each answer's `out_corpus_mode` by its run id) withheld."""
+    (`modes`: each answer's mode by its run id, `corpus_modes`) withheld."""
     return [
         j
-        if j.withheld or modes.get(j.run_id) == "true"
-        else replace(j, passed=False, withheld="the answer ran outside corpus mode")
+        if j.withheld or (mode := modes.get(j.run_id, "")) == "true"
+        else replace(
+            j, passed=False, withheld=_OUTSIDE.get(mode, "the answer ran outside corpus mode")
+        )
         for j in judged
     ]
 
@@ -180,8 +186,9 @@ def verdict(judged: Sequence[Judged], *, min_share: float = 1.0) -> Verdict:
 
 
 def holds_corpus(post: Post, org: str, namespace: str) -> bool:
-    """Whether `namespace`'s catalogue holds a document source or repository set card."""
-    body = {"org": org, "namespace": namespace, "include_items": True, "fields": ["items"]}
+    """Whether `namespace`'s catalogue holds a document source or repository set card,
+    read as an answer reads it."""
+    body = {"org": org, "namespace": namespace, "include_items": False, "fields": ["items"]}
     out = post("/v1/knowledge.catalog", body)
     cards = [*(out.get("sources") or []), *(out.get("repository_sets") or [])]
     return any(card.get("type") in CORPUS_CARDS for card in cards)
@@ -196,10 +203,12 @@ def ch_array(values: Sequence[str]) -> str:
 def corpus_modes(
     ledger: Ledger, org: str, namespace: str, run_ids: Sequence[str]
 ) -> dict[str, str]:
-    """Each answer's `out_corpus_mode` by its run id, from its `assistant.ask` ledger row,
-    once the ledger holds a row for every one of `run_ids` or LEDGER_WAIT_S has passed."""
+    """Each answer's mode by its run id, from its `assistant.ask` ledger row: `unread`
+    when its catalogue read failed, else its `out_corpus_mode`, once the ledger holds a
+    row for every one of `run_ids` or LEDGER_WAIT_S has passed."""
     sql = (
-        "SELECT run_id, args['out_corpus_mode'] AS corpus_mode "
+        "SELECT run_id, if(args['out_catalogue_read'] = 'failed', 'unread', "
+        "args['out_corpus_mode']) AS corpus_mode "
         f"FROM {ledger.database}.agent_events "
         "WHERE org = {org:String} AND namespace = {namespace:String} "
         "AND operation = 'assistant.ask' AND run_id IN {runs:Array(String)}"

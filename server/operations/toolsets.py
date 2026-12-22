@@ -623,10 +623,10 @@ ASSISTANT_LIST_CAPS: dict[str, dict[str, int]] = {"namespace.worklist": {"kinds"
 # folder or date range; a SQL query offers named document sets, so an answer can count
 # documents by what their text holds, and no other op is sent them. `search.query` and
 # `knowledge.get` offer the options the agent read surface lists for `loom_search` and
-# `loom_fetch` that an answer may choose, plus the literal and prefix filters an
-# identifier or a repository needs: not the ones the connection forces or the answer sets
-# (the namespaces, the reply budget, a live read), the shapes the citation check reads
-# whole (`fields`, `format`), or the link and facet reads
+# `loom_fetch` that their input takes and an answer may choose, plus the literal and
+# prefix filters an identifier or a repository needs: not the ones the connection forces
+# or the answer sets (the namespaces, the reply budget, a live read), the shapes the
+# citation check reads whole (`fields`, `format`), or the link and facet reads
 # (`tests/unit/test_assistant_corpus.py` holds each name left out, with its reason).
 ASSISTANT_OP_INPUTS: dict[str, frozenset[str]] = {
     "knowledge.search": frozenset(
@@ -652,12 +652,11 @@ ASSISTANT_OP_INPUTS: dict[str, frozenset[str]] = {
             "exclude",
             "collapse_documents",
             "bodies",
-            "snippet_chars",
             "literal",
             "uri_prefix",
         }
     ),
-    "knowledge.get": frozenset({"source_uri", "items", "chars", "lines", "revision", "fresh"}),
+    "knowledge.get": frozenset({"source_uri", "chars", "lines", "revision"}),
 }
 
 

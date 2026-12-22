@@ -426,7 +426,7 @@ async def _mode(
     state.corpus = catalogue.corpus_of(state.catalogue)
     questions = [m["content"] for m in history if m["role"] == "user"]
     if state.corpus:
-        plan, roster = corpus.plan(questions[-1]), corpus.roster()
+        plan, roster = corpus.plan(questions[-1]), corpus.ROSTER
         named = {op: tools.name_of(op) for op in ("search.query", "knowledge.get")}
         system = f"{instructed}\n\n{instructions.corpus_block(named)}"
     else:

@@ -21,7 +21,7 @@ from server.llm import agent as model
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.operations.toolsets import ASSISTANT_OP_INPUTS, MCP_ASSISTANT_OPS
 from server.settings import settings
-from server.transport.mcp_context import CONTEXT_FIXED_SETS, CONTEXT_RESERVED
+from server.transport.mcp_context import CONTEXT_FIXED_SETS
 from tests.unit._assistant_script import Turn, run_answer
 
 SOURCE = {"type": "source", "namespace": "handbook", "name": "wiki", "kind": "web"}
@@ -35,7 +35,8 @@ BUDGET = settings.assistant_max_tool_result_chars - tools.RESULT_HEADROOM_CHARS
 CORPUS_TOOL_TOKENS = 6_000
 
 # What the agent read surface lists for each tool and an answer is never offered, with
-# the reason. `ASSISTANT_OP_INPUTS` is the other half: the two cover the surface.
+# the reason. `ASSISTANT_OP_INPUTS` is the other half: the two cover every option the
+# surface lists that the op takes.
 _WITHHELD: dict[str, dict[str, str]] = {
     "search.query": {
         "reply_chars": "every call is sent the tool result bound as its reply budget",
@@ -184,9 +185,9 @@ def test_the_plan_searches_the_item_a_dashboard_line_names_and_not_its_page() ->
 
 def test_the_corpus_roster_is_assistant_reads_with_the_read_surface_tools() -> None:
     assert {"loom_search", "loom_fetch", "loom_code_search", "loom_code_symbol"} <= _tool_names(
-        corpus.roster()
+        corpus.ROSTER
     )
-    for op in corpus.roster():
+    for op in corpus.ROSTER:
         assert op in MCP_ASSISTANT_OPS and OPERATIONS_BY_NAME[op].read_only, op
         assert op in context.DESCRIPTIONS, op
     # The plane searches the search replaces stay out of a corpus answer, and the search
@@ -270,6 +271,7 @@ def test_the_catalogue_cards_decide_corpus_mode(
         OPERATIONS_BY_NAME[op].mcp_tool_name for op in state.planned
     ]
     facts = ledger_facts.facts(state)
+    assert facts["catalogue_read"] == "ok"
     assert facts["corpus_mode"] == str(corpus_mode).lower()
     assert facts["planned_ops"] == ",".join(state.planned)
 
@@ -285,6 +287,9 @@ def test_an_unread_catalogue_plans_outside_corpus_mode(
     assert state.planned == [op for op, _ in context.initial([QUESTION])]
     assert "loom_search" not in {name for name, _ in offline.calls}
     assert [op for op, _ in offline.reads] == ["knowledge.catalog"]
+    # The ledger tells the failed read from a namespace without a corpus.
+    facts = ledger_facts.facts(state)
+    assert (facts["catalogue_read"], facts["corpus_mode"]) == ("failed", "false")
 
 
 def _read(
@@ -315,8 +320,8 @@ def test_the_catalogue_read_names_each_namespace_once(monkeypatch: pytest.Monkey
             "org": "acme",
             "namespace": "handbook",
             "namespaces": [],
-            "include_items": True,
-            "fields": ["items", "clocks", "data_sets"],
+            "include_items": False,
+            "fields": ["items"],
         }
     ]
     validate(bodies[0])
@@ -365,10 +370,13 @@ def test_the_host_search_is_the_listed_tool_in_the_answers_namespace(
 def test_offered_and_withheld_arguments_cover_the_read_surface(op: str) -> None:
     tool = OPERATIONS_BY_NAME[op].mcp_tool_name
     offered, withheld = ASSISTANT_OP_INPUTS[op], set(_WITHHELD[op])
-    assert set(CONTEXT_FIXED_SETS[tool]) <= offered | withheld
-    assert not offered & withheld
     fields = set(OPERATIONS_BY_NAME[op].input_model.model_fields)
-    assert offered <= fields | CONTEXT_RESERVED, offered - fields - CONTEXT_RESERVED
+    # A listed option the op does not take yet is neither offered nor sent; once the op
+    # takes it, this fails until it is offered or withheld.
+    unplaced = set(CONTEXT_FIXED_SETS[tool]) & fields - offered - withheld
+    assert not unplaced, unplaced
+    assert not offered & withheld
+    assert offered <= fields, offered - fields
 
 
 def test_the_offered_search_names_the_identifier_filters_and_no_budget() -> None:
@@ -407,6 +415,19 @@ def test_a_reply_budget_the_model_names_is_replaced_by_the_bound(offline: Seam) 
     assert offline.calls[0][1]["reply_chars"] == BUDGET
     # The search reads the answer's namespace: none is sent for the connection to drop.
     assert "namespace" not in offline.calls[0][1]
+
+
+def test_a_search_of_the_planned_query_with_other_options_is_no_repeat(offline: Seam) -> None:
+    """The model searches the host plan's query again for an identifier: its options
+    choose other hits, so the call runs; the same call again is a repeat."""
+    answer = tools.Tools("acme", "handbook", "answer-token", "run-1")
+    planned = {"query": QUESTION, "top_k": 5, "bodies": "excerpt"}
+    asyncio.run(answer.call("loom_search", planned, origin="host_context"))
+    exact = {"query": QUESTION, "contains": "OPS-12", "contains_whole": True}
+    asyncio.run(answer.call("loom_search", exact, origin="model_tool"))
+    assert len(offline.calls) == 2
+    with pytest.raises(AssistantUpstreamError, match="repeated a completed tool request"):
+        asyncio.run(answer.call("loom_search", exact, origin="model_tool"))
 
 
 def test_an_identifier_search_reaches_the_tool_as_the_model_sent_it(

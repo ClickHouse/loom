@@ -62,16 +62,20 @@ def test_a_line_whose_answer_ran_outside_corpus_mode_is_withheld() -> None:
     line = LINES[0]
     judged = [
         bench.judge(line, _answer((line.target_uri, True), run_id=run_id))
-        for run_id in ("assistant-1", "assistant-2", "assistant-3")
+        for run_id in ("assistant-1", "assistant-2", "assistant-3", "assistant-4")
     ]
     errored = bench.Judged("d", False, False, (), (), withheld="503")
-    # The first ran in corpus mode, the second outside it; the third's row never arrived.
-    modes = {"assistant-1": "true", "assistant-2": "false"}
+    # The first ran in corpus mode, the second outside it, the third could not read its
+    # catalogue; the fourth's row never arrived.
+    modes = {"assistant-1": "true", "assistant-2": "false", "assistant-3": "unread"}
     confirmed = bench.in_corpus_mode([*judged, errored], modes)
     assert confirmed[0] == judged[0]
-    for j in confirmed[1:3]:
-        assert not j.passed and j.withheld == "the answer ran outside corpus mode"
-    assert confirmed[3] == errored
+    assert [(j.passed, j.withheld) for j in confirmed[1:4]] == [
+        (False, "the answer ran outside corpus mode"),
+        (False, "the answer could not read its catalogue"),
+        (False, "the answer ran outside corpus mode"),
+    ]
+    assert confirmed[4] == errored
     assert bench.verdict(confirmed[:1]) == "pass"
     assert bench.verdict(confirmed[:2]) == "withheld"
 

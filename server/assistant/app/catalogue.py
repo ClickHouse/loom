@@ -19,9 +19,10 @@ from server.knowledge.api.models_catalog import CATALOG_NAMESPACES_MAX
 
 log = logging.getLogger(__name__)
 
-# The optional card parts an answer reads beside the base fields: what each source holds,
-# how current it is and its data sets.
-_FIELDS: Final = ("items", "clocks", "data_sets")
+# The optional card part an answer reads beside the base fields, with its items counted
+# and not listed: the least request whose reply lists repository document sets beside
+# the sources.
+_FIELDS: Final = ("items",)
 # Not a setting: a guard on a malformed reply, larger than any catalogue the op serves.
 _MAX_BYTES: Final = 2_000_000
 
@@ -52,7 +53,7 @@ async def read(tools: Tools, namespaces: Sequence[str]) -> CatalogueRead:
                     "org": tools.org,
                     "namespace": chunk[0],
                     "namespaces": list(chunk[1:]),
-                    "include_items": True,
+                    "include_items": False,
                     "fields": list(_FIELDS),
                 }
                 replies.append(await tools.read_op("knowledge.catalog", body, max_bytes=_MAX_BYTES))
