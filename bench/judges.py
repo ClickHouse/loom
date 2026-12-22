@@ -44,9 +44,10 @@ def openai_chat_url() -> str:
 
 # The most replies one `achat` call is billed for, each sent with at most the caller's cap
 # plus `llm_hidden_reasoning_reserve_max`. A 400 bills nothing, and a 200 to a cut reply's
-# re-send ends the call. So after the first billed reply (one send), each but the last
-# takes at least two sends, a 400 that rebuilt the re-send and the reply to it, and the
-# last at least one: n >= 2 replies take at least 2n - 2 of the `traits.MAX_RESENDS` + 1.
+# re-send ends the call. So after the first billed reply (at least one send), each but
+# the last takes at least two sends, a 400 that rebuilt the re-send and the reply to it,
+# and the last at least one: n >= 2 replies take at least 2n - 2 of the
+# `traits.MAX_RESENDS` + 1.
 MAX_BILLED_REPLIES = (traits.MAX_RESENDS + 3) // 2  # not a setting: the send loop's bound
 
 

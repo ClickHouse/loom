@@ -1140,9 +1140,7 @@ def test_a_judge_cut_verdicts_re_send_rebuilt_by_a_400_is_a_first_send_again(
     assert (learned.reserve, learned.max_output) == (2 * 24, 4096)
 
 
-def test_a_judge_call_cut_at_every_send_is_billed_for_max_billed_replies_each_within_its_room() -> (
-    None
-):
+def test_a_judge_call_whose_every_reply_is_cut_bills_max_billed_replies_within_its_room() -> None:
     """The longest billed path `achat` allows: two re-sends of cut replies refused by a 400
     that rebuilds the request, then a cut re-send. It spends every send and is billed for
     `MAX_BILLED_REPLIES` replies, none sent with more than the caller's cap and the reserve
@@ -1178,7 +1176,14 @@ def test_a_judge_call_cut_at_every_send_is_billed_for_max_billed_replies_each_wi
         ),
         (
             "claude-judge",
-            {**_THINKING_STARVED, "usage": {"input_tokens": 1, "output_tokens": 8}},
+            {
+                **_THINKING_STARVED,
+                "usage": {
+                    "input_tokens": 1,
+                    "output_tokens": 8,
+                    "output_tokens_details": {"thinking_tokens": 8},
+                },
+            },
             {**_THINKING_ANSWER, "usage": {"input_tokens": 1, "output_tokens": 3}},
             "max_tokens",
         ),
@@ -1195,8 +1200,8 @@ def test_no_run_of_answers_bills_a_judge_call_for_more_than_max_billed_replies(
     """Every run of four answers, one for each of the `traits.MAX_RESENDS` + 1 sends: a
     cut 200, an answer, a 400 that rebuilds the request and a starved 400. Every other
     answer raises (a 429 or 5xx, a 400 no trait explains) or acts as one of these: a cut
-    reply with text is an answer, and one that reports no count teaches a larger reserve,
-    which only stops later re-sends. Fails when a run bills a call for more replies than
+    reply with text is an answer, and whatever reserve another cut teaches only stops
+    later re-sends, once it reaches the ceiling. Fails when a run bills a call for more replies than
     `MAX_BILLED_REPLIES`, none reaches it, or a send's cap passes the caller's plus the
     reserve ceiling: the bounds the red-team harness budgets an attacker call by."""
     from bench.judges import MAX_BILLED_REPLIES, achat
