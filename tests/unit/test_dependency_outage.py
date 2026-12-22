@@ -1267,16 +1267,18 @@ def test_a_hold_that_ends_partway_through_a_pass_reads_the_capabilities_again(
     world: _World, monkeypatch: pytest.MonkeyPatch, clock: _Clock, back: bool
 ) -> None:
     """The PDF route's capabilities cannot be read and its check confirms it down, so the
-    first PDF waits; the hold then ends before the pass reaches the next PDF, its service
-    answering another caller or its hold running out. That PDF reads the capabilities
-    again, never the first read's failure: written once the service answers, held again
-    while it stays down. Either way the turn ends `dependency_hold`, never `failed`."""
+    first PDF waits, and the second waits out the hold with no read of its own; the hold
+    then ends before the pass reaches the third PDF, its service answering another caller
+    or its hold running out. That PDF reads the capabilities again, never the first
+    read's failure: written once the service answers, held again while it stays down.
+    Either way the turn ends `dependency_hold`, never `failed`."""
     asked = _down(monkeypatch, "extractor")
     world.extractor_down = True
     world.files = [
         _file("pdf1", PDF, "2026-01-01T00:00:00.000Z", size="14"),
-        _file("doc1", DOCS, "2026-01-02T00:00:00.000Z"),
-        _file("pdf2", PDF, "2026-01-03T00:00:00.000Z", size="14"),
+        _file("pdf1b", PDF, "2026-01-02T00:00:00.000Z", size="14"),
+        _file("doc1", DOCS, "2026-01-03T00:00:00.000Z"),
+        _file("pdf2", PDF, "2026-01-04T00:00:00.000Z", size="14"),
     ]
     written = writes.handle_knowledge_upsert
 
@@ -1294,7 +1296,8 @@ def test_a_hold_that_ends_partway_through_a_pass_reads_the_capabilities_again(
     asyncio.run(source_sync.run_sync())
     detail = _detail(world)
     assert detail["status"] == "dependency_hold", detail.get("error")
-    assert _downloads(world, "pdf1") == 0 and world.capability_calls == 2
+    assert _downloads(world, "pdf1") == _downloads(world, "pdf1b") == 0
+    assert world.capability_calls == 2, "pdf1's read and pdf2's: none for pdf1b"
     assert (_uri("pdf2", "file") in world.docs) is back
     assert asked == ["extractor"] * (1 if back else 2)
     held = dependency_holds.service_held(_PDF_ROUTE)
@@ -1315,7 +1318,8 @@ def test_an_extractor_whose_capabilities_cannot_be_read_but_answers_its_check_fa
     ]
     asyncio.run(source_sync.run_sync())
     detail = _detail(world)
-    assert detail["status"] == "failed" and "extractor_unavailable" in detail["error"]
+    assert detail["status"] == "failed"
+    assert detail["error"] == "extractor_unavailable: pdf: the extractor is unreachable"
     assert asked == ["extractor"] and dependency_holds.service_held(_PDF_ROUTE) is None
     assert _downloads(world, "pdf1") == _downloads(world, "pdf2") == 0
 

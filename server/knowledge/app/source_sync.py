@@ -2934,12 +2934,13 @@ async def _fetchable(f: dict[str, Any], run: Pass, turn: TurnResult) -> bool:
         # that answers fails the turn, and the pass keeps that read's failure for the
         # format. A released file keeps its record, so the turn after lists every file
         # and reaches it again.
+        fmt = _extracted_as(f)[0] or ""
         if e.url and e.url in await dependency_checks.services_down((e.url,)):
-            run.formats.pop(_extracted_as(f)[0] or "", None)
+            run.formats.pop(fmt, None)
             hold = dependency_holds.hold_service(e.url)  # logged once where it starts
             turn.set_dependency_hold(hold.record(), stops=False)
         else:
-            turn.fail("failed", f"extractor_unavailable: {e}"[:200])
+            turn.fail("failed", f"extractor_unavailable: {fmt}: {e}"[:200])
         return False
     if _over_size(f):
         give_up(f, turn, "too_large")  # the listing says so
@@ -3257,7 +3258,7 @@ async def _servable(f: dict[str, Any], run: Pass) -> bool:
                 raise  # it names the service (`ExtractorUnavailable.url`)
     supported = run.formats[fmt]
     if supported is None:
-        raise extractors.ExtractorUnavailable(f"the extractor for {fmt} could not be read")
+        raise extractors.ExtractorUnavailable("its capabilities could not be read")
     return supported
 
 

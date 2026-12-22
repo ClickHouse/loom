@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import json
 from collections import Counter
+from datetime import datetime
 from types import SimpleNamespace
 from typing import Any
 
@@ -213,18 +214,22 @@ def _older_job(**fields: Any) -> dict[str, Any]:
         (True, {"state": "ready"}, False),  # it ended since the queue read
         (True, {"state": "failed"}, False),
         (True, {"route_format": "docx"}, False),  # filled since the queue read
+        (True, None, False),  # gone since the queue read (an erasure, the expiry)
     ],
-    ids=["pending", "stale", "leased", "ended", "failed", "filled"],
+    ids=["pending", "stale", "leased", "ended", "failed", "filled", "gone"],
 )
 def test_a_clickhouse_fill_writes_only_an_open_job_with_none_under_its_lease(
-    monkeypatch: pytest.MonkeyPatch, free: bool, stored: dict[str, Any], filled: bool
+    monkeypatch: pytest.MonkeyPatch, free: bool, stored: dict[str, Any] | None, filled: bool
 ) -> None:
     """The fill takes the job's lease, reads the job again under it and writes its route
     format alone, its `updated_at` kept, only while it is open with none: nothing is read
-    while another holder has the lease, and nothing written once the job ended or was
-    filled since the queue read. A lease taken is released."""
+    while another holder has the lease, and nothing written once the job ended, was
+    filled or is gone since the queue read. A lease taken is released."""
     queued = _older_job()
-    current = _older_job(**stored)
+    # Saved long before the fill, so a write that took a fresh time would show.
+    current = (
+        None if stored is None else {**_older_job(**stored), "updated_at": datetime(2026, 1, 1)}
+    )
     taken: list[str] = []
     released: list[str] = []
     reads: list[tuple[str, str, str]] = []
@@ -240,9 +245,9 @@ def test_a_clickhouse_fill_writes_only_an_open_job_with_none_under_its_lease(
 
         return SimpleNamespace(release=release)
 
-    async def get_ingestion(org: str, namespace: str, ingestion_id: str) -> dict[str, Any]:
+    async def get_ingestion(org: str, namespace: str, ingestion_id: str) -> dict[str, Any] | None:
         reads.append((org, namespace, ingestion_id))
-        return dict(current)
+        return None if current is None else dict(current)
 
     async def insert_ingestion(row: dict[str, Any]) -> None:
         inserted.append(row)
@@ -254,10 +259,11 @@ def test_a_clickhouse_fill_writes_only_an_open_job_with_none_under_its_lease(
 
     name = ingest_jobs.lease_name(queued["ingestion_id"])
     assert (taken, released) == (([name], [name]) if free else ([], []))
-    assert len(reads) == int(free)
+    assert reads == [("o", "ns", queued["ingestion_id"])] * int(free)
     if not filled:
         assert inserted == []
         return
+    assert current is not None
     (row,) = inserted
     assert row["version"] > current["version"]
     assert {**row, "version": 0} == {**current, "route_format": "docx", "version": 0}
