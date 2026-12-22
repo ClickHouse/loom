@@ -93,11 +93,22 @@ that revision.
 The transport can cut a reply to its budget after the op has answered
 ([reply budget](../reference/read-envelope.md#reply-budget)), so the receipts of an
 answer are held until the transport has fitted the reply, and written then for the items
-the fitted reply keeps (`deferring` and `flush_deferred`). A receipt held from an answer
-made under private work is written under private work again, so it goes to the private
-store. A held receipt names the same reader as one written with the answer, since the
-flush reads the identity of the same request. A refused reply, or one that ends in an
-error, writes none.
+the fitted reply keeps (`deferring` and `flush_deferred`). A call that continues a cut
+answer holds its receipts too, with or without a budget, and writes them only for the
+items its page serves: earlier pages wrote the rest. A call continues one when it names a
+position earlier pages served, a `reply_offset` past 0 or a `reply_item_offset`, as every
+`cut.next` that replays a call does (`read_envelope.continues`); a `reply_offset` of 0
+alone is a first call. A receipt held from an answer made under private work is written
+under private work again, so it goes to the private store. A held receipt names the same
+reader as one written with the answer, since the flush reads the identity of the same
+request. A refused reply, or one that ends in an error, writes none.
+
+The server takes a continuation's position as sent, and cannot tell one a caller sets on
+its first call from one a `cut.next` gave. Such a call is served from that position and
+counted as a later page: it writes no served-read row (`served_reads.records_served`),
+and `skill.usage` and `knowledge.reads` leave it out of their counts. Only those counts
+are affected: the call runs under the caller's own token and reads only what that token
+may read.
 
 ### Kinds
 

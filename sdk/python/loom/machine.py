@@ -14,6 +14,13 @@ either
 
 and gets a token of an hour (less when the bot's maximum is shorter) from
 /oauth/token, renewed before it runs out and kept in memory only.
+
+With `dpop=True` (or LOOM_DPOP=1) the bot also proves a key of its own, new for each
+process (`loom.dpop`), at /oauth/token. A server that binds tokens to it answers
+`token_type: DPoP`; every request then sends `Authorization: DPoP <token>` and a fresh
+proof, signed for the URL the server's metadata names (its `issuer` origin), so a bot
+reaching it by another URL still signs the one the server checks. A `Bearer` answer (the
+server binds no token) is sent as a bearer token.
 """
 
 from __future__ import annotations
@@ -26,11 +33,13 @@ import uuid
 from collections.abc import AsyncGenerator, Callable, Generator
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx
 
 from loom._address import not_sendable, sendable
 from loom.credentials import _bearer, _handed_to, _origin
+from loom.dpop import ProofKey
 from loom.errors import AuthInvalid, BackendUnavailable, LoomError, _busy, _set_sdk_class
 
 ASSERTION_TYPE = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer"
@@ -52,14 +61,17 @@ def machine_login(server: str) -> MachineLogin | None:
         client_id,
         key_source=(given[0], os.environ[given[0]].strip()) if given else None,
         audience=os.environ.get("LOOM_WORKLOAD_AUDIENCE", ""),
+        dpop=os.environ.get("LOOM_DPOP", "").strip().lower() in ("1", "on", "true", "yes"),
     )
 
 
 class MachineLogin(httpx.Auth):
     """httpx auth that sends the bot's token (an hour, or the bot's shorter maximum),
     getting a new one before it expires and once more when the server answers 401.
-    Refused when built, with an `input` `LoomError`, for a `server` no request goes to
-    (`loom._address.sendable`): its token request and metadata read go to that address."""
+    `dpop`: prove a key of this process's own, so a server that binds tokens binds this
+    one to it (the module docstring). Refused when built, with an `input` `LoomError`, for
+    a `server` no request goes to (`loom._address.sendable`): its token request and
+    metadata read go to that address."""
 
     def __init__(
         self,
@@ -69,6 +81,7 @@ class MachineLogin(httpx.Auth):
         key_file: str = "",
         key_source: tuple[str, str] | None = None,
         audience: str = "",
+        dpop: bool = False,
     ) -> None:
         self.server: str = server.rstrip("/")
         if not sendable(self.server):
@@ -80,6 +93,12 @@ class MachineLogin(httpx.Auth):
         self._key_source = key_source or (("LOOM_CLIENT_KEY_FILE", key_file) if key_file else None)
         self._audience = audience
         self._token, self._expires_at, self._renew_at, self._token_endpoint = "", 0.0, 0.0, ""
+        # The proof key, the origin the server's metadata names, and whether the token in
+        # hand, and the one it replaced (a request may still be sending it), are bound to the
+        # key: a request signs as its own token was issued, whatever a renewal got since.
+        self._proof_key = ProofKey.generate() if dpop else None
+        self._proof_origin = ""
+        self._bound: dict[str, bool] = {}
         self._lock = threading.Lock()
 
     def current_token(self) -> str:
@@ -91,7 +110,9 @@ class MachineLogin(httpx.Auth):
         with self._lock:
             if not self._token or self._token == refused or time.time() > self._renew_at:
                 try:
-                    self._token, self._expires_at = self._fetch()
+                    token, self._expires_at, bound = self._fetch()
+                    self._bound = {self._token: self._bound.get(self._token, False), token: bound}
+                    self._token = token
                     # Five minutes before it runs out, or halfway for a token
                     # a short-lived CI proof capped.
                     life = self._expires_at - time.time()
@@ -105,7 +126,7 @@ class MachineLogin(httpx.Auth):
                     self._renew_at = min(self._expires_at, time.time() + 30)
             return self._token
 
-    def _fetch(self) -> tuple[str, float]:
+    def _fetch(self) -> tuple[str, float, bool]:
         endpoint = f"{self.server}/oauth/token"
         if self._key_source:
             source, value = self._key_source
@@ -124,14 +145,28 @@ class MachineLogin(httpx.Auth):
                 "subject_token": _workload_token(self._audience),
                 "subject_token_type": "urn:ietf:params:oauth:token-type:jwt",
             }
+        headers = {}
+        if self._proof_key is not None:
+            self._audience_of_assertion()  # the origin the proof is signed for
+            headers["DPoP"] = self._proof_key.proof("POST", self._proof_url(endpoint))
         what = f"bot {self.profile!r}"
-        body = _answer(lambda: httpx.post(endpoint, data=form, timeout=30.0), what)
+        body = _answer(lambda: httpx.post(endpoint, data=form, headers=headers, timeout=30.0), what)
         token, expires_in = body.get("access_token"), body.get("expires_in", 3600)
         if not isinstance(token, str) or not token:
             raise AuthInvalid(f"{what}: no access_token in the answer")
         if isinstance(expires_in, bool) or not isinstance(expires_in, int | float):
             raise AuthInvalid(f"{what}: expires_in is not a number")
-        return token, time.time() + expires_in
+        bound = str(body.get("token_type", "")).lower() == "dpop"
+        if bound and self._proof_key is None:
+            raise AuthInvalid(f"{what}: a DPoP token was answered to a request without a proof")
+        return token, time.time() + expires_in, bound
+
+    def _proof_url(self, url: str) -> str:
+        """`url` at the origin the server's metadata names, which its proof check compares
+        with; `url` itself when the metadata named none."""
+        if not self._proof_origin:
+            return url
+        return self._proof_origin + (urlsplit(url).path or "/")
 
     def _audience_of_assertion(self) -> str:
         """The token endpoint the server names itself by, which a bot reaching it
@@ -143,12 +178,15 @@ class MachineLogin(httpx.Auth):
             # An org host hands sign-in to the deployment's own host, whose token endpoint
             # is the one a bot signs for; it still takes the grant itself.
             own = _handed_to(r)
-            endpoint = (
-                f"{own.rstrip('/')}/oauth/token" if own else _body(r, what).get("token_endpoint")
-            )
+            meta = {} if own else _body(r, what)
+            endpoint = f"{own.rstrip('/')}/oauth/token" if own else meta.get("token_endpoint")
             if not isinstance(endpoint, str) or not endpoint:
                 raise AuthInvalid(f"{what}: no token_endpoint")
             self._token_endpoint = endpoint
+            # The origin this host signs its own URLs with; an org host that hands sign-in
+            # elsewhere checks the URL the bot calls.
+            issuer = meta.get("issuer")
+            self._proof_origin = issuer.rstrip("/") if isinstance(issuer, str) else ""
         return self._token_endpoint
 
     def _assertion(self, endpoint: str, pem: bytes, source: str) -> str:
@@ -190,29 +228,40 @@ class MachineLogin(httpx.Auth):
             )
         return self.token(refused)
 
+    def authorization(self, token: str, method: str, url: str) -> dict[str, str]:
+        """The headers that send `token` on a `method` request to `url`: a bearer token, or,
+        bound to this login's key, the DPoP scheme and a fresh proof for that request."""
+        header = _bearer(token, f"the token from bot:{self.profile}")
+        if not (self._bound.get(token) and self._proof_key is not None):
+            return {"Authorization": header}
+        sent = header.removeprefix("Bearer ")
+        proof = self._proof_key.proof(method, self._proof_url(url), sent)
+        return {"Authorization": f"DPoP {sent}", "DPoP": proof}
+
+    def _authorize(self, request: httpx.Request, token: str) -> None:
+        request.headers.update(self.authorization(token, request.method, str(request.url)))
+
     def sync_auth_flow(
         self, request: httpx.Request
     ) -> Generator[httpx.Request, httpx.Response, None]:
-        source = f"the token from bot:{self.profile}"
         # The header takes the stripped form; a 401 hands back the token as issued.
         token = self._request_token(request)
-        request.headers["Authorization"] = _bearer(token, source)
+        self._authorize(request, token)
         response = yield request
         if response.status_code == 401:
-            request.headers["Authorization"] = _bearer(self._request_token(request, token), source)
+            self._authorize(request, self._request_token(request, token))
             yield request
 
     async def async_auth_flow(
         self, request: httpx.Request
     ) -> AsyncGenerator[httpx.Request, httpx.Response]:
         # The token request blocks; keep it off the loop.
-        source = f"the token from bot:{self.profile}"
         token = await asyncio.to_thread(self._request_token, request)
-        request.headers["Authorization"] = _bearer(token, source)
+        self._authorize(request, token)
         response = yield request
         if response.status_code == 401:
             token = await asyncio.to_thread(self._request_token, request, token)
-            request.headers["Authorization"] = _bearer(token, source)
+            self._authorize(request, token)
             yield request
 
 

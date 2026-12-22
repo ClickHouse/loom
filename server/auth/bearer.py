@@ -1,9 +1,10 @@
 """The bearer credential of a request, read and verified one way.
 
 `bearer_token` reads an `Authorization` header for every route and both
-transports: absent or blank is no credential, `Bearer <token>` (the scheme
-is case-insensitive) is the token, and anything else is a credential Loom
-cannot read, refused like a bad token.
+transports: absent or blank is no credential, `Bearer <token>` or `DPoP <token>`
+(the scheme is case-insensitive) is the token, and anything else is a credential
+Loom cannot read, refused like a bad token. Which scheme was sent, and the proof a
+DPoP token needs, are checked where the token is verified (`server.auth.dpop`).
 
 The op endpoint (`server.transport.http`) and the routes outside the
 registry (`/v1/me/*`, `/v1/admin/*`, the task-watch stream) answer a bad
@@ -22,7 +23,7 @@ from typing import ClassVar
 
 from fastapi import HTTPException
 
-from server.auth import bot_flags
+from server.auth import bot_flags, dpop
 from server.auth.context import quota_key_for
 from server.auth.gateway import is_end_user
 from server.auth.jwt import (
@@ -35,18 +36,23 @@ from server.auth.jwt import (
 from server.core.ch import set_quota_key
 from server.observability.metrics import auth_refusal_reason, record_auth_refusal
 
+# The schemes a token is sent under: a bearer token, and one bound to a proof key.
+_SCHEMES = frozenset({"bearer", "dpop"})
+
 
 def bearer_token(authorization: str | None) -> str | None:
     """The token an `Authorization` header carries, None when it carries no
     credential. Raises TokenError for a header that is neither blank nor
-    `Bearer <token>` (another scheme, or the scheme with no token)."""
+    `Bearer <token>` or `DPoP <token>` (another scheme, or the scheme with no token)."""
     text = (authorization or "").strip()
     if not text:
         return None
     scheme, _, token = text.partition(" ")
     token = token.strip()
-    if scheme.lower() != "bearer" or not token:
-        raise TokenError("authorization header must be `Bearer <token>`", reason="malformed")
+    if scheme.lower() not in _SCHEMES or not token:
+        raise TokenError(
+            "authorization header must be `Bearer <token>` or `DPoP <token>`", reason="malformed"
+        )
     return token
 
 
@@ -59,12 +65,16 @@ MISSING_BEARER = (
 
 def refused_token(error: TokenError | None) -> HTTPException:
     """The 401 for a refused bearer: its message and the bounded `reason` the refusal
-    is counted under (`missing` for none), never a claim value."""
+    is counted under (`missing` for none), never a claim value; for a proof reason, a
+    `DPoP` challenge."""
     message = MISSING_BEARER if error is None else str(error)
     reason = auth_refusal_reason(error)
+    # A token bound to a proof key, sent without a valid proof, is told the scheme it needs.
+    challenge = {"WWW-Authenticate": dpop.CHALLENGE} if reason in dpop.PROOF_REASONS else None
     return HTTPException(
         status_code=401,
         detail={"code": "AUTH_INVALID", "message": message, "reason": reason},
+        headers=challenge,
     )
 
 

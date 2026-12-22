@@ -130,13 +130,15 @@ def _as_bot(monkeypatch: pytest.MonkeyPatch, ns_roles: dict[str, str]) -> AuthIn
     """Ada's delegation token with `ns_roles` as the current caller, her spellings her own."""
     import server.auth.aliases as aliases
     import server.auth.context as context
+    import server.identity.app.grants as grants
 
     async def _aliases(org: str, subject: str, *, ch: Any = None) -> list[str]:
         return [subject]
 
     auth = verify_token(delegation_token(ns_roles=ns_roles))
     monkeypatch.setattr(aliases, "subject_aliases", _aliases)
-    monkeypatch.setattr(context, "current_auth", lambda: auth)
+    for module in (context, grants):
+        monkeypatch.setattr(module, "current_auth", lambda: auth)
     return auth
 
 

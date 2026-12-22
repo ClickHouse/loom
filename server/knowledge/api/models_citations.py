@@ -12,7 +12,7 @@ from server.knowledge.api.models_discussion import DiscussionHit
 from server.knowledge.api.models_query import MAX_LIST_BYTES
 from server.knowledge.domain.discussion import CitedSpan
 from server.operations.arguments import PerItemInput
-from server.operations.reply_shape import ReplyChars
+from server.operations.reply_shape import ReplyResume
 
 MAX_CITATIONS = 50  # not a setting: the wire contract's bound
 MAX_QUOTE_CHARS = 2000  # not a setting: the wire contract's bound
@@ -115,7 +115,7 @@ class Citation(BaseModel):
         return v
 
 
-class KnowledgeCitationsCheckInput(ReplyChars, PerItemInput):
+class KnowledgeCitationsCheckInput(ReplyResume, PerItemInput):
     """Check, without a model, whether each quote is in the document revision it cites.
 
     A citation is a reference to a document (`ref`) and the quoted words (`quote`). The

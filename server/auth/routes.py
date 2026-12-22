@@ -119,6 +119,8 @@ async def whoami(request: Request) -> dict[str, object]:
     those roles, which bound every call (`[{"namespace", "role"}]`).
     `act` and `delegation_id`: on a delegation token, the bot that reads as the person in
     `subject` (`sa:<bot>`) and the consent it reads under.
+    `sender_constrained`: the token is bound to a proof key, so it is served only with
+    `Authorization: DPoP` and a proof of that key (`server.auth.dpop`).
     When no token is present (auth_required=False dev mode), returns
     {"authenticated": false}.
 
@@ -180,6 +182,7 @@ async def whoami(request: Request) -> dict[str, object]:
         "effective_subject": acting.subject,
         "impersonated_by": acting.impersonated_by,
         "bot_flags": await bot_flags.state(),
+        "sender_constrained": bool(info.bound_key),
     }
     if info.subject.startswith("sa:"):
         body["flags"] = bot_flags.flags_out(info.bot_flags, row=False)

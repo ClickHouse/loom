@@ -323,6 +323,20 @@ in ClickHouse as before.
     way `loom docs cat --reply-chars` prints the pages it read, names the character it
     stopped at and exits 2. N-1 still refuses a `lines` range of more than 2,000 lines,
     so `loom docs cat -n` asks for 2,000 lines a call. Nothing is stored.
+    A cut reply's `cut.next` that replays the call carries `reply_offset`,
+    `reply_item_offset` and `reply_set`. N-1 never names such a continuation, so nothing
+    it sends depends on N, but one N built that lands on N-1 is answered from the start,
+    with the fields named in `ignored_args`: the SDKs raise `NotAppliedError` rather than
+    read the first page again, and an MCP agent reads `ignored_args`. A past-time
+    `knowledge.get` `next` also names its unit in `reply_unit`, which N-1 names in
+    `ignored_args` as it serves the read from the start, and N-1 refuses a past-time
+    `chars` continuation with `PAST_TIME_UNSUPPORTED`, as it refuses `chars` at a past
+    time. `conversation.search`'s `page` is named in `ignored_args` there, so N-1 runs
+    the search again and answers its first hits; the SDKs raise `NotAppliedError`. A
+    `memory.search` page parked by a cut is in the stored page format N-1 serves, but
+    N-1 does not read its `reply_cut` key: it writes a `memory_served_daily` row for each
+    hit it serves from that page, which the first call already recorded. Nothing stored
+    needs undoing: the parked pages expire with their TTL.
     `memory.set_from_messages`'s `proposed` and `expire_offered_before` do not hold on an
     N-1 replica, which names them in `ignored_args`, serves the capture's facts as before
     and expires nothing; an N-1 worker that replays a request N queued with them ignores
@@ -14045,6 +14059,24 @@ in ClickHouse as before.
      `tests/unit/test_catalog_section.py`, `tests/unit/test_loom_search_plan.py` and
      `tests/unit/test_parked_refs.py` check N's side; the mixed-version gate does not
      check this rule.
+
+629. **A bot's token is bound to its proof key once every process checks the binding**
+     (`337_sender_constrained_gate.sql`, no statement; `dpop.SENDER_CONSTRAINED_MIGRATION`).
+     N mints a token with a `cnf.jkt` claim, answered as `token_type: DPoP`, when a bot
+     sends a DPoP proof to `/oauth/token` and `auth_sender_constrained_tokens` is `on`. N
+     serves such a token only under `Authorization: DPoP` with a proof of that key. N-1
+     ignores `cnf` and would serve the token as a bearer token, so N binds only once
+     `machines.fleet_at` says every live process runs migration 337 (read at most every
+     30 s); until then it ignores the DPoP header and answers a bearer token. N-1 reads
+     `Authorization: DPoP` as a malformed header and refuses it, which only a bound token
+     sends. N-1 answers 404 to `POST /v1/auth/security-events`, which a transmitter retries.
+     N remembers each session-revoked event it handled under a `security-event:` key of the
+     sign-in state, which N-1 neither writes nor reads; the key expires a day after the
+     event and is swept as any other. A rollback first turns `auth_sender_constrained_tokens` off and waits until every bound
+     token has expired (the longest of the bots' `max_access_token_s`, at most a day, and
+     `auth_delegation_token_ttl_s`), as `docs/operations/upgrades.md` says.
+     `tests/unit/test_oauth_dpop.py` checks the gate; the mixed-version gate does not check
+     this rule.
 
 629. **Card example questions** (no migration; wire change on `knowledge.source.update`
      `examples[].expected_call` and `examples[].expected_property`, and on the
