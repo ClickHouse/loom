@@ -84,6 +84,7 @@ from server.knowledge.app import (
     catalog_stats,
     contract_view,
     mirrors,
+    mode_advice,
     sync_health,
 )
 from server.knowledge.app import source_access as access
@@ -369,28 +370,30 @@ async def _stats(
         return None
 
 
-# {(source id, kind): newest row} of the `probe` and `fields` kinds.
-_Probes = Mapping[tuple[str, StatKind], Clocked]
+# {(source id, kind): newest row} of the `probe`, `fields` and `advice` kinds.
+_Newest = Mapping[tuple[str, StatKind], Clocked]
 
 
-async def _probes(
+async def _newest(
     org: str, namespace: str, srcs: Sequence[KnowledgeSource], want: _Want
-) -> _Probes | None:
-    """The newest probe and fields rows of the namespace's sources, kept in the namespace
-    for a mirrored one too; None when they could not be read."""
-    if not srcs or not want.has("probe"):
+) -> _Newest | None:
+    """The newest probe and fields rows, and advice row, of the namespace's sources that
+    the parts read, kept in the namespace for a mirrored one too; None when they could not
+    be read."""
+    kinds: list[StatKind] = ["probe", "fields"] if want.has("probe") else []
+    if want.has("mode_advice"):
+        kinds.append("advice")
+    if not srcs or not kinds:
         return {}
     try:
-        return await catalog_store.newest_of(
-            org, namespace, [s.source_id for s in srcs], ("probe", "fields")
-        )
-    except Exception as e:  # noqa: BLE001 — the probe rows must not fail the cards
+        return await catalog_store.newest_of(org, namespace, [s.source_id for s in srcs], kinds)
+    except Exception as e:  # noqa: BLE001 — the newest rows must not fail the cards
         degradations.partial(OP, "stats_unread", e)
         return None
 
 
 def _probe(
-    src: KnowledgeSource, summary: SourceCardSummary, rows: _Probes, card: CatalogCard
+    src: KnowledgeSource, summary: SourceCardSummary, rows: _Newest, card: CatalogCard
 ) -> None:
     """The card's examples, their last probe and the fields its source's last complete
     listing did not provide, which a mirrored source's card never names. A probe made for
@@ -666,12 +669,14 @@ def _counted(n: int, word: str) -> str:
 @dataclass(frozen=True, slots=True)
 class _Seen:
     """What one card's reader may see of its source's rows; `admin`: whether the reader
-    administers the namespace, which shows why a capability word is unproven."""
+    administers the namespace, which shows why a capability word is unproven; `sets_modes`:
+    whether it may set a data set's mode, a verified admin grant on the namespace."""
 
     stats: _Stats | None
     admitted: frozenset[AccessSet]
     viewer: Viewer
     admin: bool
+    sets_modes: bool = False
 
     def count(self, row: ShownStat, mirrored: bool) -> bool:
         """Whether the reader may see a count row: every row of a namespace-wide source,
@@ -755,7 +760,7 @@ def _card(
     stored: CardContract | None,
     detail: Mapping[str, Any] | None,
     seen: _Seen,
-    probes: _Probes,
+    newest: _Newest,
     *,
     want: _Want,
     lint: bool,
@@ -795,11 +800,13 @@ def _card(
         pending_notice=sorted(rows.pending, key=_pending_order),
         tags_pending=summary.tags_pending,
     )
-    if any(want.has(part) for part in _CONTRACT_PARTS):
+    advised = want.has("mode_advice") and stored is not None
+    if advised or any(want.has(part) for part in _CONTRACT_PARTS):
         # The same view list and inspect answer, the admin's choice included. Unread
         # columns read every data set at `none`, never a guess above the choice, and show
-        # no contract, whose terms and bounds would leave the admin's out.
-        contract = contract_view.view(src, detail or {}, read, admin=seen.admin)
+        # no contract, whose terms and bounds would leave the admin's out, nor advice.
+        standing = contract_view.standing(src, detail or {}, read)
+        contract = contract_view.view_of(standing, admin=seen.admin)
         if want.has("mode"):
             card.mode = contract_view.card_mode(contract)
             card.quality_tier = _tier(src, card.mode)
@@ -809,6 +816,13 @@ def _card(
             card.data_sets = contract.data_sets
         if want.has("contract") and stored is not None:
             card.contract = contract
+        if advised:
+            card.mode_advice = mode_advice.card_advice(
+                newest.get((src.source_id, "advice")),
+                standing.data_set_modes(),
+                admin=seen.admin,
+                applicable=seen.sets_modes,
+            )
     if want.has("clocks"):
         card.clocks = _clocks(src, clocks, detail or {}, viewer, now)
     if want.has("lifecycle"):
@@ -816,7 +830,7 @@ def _card(
     if lint and want.has("card_lint"):
         card.card_lint = summary.card_lint
     if want.has("probe"):
-        _probe(src, summary, probes, card)
+        _probe(src, summary, newest, card)
     head = f"{src.namespace}/{src.name}:"
     if want.has("items") and not want.include_items and rows.seen:
         docs = "" if card.documents is None else f", {_counted(card.documents, 'document')}"
@@ -895,11 +909,11 @@ async def _namespace_cards(
     async def admin() -> bool:  # the grants `_viewer` read
         return viewer.admin
 
-    cards, details, stats, probes, rates, costs = await asyncio.gather(
+    cards, details, stats, newest, rates, costs = await asyncio.gather(
         catalog_admin.cards_of(srcs, op=OP, admin=admin, items=want.items, item_maps_for_all=True),
         _details(org, namespace, srcs),
         _stats(org, namespace, shared, want, pin),
-        _probes(org, namespace, srcs, want),
+        _newest(org, namespace, srcs, want),
         # The budgets, to an admin who asked for them: one read for the namespace. None of
         # a connected source, whose budget is its owner's account connection's.
         sync_health.rate_views(
@@ -916,7 +930,7 @@ async def _namespace_cards(
     )
     if not cards.summaries:  # `cards_of` answers none for sources it could not read
         out.left("cards_unread", namespace)
-    if details is None or stats is None or probes is None:
+    if details is None or stats is None or newest is None:
         out.left("sources_unread", namespace)
     held, rows = details or {}, stats or _StatsRead()
     mirrored = await _mirrored(
@@ -931,14 +945,20 @@ async def _namespace_cards(
     for src in srcs:
         own = mirrored.stats if src.access != NAMESPACE_ACCESS else rows.stats
         item_viewer = _item_viewer(auth, src, viewer)
-        seen = _Seen(own.get(src.source_id), mirrored.admitted, item_viewer, viewer.admin)
+        seen = _Seen(
+            own.get(src.source_id),
+            mirrored.admitted,
+            item_viewer,
+            viewer.admin,
+            sets_modes=viewer.namespace_admin,
+        )
         built = _card(
             src,
             cards.summaries.get(src.name) or SourceCardSummary(),
             cards.contracts.get(src.name),
             held.get(src.name),
             seen,
-            probes or {},
+            newest or {},
             want=want,
             lint=lint,
             now=now,

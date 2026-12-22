@@ -88,16 +88,13 @@ _SYNC_ASKED: TtlCache[tuple[str, str], bool] = TtlCache(
 )
 
 
-def item_of(
-    org: str, namespace: str, document: Mapping[str, Any], range: tuple[int, int] | None
-) -> FreshItem | None:
+def item_of(org: str, namespace: str, document: Mapping[str, Any]) -> FreshItem | None:
     """The copy `document` is, as a fresh read re-reads it for a caller who named the
     source's `namespace`, or None when no reader can: a row no source sync wrote, of a
     kind with no reader, at an address its reader does not bind, outside `namespace` or
     without its source's tag, or in a mirror without a registration's id. `verify`
     checks that the source is registered in `namespace` and that a mirrored copy is its
-    registration's. `range` is the [start, end) of the copy the caller read, None for
-    none."""
+    registration's."""
     from server.knowledge.app import read_item
 
     raw = document.get("metadata") or {}
@@ -127,7 +124,6 @@ def item_of(
         stored_revision=str(metadata.get("source_revision") or ""),
         stored_sha256=str(document.get("content_sha256") or ""),
         mirrored=mirrored,
-        range=range,
         source_uri=uri,
         copy_namespace=copy_namespace,
         source_id=source_id,
@@ -227,7 +223,9 @@ async def _reread(
 
     async def runner(leg: Leg, ctx: LegContext) -> EngineAnswer:
         opts = read_item.ReadOptions(
-            text=item.range is not None,
+            # Only a copy written without a revision is told changed by its text, which is
+            # hashed and never served.
+            text=not item.stored_revision,
             deadline=ctx.deadline,
             upstream_id=item.upstream_id,
             stored_revision=item.stored_revision,
@@ -333,10 +331,6 @@ async def _fresh(
         changed = sha256_text(read.text) != item.stored_sha256
     else:
         changed = False
-    text = None
-    if read.state == "present" and changed and item.range is not None and read.text is not None:
-        start, end = item.range
-        text = read.text[start:end]
     return Fresh(
         read_at=utc_now(),
         changed=changed,
@@ -346,7 +340,6 @@ async def _fresh(
         status=_cut(read.status, STATUS_MAX),
         title=_cut(read.title, TITLE_MAX),
         permalink=_cut(read.permalink, PERMALINK_MAX),
-        text=text,
     )
 
 

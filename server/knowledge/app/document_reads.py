@@ -31,6 +31,7 @@ from server.core.diagnostics import private_work
 from server.core.error_summary import error_summary
 from server.core.errors import (
     CursorOrderChangedError,
+    LimitExceededError,
     PastTimeUnsupportedError,
     ReplyBudgetTooSmallError,
     ValidationError,
@@ -51,6 +52,7 @@ from server.knowledge.api.models_discussion import DiscussionDocument
 from server.knowledge.api.models_knowledge import (
     GET_NARROW,
     DocumentPassage,
+    FetchItemOut,
     HiddenPassageOut,
     KnowledgeGetInput,
     KnowledgeGetOutput,
@@ -68,6 +70,8 @@ from server.knowledge.app import (
     discussion_hits,
     document_rules,
     drafts,
+    fetch_items,
+    fresh_reads,
     hidden_reads,
     legal_holds,
     lifecycle,
@@ -117,6 +121,7 @@ from server.observability import degradations
 from server.observability.budget_shape import note_budget_shape
 from server.operations.read_projection import FETCH_ALWAYS
 from server.operations.read_projection import resolve as _resolve_projection
+from server.settings import settings
 
 if TYPE_CHECKING:
     from server.knowledge.app.copy_freshness import Withheld
@@ -165,6 +170,14 @@ BAD_RESUME = (
     "knowledge.get reads on by reply_offset and reply_set alone; send the cut.next it "
     "returned, unchanged"
 )
+# The refusals of a call that names no document, or `items` beside a field that reads
+# one document.
+SOURCE_URI_REQUIRED = "source_uri or items is required"
+ITEMS_WITH_SOURCE_URI = (
+    "items reads each document as current and whole or by its own range; send {names} on "
+    "a single-document call"
+)
+FRESH_PAST_TIME = "`fresh` reads the source now; send it without `known_as_of` or `revision`"
 Key = tuple[str, str]  # (namespace, source_uri)
 # What the continuation of a read at a past time counts on each form of its answer: the
 # text's characters, or the passages of an earlier ingestion.
@@ -1071,11 +1084,18 @@ async def handle_knowledge_get(input: KnowledgeGetInput) -> KnowledgeGetOutput:
     time when it is the passages of an earlier ingestion (`_fit_passages`). A meeting or
     chat document answers its `discussion`, with a page of turns when `include_turns`. The
     address of a catalogue card of the namespace the reader is shown answers the card
-    (`catalog_fetch`); any other is a document's."""
+    (`catalog_fetch`); any other is a document's. A call that names `items` answers each
+    as such a read (`fetch_items`). With `fresh`, each document served is read from its
+    source too (`fresh_reads`)."""
     from server.knowledge.app import catalog_fetch, source_access
 
-    # Before any read: an unknown field name is refused alike for every address.
-    keep = _resolve_projection(KnowledgeGetOutput, input.fields, always=FETCH_ALWAYS)
+    _check_call(input)
+    # Before any read: an unknown field name is refused alike for every address. The names
+    # are an item's, a read of one document's and `deferred`, which every item keeps: a
+    # call of several reads each item as a call of one with the same `fields`.
+    keep = _resolve_projection(FetchItemOut, input.fields, always=FETCH_ALWAYS)
+    if input.items is not None:
+        return await _items_answer(input, keep)
     address = catalog_fetch.card_of(input)
     # The card is read before its refused fields are checked: an address that names no
     # card the reader is shown is a document's, which takes them.
@@ -1110,7 +1130,7 @@ async def handle_knowledge_get(input: KnowledgeGetInput) -> KnowledgeGetOutput:
         plan = await source_access.prepare(input.org, [input.namespace])
         row, output, mirrored = await _fetched(input, plan)
         _price_turn_read(input, row)
-        # A stale cursor is refused here, before any read the gather starts.
+        # A stale cursor is refused here, before any read the gather or `fresh` starts.
         start = discussion_hits.turns_start(row, input.turns_cursor) if row is not None else 0
         reads = None if mirrored else await _draft_reads(drafts_task)  # a copy holds none
         # The turn map is read beside the marks or the replacers, and a live document's
@@ -1118,11 +1138,12 @@ async def handle_knowledge_get(input: KnowledgeGetInput) -> KnowledgeGetOutput:
         if row is not None and row.superseded_at is None:
             stored = (row.namespace, row.source_uri)  # a mirrored copy's marks are its own
             here = row.namespace == input.namespace
-            page, rules, (output.discussion, turn_map), evidence = await asyncio.gather(
+            page, rules, (output.discussion, turn_map), evidence, _ = await asyncio.gather(
                 _page_marks(input.org, stored, marks_task if stored == key else None),
                 _review_rules(input.org, row.namespace, rules_task if here else None),
                 _discussion(input, row, start),
                 _source_evidence(input, row, output.metadata or {}, mirrored=mirrored),
+                _verify_own(input, row, output, mirrored),
             )
             output.synced_from, output.authority = evidence
             _without_machine_text(input, output, row, turn_map)  # before the marks' lines
@@ -1130,8 +1151,10 @@ async def handle_knowledge_get(input: KnowledgeGetInput) -> KnowledgeGetOutput:
         else:  # a deleted address names its replacer, as after a rename; it has no marks
             _drop(marks_task)
             _drop(rules_task)
-            replacers, (output.discussion, turn_map) = await asyncio.gather(
-                links_read.replacers(input.org, [key]), _discussion(input, row, start)
+            replacers, (output.discussion, turn_map), _ = await asyncio.gather(
+                links_read.replacers(input.org, [key]),
+                _discussion(input, row, start),
+                _verify_own(input, row, output, mirrored),
             )
             _without_machine_text(input, output, row, turn_map)
             output.replaced_by = links_read.replaced_by_out(replacers.get(key))
@@ -1174,8 +1197,12 @@ async def _fetched(
     input: KnowledgeGetInput, plan: ReadPlan
 ) -> tuple[DocumentRow | None, KnowledgeGetOutput, bool]:
     """The row `knowledge.get` answers and its output: the namespace's own document, else,
-    where a mirror is marked, the source's admitted copy; and whether it is a copy. The
-    own document is noted; a copy is receipted from the answer (`_source_copy`)."""
+    where a mirror is marked, the source's admitted copy; and whether it is a copy. With
+    `fresh`, a copy is read from its source before it is retained or receipted, and one
+    the source no longer lets its reader open answers as no document (the namespace's
+    own document is read from its source beside the reads that fill its answer,
+    `_verify_own`). The own document is noted; a copy is receipted from the answer
+    (`_source_copy`)."""
     from server.knowledge.app import source_documents
 
     row = await _ordinary_get_row(input)
@@ -1189,7 +1216,6 @@ async def _fetched(
     checked = await source_documents.get(plan, input.namespace, input.source_uri)
     if checked is None:
         return None, _get_output(None, input.source_uri), False
-    source_publication.retain_document(plan, checked)
     row = checked.row
     output = _get_output(
         row,
@@ -1199,6 +1225,12 @@ async def _fetched(
         include_hidden=input.include_hidden,
         paged=True,
     )
+    if input.fresh:
+        # A stale cursor is refused before the source is read, as before any other read.
+        discussion_hits.turns_start(row, input.turns_cursor)
+        if not await fresh_reads.verify(input.org, input.namespace, row, output, mirrored=True):
+            return None, _get_output(None, input.source_uri), False
+    source_publication.retain_document(plan, checked)
     output._source_copy = ReceiptedDocument(
         row.namespace, row.source_uri, row.revision, source_id(row.source_uri, row.tags)
     )
@@ -1252,6 +1284,16 @@ def _without_machine_text(
     output.content, output.body_total = served.text, len(served.text)
     output.line_count = doc_lines.line_count(served.text)
     output.machine_omitted = len(ranges) if turn_map is not None else 1
+
+
+async def _verify_own(
+    input: KnowledgeGetInput, row: DocumentRow | None, output: KnowledgeGetOutput, mirrored: bool
+) -> None:
+    """With `fresh`, the namespace's own document `row` read from its source, run beside the
+    reads that fill its answer; a mirrored copy's was read before it was served
+    (`_fetched`)."""
+    if input.fresh and row is not None and not mirrored:
+        await fresh_reads.verify(input.org, input.namespace, row, output, mirrored=False)
 
 
 async def _draft_reads(started: asyncio.Task[drafts.GetReads]) -> drafts.GetReads | None:
@@ -1315,10 +1357,89 @@ def _price_turn_read(input: KnowledgeGetInput, row: DocumentRow | None) -> None:
     map: `turns` with `include_turns`, else `discussion`. Any other read keeps the op's
     budget. Noted in the request's context: the gathered map read runs in a task, with its
     own."""
-    if row is not None and discussion_hits.kind_of(row):
+    if row is not None and discussion_hits.kind_of(row) and not input.fresh:
         note_budget_shape(
             discussion_hits.TURNS_SHAPE if input.include_turns else discussion_hits.DISCUSSION_SHAPE
         )
+
+
+async def _items_answer(
+    input: KnowledgeGetInput, keep: frozenset[str] | None
+) -> KnowledgeGetOutput:
+    """The answer of a call that names `items`, each read as a read of one document is
+    (`fetch_items`) and projected to `keep`."""
+    if input.include_hidden:  # before any item is read
+        document_rules.require_person("include_hidden")
+    return await fetch_items.handle_items(input, handle_knowledge_get, keep)
+
+
+def _check_call(input: KnowledgeGetInput) -> None:
+    """Refuse, before any read, the documents a call names (`_check_items`) and `fresh`
+    where no read serves it (`_check_fresh`)."""
+    _check_items(input)
+    _check_fresh(input)
+
+
+def _check_items(input: KnowledgeGetInput) -> None:
+    """Refuse a call that names no document, one that names `items` beside a field of a
+    read of one document, one that names more than `knowledge_fetch_max_items` and an
+    item's range a read of one document refuses, before any read. A catalogue card's item
+    is checked once its namespace is (`fetch_items.handle_items`)."""
+    if input.items is None:
+        if not input.source_uri:
+            raise ValidationError(SOURCE_URI_REQUIRED, reason="source_uri_required")
+        return
+    sent = [name for name, value in _single_document_fields(input) if value]
+    if sent:
+        raise ValidationError(
+            ITEMS_WITH_SOURCE_URI.format(names=", ".join(sent)),
+            reason="items_with_source_uri",
+            fields=sent,
+        )
+    limit = settings.knowledge_fetch_max_items
+    if len(input.items) > limit:
+        raise LimitExceededError(
+            field="items", setting="knowledge_fetch_max_items", limit=limit, sent=len(input.items)
+        )
+    for item in input.items:
+        one = fetch_items.item_input(input, item)
+        _check_lines(one)
+        _check_chars(one)
+
+
+def _check_fresh(input: KnowledgeGetInput) -> None:
+    """Refuse `fresh` at a past time, and over more documents than
+    `knowledge_fetch_fresh_max_items`, before any read; price a read with it, which waits
+    on its sources, as its own shape."""
+    if not input.fresh:
+        return
+    if input.known_as_of is not None or input.revision is not None:
+        raise PastTimeUnsupportedError(FRESH_PAST_TIME)
+    sent = 1 if input.items is None else len(input.items)
+    limit = settings.knowledge_fetch_fresh_max_items
+    if sent > limit:
+        raise LimitExceededError(
+            field="fresh", setting="knowledge_fetch_fresh_max_items", limit=limit, sent=sent
+        )
+    note_budget_shape(fresh_reads.FRESH_SHAPE)
+
+
+def _single_document_fields(input: KnowledgeGetInput) -> tuple[tuple[str, bool], ...]:
+    """Whether the call sends each field that only a read of one document takes."""
+    return (
+        ("source_uri", bool(input.source_uri)),
+        ("lines", input.lines is not None),
+        ("chars", input.chars is not None),
+        ("known_as_of", input.known_as_of is not None),
+        ("revision", input.revision is not None),
+        ("include_turns", input.include_turns),
+        ("turns_cursor", input.turns_cursor is not None),
+        ("draft", input.draft is not None),
+        ("draft_id", input.draft_id is not None),
+        ("reply_offset", input.reply_offset is not None),
+        ("reply_set", input.reply_set is not None),
+        ("reply_unit", input.reply_unit is not None),
+    )
 
 
 def _check_lines(input: KnowledgeGetInput) -> None:
@@ -1643,6 +1764,8 @@ def _card_answer(
     catalog_fetch.check(input)
     _check_lines(input)
     _check_chars(input)
+    if input.fresh:  # Loom's own description of a source: no upstream holds it
+        fresh_reads.unbound(card)
     card._projection = keep
     _fit_page(card, input)
     return card
@@ -1693,13 +1816,15 @@ def _planned(
     input: KnowledgeGetInput,
 ) -> fetch_page.Page:
     """The page of `req` in `text` that `budget` leaves room for once every other field of
-    `output` is measured; with no budget, or none of the text served, the rest of the span."""
+    `output` is measured, what that takes held in `output._beside_page`; with no budget,
+    or none of the text served, the rest of the span."""
     keep = output._projection
     if budget.chars is None or (keep is not None and "content" not in keep):
         return fetch_page.plan_page(text, req, None)
     assert budget.bound_by is not None  # a budget that holds chars names what set it
     without = _without_text(output, input, req, fenced=budget.fences_copied_text)
-    room = budget.chars - without - fetch_page.PAGE_MARGIN_CHARS
+    output._beside_page = without + fetch_page.PAGE_MARGIN_CHARS
+    room = budget.chars - output._beside_page
     try:
         return fetch_page.plan_page(text, req, room)
     except fetch_page.PageTooSmall:
@@ -1796,18 +1921,13 @@ def _next_call(
     passages: the same address, the fields that select the same text and span, the call's
     own `reply_chars`, and the digest of what this page read. A read at a past time also
     names the instant and the unit, since the answer there can change form between pages
-    (`KnowledgeGetInput.reply_unit`)."""
-    arguments: dict[str, Any] = {"source_uri": input.source_uri, "namespace": input.namespace}
-    if input.include_superseded:
-        arguments["include_superseded"] = True
-    if input.include_hidden:
-        arguments["include_hidden"] = True
-    if input.machine_authored != "demote":
-        arguments["machine_authored"] = input.machine_authored
-    if input.reply_chars is not None:
-        arguments["reply_chars"] = input.reply_chars
-    if input.fields:
-        arguments["fields"] = list(input.fields)
+    (`KnowledgeGetInput.reply_unit`). It carries no `fresh`: the first page answered what
+    the source holds now, and later pages read the stored copy alone."""
+    arguments: dict[str, Any] = {
+        "source_uri": input.source_uri,
+        "namespace": input.namespace,
+        **fetch_items.carried_arguments(input),
+    }
     if input.chars is not None:
         arguments["chars"] = input.chars.model_dump()
     if input.lines is not None:
