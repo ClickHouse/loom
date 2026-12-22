@@ -15,10 +15,12 @@ export type {
   AssistantAnswer,
   AssistantChat,
   AssistantCitation,
+  AssistantCompletion,
   AssistantEvent,
   AssistantStep,
   AssistantSupport,
   AssistantTurn,
+  AssistantUsage,
 } from "./assistant.js";
 export { ASSISTANT_ROUTE } from "./assistant.js";
 export type { ProbeResult } from "./capabilities.js";

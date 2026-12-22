@@ -21,6 +21,7 @@ from typing import Any, get_args
 from server.code.domain.scope import current_code_scope
 from server.code.domain.units import LARGE_REPLY_TOOLS, result_size_hint_chars
 from server.core.datetimes import utc_now as _now
+from server.core.ifc import UNTRUSTED_CLASSES
 from server.core.read_envelope import SERVED_STATES, UNREAD_REASONS, CoverageView
 from server.core.ttl_cache import RECENT_USE_S, TtlCache
 from server.knowledge.api.models_discussion import DiscussionHit
@@ -37,11 +38,12 @@ from server.memory.api.models_loom_search import SearchInput, SearchOutput, Sect
 from server.memory.api.models_search import MemorySearchInput
 from server.memory.app.loom_search.answer_first import held_back_note
 from server.memory.app.loom_search.tracker_leg import tracker_text_lines
-from server.memory.domain import code_change, served_label
+from server.memory.domain import code_change, prompt_fence, served_label
 from server.memory.domain.check_flags import check_lines
 from server.memory.domain.context_layout import (
     DISPUTE_UNSHOWN,
     author_label,
+    copied_claim,
     dispute_item_line,
     place_dispute_items,
     unshown_note,
@@ -1154,7 +1156,10 @@ def _memory_section_lines(
     out-of-date or upstream-changed line prints no code note, and an out-of-date one names
     the writer of a row the caller did not write (`by=`, from its event's `writer`, set
     only on a server with sign-in). A meeting decision's words no person checked print one
-    `Check …` line each under its line (`check_flags.check_lines`).
+    `Check …` line each under its line (`check_flags.check_lines`). A hit copied from
+    outside Loom has its excerpt fenced on its line (`_untrusted`), and a claim copied so
+    has its body fenced on its item's line, as the block fences them
+    (`render_reader_block`).
 
     The block prints the other claims of a disputed definition under its paragraph
     (`render_reader_block`). The plain lines print them too: under the hit's line, one
@@ -1227,13 +1232,7 @@ def _memory_section_lines(
     for h, event, writer, lbl, lead, claims, noted in zip(
         shown, events, writers, labels, leads, under, unshown_notes(disputes), strict=True
     ):
-        served = served_label.text(
-            h.get("content_excerpt") or "",
-            h.get("stage") or "",
-            h.get("memory_type") or "",
-            json_text=True,
-        )
-        excerpt = served.replace("\n", " ").strip()
+        excerpt = _memory_excerpt(h)
         ns_label = h.get("namespace") or "-"
         # An event's or an upstream label is the line's one parenthetical: no code note
         # beside it.
@@ -1249,19 +1248,33 @@ def _memory_section_lines(
             note, read_named = unshown_note(read=not read_named), True
         out.append(
             f"  - [{h.get('memory_key')}] (ns={ns_label}){code}{by} {said}"
-            f"{excerpt[:200]}{rest}{note}"
+            f"{excerpt}{rest}{note}"
             # A step beside the label would be a second instruction on one line.
             + (f" [use: {step}]" if (step := _next_step(h)) and not lbl else "")
             + ((f" [why: {why}]" if explain else f" ({why})") if why else "")
         )
         out.extend(f"    {line}" for line in check_lines(h.get("check_flags") or ()))
         for claim in claims:
-            item = dispute_item_line(claim, body_chars=200, read=not read_named)
+            nonce = prompt_fence.new_nonce() if claim.copied else None
+            item = dispute_item_line(claim, body_chars=200, read=not read_named, nonce=nonce)
             out.append(f"      {item}")
             read_named = True
         if noted and claims:
             out[-1] += DISPUTE_UNSHOWN
     return out
+
+
+def _memory_excerpt(h: dict[str, Any]) -> str:
+    """A memory hit's served text on one line, cut to 200 characters, fenced on it when
+    the hit was copied from outside Loom (`_untrusted`)."""
+    served = served_label.text(
+        h.get("content_excerpt") or "",
+        h.get("stage") or "",
+        h.get("memory_type") or "",
+        json_text=True,
+    )
+    excerpt = served.replace("\n", " ").strip()[:200]
+    return _untrusted(excerpt) if h.get("source_class") in UNTRUSTED_CLASSES else excerpt
 
 
 # How many skipped namespaces the loom_search text names before "+N more".
@@ -1481,12 +1494,18 @@ def _knowledge_hit_lines(
     the original hid, the age of an imported copy and, under a shown body, a transcript's
     low-confidence words, read from the whole `content` its spans count in. `d` is the
     meeting or chat it cites (`_discussion`); `labels` follow the address in the bracket:
-    who speaks in it, when and where (`_discussion_labels`)."""
+    who speaks in it, when and where (`_discussion_labels`). A hit copied from outside Loom
+    has its labels, title and passage fenced together after the bare address
+    (`_untrusted`), since its speakers' names are its upstream's text too, and its
+    low-confidence words on their own."""
     uri = h.get("source_uri") or "-"
     excerpt = " ".join((h.get("content") or "").split())[:200] if show_body else ""
     guidance = f" [use: {step}]" if (step := _next_step(h)) else ""
     # The document's title, link and source date, then the passage.
     shown = " ".join(part for part in (document_part(h), excerpt) if part)
+    copied = h.get("source_class") in UNTRUSTED_CLASSES
+    if copied:
+        shown, labels = _untrusted(f"{labels.strip()} {shown}".strip()), ""
     # what changed in the code its section describes, before the guidance
     note = str(h.get("stale_note") or "")
     lines = [f"  - [{uri}{labels}] {shown}".rstrip() + note + guidance]
@@ -1498,8 +1517,41 @@ def _knowledge_hit_lines(
         # how old its text may be, and the id that reads the current document.
         lines.append(f"    {imported_line(synced, _now())}")
     if show_body and d is not None and (unsure := low_confidence_line(d, h.get("content") or "")):
-        lines.append(f"    {unsure}")
+        lines.append(f"    {_untrusted(unsure) if copied else unsure}")
     return lines
+
+
+def _untrusted(text: str) -> str:
+    """`text` of an item copied from outside Loom or read live, fenced as data on its one
+    line with its links written as text, under a nonce drawn for it that no text can know;
+    '' as it is."""
+    if not text:
+        return text
+    return prompt_fence.fence_data("content", text, prompt_fence.new_nonce()).replace("\n", " ")
+
+
+def _copied(hit: dict[str, Any]) -> bool:
+    """Whether the text fences what it prints of `hit`: a hit copied from outside Loom, or a
+    definition that lists another claim copied so with its body (`copied_claim`)."""
+    if hit.get("source_class") in UNTRUSTED_CLASSES:
+        return True
+    return any(map(copied_claim, (_dispute_of(hit) or {}).get("others") or ()))
+
+
+def _fence_note(
+    memory: dict[str, Any],
+    mem_hits: list[dict[str, Any]],
+    know_hits: list[dict[str, Any]],
+    live_hits: list[Any],
+    top_k: int,
+) -> list[str]:
+    """The line that says what the fence markers mean, when the text fenced what it prints:
+    a live hit, or a memory or knowledge hit it fences (`_copied`); none otherwise. The
+    reader block (`memory`'s) prints every memory hit, the plain lines the first `top_k`."""
+    block = str(memory.get("reader_block") or "").strip()
+    printed = [*(mem_hits if block else mem_hits[:top_k]), *know_hits[:top_k]]
+    fenced = bool(live_hits) or any(_copied(h) for h in printed)
+    return [prompt_fence.UNTRUSTED_NOTE] if fenced else []
 
 
 CATALOG_HEADER = (
@@ -1648,7 +1700,8 @@ def search_answer(
                 if arguments.get("bodies") != "none"
                 else ""
             )
-            lines.append(f"  - [{hit['provider']}: {title}] {hit['url']} {excerpt}".rstrip())
+            shown = _untrusted(f"{title} {hit['url']} {excerpt}".rstrip())
+            lines.append(f"  - [{hit['provider']}] {shown}")
     lines.extend(_catalog_lines(payload, top_k))
     structured = lean_search_result(
         payload, arguments, namespace, why_note, reads_by_address=reads_by_address
@@ -1664,8 +1717,13 @@ def search_answer(
                 ],
             },
         }
+    text = (
+        _fence_note(payload["memory"], mem_hits, know_hits, live_hits, top_k)
+        + _covered(payload)
+        + lines
+    )
     return {
-        "content": [{"type": "text", "text": "\n".join(_covered(payload) + lines)}],
+        "content": [{"type": "text", "text": "\n".join(text)}],
         "isError": False,
         "structuredContent": structured,
     }

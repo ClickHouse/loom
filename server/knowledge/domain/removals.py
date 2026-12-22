@@ -32,6 +32,7 @@ PRIVACY_CAUSES: Final = (
     "credential_revoked",
     "source_removed",
     "rolling_expired",
+    "excluded_author",
 )
 RESTORABLE_CAUSES: Final = ("source_retired", "store_retired", "copy_expired")
 # The change_id of a deferral the retirement queue owns: the queue deletes the copy once
@@ -96,6 +97,7 @@ MECHANISM_OF_CAUSE: Final[Mapping[str, Mechanism]] = {
     "credential_revoked": "revocation",
     "source_removed": "source_removed",
     "rolling_expired": "retention",
+    "excluded_author": "privacy_exclusion",
     "source_retired": "source_removed",
     "store_retired": "lookup",
     "copy_expired": "revocation",

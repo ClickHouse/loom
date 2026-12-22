@@ -2588,12 +2588,15 @@ invitation, an agent share), the target of `memory.copy_to` and `memory.cross_pr
 a saved default (`/v1/me/set-default-namespace`) refuse a name of another alphabet with 422
 `VALIDATION_FAILED` when no registry row holds it and no rows are stored under it: the
 in-use read above, less the rows a read or a run leaves and open erasures, which name a
-namespace and store nothing in it (`namespace_autoregister.refuse_new_name`). A name in use,
-by rows or by a live grant, stays readable, writable and erasable, and a saved default that
-names it stays the default. A name that fits reads nothing more; a registered one is read
-once per process, and a refusal is kept for 30 seconds. A write without a token on a
-single-user server is registered and judged as a signed-in first write is, with the single
-user (`single_user.single_user_subject`, `you`) as owner, or nobody where others reach the
+namespace and store nothing in it (`namespace_autoregister.refuse_new_name`).
+`code.repo.add` with `indexer: external` refuses an `index_namespace` of another alphabet,
+or a collection name, with 422 `BAD_NAMESPACE`. It refuses a name in use too, with
+`REPO_EXISTS`, so the in-use exception above does not apply to it. A name in use, by rows or
+by a live grant, stays readable, writable and erasable, and a saved default that names it
+stays the default. A name that fits reads nothing more; a registered one is read once per
+process, and a refusal is kept for 30 seconds. A write without a token on a single-user
+server is registered and judged as a signed-in first write is, with the single user
+(`single_user.single_user_subject`, `you`) as owner, or nobody where others reach the
 server, and the single user is granted admin, as `namespace.register` grants it for a name
 it creates (the gate already admits every call without a token there); its namespace is
 never `bench`, whatever its prefix, so the namespace gc never erases it. A write without a

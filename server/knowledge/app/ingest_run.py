@@ -62,7 +62,8 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
-from server.core import governance_journal, leases, org_quota, pg
+from server.auth.machines import fleet_at_cached
+from server.core import governance_journal, ifc, leases, org_quota, pg
 from server.core.ch import sequential_reads
 from server.core.document_formats import MEDIA_FORMATS, SERVER_FORMATS, read_format
 from server.core.error_summary import error_summary
@@ -116,7 +117,13 @@ from server.knowledge.app.extractors import (
     SourceSizeMismatch,
     extract,
 )
-from server.knowledge.domain import hidden_text, media, source_fields, transcript_upload
+from server.knowledge.domain import (
+    hidden_text,
+    media,
+    provenance,
+    source_fields,
+    transcript_upload,
+)
 from server.knowledge.domain.attribution_optout import OptOut, relabel
 from server.knowledge.domain.chunking import (
     Chunk,
@@ -1184,9 +1191,11 @@ def _chunk_rows(
     revision: int,
     now: datetime,
     visible: Sequence[str],
+    author_kind: str = "",
 ) -> list[Any]:
-    """The new version's chunk rows, embedded with the model that counted them; a chunk of
-    a passage a person shows to agents (`visible`, which the row keeps) is not hidden."""
+    """The new version's chunk rows, embedded with the model that counted them, each
+    written by `author_kind`; a chunk of a passage a person shows to agents (`visible`,
+    which the row keeps) is not hidden."""
     from server.knowledge.store import chunks as chunks_repo
 
     embedder = parsed.embedder
@@ -1216,6 +1225,7 @@ def _chunk_rows(
         embedding_dim=embedder.dim,
         now=now,
         author=_author(job),
+        author_kinds=[author_kind] * len(parsed.chunks),
     )
 
 
@@ -1238,8 +1248,17 @@ async def _publish(
     now = datetime.now(UTC).replace(tzinfo=None)
     version = documents_repo.version_past(documents_repo.version_of(prior))
     visible = prior.hidden_visible if prior is not None else []
+    # The uploader's, as its queueing decided it ('' for a job an older build queued).
+    kind = str(job.get("author_kind") or "")
     rows = _chunk_rows(
-        job, parsed, vectors, version=version, revision=revision, now=now, visible=visible
+        job,
+        parsed,
+        vectors,
+        version=version,
+        revision=revision,
+        now=now,
+        visible=visible,
+        author_kind=kind,
     )
     if not lease.held:  # another worker may have taken the job: it publishes, not this run
         raise LeaseLost(f"knowledge-ingest:{job['ingestion_id']}")
@@ -1260,7 +1279,13 @@ async def _publish(
                 )
             prior = await _still_to_publish(job, prior, datasets_read, lease, parsed.suppressed)
             row = _document_row(
-                job, parsed, prior=prior, version=version, revision=revision, now=now
+                job,
+                parsed,
+                prior=prior,
+                version=version,
+                revision=revision,
+                now=now,
+                author_kind=kind,
             )
             effects = WriteContext.stored(
                 row, route="knowledge.ingest", actor=row["actor"], prior=prior
@@ -1423,10 +1448,11 @@ def _document_row(
     version: int,
     revision: int,
     now: datetime,
+    author_kind: str = "",
 ) -> DocumentInsertRow:
     """The loom.documents row the job publishes over `prior`: its extracted text and the
     spans of the passages the original hid, original and artifact, at `version` and
-    `revision`."""
+    `revision`, written by `author_kind`."""
     checked = parsed.artifact.attrs.get("hidden_checked") is True
     sha, content_type, filename = _served_original(job)
     return documents_repo.build_document_row(
@@ -1460,6 +1486,7 @@ def _document_row(
         artifact_sha256=parsed.artifact_sha256,
         parser=f"{parsed.artifact.parser}/{parsed.artifact.parser_version}",
         coverage=json.dumps(parsed.artifact.coverage.to_dict(), sort_keys=True),
+        author_kind=author_kind,
         ingestion_id=job["ingestion_id"],
     )
 
@@ -2095,8 +2122,10 @@ async def _recut_rows(
     """A synced document's chunks cut again with its new hidden passages apart, so no
     context or section path names a heading the original hid: a discussion's windows
     snapped to the turns of its map, each one's stored vector reused when its embedding
-    input is unchanged, the rest embedded. Returns the rows and the content class their
-    windows were sized by."""
+    input is unchanged, the rest embedded. Each chunk's author kind is its turns', else the
+    document's, once a write of the same text would decide kinds (`writes._plan`): every
+    live process stores them, or the head holds one; '' before. Returns the rows and the
+    content class their windows were sized by."""
     from server.embedding import get_embedder
     from server.knowledge.app.writes import embedding_texts, plan_text, with_held
     from server.knowledge.store import chunks as chunks_repo
@@ -2116,6 +2145,7 @@ async def _recut_rows(
     held = {i for i, m in enumerate(marks) if m.reason == hidden_text.HELD}
     inputs = [t for i, t in enumerate(embedding_texts(chunks)) if i not in held]
     vectors, _ = await _vectors(job, inputs, embedder, live=True)
+    refine = bool(live.author_kind) or await fleet_at_cached(ifc.PROVENANCE_MIGRATION)
     rows = chunks_repo.build_chunk_rows(
         org=live.org,
         namespace=live.namespace,
@@ -2134,6 +2164,9 @@ async def _recut_rows(
         embedding_dim=embedder.dim,
         now=datetime.now(UTC).replace(tzinfo=None),
         author={c: str(getattr(live, c)) for c in datasets_repo.AUTHOR},
+        author_kinds=(
+            provenance.chunk_author_kinds(ranges, turn_map, live.author_kind) if refine else None
+        ),
     )
     return rows, chunks[0].content_class
 

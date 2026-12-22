@@ -13517,6 +13517,64 @@ in ClickHouse as before.
      the mixed-version gate checks that N-1 answers `search.query` without a `catalog`
      section and a `catalog://` address as `found: false` (`catalog_section_across`).
 
+613. **Who wrote a passage and how its writer knows it** (`331_provenance_columns.sql`;
+     `ifc.PROVENANCE_MIGRATION`): the migration adds `author_kind` to `loom.documents`,
+     `loom.chunks`, `loom.knowledge_ingestions` and `loom.document_drafts`,
+     `evidence_class` to `loom.documents`, `loom.document_drafts`, `loom.memory` and
+     `loom.memory_versions` (with the insert trigger's query), and `exclude_authors` to
+     `loom.knowledge_source_controls`, every one with a default N-1 reads past. N
+     decides a kind or a class only once `machines.fleet_at_cached` says every live
+     replica runs the migration: N-1 rewrites a Postgres head, a memory row or a queued
+     job without the keys it does not know, so a value written before the gate would be
+     lost. A write reads the gate once. Until it holds, new text stores '', and a write
+     that keeps a document's text, an update and a restated memory keep what the row
+     holds. Under the Postgres authority N's document heads carry both keys, '' before
+     the gate: N-1 reads a head's keys by name and passes over the two, its rewrite of a
+     head drops them, which loses nothing then, and a head without them reads as ''. N
+     writes the keys rather than leaving them out: a row without them would carry the
+     replaced version's kind and class to new text (`server/core/rmt_carry.py`). An
+     ingestion takes the kind decided when its job was queued, '' for a job N-1 queued
+     or saved. A draft keeps its writer's kind and declared class, and its publication
+     stores them; a draft saved before the gate, by either build, holds '', and its
+     publication past the gate stores its writer's kind and no class. An admin's
+     `exclude_authors` on `knowledge.source.update` waits for the same gate and answers
+     503 `OVERLOADED` (`reason: "rollout_incomplete"`) until it holds. Every source
+     reads the column default, `['answer_app']`, and N applies a source's list only from
+     the same gate, so before it N copies the posts marked `loom_answer` as N-1 does:
+     two builds taking turns on a source never rewrite each other's copies of a thread.
+     A copy the list empties is removed with the cause `excluded_author`, which only a
+     build past the gate writes, so no N-1 meets it in a removal record or a
+     `knowledge.restore` answer. N-1 serves no `author_kind` on a hit, no provenance on
+     `knowledge.get` and no `evidence_class` on `memory.get`, which clients read as '';
+     it answers `machine_authored`, `author_kind` and `evidence_class` on a request in
+     `ignored_args`, ranking as `include` does. N fences the MCP text of an imported or
+     external item, and the structured result for a client whose model reads it, on
+     every schema profile, and N-1 does neither. A rollback leaves the columns.
+     Under the ClickHouse authority N-1 carries them, as every column it does not know,
+     from the newest stored version onto each version of a document or a memory it writes
+     (`rmt_carry`), new text included: after the roll forward, a person's edit N-1 stored
+     of a document an agent wrote still reads `author_kind = 'agent'` with the old
+     `evidence_class`, so `knowledge.get` cuts it whole under `exclude` and the dashboard
+     shows it as agent text, until a write past the gate changes its text; the chunks N-1
+     wrote hold '' and rank as a person's. A memory N-1 rewrote keeps the class of the
+     value it replaced. Under the Postgres authority N-1's rewrite of a document head or
+     a memory row drops both keys, which then read as ''. N-1 carries no column of
+     `loom.knowledge_source_controls`, which no build registers for `rmt_carry`: each
+     controls row N-1 writes (an update of a source's controls, or a retention or store
+     check change applied) resets `exclude_authors` to `['answer_app']`, as rule 573
+     resets the secret policy. After the roll forward N applies that list until an admin
+     sets the source's list again: the copies it writes hold the messages of the member
+     and bot ids the list named, and a source whose list an admin had cleared leaves the
+     posts marked `loom_answer` out again, removing a copy only such posts wrote with the
+     cause `excluded_author`. Registering the table in N would not change this: the carry
+     runs in the build that writes the row.
+     `tests/unit/test_provenance_author_kind.py`,
+     `tests/unit/test_memory_evidence_class.py` and
+     `tests/integration/test_provenance.py` check the gate; the mixed-version gate
+     checks that N stores no kind and no class while N-1 serves, that each build reads
+     and writes over the other's text, and that N stores both once N-1 stops
+     (`provenance_waits_for_the_fleet`).
+
 613. **Link patterns and revisions of a spec** (no migration; `link_patterns` in the
      `server_features` of every `knowledge.source.worker.claim` answer, `qualify_revision`
      in a claim's `features` and `revision` in a turn's `qualify`; `link_pattern`,
@@ -13666,6 +13724,12 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   (`person_sources_wait_for_the_fleet`, rule 607; skipped where the base build has the
   gate; the listing noted, not judged, where the base build runs no keep-out of upstream
   ids);
+- while a base build without the provenance columns serves, a document and a memory this
+  build writes with an evidence class store no author kind and no class; the base build
+  reads both and writes over them, and this build reads that text with neither; once the
+  base build stops, this build stores its writer's kind and the class, and the base
+  build, started again, reads that text (`provenance_waits_for_the_fleet`, rule 613;
+  skipped where the base build has the migration);
 - a report filed through this build that cites a schema check's result is served by
   this build with the reference, and this build takes more evidence on it; a base build
   that does not know the reference kind serves the report without the reference and

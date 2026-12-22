@@ -53,14 +53,13 @@ from server.auth.sharing import is_collection
 from server.auth.single_user import acting_subject
 from server.clients._checked_access import Credential
 from server.code.domain.index.remote import written_ref
-from server.core import ch, governance_journal, leases, pg, request_work, rmt_carry
+from server.core import ch, governance_journal, ifc, leases, pg, request_work, rmt_carry
 from server.core.caller_regex import compile_caller_regex
 from server.core.ch import sequential_reads
-from server.core.ch_errors import is_passing_state, no_answer
+from server.core.ch_errors import retry_may_pass
 from server.core.datetimes import as_aware_utc, naive_utc_now_ms, utc_now
 from server.core.diagnostics import private_work
 from server.core.errors import (
-    BACKEND_NOT_NOW,
     AuthInsufficientError,
     BackendUnavailableError,
     BadConfigError,
@@ -1969,21 +1968,41 @@ async def _add_shared(
     )
     if input.dry_run:
         return out
+    await _land_add(src, controls, rules, card_sent, initial, private=bool(private))
+    catalog_admin.start_index(src)
+    return out
+
+
+async def _land_add(
+    src: KnowledgeSource,
+    controls: tuple[controls_domain.Controls, str] | None,
+    rules: list[Rule],
+    card_sent: dict[str, Any],
+    initial: dict[str, Any],
+    *,
+    private: bool,
+) -> None:
+    """Writes the checked new source `src` under its namespace's sources lease: its
+    state, controls, rules and card before its row goes active, once the checks the
+    probe ran outside the lease hold again. `initial` is its first state detail."""
+    from server.knowledge.app import slack_sources  # it imports this module
+
+    org, namespace, name = src.org, src.namespace, src.name
     # Made before the lease, which making it takes: a mirrored source's channels start
     # under the mirror, so no channel's name is written in the namespace row.
     mirror = await _mirror_for_add(src)
-    async with sources_lease(input.org, input.namespace):
+    async with sources_lease(org, namespace):
         # Under the lease nothing else writes this namespace's sources, so the checks
         # hold until the insert: the probe took seconds and ran outside it.
         # A namespace deleted during the probe (code.repo.remove deletes its own) has
         # retired its sources under this lease; the add must not land after it.
         with sequential_reads():
-            await _require_source_namespace(input.org, input.namespace)
-            await _require_no_erasure(input.org, input.namespace)
-        await _require_free(input.org, input.namespace, name)
-        if kind == "slack":
+            await _require_source_namespace(org, namespace)
+            await _require_no_erasure(org, namespace)
+        await _require_free(org, namespace, name)
+        if src.kind == "slack":
             await slack_sources.require_one_audience(
-                input.org, input.namespace, config["team_id"], private=bool(private), name=name
+                org, namespace, src.config["team_id"], private=private, name=name
             )
         card_changes = await catalog_admin.add_card_changes(src, card_sent) if card_sent else {}
         # A new source starts with a full listing, never on the stamp an earlier
@@ -1991,16 +2010,11 @@ async def _add_shared(
         # starts with its channels' entries and the copy of its config.
         if mirror:
             await store.write_state(
-                input.org,
-                mirror,
-                src.source_id,
-                source_id=src.source_id,
-                state_value="",
-                detail=initial,
+                org, mirror, src.source_id, source_id=src.source_id, state_value="", detail=initial
             )
         await store.write_state(
-            input.org,
-            input.namespace,
+            org,
+            namespace,
             name,
             source_id=src.source_id,
             state_value="",
@@ -2011,8 +2025,6 @@ async def _add_shared(
         if card_changes:
             await catalog_admin.insert_add_card(src, card_changes)
         await store.insert_source(src)
-    catalog_admin.start_index(src)
-    return out
 
 
 async def _mirror_for_add(src: KnowledgeSource) -> str:
@@ -2583,29 +2595,36 @@ async def _update(
     )
 
 
-_SCREENING_FIELDS = frozenset({"secret_policy", "secret_allow_patterns"})
+_SCREENING_FIELDS = frozenset({"secret_policy", "secret_allow_patterns", "exclude_authors"})
 
 
 async def _set_screening(
     src: KnowledgeSource, input: KnowledgeSourceUpdateInput
 ) -> KnowledgeSourceUpdateOutput:
-    """Set the source's secret policy and allow patterns, for a namespace administrator,
-    sent with no other change, once every live replica screens with them (503
-    `rollout_incomplete` before: an older build's controls write would drop them). Each
-    pattern compiles under RE2's bound (422 naming what RE2 refused). Written into the
+    """Set the source's secret policy, allow patterns and excluded authors (a chat source's
+    alone: 422 for another kind), for a namespace administrator, sent with no other change,
+    once every live replica screens with them and, for the authors, stores author kinds
+    (503 `rollout_incomplete` before: an older build's controls write would drop them).
+    Each pattern compiles under RE2's bound (422 naming what RE2 refused). Written into the
     source's controls under the sources lease, its other controls carried; a value the
     source already holds writes nothing."""
     from server.knowledge.app import source_controls  # it imports this module
 
     if other := sorted(catalog_admin.sent_fields(input) - _SCREENING_FIELDS):
         raise ValidationError(
-            "secret_policy and secret_allow_patterns are set in their own call: send them "
-            f"without {', '.join(other)}",
+            "secret_policy, secret_allow_patterns and exclude_authors are set in their own "
+            f"call: send them without {', '.join(other)}",
             reason="screening_alone",
         )
     await _require_source_admin(input.org, input.namespace)
+    # After the role check: the refusal names the source's kind.
+    authors = None if input.exclude_authors is None else tuple(input.exclude_authors)
+    if authors is not None and src.kind not in controls_domain.AUTHORED_KINDS:
+        raise BadConfigError("exclude_authors applies to a chat source", reason="exclude_authors")
     await source_controls.require_controls_fleet()
     await screening.require_open()
+    if authors is not None:
+        await machines.require_fleet(ch.get_client(), ifc.PROVENANCE_MIGRATION)
     patterns = None if input.secret_allow_patterns is None else tuple(input.secret_allow_patterns)
     for p in patterns or ():
         compile_caller_regex(p, match_only=True, max_mem=screening.ALLOW_PATTERN_MAX_MEM)
@@ -2617,6 +2636,7 @@ async def _set_screening(
             now,
             secret_policy=now.secret_policy if input.secret_policy is None else input.secret_policy,
             secret_allow_patterns=now.secret_allow_patterns if patterns is None else patterns,
+            exclude_authors=now.exclude_authors if authors is None else authors,
         )
         if after != now:
             await source_controls.write_controls(
@@ -3234,7 +3254,8 @@ async def handle_knowledge_source_remove(
         await source_rules.require_privacy_fleet()
     # The links go first, outside the lease: a large source's retraction outlasts the
     # lease's bound on one write. It is idempotent, and a removal refused after it leaves
-    # the items to the source's next syncs (`_links_left`), as a failed retraction does.
+    # the items to the next sync turns the server runs for the source (`_links_left`), as
+    # a failed retraction does.
     with sequential_reads():
         first = await _source_to_remove(input, name)
     async with (
@@ -3289,6 +3310,7 @@ async def handle_knowledge_source_remove(
 
             await retire(src)
             await _write_removed(retired, queued)
+            await _mark_removed(src, stamp)
             await _drop_exclusions(src)
             await catalog_admin.blank_card(src)
             unsettled = await _drop_governance(src.org, src.namespace, [src])
@@ -3359,25 +3381,19 @@ async def _links_retracted(
         raise
 
 
-def _retry_may_pass(e: Exception) -> bool:
-    """What a retraction meets when the store cannot answer now: ClickHouse down, busy or
-    past the statement's deadline, a socket error, no answer from a server (`no_answer`),
-    or a state of ClickHouse's own that clears by itself (`is_passing_state`)."""
-    return isinstance(e, (*BACKEND_NOT_NOW, OSError)) or is_passing_state(e) or no_answer(e)
-
-
 async def _retract_links(src: KnowledgeSource) -> None:
     """Before anything of a removal is written: the links and aliases the source's items
-    own, tombstoned. A failure a retry may pass (`_retry_may_pass`) answers 503 and
+    own, tombstoned. A failure a retry may pass (`retry_may_pass`) answers 503 and
     leaves the source active; the pages of items the retraction finished read
     `retracted` and the rest `pending`, so the retry starts where it stopped. Until then
-    a sync that marks copies behind (`item_links_write.behind`) derives the items left
-    again at its next turn, and any other sync an item that changes upstream. Any other
-    error, such as a refused statement, raises as it is: no retry would pass it."""
+    every sync turn the server runs for the source takes up the `pending` records left
+    (`item_links_write.catch_up`); a source assigned to a worker subject runs none, and
+    its items wait for their next write. Any other error, such as a refused statement,
+    raises as it is: no retry would pass it."""
     try:
         await item_links_write.retract_source(src)
     except Exception as e:  # re-raised unless a retry may pass it; the source stays active
-        if not _retry_may_pass(e):
+        if not retry_may_pass(e):
             raise
         log.warning("links of a removed source in %s not retracted: %s", src.org, type(e).__name__)
         raise BackendUnavailableError(
@@ -3391,9 +3407,10 @@ async def _links_left(reached: Sequence[KnowledgeSource]) -> None:
     """A removal refused or failed once its retraction may have run: every `current`
     record of each source it reached marked `pending`
     (`item_links_write.mark_source_pending`). A wave that wrote one while the retraction
-    ran may hold it over tombstoned rows, and a pending record reads behind, so the
-    source's next syncs derive the item again. A failure is logged: the removal's own
-    error answers."""
+    ran may hold it over tombstoned rows, and a pending record reads behind, so the next
+    sync turns the server runs for the source derive the item again; a source assigned
+    to a worker subject runs none, and its items wait for their next write. A failure is
+    logged: the removal's own error answers."""
     for src in reached:
         try:
             await item_links_write.mark_source_pending(src)
@@ -3408,12 +3425,39 @@ async def _links_left(reached: Sequence[KnowledgeSource]) -> None:
 LATE_RETRACT_SHARE = 0.9  # not a setting: a bound inside one write
 
 
+async def _mark_removed(src: KnowledgeSource, at: datetime) -> None:
+    """Once the registry row is retired: the removal's mark in the source's sync state
+    (`domain.REMOVAL_MARK`, its id and `at`), the only cause the governance pass's link
+    repair reads. Under the sources lease, as every sync-state write: a turn writes no
+    state for a source no longer registered, and an add of the name starts a new one. A
+    failure is logged: the source is removed, and the repair leaves it alone."""
+    mark = {"source_id": src.source_id, "at": at.isoformat()}
+    try:
+        await _update_state(src, await _read_state(src), {domain.REMOVAL_MARK: mark})
+    except Exception as e:  # noqa: BLE001 — the source is retired; unmarked, the repair leaves what a late wave wrote
+        log.warning("a removed source in %s not marked: %s", src.org, type(e).__name__)
+
+
+async def mark_removal_done(src: KnowledgeSource, at: datetime) -> None:
+    """The governance pass's link repair left removed `src` holding no item, under its
+    turn lease: `done_at` on the removal's mark, so later passes skip it. Under the
+    namespace's sources lease, as every sync-state write; nothing when the state no
+    longer carries this source's mark."""
+    async with sources_lease(src.org, src.namespace):
+        state = await _read_state(src)
+        if domain.removal_mark(state.get("detail", ""), src.source_id) is None:
+            return
+        mark = domain.json_object(state["detail"])[domain.REMOVAL_MARK]
+        await _update_state(src, state, {domain.REMOVAL_MARK: {**mark, "done_at": at.isoformat()}})
+
+
 async def _retract_late_links(src: KnowledgeSource) -> None:
     """Once the registry row is retired: what a sync turn still running wrote after the
     first retraction, tombstoned, within `LATE_RETRACT_SHARE` of what is left of the
     lease's block (`item_links_write.retract_late`). A derive that writes after this reads
     the source retired and retracts its own rows. A failure, a cut pass included, is
-    logged: the source is removed."""
+    logged: the source is removed, and for a day after the governance pass retracts what
+    it left (`source_governance._retired_links`)."""
     try:
         await item_links_write.retract_late(src, share=LATE_RETRACT_SHARE)
     except Exception as e:  # noqa: BLE001 — the source is retired; a derive's own check retracts what a late wave wrote
@@ -4280,13 +4324,16 @@ def _card_audit(input: KnowledgeSourceAddInput | KnowledgeSourceUpdateInput) -> 
 
 
 def _screening_audit(input: KnowledgeSourceUpdateInput) -> dict[str, Any]:
-    """The secret policy a call set and how many allow patterns, never the patterns: an
-    identifier a pattern names may be one the source's documents hold."""
+    """The secret policy a call set and how many allow patterns and excluded authors,
+    never the patterns or the ids: an identifier a pattern names may be one the source's
+    documents hold, and an author id names a person."""
     out: dict[str, Any] = {}
     if input.secret_policy is not None:
         out["secret_policy"] = input.secret_policy
     if input.secret_allow_patterns is not None:
         out["secret_allow_pattern_count"] = len(input.secret_allow_patterns)
+    if input.exclude_authors is not None:
+        out["exclude_author_count"] = len(input.exclude_authors)
     return out
 
 
@@ -4454,6 +4501,7 @@ __all__ = [
     "document_address",
     "document_addresses_in",
     "failing_sources",
+    "mark_removal_done",
     "notice_waiting_sources",
     "retire_sources_of",
     "request_full_sync",

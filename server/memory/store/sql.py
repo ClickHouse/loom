@@ -133,7 +133,7 @@ _MEMORY_FINAL_PROJECTION = f"""
             source_resource_id, content_sha256,
             files, concepts,
             verified_by, verified_at, verified_sha256,
-            sensitivity, actor, source_class,
+            sensitivity, actor, source_class, evidence_class,
             grounding, evidence,
             lock_mode, lock_reason, lock_until, locked_by, locked_at,
             on_expire, expire_reason, capture_origin, capture_sha256, client_op_id

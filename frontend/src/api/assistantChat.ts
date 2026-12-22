@@ -120,6 +120,32 @@ export function supportOf(raw: unknown): Support {
   return typeof raw === "string" && SUPPORTS.includes(raw) ? (raw as Support) : "unchecked";
 }
 
+/** How an answer ran, as the panel shows it (`loom.done`, server/assistant/app/completion.py):
+ *  its cost, null when unknown (never 0 for unknown), how sure that cost is, and how long
+ *  it took. */
+export interface Completion {
+  costUsd: number | null;
+  costStatus: "reported" | "estimated" | "unknown";
+  durationMs: number;
+}
+
+/** `v` when it is a finite number of zero or more, else null. */
+export const amountOf = (v: unknown): number | null =>
+  typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : null;
+
+/** The completion `loom.done` carried; null when it holds no time. A cost with a status this
+ *  dashboard does not know, or none, reads as unknown. */
+export function completionOf(raw: unknown): Completion | null {
+  if (!isRecord(raw)) return null;
+  const durationMs = amountOf(raw.duration_ms);
+  if (durationMs === null) return null;
+  const cost = amountOf(raw.cost_usd);
+  const status = raw.cost_status === "reported" || raw.cost_status === "estimated" ? raw.cost_status : null;
+  return cost !== null && status
+    ? { costUsd: cost, costStatus: status, durationMs }
+    : { costUsd: null, costStatus: "unknown", durationMs };
+}
+
 export interface ChatHandlers {
   /** Each piece of the answer's text, in order. */
   onText: (text: string) => void;
@@ -138,6 +164,9 @@ export interface ChatHandlers {
   /** The answer's text is complete and its citations are being checked (`loom.text_done`;
    *  a server that sends none goes straight to `onCitations`). */
   onTextDone?: () => void;
+  /** How the answer ran, once its checks passed (`loom.done`; a server that sends none
+   *  never calls it). */
+  onDone?: (completion: Completion) => void;
 }
 
 function citationOf(raw: unknown): Citation | null {
@@ -200,6 +229,11 @@ function readEvent(data: string, on: ChatHandlers, requestId: string): boolean {
   }
   if (chunk.object === "loom.text_done") {
     on.onTextDone?.();
+    return false;
+  }
+  if (chunk.object === "loom.done") {
+    const completion = completionOf(chunk.completion);
+    if (completion) on.onDone?.(completion);
     return false;
   }
   const choices = Array.isArray(chunk.choices) ? chunk.choices : [];

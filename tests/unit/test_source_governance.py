@@ -495,6 +495,9 @@ class _Budget:
     def exhausted(self) -> bool:
         return len(self.w.turn_leases) - self.base >= self.n
 
+    def phase(self, share_left: float) -> _Budget:
+        return self  # the removed sources' links step, which reads no link row here
+
 
 def test_a_pass_out_of_budget_is_behind_and_the_next_starts_where_it_stopped(
     w: GovWorld, monkeypatch: pytest.MonkeyPatch
