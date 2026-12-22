@@ -60,7 +60,8 @@ class ValidationError(LoomServerError):
     answers it with `reason` `supersedes_proposed` for `supersedes` sent with stage
     `proposed`. `erasure.request` answers it with `reason` `preview_mismatch` for a
     speaker scope whose `preview_sha256` is not the hash of its preview's record with its
-    selection, or whose selection names a document the preview did not list: build the
+    selection, whose selection names a document the preview did not list, or whose
+    `mirrors` names a mirror that is no live mirror of a namespace of the scope: build the
     request from the preview answer and send it unchanged. `erasure.speaker_preview`
     answers it with `reason` `preview_org_too_large` for `["*"]` over more namespaces with
     meetings or chats than `erasure_preview_org_max_namespaces` in the caller's view,
@@ -166,7 +167,15 @@ class ValidationError(LoomServerError):
     read: the same answer whether the source does not exist or sits where the caller
     cannot read. `search.query` answers it with `reason` `sources_without_section` and
     `field` for `sources` or `kinds` sent with `sections` that hold no section they
-    filter (`knowledge`, or the live sources)."""
+    filter (`knowledge`, or the live sources).
+    `insights.query` answers it with `reason` `limit_exceeded` (`field` `doc_sets`) for
+    more document sets than `insights_doc_sets_max`, and with a search's refusals of a
+    set's fields (its `limit_exceeded` and `unknown_source` for `sources` and `kinds`
+    among them) with the set's `name`; with `DocSetRefusedError` and `name`, `reason`
+    `doc_set_unsupplied` for a statement that reads `docs_<name>` after FROM or JOIN while
+    `doc_sets` names no such set, `doc_set_unreferenced` for a set the statement never
+    reads that way, and `doc_set_no_word` for a set whose `query` holds no letter or
+    digit."""
 
     code = "VALIDATION_FAILED"
     status_code = 422
@@ -312,6 +321,15 @@ class LimitExceededError(ValidationError):
             limit=limit,
             sent=sent,
         )
+
+
+class DocSetRefusedError(ValidationError):
+    """422 `VALIDATION_FAILED` — an `insights.query` whose `doc_sets` and statement do not
+    match, or whose set cannot be read as sent: `reason` says which, `name` names the
+    set. Fix the set or the statement as the message says."""
+
+    def __init__(self, message: str, *, reason: str, name: str) -> None:
+        super().__init__(message, reason=reason, name=name)
 
 
 # The refusal of a source name a search cannot read. It never holds the name sent, so an
@@ -1482,7 +1500,8 @@ class OverloadedError(LoomServerError):
     query shares, used up; the lock or lease: a sibling held it past its wait; the matchers:
     the org's share of them stayed busy, and the write is refused rather than stored
     unchecked; a conversation compaction: writes to the thread's embeddings kept landing;
-    insights.query while its replica's probe has no answer from ClickHouse; a
+    insights.query while its replica's probe has no answer from ClickHouse, or, with
+    `doc_sets`, before the probe found the form a document set takes (`retry_after_s` 5); a
     document source a build without items cannot read, while such a build may still serve; a
     source another write changed during an update's or a rotate's probe;
     `knowledge.corrections.open` while a live replica lacks the corrections table
@@ -1496,9 +1515,11 @@ class OverloadedError(LoomServerError):
     review rule checks while the namespace's rule cannot be read (`retry_after_s` 1); a
     session erasure or `conversation.delete` while a live replica lacks the session scope
     (`retry_after_s` 30); a speaker erasure while a live replica lacks the speaker scope or
-    the read receipts' person columns and private store (`reason: "rollout_incomplete"`,
-    `retry_after_s` 30); an erasure request with a `reference` while
-    a live replica lacks the speaker scope (`retry_after_s` 30); a `conversation.delete`
+    the read receipts' person columns and private store, or, for one that names an upstream
+    id or a mirror line or accepts a passage removed since the preview, a build that strips
+    code rows, rewrites mirror copies and purges such a passage's copies (`reason:
+    "rollout_incomplete"`, `retry_after_s` 30); an erasure request with a `reference`
+    while a live replica lacks the speaker scope (`retry_after_s` 30); a `conversation.delete`
     while the caller has three session deletes unfinished (`retry_after_s` 60); a write of a
     knowledge document whose source's claim another write held past its 10 s wait (`reason:
     "source_busy"`, `retry_after_s` 2; nothing was written); a `knowledge.grep` call while
@@ -2021,7 +2042,9 @@ class AnalysisUnavailableError(LoomServerError):
     replica's key or password. Only an operator's fix ends
     it, so it is not retried: `loom doctor` names the cause and the fix. A
     replica whose probe has no answer from ClickHouse, or a ClickHouse short
-    of memory, answers OVERLOADED instead."""
+    of memory, answers OVERLOADED instead. A call with `doc_sets` answers it
+    too where the analyst user reads neither form a document set takes
+    (health finding `analysis_doc_sets_unavailable`)."""
 
     code = "ANALYSIS_UNAVAILABLE"
     status_code = 503

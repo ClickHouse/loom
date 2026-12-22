@@ -27,7 +27,9 @@ class Hydrated:
     row: dict[str, Any]
 
 
-def _family(item: Admitted) -> tuple[str, str]:
+def served_family(item: Admitted) -> tuple[str, str]:
+    """The document an admitted copy is served as: the namespace that reads it and the
+    copy's address without its source suffix, so the copies of one item count once."""
     return item.namespace, item.candidate["source_uri"].rsplit("#", 1)[0]
 
 
@@ -178,7 +180,7 @@ async def _first_admitted(
         for item in await check(batch, chunks=True):
             if not plan.discoverable(item):
                 continue  # a fetch by address still serves it
-            family = _family(item)
+            family = served_family(item)
             key = (*family, int(item.candidate["chunk_idx"]))
             if after is not None:
                 dated_at = parse_iso_dt(item.candidate.get("dated_at"))

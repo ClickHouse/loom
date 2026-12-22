@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -1449,6 +1450,136 @@ def test_n_waits_for_health_to_name_the_rolled_back_build(
     monkeypatch.setattr(mixed_version.httpx, "get", health)
     assert case.run() == []
     assert len(reads) >= 4 and reads[-1] - reads[0] <= mixed_version.SETTLE_S
+
+
+_PERSON_ROLLOUT = (503, {"code": "OVERLOADED", "retry_after_s": 30, "reason": "rollout_incomplete"})
+_ACCEPTED: tuple[int, dict[str, object]] = (200, {})
+_KEEP_OUT_UIDS = "296_keep_out_upstream_ids.sql"
+
+
+@pytest.mark.parametrize(
+    ("carried", "answers", "read", "failures"),
+    [
+        # Refused beside N-1, and once more until N-1's stop row lands.
+        pytest.param(
+            (_KEEP_OUT_UIDS,), [_PERSON_ROLLOUT] * 2 + [_ACCEPTED], {}, 0, id="waits-for-the-fleet"
+        ),
+        pytest.param((_KEEP_OUT_UIDS,), [_ACCEPTED], {}, 1, id="accepted-beside-n-1"),
+        pytest.param(
+            (_KEEP_OUT_UIDS,),
+            [(503, {**_PERSON_ROLLOUT[1], "reason": "busy"}), _ACCEPTED],
+            {},
+            1,
+            id="another-reason",
+        ),
+        pytest.param(
+            (_KEEP_OUT_UIDS,), [_PERSON_ROLLOUT, _ACCEPTED], {"entries": "1"}, 1, id="entry-refused"
+        ),
+        pytest.param((_KEEP_OUT_UIDS,), [_PERSON_ROLLOUT], {}, 1, id="refused-once-n-1-stops"),
+        pytest.param(
+            (_KEEP_OUT_UIDS,), [_PERSON_ROLLOUT, _ACCEPTED], {"uids": [0]}, 1, id="no-uid-hash"
+        ),
+        pytest.param(
+            (_KEEP_OUT_UIDS,), [_PERSON_ROLLOUT, _ACCEPTED], {"listed": []}, 1, id="base-lists-none"
+        ),
+        pytest.param(
+            (_KEEP_OUT_UIDS,), [_PERSON_ROLLOUT, _ACCEPTED], {"rollback": "0"}, 1, id="check-misses"
+        ),
+        pytest.param((), [_PERSON_ROLLOUT, _ACCEPTED], {}, 0, id="base-before-uid-keep-out"),
+        pytest.param(("327_person_erasure_sources_gate.sql",), [_ACCEPTED], {}, 0, id="base-gated"),
+    ],
+)
+def test_n_accepts_a_person_erasure_by_upstream_id_once_n_1_stops_and_n_1_serves_its_entry(
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+    carried: tuple[str, ...],
+    answers: list[tuple[int, dict[str, object]]],
+    read: dict[str, Any],
+    failures: int,
+) -> None:
+    """Fails when N accepts a person erasure whose scope names an upstream id beside a
+    replica of a base build without the gate migration, refuses it otherwise than 503
+    `OVERLOADED` `rollout_incomplete` with a 30-second retry, or writes a keep-out entry;
+    when N does not accept it within REOPEN_WAIT_S of N-1's stop, or its saga writes no
+    entry holding the upstream id's hash within ENTRY_WAIT_S; and, N-1 started again,
+    when the runbook's rollback check counts no such entry or a base build that runs the
+    keep-out of upstream ids does not list it with its one id. The request is built from
+    N's preview of the scenario's own namespace, the upstream id added; nothing is asked
+    beside a base build that carries the gate. The last of `answers` and of the hash
+    counts read repeats."""
+    migrations = tmp_path / "schemas" / "migrations"
+    migrations.mkdir(parents=True)
+    for name in carried:
+        (migrations / name).write_text("SELECT 1;\n")
+    clock = ManualClock()
+    monkeypatch.setattr(mixed_version, "time", clock)
+    monkeypatch.setattr(mixed_version, "mint", lambda _org, ns, *_a, **_kw: f"admin of {ns}")
+    queued, uids, steps = list(answers), list(read.get("uids", [1])), []
+    token = "admin of mixed-person"
+    preview = {"preview_id": "8f2c3a1e-0000-4000-8000-000000000001", "preview_sha256": "ab" * 32}
+
+    def call(build: str, op: str, body: dict[str, object], sent: str) -> dict[str, object]:
+        assert sent == token
+        if op == "erasure.speaker_preview":
+            assert build == "N" and body["namespaces"] == ["mixed-person"]
+            steps.append("preview")
+            return preview
+        assert (build, op) == ("N-1", "erasure.suppressions_list")
+        assert body == {"org": "org", "namespace": "mixed-person"}
+        steps.append("list")
+        listed = read.get("listed", [1])
+        return {"entries": [{"identifiers": {"upstream_ids": n}} for n in listed]}
+
+    def answer(
+        build: str, op: str, body: dict[str, object], sent: str
+    ) -> tuple[int, dict[str, object]]:
+        assert (build, op, sent) == ("N", "erasure.request", token)
+        scope = json.loads(str(body["scope_value"]))
+        assert scope["preview_id"] == preview["preview_id"]
+        assert scope["identifiers"]["upstream_ids"] == ["github:gate-person"]
+        assert body["preview_sha256"] == preview["preview_sha256"]
+        steps.append("request")
+        return queued.pop(0) if len(queued) > 1 else queued[0]
+
+    def sql(_port: int, query: str, params: dict[str, str] | None = None) -> str:
+        if query == mixed_version.UID_ROLLBACK_CHECK:
+            assert params is None
+            steps.append("rollback")
+            return str(read.get("rollback", "1"))
+        assert "loom.speaker_suppressions" in query and params == {"org": "org"}
+        if "uid_sha256" in query:
+            steps.append("uids")
+            return str(uids.pop(0) if len(uids) > 1 else uids[0])
+        steps.append("entries")
+        return str(read.get("entries", "0"))
+
+    monkeypatch.setattr(mixed_version, "sql", sql)
+    base = SimpleNamespace(
+        tree=tmp_path, stop=lambda: steps.append("stop"), start=lambda: steps.append("start")
+    )
+    scenario = object.__new__(mixed_version.Scenario)
+    scenario.builds = {"N-1": base}  # type: ignore[dict-item]
+    scenario.org, scenario.failures, scenario.ch_port = "org", [], 0
+    scenario.call = call  # type: ignore[method-assign]
+    scenario.answer = answer  # type: ignore[method-assign]
+    scenario.person_sources_wait_for_the_fleet()
+    assert len(scenario.failures) == failures, scenario.failures
+    if "327_person_erasure_sources_gate.sql" in carried:
+        assert steps == []
+        return
+    assert steps[:4] == ["preview", "request", "entries", "stop"]
+    assert steps.count("start") == 1
+    assert clock.t <= mixed_version.REOPEN_WAIT_S + mixed_version.ENTRY_WAIT_S + 3
+    held = answers[-1] == _ACCEPTED and read.get("uids", [1])[-1] > 0
+    tail = ["start", "rollback", *(["list"] if _KEEP_OUT_UIDS in carried else [])]
+    assert steps[steps.index("start") :] == (tail if held else ["start"])
+
+
+def test_the_gate_runs_the_runbooks_rollback_check() -> None:
+    """Fails when the gate's rollback check is not the query the upgrade runbook gives
+    operators before a rollback below the keep-out of upstream ids."""
+    page = (mixed_version.ROOT / "docs" / "operations" / "upgrades.md").read_text()
+    assert f"```sql\n{mixed_version.UID_ROLLBACK_CHECK}\n```" in page
 
 
 def test_each_build_promotes_a_fact_the_other_s_shared_copy_does_not_refuse(tmp_path) -> None:

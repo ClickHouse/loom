@@ -1646,6 +1646,12 @@ type DiscussionHit = wire.DiscussionHit
 // DiscussionParticipant is a model used by Loom operations.
 type DiscussionParticipant = wire.DiscussionParticipant
 
+// DocSetReport is a model used by Loom operations.
+type DocSetReport = wire.DocSetReport
+
+// DocSetSpec is a model used by Loom operations.
+type DocSetSpec = wire.DocSetSpec
+
 // DocumentChecksHeld is a model used by Loom operations.
 type DocumentChecksHeld = wire.DocumentChecksHeld
 
@@ -5590,6 +5596,12 @@ type SpeakerPreviewNamespace = wire.SpeakerPreviewNamespace
 
 // SpeakerQuotingDecision is a model used by Loom operations.
 type SpeakerQuotingDecision = wire.SpeakerQuotingDecision
+
+// SpeakerReceiptID is a model used by Loom operations.
+type SpeakerReceiptID = wire.SpeakerReceiptID
+
+// SpeakerReceiptMirror is a model used by Loom operations.
+type SpeakerReceiptMirror = wire.SpeakerReceiptMirror
 
 // SpeakerResolved is a model used by Loom operations.
 type SpeakerResolved = wire.SpeakerResolved
@@ -15072,6 +15084,7 @@ var appliedFieldOperations = map[string][]appliedField{
 	"decision.record":                        {{"depends_on", ""}, {"supersedes", ""}},
 	"erasure.list":                           {{"person_email", ""}},
 	"facts.traverse":                         {{"closure", ""}},
+	"insights.query":                         {{"doc_sets", "doc_sets"}},
 	"namespace.register":                     {{"archived_down_rank_factor", ""}, {"archived_on", ""}, {"attribution_opt_out_add", ""}, {"attribution_opt_out_remove", ""}, {"classification", "classification"}, {"document_auto_anchors", "document_rules"}, {"document_repo", "document_rules"}, {"document_review", "document_rules"}, {"dry_run", ""}, {"link_suggestions", ""}, {"preferred_namespaces", ""}, {"protected_prefixes", "document_rules"}},
 	"namespace.list_mine":                    {{"include_review_counts", ""}},
 	"namespace.register_ontology":            {{"code_refs", ""}, {"transitive", ""}, {"usage_notes", ""}},

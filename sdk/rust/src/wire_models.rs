@@ -2935,6 +2935,7 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
     ("decision.record", &[("depends_on", ""), ("supersedes", "")]),
     ("erasure.list", &[("person_email", "")]),
     ("facts.traverse", &[("closure", "")]),
+    ("insights.query", &[("doc_sets", "doc_sets")]),
     (
         "namespace.register",
         &[
@@ -38715,6 +38716,32 @@ pub struct SourceWithoutReader {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct SpeakerReceiptId {
+    pub kind: String,
+    pub id_sha256: String,
+    pub step: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum SpeakerReceiptMirrorChoice {
+    #[serde(rename = "include")]
+    Include,
+    #[serde(rename = "leave")]
+    Leave,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct SpeakerReceiptMirror {
+    pub code: String,
+    pub choice: SpeakerReceiptMirrorChoice,
+    #[serde(default = "default_speaker_receipt_mirror_count")]
+    pub count: Option<Integer>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct ErasureStatusOutput {
     pub found: bool,
     pub erasure_id: String,
@@ -38784,6 +38811,26 @@ pub struct ErasureStatusOutput {
     pub name_only_not_erased: Option<Integer>,
     #[serde(default = "default_erasure_status_output_deleted_documents_purged")]
     pub deleted_documents_purged: Option<Integer>,
+    #[serde(default = "default_erasure_status_output_copies_purged")]
+    pub copies_purged: Option<Integer>,
+    #[serde(default = "default_erasure_status_output_already_removed")]
+    pub already_removed: Option<Integer>,
+    #[serde(default = "default_erasure_status_output_left_out")]
+    pub left_out: Option<Integer>,
+    #[serde(default = "default_erasure_status_output_code_rows_stripped")]
+    pub code_rows_stripped: Option<Integer>,
+    #[serde(default = "default_erasure_status_output_matched_ids")]
+    pub matched_ids: Option<Vec<SpeakerReceiptId>>,
+    #[serde(default = "default_erasure_status_output_mirror_lines")]
+    pub mirror_lines: Option<Vec<SpeakerReceiptMirror>>,
+    #[serde(default = "default_erasure_status_output_upstream_holders")]
+    pub upstream_holders: Option<Vec<String>>,
+    #[serde(default = "default_erasure_status_output_held_outside")]
+    pub held_outside: Option<Vec<String>>,
+    #[serde(default = "default_erasure_status_output_unattributed")]
+    pub unattributed: Option<String>,
+    #[serde(default = "default_erasure_status_output_scope_sentence")]
+    pub scope_sentence: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -42675,6 +42722,33 @@ pub struct AnalysisColumn {
     pub r#type: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum DocSetReportForm {
+    #[serde(rename = "external")]
+    External,
+    #[serde(rename = "parameter")]
+    Parameter,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct DocSetReport {
+    pub name: String,
+    #[serde(default = "default_doc_set_report_documents")]
+    pub documents: Integer,
+    #[serde(default = "default_doc_set_report_from_mirrors")]
+    pub from_mirrors: Integer,
+    #[serde(default = "default_doc_set_report_form")]
+    pub form: DocSetReportForm,
+    #[serde(default = "default_doc_set_report_truncated")]
+    pub truncated: bool,
+    #[serde(default = "default_doc_set_report_cut")]
+    pub cut: Option<Cut>,
+    #[serde(default = "default_doc_set_report_resolve_ms")]
+    pub resolve_ms: Integer,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct InsightsQueryOutput {
@@ -42688,6 +42762,195 @@ pub struct InsightsQueryOutput {
     pub truncated: bool,
     #[serde(default = "default_insights_query_output_sql_digest")]
     pub sql_digest: String,
+    #[serde(default = "default_insights_query_output_doc_sets")]
+    pub doc_sets: Vec<DocSetReport>,
+    #[serde(default = "default_insights_query_output_statement")]
+    pub statement: String,
+    #[serde(default = "default_insights_query_output_coverage")]
+    pub coverage: Option<Coverage>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum DocSetSpecMatch {
+    #[serde(rename = "any")]
+    Any,
+    #[serde(rename = "all")]
+    All,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum DocSetSpecDate {
+    #[serde(rename = "modified")]
+    Modified,
+    #[serde(rename = "created")]
+    Created,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct DocSetSpec {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub query: Option<Option<String>>,
+    #[serde(
+        rename = "match",
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub r#match: Option<DocSetSpecMatch>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub contains: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub contains_whole: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub tags: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub tags_every: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub uri_prefix: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub sources: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub kinds: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub since: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub until: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub date: Option<DocSetSpecDate>,
+}
+impl Default for DocSetSpec {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl DocSetSpec {
+    pub fn new() -> Self {
+        Self {
+            query: None,
+            r#match: None,
+            contains: None,
+            contains_whole: None,
+            tags: None,
+            tags_every: None,
+            uri_prefix: None,
+            sources: None,
+            kinds: None,
+            since: None,
+            until: None,
+            date: None,
+        }
+    }
+    pub fn query(mut self, query: impl Into<String>) -> Self {
+        self.query = Some(Some(query.into()));
+        self
+    }
+    pub fn query_null(mut self) -> Self {
+        self.query = Some(None);
+        self
+    }
+    pub fn r#match(mut self, r#match: DocSetSpecMatch) -> Self {
+        self.r#match = Some(r#match);
+        self
+    }
+    pub fn contains(mut self, contains: impl Into<String>) -> Self {
+        self.contains = Some(Some(contains.into()));
+        self
+    }
+    pub fn contains_null(mut self) -> Self {
+        self.contains = Some(None);
+        self
+    }
+    pub fn contains_whole(mut self, contains_whole: bool) -> Self {
+        self.contains_whole = Some(contains_whole);
+        self
+    }
+    pub fn tags(mut self, tags: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.tags = Some(tags.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn tags_every(mut self, tags_every: bool) -> Self {
+        self.tags_every = Some(tags_every);
+        self
+    }
+    pub fn uri_prefix(mut self, uri_prefix: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.uri_prefix = Some(uri_prefix.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn sources(mut self, sources: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.sources = Some(sources.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn kinds(mut self, kinds: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.kinds = Some(kinds.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn since(mut self, since: impl Into<String>) -> Self {
+        self.since = Some(Some(since.into()));
+        self
+    }
+    pub fn since_null(mut self) -> Self {
+        self.since = Some(None);
+        self
+    }
+    pub fn until(mut self, until: impl Into<String>) -> Self {
+        self.until = Some(Some(until.into()));
+        self
+    }
+    pub fn until_null(mut self) -> Self {
+        self.until = Some(None);
+        self
+    }
+    pub fn date(mut self, date: DocSetSpecDate) -> Self {
+        self.date = Some(date);
+        self
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -42723,6 +42986,12 @@ pub struct InsightsQueryInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
+    pub doc_sets: Option<Option<std::collections::HashMap<String, DocSetSpec>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
     pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl InsightsQueryInput {
@@ -42733,6 +43002,7 @@ impl InsightsQueryInput {
             namespace: None,
             sql: sql.into(),
             limit: None,
+            doc_sets: None,
             include_per_item: None,
         }
     }
@@ -42754,6 +43024,14 @@ impl InsightsQueryInput {
     }
     pub fn limit(mut self, limit: impl Into<Integer>) -> Self {
         self.limit = Some(limit.into());
+        self
+    }
+    pub fn doc_sets(mut self, doc_sets: std::collections::HashMap<String, DocSetSpec>) -> Self {
+        self.doc_sets = Some(Some(doc_sets));
+        self
+    }
+    pub fn doc_sets_null(mut self) -> Self {
+        self.doc_sets = Some(None);
         self
     }
     pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
@@ -126769,6 +127047,39 @@ fn default_erasure_status_output_name_only_not_erased() -> Option<Integer> {
 fn default_erasure_status_output_deleted_documents_purged() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_erasure_status_output_copies_purged() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_erasure_status_output_already_removed() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_erasure_status_output_left_out() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_erasure_status_output_code_rows_stripped() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_erasure_status_output_matched_ids() -> Option<Vec<SpeakerReceiptId>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_speaker_receipt_mirror_count() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_erasure_status_output_mirror_lines() -> Option<Vec<SpeakerReceiptMirror>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_erasure_status_output_upstream_holders() -> Option<Vec<String>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_erasure_status_output_held_outside() -> Option<Vec<String>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_erasure_status_output_unattributed() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_erasure_status_output_scope_sentence() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_suppression_identifier_counts_upstream_ids() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
@@ -127122,6 +127433,33 @@ fn default_insights_query_output_truncated() -> bool {
 }
 fn default_insights_query_output_sql_digest() -> String {
     serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_doc_set_report_documents() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_doc_set_report_from_mirrors() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_doc_set_report_form() -> DocSetReportForm {
+    serde_json::from_str("\"external\"").expect("schema default")
+}
+fn default_doc_set_report_truncated() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_doc_set_report_cut() -> Option<Cut> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_doc_set_report_resolve_ms() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_insights_query_output_doc_sets() -> Vec<DocSetReport> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_insights_query_output_statement() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_insights_query_output_coverage() -> Option<Coverage> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_sql_access_grant_user() -> Option<String> {
     serde_json::from_str("null").expect("schema default")

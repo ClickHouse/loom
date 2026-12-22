@@ -218,6 +218,24 @@ def test_the_homes_mark_a_sources_documents_where_they_live(
     assert chosen.namespaces == frozenset({"team", "team-acl", "team-closed"})
 
 
+def test_one_read_of_the_sources_selects_for_several_filters_as_resolve_does(
+    monkeypatch: pytest.MonkeyPatch, registry: list[KnowledgeSource]
+) -> None:
+    """Fails when `selectable` reads by name or kind, leaves a mirrored source unhomed, or
+    when `select` keeps other sources than `resolve` keeps, or refuses a name with other
+    bytes or suggestions."""
+    reads = _stored(monkeypatch, registry)
+    found = asyncio.run(source_filter.selectable(ORG, READABLE))
+    assert reads == [("sources", [], [])]
+    for names, kinds in ((["team-wiki", "team-docs"], ["drive"]), ([], ["drive"])):
+        picked = source_filter.select(found, sources=names, kinds=kinds)
+        assert picked == _resolve(names, kinds)
+    assert ("mirror-1", "source-id:id-restricted-docs") in picked.homes
+    with pytest.raises(ValidationError) as refused:
+        source_filter.select(found, sources=["team-wikki"], kinds=[])
+    assert refused.value.to_detail() == _refusal(["team-wikki"]).to_detail()
+
+
 def test_a_source_name_keeps_documents_only_in_its_own_namespace(
     registry: list[KnowledgeSource],
 ) -> None:
