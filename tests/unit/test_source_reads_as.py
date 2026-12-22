@@ -40,7 +40,7 @@ NO_CUT = cut_of(None)._asdict()
 
 def _row(ns: str, name: str, *labels: str) -> dict[str, Any]:
     """A row of the listing's statement, which reads back the mapping's labels alone."""
-    return {"namespace": ns, "name": name, "source_id": f"{ns}-{name}", "mapping": list(labels)}
+    return {"namespace": ns, "name": name, "source_id": f"{ns}-{name}", "labels": list(labels)}
 
 
 async def test_the_statement_cuts_the_view_and_names_sources_by_label(
@@ -161,32 +161,38 @@ async def test_the_postgres_registry_answers_the_same_rows(monkeypatch: pytest.M
         (
             '{"reads_as": {"support": ["user:a@example.com"]}}',
             {"support": ("user:a@example.com",)},
-            {"support": ()},
+            ("support",),
         ),
         # A mapping that does not read maps nothing, as a read takes it; its labels are
         # still its keys, as ClickHouse's `JSONExtractKeys` reads them.
-        ('{"reads_as": {"support": "user:a@example.com"}}', {}, {"support": ()}),
-        ('{"reads_as": ["support"]}', {}, {}),
-        ("not json", {}, {}),
-        ("", {}, {}),
+        ('{"reads_as": {"support": "user:a@example.com"}}', {}, ("support",)),
+        ('{"reads_as": ["support"]}', {}, ()),
+        ("not json", {}, ()),
+        ("", {}, ()),
     ],
 )
 async def test_the_postgres_mapping_is_the_one_a_read_takes(
     monkeypatch: pytest.MonkeyPatch,
     options: str,
     mapping: dict[str, tuple[str, ...]],
-    labels: dict[str, tuple[str, ...]],
+    labels: tuple[str, ...],
 ) -> None:
     async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
         return [{"namespace": "team", "name": "wiki", "source_id": SID, "options_json": options}]
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg, "fetch", fetch)
-    for principals, held in ((True, mapping), (False, labels)):
+    # Without the principals, the labels alone: no mapping is held.
+    for with_principals, held in ((True, mapping), (False, {})):
         rows = await pg_sources.reads_as_rows(
-            "acme", ["support"], hidden=[], readable=None, limit=10, principals=principals
+            "acme",
+            ["support"],
+            hidden=[],
+            readable=None,
+            limit=10,
+            with_principals=with_principals,
         )
-        assert rows == [MappedSource("team", "wiki", SID, held)]
+        assert rows == [MappedSource("team", "wiki", SID, labels, held)]
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
@@ -214,19 +220,19 @@ async def test_the_statement_reads_only_the_mapped_sources_the_reader_sees(tmp_p
         source("team", "broken", "{not json"),
     )
     cut: dict[str, Any] = {**CUT, "limit": 10, "ch": ch}
-    rows = await sources_store.reads_as_rows("acme", ["support"], principals=True, **cut)
+    rows = await sources_store.reads_as_rows("acme", ["support"], with_principals=True, **cut)
     # A mapping that does not read is still a row the bound counts, mapping nothing.
     held = {"support": ("user:a@example.com",)}
-    assert [(r.namespace, r.name, r.reads_as) for r in rows] == [
-        (COLLECTION, "notes", held),
-        ("team", "unread", {}),
-        ("team", "wiki", held),
+    assert [(r.namespace, r.name, r.labels, r.reads_as) for r in rows] == [
+        (COLLECTION, "notes", ("support",), held),
+        ("team", "unread", ("support",), {}),
+        ("team", "wiki", ("support",), held),
     ]
     assert all(len(r.source_id) == 36 for r in rows)
     # Without the principals, the same rows with the labels alone.
-    labels = await sources_store.reads_as_rows("acme", ["support"], principals=False, **cut)
-    assert [(r.name, r.source_id, r.reads_as) for r in labels] == [
-        (r.name, r.source_id, {"support": ()}) for r in rows
+    labels = await sources_store.reads_as_rows("acme", ["support"], with_principals=False, **cut)
+    assert [(r.name, r.source_id, r.labels, r.reads_as) for r in labels] == [
+        (r.name, r.source_id, ("support",), {}) for r in rows
     ]
 
 
@@ -433,17 +439,23 @@ async def test_one_dry_run_counts_the_first_mirrors_up_to_its_total(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when one dry run counts every mirror that maps a bot's labels, so what it
-    reads grows with the namespaces instead of stopping at a bound, or when a mirror past
-    that bound reads as holding no copy."""
+    reads grows with the namespaces instead of stopping at a bound, when a mirror past
+    that bound reads as holding no copy, or when a namespace with no target to count, its
+    targets all refused, takes one of the bound's places."""
     counted = _Counted(monkeypatch)
+    # They sort first, and their sources have no target left to count.
+    idle = ["aa0", "aa1"]
     namespaces = [f"ns{i:02d}" for i in range(source_reads_as._MIRRORS_COUNTED_MAX + 2)]
-    counted.homes = {ns: f"mirror-{ns}" for ns in namespaces}
+    counted.homes = {ns: f"mirror-{ns}" for ns in idle + namespaces}
     found = await source_reads_as.items_named(
-        "acme", {(ns, SID): ["group:support"] for ns in namespaces}
+        "acme",
+        {(ns, SID): [] for ns in idle} | {(ns, SID): ["group:support"] for ns in namespaces},
     )
     first = namespaces[: source_reads_as._MIRRORS_COUNTED_MAX]
     assert sorted(mirror for mirror, *_ in counted.asked) == [f"mirror-{ns}" for ns in first]
-    assert found == {(ns, SID): {"group:support": 9 if ns in first else None} for ns in namespaces}
+    assert found == {(ns, SID): {} for ns in idle} | {
+        (ns, SID): {"group:support": 9 if ns in first else None} for ns in namespaces
+    }
 
 
 async def test_the_dry_run_of_a_bots_labels_names_each_principal_and_marks_a_person(
@@ -464,7 +476,7 @@ async def test_the_dry_run_of_a_bots_labels_names_each_principal_and_marks_a_per
 
     async def reads_as_rows(org: str, labels: Any, **cut: Any) -> list[MappedSource]:
         read.append(cut)
-        return [MappedSource("docs", "drive", SID, mapping)]
+        return [MappedSource("docs", "drive", SID, tuple(mapping), mapping)]
 
     async def check_persons(org: str, addresses: Any) -> PersonCheck:
         asked = set(addresses)
@@ -483,7 +495,7 @@ async def test_the_dry_run_of_a_bots_labels_names_each_principal_and_marks_a_per
             "hidden": ["vault"],
             "readable": [COLLECTION],
             "limit": READS_AS_SOURCES_MAX + 1,
-            "principals": True,
+            "with_principals": True,
         }
     ]
     assert complete is True

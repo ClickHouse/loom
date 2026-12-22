@@ -367,6 +367,8 @@ async def test_a_mapping_that_adds_a_target_stores_only_with_its_dry_runs_hash(w
     dry = await w.update(mapping, dry_run=True)
     assert dry.status_code == 200, dry.text[:400]
     preview = dry.json()
+    # The group counts its copy though no row says the group exists: the count shows what
+    # the mapping opens once the source reads the group.
     assert preview["reads_as_preview"] == [
         {
             "label": "svc",

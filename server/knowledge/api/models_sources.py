@@ -2497,13 +2497,15 @@ class ReadsAsTarget(BaseModel):
     # A principal the label maps to: user:<email> or group:<name>.
     target: str
     # The source's copies whose access list names the target, as of the dry run; a bot
-    # declaring the label reads those whose list is current. 0 for a refused target; None
-    # when the copies were not counted, since the source's mirror holds more of them than
-    # one dry run reads.
+    # declaring the label reads those whose list is current, and through a group only
+    # while the source's members row of that group is current and not deleted, which the
+    # dry run does not read: the source's next read of the group can change it. 0 for a
+    # refused target; None when the copies were not counted, since the source's mirror
+    # holds more of them than one dry run reads.
     items: int | None
     # Why a user the source already maps admits nothing: `reads_as_person` for one Loom now
-    # knows as a person, `unchecked` for one whose lookup failed. Left out for a target
-    # that admits the copies counted.
+    # knows as a person, `unchecked` for one whose lookup failed. Left out for a group, and
+    # for a user that admits the copies counted.
     refused: ReadsAsRefusal | None = None
 
     @model_serializer(mode="wrap")
@@ -2601,7 +2603,9 @@ class KnowledgeSourceUpdateOutput(AudienceEcho):
         description="A reads_as dry run: each label's targets with the source's copies whose "
         "access list names each (null when its mirror is too large to count); a user target "
         "that admits nothing has items 0 and refused reads_as_person (Loom knows it as a "
-        "person) or unchecked (its lookup failed). Null for any other call.",
+        "person) or unchecked (its lookup failed). A group target's copies admit a bot only "
+        "while the source's last read of the group is recent and found it, which the dry run "
+        "does not check. Null for any other call.",
     )
     preview_sha256: str = Field(
         default="",

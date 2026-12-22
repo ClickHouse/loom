@@ -61,12 +61,17 @@ async def mapped_sources(
     if not labels:
         return NO_MAPPINGS
     rows, complete = await _mapping_rows(
-        org, labels, hidden=hidden, scope=scope, scope_params=scope_params, principals=False
+        org,
+        labels,
+        hidden=hidden,
+        scope=scope,
+        scope_params=scope_params,
+        with_principals=False,
     )
     wanted = set(labels)
     by_label: dict[str, list[tuple[str, str]]] = {}
     for row in rows:
-        for label in wanted.intersection(row.reads_as):
+        for label in wanted.intersection(row.labels):
             by_label.setdefault(label, []).append((row.namespace, row.name))
     return MappedSources(
         {label: tuple(found) for label, found in by_label.items()}, complete=complete
@@ -80,12 +85,12 @@ async def _mapping_rows(
     hidden: Sequence[str],
     scope: str,
     scope_params: dict[str, Any],
-    principals: bool,
+    with_principals: bool,
 ) -> tuple[list[MappedSource], bool]:
     """The org's active sources mapping any of `labels` within the reader's view, at most
-    READS_AS_SOURCES_MAX, each with its id and mapping, its labels alone without
-    `principals` (`sources_store.reads_as_rows`), in one statement; and whether the read
-    held them all."""
+    READS_AS_SOURCES_MAX, each with its id and labels, and `with_principals` its mapping
+    (`sources_store.reads_as_rows`), in one statement; and whether the read held them
+    all."""
     set_query_tag("knowledge.source.reads_as")
     rows = await sources_store.reads_as_rows(
         org,
@@ -94,7 +99,7 @@ async def _mapping_rows(
         scope=scope,
         scope_params=scope_params,
         limit=READS_AS_SOURCES_MAX + 1,
-        principals=principals,
+        with_principals=with_principals,
     )
     return rows[:READS_AS_SOURCES_MAX], len(rows) <= READS_AS_SOURCES_MAX
 
@@ -130,10 +135,10 @@ def target_counts(
 # Mirrors one dry run counts at once, each in a statement of its own.
 # not a setting: one dry run's fan-out; the ClickHouse pool bounds the total
 _MIRROR_COUNTS_AT_ONCE: Final = 4
-# Mirrors one dry run counts, the first by namespace: each statement reads at most
-# `knowledge_source_reads_as_count_max_rows_to_read` rows, so a run reads at most this many
-# times that, however many namespaces map a bot's labels. A mirror past them answers None,
-# as one past the row bound does.
+# Mirrors one dry run counts, the first by namespace of those with a target to count: each
+# statement reads at most `knowledge_source_reads_as_count_max_rows_to_read` rows, so a run
+# reads at most this many times that, however many namespaces map a bot's labels. A mirror
+# past them answers None, as one past the row bound does.
 # not a setting: it caps how many times one run spends the row bound, which is the setting
 _MIRRORS_COUNTED_MAX: Final = 8
 
@@ -148,12 +153,14 @@ async def items_named(
     (`access_store.count_named`), `_MIRROR_COUNTS_AT_ONCE` at a time, as private work: the
     counts leave it, never a copy or its list. None for each target of a mirror that holds
     more rows than one count reads, so a large mirror leaves the others counted, and of each
-    mirror past the first `_MIRRORS_COUNTED_MAX`, which bounds what one run reads."""
+    mirror past the first `_MIRRORS_COUNTED_MAX`, which bounds what one run reads. A source
+    with no target asks nothing, so its namespace takes none of those places."""
     from server.knowledge.app.mirrors import live_mirrors  # it imports the sources handler
 
     by_namespace: dict[str, dict[str, Collection[str]]] = {}
     for (ns, sid), targets in targets_of.items():
-        by_namespace.setdefault(ns, {})[sid] = targets
+        if targets:
+            by_namespace.setdefault(ns, {})[sid] = targets
     homes = await live_mirrors(org, sorted(by_namespace))
     counting = sorted(ns for ns in by_namespace if ns in homes)[:_MIRRORS_COUNTED_MAX]
 
@@ -194,7 +201,12 @@ async def preview(
     sources and their mappings come from the one statement `mapped_sources` reads, with
     whether it held them all."""
     rows, complete = await _mapping_rows(
-        org, labels, hidden=hidden, scope=scope, scope_params=scope_params, principals=True
+        org,
+        labels,
+        hidden=hidden,
+        scope=scope,
+        scope_params=scope_params,
+        with_principals=True,
     )
     targets_of = {
         (r.namespace, r.source_id): {t for label in labels for t in r.reads_as.get(label, ())}

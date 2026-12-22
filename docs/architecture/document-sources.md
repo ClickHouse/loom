@@ -3124,18 +3124,21 @@ answers it apart. `knowledge.source.inspect` lists the targets Loom knows as per
 source's details in the dashboard mark both.
 
 Each mapping that adds a target is a confirmed widening. A dry run (`dry_run`) writes
-nothing and answers, for each label, each target with the number of the source's copies in
-the namespace's live mirror whose list names it, counted in one statement over the
+nothing and answers, for each label, each target with the number of the source's copies
+in the namespace's live mirror whose list names it, counted in one statement over the
 mirror's rows of `loom.documents`, and a `preview_sha256` that hashes the source's
 identity (org, namespace, name and source id) with the mapping. A target the source
 already maps that admits nothing counts no copy and is marked `refused`:
-`reads_as_person`, or `unchecked` when its lookup failed. A copy's source id is a suffix
-of its URI, so the statement reads the mirror whole, about 260 bytes a row; it reads at
-most `LOOM_KNOWLEDGE_SOURCE_READS_AS_COUNT_MAX_ROWS_TO_READ` (5,000,000) rows, and past
-them ClickHouse refuses it from the parts' index before reading, and each count of that
-mirror is `null`. The hash does not depend on the counts, so it confirms the mapping all
-the same. The call that stores a mapping adding a target must carry that hash: without it
-it answers 409 `preview_required`, and with a hash of another mapping, or of a source
+`reads_as_person`, or `unchecked` when its lookup failed. A group target counts every
+copy whose list names it, whether or not the source's members row of the group is current
+now: the source's next read of the group can make it current, so the count shows what the
+mapping opens and hides no copy that read admits. A copy's source id is a suffix of its
+URI, so the statement reads the mirror whole, about 260 bytes a row; it reads at most
+`LOOM_KNOWLEDGE_SOURCE_READS_AS_COUNT_MAX_ROWS_TO_READ` (5,000,000) rows, and past them
+ClickHouse refuses it from the parts' index before reading, and each count of that mirror
+is `null`. The hash does not depend on the counts, so it confirms the mapping all the
+same. The call that stores a mapping adding a target must carry that hash: without it it
+answers 409 `preview_required`, and with a hash of another mapping, or of a source
 removed and added again since, 409 `preview_changed`. A change that only removes targets
 needs no dry run, though a hash sent with it is still checked. The governance journal
 records each `<label>:<target>` pair added as widening and each removed as restrictive.
@@ -3143,10 +3146,10 @@ records each `<label>:<target>` pair added as widening and each removed as restr
 each source that maps the bot's labels within the caller's org-wide view, at most
 `READS_AS_SOURCES_MAX` (1,000) of them, one statement per mirror under the same bound and
 a few mirrors at a time, so a mirror past the bound answers `null` for its own sources
-only. It counts the first 8 mirrors by namespace and answers `null` for the rest, so one
-dry run reads at most 8 times the bound however many namespaces map the labels. It marks
-the targets that admit nothing the same way, and saves nothing; Users → Bots counts them
-for a platform admin who asks.
+only. It counts the first 8 mirrors by namespace that hold a target to count, and answers
+`null` for the rest, so one dry run reads at most 8 times the bound however many
+namespaces map the labels. It marks the targets that admit nothing the same way, and
+saves nothing; Users → Bots counts them for a platform admin who asks.
 
 A replica of a build that stores `reads_as` but does not know `dry_run` stores a mapping
 sent with `dry_run`, unchecked, and names `dry_run` in `ignored_args`. The SDKs raise

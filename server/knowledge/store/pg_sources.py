@@ -329,7 +329,7 @@ async def reads_as_rows(
     hidden: Sequence[str],
     readable: Mapping[str, Any] | None,
     limit: int,
-    principals: bool,
+    with_principals: bool,
 ) -> list[MappedSource]:
     """`sources.reads_as_rows` on the Postgres registry: the same rows, cut in the
     statement; `readable` leaves out the collections the caller cannot read (`_readable`).
@@ -356,20 +356,21 @@ async def reads_as_rows(
             str(r["namespace"]),
             str(r["name"]),
             str(r["source_id"]),
-            _mapping(json_object(r["options_json"]), principals=principals),
+            *_mapping(json_object(r["options_json"]), with_principals=with_principals),
         )
         for r in found
     ]
 
 
-def _mapping(options: dict[str, Any], *, principals: bool) -> dict[str, tuple[str, ...]]:
-    """A row's `reads_as` as `sources.reads_as_rows` answers it: as a reader takes it with
-    `principals`; without, its labels, as ClickHouse's `JSONExtractKeys` reads them, each to
-    no principal."""
-    if principals:
-        return stored_reads_as(options) or {}
+def _mapping(
+    options: dict[str, Any], *, with_principals: bool
+) -> tuple[tuple[str, ...], dict[str, tuple[str, ...]]]:
+    """A row's `reads_as` as `sources.reads_as_rows` answers it: its labels, as
+    ClickHouse's `JSONExtractKeys` reads them, and `with_principals` the mapping as a reader
+    takes it ({} without)."""
     mapping = options.get(READS_AS)
-    return {label: () for label in mapping} if isinstance(mapping, dict) else {}
+    labels = tuple(mapping) if isinstance(mapping, dict) else ()
+    return labels, (stored_reads_as(options) or {}) if with_principals else {}
 
 
 async def reads_through(org: str, namespace: str, connection_ids: Sequence[str]) -> bool:

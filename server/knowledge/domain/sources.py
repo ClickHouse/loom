@@ -1566,13 +1566,14 @@ def stored_reads_as(options: Mapping[str, Any]) -> dict[str, tuple[str, ...]] | 
 
 
 class MappedSource(NamedTuple):
-    """An active source whose stored `reads_as` names a label: where it is, its id, and
-    its mapping as a reader takes it (`stored_reads_as`), {} for one that does not read;
-    or, read without its principals, each label it names mapped to none."""
+    """An active source whose stored `reads_as` names a label: where it is, its id, the
+    labels its mapping names, and its mapping as a reader takes it (`stored_reads_as`), {}
+    for one that does not read and for a row read without its principals."""
 
     namespace: str
     name: str
     source_id: str
+    labels: tuple[str, ...]
     reads_as: dict[str, tuple[str, ...]]
 
 
