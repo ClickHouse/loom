@@ -229,12 +229,13 @@ def unfed_producers(cfg: RepoConfig | None = None) -> frozenset[str]:
     which applies an uploaded index for any tier, is off: every worker of the tier that can
     run it first is switched off on Loom Lite (`switched_off_tiers`; the clang delta only
     moves a watermark code_scip_full set), cannot run on this platform where no other host
-    runs it (`compiler_tier.platform_skip`) or skips this entry without the sandbox
-    (`compiler_tier.unsandboxed_reason`, as this process's probe answered; web and workers
-    pods share one image and security context, and before a probe no worker is taken to
-    skip). A readiness check waits on such a tier only once it has a watermark. The status
-    names the switch of a tier switched off; one whose only worker on is the clang delta
-    gets the generic warning that it has not run, which lists its workers."""
+    runs it (`compiler_tier.platform_skip`) or skips this entry, without the sandbox or by the
+    rule of an entry added by path (`compiler_tier.unsandboxed_reason`, as this process's
+    probe answered; web and workers pods share one image and security context, and before a
+    probe no worker is taken to skip). A readiness check waits on such a tier only once it has
+    a watermark. The status names the switch of a tier switched off; one whose only worker on
+    is the clang delta gets the generic warning that it has not run, which lists its
+    workers."""
     from server.code.app.index.compiler_tier import (
         BUILDS_REPO_CODE,
         platform_skip,

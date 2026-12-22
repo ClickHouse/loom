@@ -925,9 +925,10 @@ Lite on a host that is not Linux, the JVM worker cannot: it skips every entry th
 Loom Lite with both off, a commit the fast tier and every tier with a watermark cover is
 ready. So is one whose remaining tiers' workers all skip the entry without the sandbox:
 an entry added through `code.repo.add` on a host where the sandbox cannot run gets no
-`code_scip_full` or JVM run, and with a network remote no compiler tier at all. For C/C++
-the worker that gives a first run is `code_scip_full`: the delta worker only moves the
-watermark a full run set.
+`code_scip_full` or JVM run, and with a network remote no compiler tier at all. An entry
+added by path gets no tier once sign-in is on or its directory is off
+`LOOM_CODE_LOCAL_ROOTS`. For C/C++ the worker that gives a first run is `code_scip_full`:
+the delta worker only moves the watermark a full run set.
 
 **Tier scheduling.** A tier's pass starts at the entry its last pass left as its cursor,
 and before each entry compares the entry's last run on this process with the time left
