@@ -19398,6 +19398,12 @@ export interface TryEntry {
   usage_notes?: string | null;
   code_refs?: string[] | null;
   transitive?: boolean | null;
+  inverse?: string | null;
+  direction?: string | null;
+  authority_class?: "" | "strong" | "lead" | null;
+  from_types?: string[] | null;
+  to_types?: string[] | null;
+  attributes?: RelationAttributeIn[] | null;
   aliases?: string[] | null;
 }
 

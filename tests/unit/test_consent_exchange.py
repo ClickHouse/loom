@@ -1,0 +1,509 @@
+"""A consented bot at /oauth/token (`server.auth.consent.redeem_code`, `.exchange`): the
+code a person's approval sent it and its refresh grant each give a short-lived token that
+reads as the person within the bot's roles, and nothing else does."""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import time
+import uuid
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+import jwt as pyjwt
+import pytest
+from fastapi.testclient import TestClient
+
+from server.auth import consent, fail_closed, machines, oauth, revocation, scim
+from server.auth.jwt import AuthUnavailable, TokenError, verify_token
+from server.core import ch
+from server.core.errors import BackendTimeoutError, OverloadedError
+from server.observability import metrics
+from server.settings import settings
+from tests.unit.oauth_store_fake import MemoryOAuthStore, oauth_app
+
+ENDPOINT = "http://testserver/oauth/token"
+RETURN = "https://helpdesk.example.com/loom/callback"
+VERIFIER = "v" * 43
+CHALLENGE = base64.urlsafe_b64encode(hashlib.sha256(VERIFIER.encode()).digest()).decode()[:-1]
+CID = "c" * 32
+_BY_KEY = consent._by_key  # the fixture stands in for it
+
+
+def _decode(token: str) -> dict[str, Any]:
+    return pyjwt.decode(token, options={"verify_signature": False})
+
+
+class Bed:
+    """The bot, the consent, the reads the exchange makes, and what it counted."""
+
+    def __init__(self, key: bytes, public_keys: str) -> None:
+        self.key = key
+        self.bot: dict[str, Any] = {
+            "name": "helpdesk",
+            "org": "acme",
+            "ns_roles": [("support", "writer"), ("faq", "viewer"), ("ops", "writer")],
+            "public_keys": public_keys,
+            "delegation": "consented",
+            "redirect_uris": [RETURN],
+        }
+        self.fleet = True
+        self.revoked: set[str] = set()
+        self.inactive: set[str] = set()
+        self.unreadable_accounts = False
+        self.unprovisioned = False
+        self.ceiling = {"support": "writer", "faq": "viewer", "ops": "writer"}
+        self.consent_reads = 0
+        self.outcomes: list[str] = []
+        self.audit: list[tuple[str, dict[str, Any]]] = []
+        now = datetime.now(UTC)
+        self.consent = consent.Consent(
+            org="acme",
+            bot="helpdesk",
+            person="ada",
+            consent_id=CID,
+            roles=(("support", "writer"), ("faq", "viewer"), ("secret", "writer")),
+            granted_at=now,
+            expires_at=now + timedelta(days=30),
+            revoked=False,
+        )
+
+    def code(self, *, bot: str = "helpdesk", org: str = "acme") -> str:
+        state, _ = consent.link(
+            org,
+            bot,
+            hint="ada@example.com",
+            return_url=RETURN,
+            client_state="s-1",
+            code_challenge=CHALLENGE,
+            now=datetime.now(UTC),
+        )
+        link = consent.read_link(state, now=datetime.now(UTC))
+        held = replace(self.consent, bot=bot, org=org)
+        return consent._code(held, link, datetime.now(UTC))
+
+
+@pytest.fixture
+def bed(monkeypatch: pytest.MonkeyPatch, auth_attempts: Any) -> Bed:
+    private, public = machines.generate_key()
+    b = Bed(private, machines.public_jwks(public))
+
+    async def get(name: str) -> dict[str, Any] | None:
+        return b.bot if name == b.bot["name"] else None
+
+    async def live_roles(m: machines.Machine) -> list[tuple[str, str]]:
+        return list(b.ceiling.items())
+
+    async def fleet_at_cached(migration: int) -> bool:
+        return b.fleet or migration != consent.DELEGATION_MIGRATION
+
+    async def by_key(org: str, key: consent.ConsentKey) -> consent.Consent | None:
+        b.consent_reads += 1
+        c = b.consent
+        held = (c.org, c.bot, c.person, c.consent_id)
+        return c if held == (org, *key) else None
+
+    async def subjects_revoked(subjects: list[str], *, issued_at: int, org: str) -> bool:
+        return bool(b.revoked & set(subjects))
+
+    async def account_active(org: str, person: str) -> bool:
+        if b.unreadable_accounts:
+            fail_closed.note_unreadable()
+            return False
+        return person not in b.inactive
+
+    async def refuses_subject(subject: str, **_: Any) -> bool:
+        return b.unprovisioned
+
+    async def emit(event: str, **kw: Any) -> str:
+        b.audit.append((event, kw))
+        return ""
+
+    monkeypatch.setattr(oauth, "store", MemoryOAuthStore())
+    monkeypatch.setattr(settings, "oauth_issuer", "http://testserver")
+    monkeypatch.setattr(settings, "auth_delegation_enabled", True)
+    monkeypatch.setattr(machines, "get", get)
+    monkeypatch.setattr(machines, "live_roles", live_roles)
+    monkeypatch.setattr(machines, "fleet_at_cached", fleet_at_cached)
+    monkeypatch.setattr(consent, "_by_key", by_key)
+    monkeypatch.setattr(consent, "creator_account_active", account_active)
+    monkeypatch.setattr(consent.audit, "emit", emit)
+    monkeypatch.setattr(revocation, "subjects_revoked", subjects_revoked)
+    monkeypatch.setattr(scim, "refuses_subject", refuses_subject)
+    monkeypatch.setattr(metrics, "record_delegation", lambda *, outcome: b.outcomes.append(outcome))
+    return b
+
+
+def _assertion(key: bytes, *, bot: str = "helpdesk") -> str:
+    from cryptography.hazmat.primitives.serialization import load_pem_private_key
+
+    now = int(time.time())
+    claims = {"iss": bot, "sub": bot, "aud": ENDPOINT, "iat": now, "exp": now + 60}
+    claims["jti"] = uuid.uuid4().hex
+    return pyjwt.encode(claims, load_pem_private_key(key, password=None), algorithm="ES256")
+
+
+def _redeem(bed: Bed, code: str, **over: str) -> Any:
+    form = {
+        "grant_type": "authorization_code",
+        "client_id": "helpdesk",
+        "code": code,
+        "redirect_uri": RETURN,
+        "code_verifier": VERIFIER,
+        "client_assertion_type": machines.ASSERTION_TYPE,
+        "client_assertion": _assertion(bed.key),
+        **over,
+    }
+    return TestClient(oauth_app()).post("/oauth/token", data=form)
+
+
+def _exchange(bed: Bed, grant: str, **over: str) -> Any:
+    form = {
+        "grant_type": machines.TOKEN_EXCHANGE,
+        "client_id": "helpdesk",
+        "subject_token": grant,
+        "subject_token_type": machines.REFRESH_TOKEN_TYPE,
+        "actor_token": _assertion(bed.key),
+        "actor_token_type": machines.JWT_TOKEN_TYPE,
+        **over,
+    }
+    return TestClient(oauth_app()).post("/oauth/token", data=form)
+
+
+def _grant(bed: Bed, **over: Any) -> str:
+    held = replace(bed.consent, **over)
+    return consent.refresh_grant(held, now=datetime.now(UTC))
+
+
+def _refused(r: Any, error: str = "invalid_grant", status: int = 400) -> str:
+    assert (r.status_code, r.json()["error"]) == (status, error), r.text
+    assert "access_token" not in r.json()
+    return str(r.json().get("error_description", ""))
+
+
+# -- the token -------------------------------------------------------------------------------
+
+
+def test_a_redeemed_code_answers_a_token_that_reads_as_the_person_and_a_refresh_grant(
+    bed: Bed,
+) -> None:
+    r = _redeem(bed, bed.code())
+    assert r.status_code == 200, r.text
+    body = r.json()
+    claims = _decode(body["access_token"])
+    assert (claims["sub"], claims["creator"], claims["reads_as_creator"]) == ("ada", "ada", True)
+    assert claims["act"] == {"sub": "sa:helpdesk"}  # RFC 8693's actor object
+    assert claims["delegation_id"] == CID and claims["parents"] == [CID]
+    assert claims["parent_subjects"] == ["sa:helpdesk"]
+    assert claims["parent_iats"] == [claims["iat"]] and claims["ceiling_bound"] is True
+    # The consent's roles within the bot's live roles: `secret` is not the bot's.
+    assert claims["ns_roles"] == {"support": "writer", "faq": "viewer"}
+    assert claims["exp"] - claims["iat"] == settings.auth_delegation_token_ttl_s == 300
+    assert body["token_type"] == "Bearer" and 0 < body["expires_in"] <= 300
+    grant = _decode(body["refresh_token"])
+    assert (grant["sub"], grant["act"], grant["org"], grant["cid"]) == (
+        "ada",
+        "sa:helpdesk",
+        "acme",
+        CID,
+    )
+    assert bed.outcomes == ["issued"]
+    [(event, row)] = bed.audit
+    assert (event, row["actor"], row["org"]) == ("auth.delegation_token", "sa:helpdesk", "acme")
+    assert row["subject"] == {"jti": claims["jti"], "consent_id": CID, "ttl_s": 300}
+    auth = verify_token(body["access_token"])
+    assert (auth.subject, auth.act, auth.delegation_id) == ("ada", "sa:helpdesk", CID)
+    assert auth.impersonated_by == "" and auth.reads_as_creator
+
+
+def test_the_refresh_grant_exchanges_for_a_token_each_time_with_a_fresh_key_proof(
+    bed: Bed,
+) -> None:
+    grant = _redeem(bed, bed.code()).json()["refresh_token"]
+    for _ in range(2):
+        r = _exchange(bed, grant)
+        assert r.status_code == 200, r.text
+        assert r.json()["issued_token_type"] == machines.ACCESS_TOKEN_TYPE
+        claims = _decode(r.json()["access_token"])
+        assert (claims["sub"], claims["act"]) == ("ada", {"sub": "sa:helpdesk"})
+    assert bed.consent_reads == 3 and bed.outcomes == ["issued"] * 3
+
+
+def test_a_token_never_outlives_the_consent(bed: Bed) -> None:
+    ends = datetime.now(UTC) + timedelta(seconds=100)
+    bed.consent = replace(bed.consent, expires_at=ends)
+    claims = _decode(_exchange(bed, _grant(bed)).json()["access_token"])
+    assert claims["exp"] == int(ends.timestamp())
+    assert claims["exp"] - claims["iat"] < settings.auth_delegation_token_ttl_s
+
+
+def test_the_longest_token_lifetime_is_the_revocation_margin() -> None:
+    """A revoked consent's revocation entry, and the wait before a rollback, last
+    `consent.TOKEN_TTL_MAX_S` past the consent: the setting's maximum must equal it, or a
+    token could outlive both."""
+    from annotated_types import Le
+
+    from server.settings.catalog import AuthSettings
+
+    field = AuthSettings.model_fields["auth_delegation_token_ttl_s"]
+    assert [m.le for m in field.metadata if isinstance(m, Le)] == [consent.TOKEN_TTL_MAX_S]
+
+
+def test_a_read_only_bot_reads_as_a_viewer_everywhere(bed: Bed) -> None:
+    """The token carries the bot's roles and its `read_only` flag, which `verify_token`
+    serves at viewer, as it does the bot's own tokens."""
+    bed.bot["read_only"] = True
+    token = _exchange(bed, _grant(bed)).json()["access_token"]
+    assert _decode(token)["bot_flags"] == {"read_only": True}
+    assert dict(verify_token(token).ns_roles) == {"support": "viewer", "faq": "viewer"}
+
+
+def test_a_role_the_bot_lost_since_the_consent_is_not_in_the_token(bed: Bed) -> None:
+    bed.ceiling = {"faq": "viewer"}
+    claims = _decode(_exchange(bed, _grant(bed)).json()["access_token"])
+    assert claims["ns_roles"] == {"faq": "viewer"}
+
+
+def test_a_token_holds_no_role_above_the_one_the_consent_records(bed: Bed) -> None:
+    """The person approved viewer on `support`, where the bot is writer, and the bot was
+    raised to writer on `faq` since: the token reads both at viewer."""
+    bed.consent = replace(bed.consent, roles=(("support", "viewer"), ("faq", "viewer")))
+    bed.ceiling = {"support": "writer", "faq": "writer"}
+    claims = _decode(_exchange(bed, _grant(bed)).json()["access_token"])
+    assert claims["ns_roles"] == {"support": "viewer", "faq": "viewer"}
+    bed.ceiling = {"ops": "writer"}
+    assert "bot's roles" in _refused(_exchange(bed, _grant(bed)))
+
+
+def test_a_code_and_a_refresh_grant_are_never_bearers(bed: Bed) -> None:
+    for artifact in (bed.code(), _grant(bed)):
+        with pytest.raises(TokenError):
+            verify_token(artifact)
+
+
+# -- refusals --------------------------------------------------------------------------------
+
+
+def test_a_spent_code_is_refused(bed: Bed) -> None:
+    code = bed.code()
+    assert _redeem(bed, code).status_code == 200
+    assert "used already" in _refused(_redeem(bed, code))
+    assert bed.outcomes == ["issued", "refused"]
+
+
+def test_a_spent_code_stays_spent_while_it_still_verifies(
+    bed: Bed, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A code verifies `jwt_leeway_seconds` past its expiry, and a roll may raise the leeway
+    on another replica, so its spent mark is kept past the setting's cap whatever this
+    process's leeway is: the bot cannot redeem it twice."""
+    monkeypatch.setattr(settings, "jwt_leeway_seconds", 30)
+    kept: dict[str, int] = {}
+    use_once = oauth.store.use_once
+
+    async def spent(key: str, expires_at: int) -> bool:
+        kept[key] = expires_at
+        return await use_once(key, expires_at)
+
+    monkeypatch.setattr(oauth.store, "use_once", spent)
+    code = bed.code()
+    assert _redeem(bed, code).status_code == 200
+    [until] = [v for k, v in kept.items() if k.startswith("delegation-code:")]
+    assert until > _decode(code)["exp"] + oauth.setting_cap("jwt_leeway_seconds")
+
+
+@pytest.mark.parametrize(
+    "over",
+    [
+        {"code_verifier": "w" * 43},
+        {"code_verifier": "é" * 43},
+        {"redirect_uri": "https://helpdesk.example.com/other"},
+    ],
+)
+def test_a_code_with_another_verifier_or_redirect_uri_is_refused_and_stays_unspent(
+    bed: Bed, over: dict[str, str]
+) -> None:
+    code = bed.code()
+    assert "code_verifier" in _refused(_redeem(bed, code, **over))
+    assert _redeem(bed, code).status_code == 200
+
+
+def test_another_bots_code_and_a_forged_one_are_refused(bed: Bed) -> None:
+    assert "another bot" in _refused(_redeem(bed, bed.code(bot="other")))
+    assert "another bot" in _refused(_redeem(bed, bed.code(org="other")))
+    assert "not a delegation code" in _refused(_redeem(bed, _grant(bed)))
+    assert bed.consent_reads == 0
+
+
+@pytest.mark.parametrize(
+    ("change", "said"),
+    [
+        ({"revoked": True}, "revoked"),
+        ({"expires_at": datetime.now(UTC) - timedelta(seconds=1)}, "expired"),
+        ({"person": "bob"}, "revoked"),  # another person's consent reads as a missing one
+        ({"bot": "other"}, "revoked"),
+    ],
+)
+def test_an_exchange_under_a_consent_that_no_longer_holds_is_refused(
+    bed: Bed, change: dict[str, Any], said: str
+) -> None:
+    grant = _grant(bed)
+    bed.consent = replace(bed.consent, **change)
+    assert said in _refused(_exchange(bed, grant))
+    assert bed.outcomes == ["refused"]
+
+
+def test_an_expired_consent_is_refused_by_its_row_while_the_grant_still_opens(
+    bed: Bed,
+) -> None:
+    """The refresh grant outlives the consent by `auth_delegation_max_days`, so a renewal
+    never strands it: the consent row decides, never the grant's own expiry."""
+    grant = _grant(bed)
+    claims = _decode(grant)
+    max_days = settings.auth_delegation_max_days * 86400
+    assert claims["exp"] == int(bed.consent.expires_at.timestamp()) + max_days
+    bed.consent = replace(bed.consent, expires_at=datetime.now(UTC) - timedelta(days=1))
+    assert "expired" in _refused(_exchange(bed, grant))
+    assert bed.consent_reads == 1
+
+
+@pytest.mark.parametrize(
+    ("state", "said"),
+    [
+        ("bot revoked", "revoked"),
+        ("person revoked", "revoked"),
+        ("person inactive", "not active"),
+        ("person unprovisioned", "provisioned"),
+    ],
+)
+def test_a_bot_or_person_that_ended_gets_no_token(bed: Bed, state: str, said: str) -> None:
+    if state == "bot revoked":
+        bed.revoked.add("sa:helpdesk")
+    elif state == "person revoked":
+        bed.revoked.add("ada")
+    elif state == "person inactive":
+        bed.inactive.add("ada")
+    else:
+        bed.unprovisioned = True
+    assert said in _refused(_exchange(bed, _grant(bed)))
+    assert bed.outcomes == ["inactive"] and bed.audit == []
+
+
+def test_a_bot_that_no_longer_reads_as_people_is_an_unauthorized_client(bed: Bed) -> None:
+    grant = _grant(bed)
+    bed.bot["delegation"] = ""
+    _refused(_exchange(bed, grant), "unauthorized_client")
+    _refused(_redeem(bed, bed.code()), "unauthorized_client")
+    assert bed.consent_reads == 0
+
+
+def test_delegation_turned_off_refuses_both_grants_before_the_key_proof(
+    bed: Bed, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "auth_delegation_enabled", False)
+    assertion = _assertion(bed.key)
+    _refused(_exchange(bed, _grant(bed), actor_token=assertion), "unauthorized_client")
+    _refused(_redeem(bed, bed.code()), "unauthorized_client")
+    # Counted nowhere: no key was proved, so anyone could feed the alert.
+    assert bed.outcomes == [] and bed.consent_reads == 0
+    monkeypatch.setattr(settings, "auth_delegation_enabled", True)
+    # The assertion was never spent.
+    assert _exchange(bed, _grant(bed), actor_token=assertion).status_code == 200
+
+
+def test_until_every_replica_checks_them_both_grants_answer_503_with_a_retry(bed: Bed) -> None:
+    bed.fleet = False
+    assertion = _assertion(bed.key)
+    for r in (
+        _exchange(bed, _grant(bed), actor_token=assertion),
+        _redeem(bed, bed.code(), client_assertion=assertion),
+    ):
+        assert (r.status_code, r.json()["error"]) == (503, "temporarily_unavailable")
+        assert r.headers["Retry-After"] == "30"
+    assert bed.consent_reads == 0 and bed.outcomes == []
+    bed.fleet = True
+    assert _exchange(bed, _grant(bed), actor_token=assertion).status_code == 200
+
+
+def test_a_refresh_grant_is_only_its_own_bots_and_orgs(bed: Bed) -> None:
+    other = consent.refresh_grant(replace(bed.consent, bot="other"), now=datetime.now(UTC))
+    assert "another bot" in _refused(_exchange(bed, other))
+    assert "another org" in _refused(_exchange(bed, _grant(bed, org="globex")))
+    assert "not a delegation refresh" in _refused(_exchange(bed, bed.code()))
+    assert bed.consent_reads == 0
+
+
+@pytest.mark.parametrize(
+    "over",
+    [
+        {"subject_token_type": "urn:ietf:params:oauth:token-type:jwt"},
+        {"actor_token_type": "urn:ietf:params:oauth:token-type:access_token"},
+        {"subject_token": ""},
+    ],
+)
+def test_an_exchange_without_its_token_types_is_an_invalid_request(
+    bed: Bed, over: dict[str, str]
+) -> None:
+    _refused(_exchange(bed, _grant(bed), **over), "invalid_request")
+
+
+def test_a_key_proof_of_another_bot_or_spent_once_is_an_invalid_client(bed: Bed) -> None:
+    other, _ = machines.generate_key()
+    _refused(_exchange(bed, _grant(bed), actor_token=_assertion(other)), "invalid_client", 401)
+    assertion = _assertion(bed.key)
+    assert _exchange(bed, _grant(bed), actor_token=assertion).status_code == 200
+    _refused(_exchange(bed, _grant(bed), actor_token=assertion), "invalid_client", 401)
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        RuntimeError("ClickHouse away"),
+        BackendTimeoutError("past its deadline", statement_class="read", timeout_s=30),
+        OverloadedError("every pooled connection busy"),
+    ],
+    ids=["failed", "timed_out", "shed"],
+)
+def test_a_consent_that_cannot_be_read_answers_503_and_no_token(
+    bed: Bed, monkeypatch: pytest.MonkeyPatch, failure: Exception
+) -> None:
+    """A read that fails, runs past its deadline or is shed answers the OAuth 503 an OAuth
+    client retries on, on both grants, and counts `unavailable`."""
+
+    class Away:
+        async def query_all(self, *_a: Any, **_k: Any) -> list[dict[str, Any]]:
+            raise failure
+
+    stand_in, code = consent._by_key, bed.code()
+    monkeypatch.setattr(consent, "_by_key", _BY_KEY)
+    monkeypatch.setattr(ch, "get_client", Away)
+    for r in (_exchange(bed, _grant(bed)), _redeem(bed, code)):
+        assert (r.status_code, r.json()["error"]) == (503, "temporarily_unavailable")
+        assert "access_token" not in r.json()
+    assert bed.outcomes == ["unavailable"] * 2 and bed.audit == []
+    # The code is spent only once the consent was read, so the redemption is sent again.
+    monkeypatch.setattr(consent, "_by_key", stand_in)
+    assert _redeem(bed, code).status_code == 200
+
+
+def test_an_unread_keyring_answers_503_and_counts_unavailable(
+    bed: Bed, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    grant, code = _grant(bed), bed.code()
+
+    def unread(*_a: Any, **_k: Any) -> dict[str, Any]:
+        raise AuthUnavailable("the signing keyring is not loaded yet; retry shortly")
+
+    monkeypatch.setattr(consent, "open_artifact", unread)
+    for r in (_exchange(bed, grant), _redeem(bed, code)):
+        assert (r.status_code, r.json()["error"]) == (503, "temporarily_unavailable")
+    assert bed.outcomes == ["unavailable"] * 2 and bed.consent_reads == 0
+
+
+def test_an_unreadable_account_answers_503_and_counts_unavailable(bed: Bed) -> None:
+    bed.unreadable_accounts = True
+    r = _exchange(bed, _grant(bed))
+    assert (r.status_code, r.json()["error"]) == (503, "temporarily_unavailable")
+    assert bed.outcomes == ["unavailable"] and bed.audit == []

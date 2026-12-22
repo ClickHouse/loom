@@ -34636,6 +34636,12 @@ class TryEntry(TypedDict, total=False):
     usage_notes: NotRequired[Optional[str]]
     code_refs: NotRequired[Optional[list[str]]]
     transitive: NotRequired[Optional[bool]]
+    inverse: NotRequired[Optional[str]]
+    direction: NotRequired[Optional[str]]
+    authority_class: NotRequired[Optional[Literal["", "strong", "lead"]]]
+    from_types: NotRequired[Optional[list[str]]]
+    to_types: NotRequired[Optional[list[str]]]
+    attributes: NotRequired[Optional[list["RelationAttributeIn"]]]
     aliases: NotRequired[Optional[list[str]]]
 
 

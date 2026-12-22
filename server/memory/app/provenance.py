@@ -17,11 +17,13 @@ from server.settings import settings
 
 
 def writer_actor(fallback: str = "") -> str:
-    """The writing principal as `kind:subject`, kind from the token; then the
-    pipeline actor of the enclosing stage (`pipeline_actor`); then `fallback`."""
+    """The writing principal as `kind:subject`, kind from the token: `process:` for a
+    program's (`process_caller`: a service account's, a delegation token's, whose subject
+    is the person its bot reads as), `human:` for a person's; then the pipeline actor of
+    the enclosing stage (`pipeline_actor`); then `fallback`."""
     # Lazy: server.auth.context pulls in authz → operations → handlers, and
     # the handlers import this module at load time.
-    from server.auth.context import current_auth
+    from server.auth.context import current_auth, process_caller
 
     auth = current_auth()
     if auth is None:
@@ -29,7 +31,7 @@ def writer_actor(fallback: str = "") -> str:
     subject = str(getattr(auth, "subject", "") or "")
     if not subject:
         return pipeline_actor_var.get() or fallback or ""
-    return trust.actor_for(subject, is_service_account=bool(auth.is_service_account))
+    return trust.actor_for(subject, is_service_account=process_caller(auth))
 
 
 def others_writer(actor: str) -> str:

@@ -26,9 +26,10 @@ FILE_REF_PRINT: Final = "file"
 TEXT_LEAF_KINDS: Final = frozenset({"table", "view", "model", "type", "section"})
 # The display states that flag an entry as possibly stale, worst first.
 STALE_SHOWN: Final = ("missing", "changed", "renamed")
-# not a setting: what a reviewer reads of a container's members or a table's columns. A
-# ref row keeps the list it was written with, so a list read under another bound, or a
-# line under another cut (`MEMBER_CHARS`), would differ from it where the code does not
+# not a setting: what a reviewer reads of a container's members, a table's columns or a
+# section's lines. A ref row keeps the list it was written with, so a list read under
+# another bound, or a line under another cut (`MEMBER_CHARS`), would differ from it where
+# the code does not
 MEMBERS_MAX: Final = 30
 MEMBER_CHARS: Final = 120
 
@@ -138,6 +139,33 @@ def direct_members(
         found = clean_lines("\n".join(lines[d.start_line - 1 : d.end_line]), language)[1:]
     shown = [line.strip()[:MEMBER_CHARS] for line in found]
     return [line for line in shown if any(ch.isalnum() for ch in line)][:MEMBERS_MAX]
+
+
+def section_lines(d: Definition, lines: Sequence[str], language: str) -> list[str]:
+    """A Markdown section's lines after its heading, its subsections' included, as a
+    reviewer compares them: whitespace folded, blank lines left out, and a line longer
+    than MEMBER_CHARS in pieces of that length, so an edit past the cut is in a piece."""
+    out: list[str] = []
+    for line in clean_lines("\n".join(lines[d.start_line : d.end_line]), language):
+        out += [line[i : i + MEMBER_CHARS] for i in range(0, len(line), MEMBER_CHARS)]
+    return out
+
+
+def around_change(before: Sequence[str], now: Sequence[str]) -> tuple[list[str], list[str]]:
+    """`before` and `now` from the line before their first difference through the line
+    after their last, at most MEMBERS_MAX each: a section's lines can run far past
+    MEMBERS_MAX, and what a reviewer reads of them must hold what changed."""
+    first, shortest = 0, min(len(before), len(now))
+    while first < shortest and before[first] == now[first]:
+        first += 1
+    last = 0  # the lines equal at the end, after the first difference
+    while last < shortest - first and before[-1 - last] == now[-1 - last]:
+        last += 1
+    start = max(first - 1, 0)
+    return (
+        list(before[start : len(before) - last + 1][:MEMBERS_MAX]),
+        list(now[start : len(now) - last + 1][:MEMBERS_MAX]),
+    )
 
 
 def stale_phrase(shown: str, change_kind: str, name: str, *, confirmed: bool) -> str:
