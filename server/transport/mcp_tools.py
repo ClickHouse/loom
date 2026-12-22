@@ -1255,8 +1255,8 @@ def _reader_block_lines(
     instructions: bool,
 ) -> list[str]:
     """The memory section when the search returned a reader block: the reading rule or
-    its pointer, the head with the cut count, the block, and under explain=true a `why`
-    line for each hit `why_note` explains."""
+    its pointer, the head (with the cut count when the search was cut), the block, and
+    under explain=true a `why` line for each hit `why_note` explains."""
     out: list[str] = []
     instr = str(memory.get("reader_instructions") or "").strip()
     if instr:
@@ -1273,8 +1273,8 @@ def _reader_block_lines(
     out.append(head + ":")
     out.append(block)
     if explain:
-        # In `memory.results` order, not the block's: the reader keeps the paragraphs it
-        # scores on and gets the ranking terms beside them.
+        # The why lines stay out of the block, so the paragraphs the reader scores on are
+        # unchanged; they follow `memory.results` order, not the block's.
         whys = [(str(h.get("memory_key") or ""), why_note(h)) for h in mem_hits]
         whys = [(k, w) for k, w in whys if w]
         if whys:
