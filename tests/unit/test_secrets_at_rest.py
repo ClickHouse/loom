@@ -479,8 +479,8 @@ async def test_a_registry_token_resealed_in_postgres_marks_its_org_changed(
     from server.core.sealed_columns import STORED_PG
 
     previous = [seal("code_repos.token", t) for t in ("ghp_a", "ghp_b")]
-    monkeypatch.setattr(settings, "jwt_secret_previous", settings.jwt_secret)
-    monkeypatch.setattr(settings, "jwt_secret", "replacement-root-sealing-secret-long-enough")
+    monkeypatch.setattr(settings, "sealing_secret_previous", settings.sealing_secret)
+    monkeypatch.setattr(settings, "sealing_secret", "replacement-root-sealing-secret-long-enough")
     rows = [
         {"org": "acme", "namespace": "code-a", "github_token_enc": previous[0]},
         {"org": "acme", "namespace": "code-b", "github_token_enc": previous[1]},
