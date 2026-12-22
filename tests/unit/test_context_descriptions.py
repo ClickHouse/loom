@@ -13,7 +13,6 @@ such a hit is read.
 
 from __future__ import annotations
 
-import asyncio
 import json
 import re
 from types import SimpleNamespace
@@ -41,6 +40,7 @@ from server.transport.mcp_descriptions import (
 )
 from server.transport.mcp_schemas import COMPACT_DESCRIPTION_MAX_CHARS, SCHEMA_PROFILES
 from tests.unit.ch_fake import RecordingCH
+from tests.unit.loom_op_marks import listed_tools
 from tests.unit.principals import principal
 
 _LINES = ("WHAT", "WHEN", "WHEN NOT", "RETURNS", "LIMITS", "EXAMPLE")
@@ -62,17 +62,6 @@ _SEARCH_LISTINGS = (
     *_CONTEXT_LISTINGS,
     *("core", "coding", "atomic", "all", "readonly", "tasks", "tracker"),
 )
-
-
-def _listing(toolset: str, profile: str | None = None, *, code: bool = False) -> dict[str, dict]:
-    monkey = pytest.MonkeyPatch()
-    monkey.setattr(settings, "mcp_toolset", "core")
-    monkey.setattr(settings, "mcp_code_tools", code)
-    try:
-        tools = asyncio.run(mt._tools_descriptor(toolset=toolset, schema_profile=profile))
-    finally:
-        monkey.undo()
-    return {t["name"]: t for t in tools}
 
 
 def _line(text: str, label: str) -> str:
@@ -120,7 +109,7 @@ def test_every_context_op_has_one_text() -> None:
 def test_each_context_description_has_every_line(toolset: str) -> None:
     """On `context` and its unions, each typed tool's text is the six lines in order, one
     of each."""
-    tools = _listing(toolset)
+    tools = listed_tools(toolset)
     for tool in _TYPED:
         lines = tools[tool]["description"].split("\n")
         assert [line.split(":", 1)[0] for line in lines] == list(_LINES), (toolset, tool)
@@ -148,8 +137,8 @@ def test_the_compact_form_keeps_purpose_and_the_empty_result_sentence(
     characters, with the tool's empty-result sentence. Measured on the served text: a
     longer WHAT line would lose the sentence silently. `loom_fetch`'s leave room for its
     rule to point at a coverage summary."""
-    full = _listing(toolset)
-    compact = _listing(toolset, profile)
+    full = listed_tools(toolset)
+    compact = listed_tools(toolset, profile)
     for tool in _TYPED:
         text = full[tool]["description"]
         kept = compact[tool]["description"]
@@ -169,7 +158,7 @@ def test_a_listing_whose_hits_drop_the_default_next_says_how_to_read_them(
     exactly the connections whose `loom_search` text says how such a hit is read
     (`_AdmittedCall.reads_by_address`): a hit without `next` must never reach a reader
     with no way to open it."""
-    tools = _listing(toolset, profile)
+    tools = listed_tools(toolset, profile)
     told = mcp_op.name_ops_for_listing(
         READ_BY_ADDRESS, set(tools), writes=mcp_op.routes_writes(toolset)
     )
@@ -183,7 +172,7 @@ def test_a_listing_whose_hits_drop_the_default_next_says_how_to_read_them(
 def test_each_example_validates_against_its_listed_schema(toolset: str) -> None:
     """The EXAMPLE names only options the tool lists, validates against its input schema
     and is a call its op takes."""
-    tools = _listing(toolset)
+    tools = listed_tools(toolset)
     for tool in _TYPED:
         example = _example(tools[tool]["description"])
         schema = tools[tool]["inputSchema"]
@@ -201,7 +190,7 @@ def test_link_filters_have_one_spelling(toolset: str, profile: str | None) -> No
     """A link filter is `linked_to`, `not_linked` or `relations` (`links` on the fetch),
     and no `context` tool's text or option spells one otherwise. Output schemas are
     left out: a memory's own graph edges carry a `relation` field."""
-    tools = _listing(toolset, profile)
+    tools = listed_tools(toolset, profile)
     for tool in (*_TYPED, "loom_op"):
         texts = [tools[tool]["description"], *_texts(tools[tool]["inputSchema"])]
         for text in texts:
@@ -228,7 +217,7 @@ def test_no_description_names_a_caller_value(monkeypatch: pytest.MonkeyPatch) ->
         for namespace in ("ns-a", "ns-b"):
             token = current_auth_var.set(principal(Role.WRITER, org=org, namespaces=(namespace,)))
             try:
-                listings.add(json.dumps(_listing("context"), sort_keys=True))
+                listings.add(json.dumps(listed_tools("context"), sort_keys=True))
             finally:
                 current_auth_var.reset(token)
     assert ch.calls == [] and len(listings) == 1
@@ -239,7 +228,7 @@ def test_no_description_names_a_caller_value(monkeypatch: pytest.MonkeyPatch) ->
         for name, value in bounds.items():
             monkeypatch.setattr(settings, name, value)
         for toolset in _CONTEXT_LISTINGS:
-            tools = _listing(toolset)
+            tools = listed_tools(toolset)
             for tool in _TYPED:
                 text = tools[tool]["description"]
                 assert not re.search(r"\d{4}-\d{2}-\d{2}", text), (toolset, tool)
@@ -257,7 +246,7 @@ def test_every_context_text_carries_the_empty_result_rule(toolset: str) -> None:
     `loom_op` carries the search rule. `loom_fetch` does not point to a coverage summary:
     a document read's `coverage` is its extraction report. No text tells an agent an
     empty answer means nothing is there."""
-    tools = _listing(toolset)
+    tools = listed_tools(toolset)
     for tool, rule in _RULES.items():
         assert rule in tools[tool]["description"][:COMPACT_DESCRIPTION_MAX_CHARS], tool
     assert "coverage.summary" not in tools["loom_fetch"]["description"]
@@ -270,11 +259,11 @@ def test_every_context_text_carries_the_empty_result_rule(toolset: str) -> None:
 def test_loom_op_on_context_routes_and_names_no_write(toolset: str, kind: str) -> None:
     """Within its first 280 characters the text routes counts of documents matching text
     to `insights.query` document sets, says issues and releases are read with the typed
-    tools and names the help call, naming no tracker op; its first paragraph leaves room
+    tools and names the help call, naming no tracker op; its first line leaves room
     for one more sentence of about 52 characters. Every op it names is a read the listing
     routes. It names no memory example and no namespace, its example is a call its op
     takes, and the tool stays within 350 tokens."""
-    tools = _listing(toolset)
+    tools = listed_tools(toolset)
     text = tools["loom_op"]["description"]
     writes = mcp_op.routes_writes(toolset)
     assert text == mcp_op.loom_op_description(set(tools), writes=writes, read_surface=True)
@@ -300,16 +289,16 @@ def test_loom_op_on_context_routes_and_names_no_write(toolset: str, kind: str) -
 
 
 def test_the_compact_loom_op_on_context_keeps_the_routing() -> None:
-    """The compact cut keeps the first paragraph whole."""
+    """The compact cut keeps the first line whole."""
     for toolset in _CONTEXT_LISTINGS:
         writes = mcp_op.routes_writes(toolset)
         text = mcp_op.loom_op_description(set(), writes=writes, read_surface=True)
         for profile in ("compact", "plugin"):
-            kept = _listing(toolset, profile)["loom_op"]["description"]
+            kept = listed_tools(toolset, profile)["loom_op"]["description"]
             assert kept.startswith(text.split("\n")[0]), (toolset, profile)
 
 
 def test_other_listings_keep_their_loom_op_text() -> None:
     """A listing with no `context` part keeps the memory example."""
     for toolset in ("core", "coding", "readonly"):
-        assert '"op": "memory.related"' in _listing(toolset)["loom_op"]["description"]
+        assert '"op": "memory.related"' in listed_tools(toolset)["loom_op"]["description"]

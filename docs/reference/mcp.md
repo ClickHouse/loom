@@ -937,10 +937,13 @@ never the settings' names. The other tools of a union keep their own roster's te
 and `loom_fetch`, and gives a `knowledge.catalog` call as its example, all within its
 first 280 characters, then the empty-result sentence. It names no write op.
 
-`tests/unit/test_docs_tool_examples.py` checks each example call below, and every other
-one marked `<!-- example: tool=<tool> toolset=<toolset> -->` in these pages, against the
-listing: each argument is a listed option of the tool, or a hidden one the marker names
-in `hidden=`.
+`tests/unit/test_docs_tool_examples.py` checks every example call marked
+`<!-- example: tool=<tool> toolset=<toolset> -->` on this page, in
+[unified search](../features/unified-search.md) and in
+[the read envelope](read-envelope.md) against the listing: each argument is a listed
+option of the tool, or a hidden one the marker names in `hidden=`.
+
+A search of the documents alone, each hit holding the exact text `ERR_QUOTA`:
 
 <!-- example: tool=loom_search toolset=context -->
 
@@ -948,16 +951,21 @@ in `hidden=`.
 { "query": "why did the export fail", "contains": "ERR_QUOTA", "sections": ["knowledge"] }
 ```
 
+Lines 1 to 40 of one document:
+
 <!-- example: tool=loom_fetch toolset=context -->
 
 ```json
 { "source_uri": "docs/runbook.md", "lines": { "start": 1, "end": 40 } }
 ```
 
+On a union an option that neither roster's `loom_search` lists stays hidden, and is
+served when sent. Here `search_mode` ranks by words alone:
+
 <!-- example: tool=loom_search toolset=core+context hidden=search_mode -->
 
 ```json
-{ "query": "release checklist", "search_mode": "lexical", "order": "recent" }
+{ "query": "release checklist", "search_mode": "lexical" }
 ```
 
 ## Results

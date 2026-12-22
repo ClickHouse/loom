@@ -47,21 +47,18 @@ from server.transport.mcp_schemas import (
     listing_hash,
     set_tool_loading,
 )
-from tests.unit.loom_op_marks import assert_marked_once_outside_parentheses, marked
+from tests.unit.loom_op_marks import (
+    assert_marked_once_outside_parentheses,
+    listed_tools,
+    marked,
+)
 
 OPS = {op.name: op for op in ALL_OPERATIONS}
 TOOL_TO_OP = {op.mcp_tool_name: op.name for op in ALL_OPERATIONS}
 
 
 def _listing(toolset: str, code: bool, profile: str | None = None) -> list[dict]:
-    monkey = pytest.MonkeyPatch()
-    monkey.setattr(settings, "mcp_toolset", toolset)
-    monkey.setattr(settings, "mcp_code_tools", code)
-    monkey.setattr(settings, "mcp_schema_profile", DEFAULT_SCHEMA_PROFILE)
-    try:
-        return asyncio.run(mt._tools_descriptor(schema_profile=profile))
-    finally:
-        monkey.undo()
+    return list(listed_tools(toolset, profile, code=code).values())
 
 
 def _tok(obj) -> int:
@@ -824,7 +821,7 @@ CODING_CONTEXT_CEILING = 11_680
 # The `coding+context` listing of a plugin that loads on demand, with no repository
 # header: the `coding` plugin listing, `loom_fetch` and the `context` texts in the compact
 # shapes, measured at 8,087 tokens.
-CODING_CONTEXT_PLUGIN_CEILING = 8_190
+CODING_CONTEXT_PLUGIN_CEILING = 8_100
 
 
 def test_the_working_ceilings_stay_within_the_end_state():
@@ -1060,11 +1057,10 @@ def _plugin_listing(toolset: str) -> list[dict]:
 def test_a_coding_context_plugin_listing_is_measured():
     """A plugin connection on `coding+context` lists every tool of the `coding` plugin
     listing and every `context` tool once, no `loom_activate`, within its ceiling."""
-    tools = _plugin_listing("coding+context")
-    names = [t["name"] for t in tools]
-    assert len(names) == len(set(names))
+    tools = _plugin_listing("coding+context")  # `listed_tools` refuses a repeated name
+    names = {t["name"] for t in tools}
     coding = {t["name"] for t in _plugin_listing("coding")}
-    assert set(names) == coding | {"loom_search", "loom_fetch", "loom_op"}
+    assert names == coding | {"loom_search", "loom_fetch", "loom_op"}
     assert "loom_activate" not in names
     assert _tok({"tools": tools}) <= CODING_CONTEXT_PLUGIN_CEILING
 

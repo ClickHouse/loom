@@ -258,7 +258,8 @@ def loom_op_description(listed: Set[str], *, writes: bool, read_surface: bool = 
     empty-result rule follows the example. It names no write op on either listing."""
     kind = "op" if writes else "read op"  # a read-only connection routes reads only
     if read_surface:
-        # compact keeps the first paragraph, which holds the routing and the help call
+        # compact keeps about the first 280 characters: the routing, the help call and the
+        # example
         return (
             f"Run a Loom {kind} by its dotted name. Count documents matching text with "
             "insights.query doc_sets. Issues and releases are read with loom_search and "

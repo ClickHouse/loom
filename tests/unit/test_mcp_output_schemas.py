@@ -22,27 +22,15 @@ from server.core.read_envelope import Coverage, LegCoverage
 from server.knowledge.api.models_knowledge import FetchItemOut, KnowledgeGetOutput
 from server.memory.app.loom_search import handler as handler_mod
 from server.operations.registry import OPERATIONS_BY_NAME
-from server.settings import settings
-from server.transport import mcp_tools as mt
 from server.transport.mcp_op import LOOM_OP_TOOL_NAME
 from server.transport.mcp_schemas import structured_output_schema
+from tests.unit.loom_op_marks import listed_tools
 from tests.unit.test_loom_search_mcp_render import _make_harness, _principal
 from tests.unit.test_mcp_search_reply_budget import _answer
 
 # The two hand-written tools whose output schema is their own: `loom_op` answers as the op
 # it routes, `loom_activate` with its primer.
 _OWN_SCHEMA = frozenset({LOOM_OP_TOOL_NAME, "loom_activate"})
-
-
-def _listing(toolset: str, profile: str | None) -> dict[str, dict]:
-    monkey = pytest.MonkeyPatch()
-    monkey.setattr(settings, "mcp_toolset", "core")
-    monkey.setattr(settings, "mcp_code_tools", True)
-    try:
-        tools = asyncio.run(mt._tools_descriptor(toolset=toolset, schema_profile=profile))
-    finally:
-        monkey.undo()
-    return {t["name"]: t for t in tools}
 
 
 def _keyword(schema: Any, keyword: str, *, _in_properties: bool = False) -> list[Any]:
@@ -68,7 +56,7 @@ def test_full_profile_declares_an_output_schema_on_every_tool(toolset: str) -> N
     """Every tool declares one on the full profile; each but the two with their own
     requires no field, and none refuses an extra key at its top. The standard profile
     declares none."""
-    full = _listing(toolset, "full")
+    full = listed_tools(toolset, "full", code=True)
     for name, tool in full.items():
         schema = tool.get("outputSchema")
         assert isinstance(schema, dict), (toolset, name)
@@ -77,7 +65,7 @@ def test_full_profile_declares_an_output_schema_on_every_tool(toolset: str) -> N
         assert "properties" in schema, (toolset, name)
         assert _keyword(schema, "required") == [], (toolset, name)
         assert schema.get("additionalProperties") is not False, (toolset, name)
-    assert not [n for n, t in _listing(toolset, None).items() if "outputSchema" in t]
+    assert not [n for n, t in listed_tools(toolset, code=True).items() if "outputSchema" in t]
 
 
 def test_the_output_schema_keeps_the_nulls_its_model_allows() -> None:
@@ -104,7 +92,7 @@ def test_the_output_schema_keeps_the_nulls_its_model_allows() -> None:
 
 
 def _schema(tool: str) -> dict[str, Any]:
-    return _listing("context", "full")[tool]["outputSchema"]
+    return listed_tools("context", "full", code=True)[tool]["outputSchema"]
 
 
 def _validated(tool: str, structured: dict[str, Any]) -> None:

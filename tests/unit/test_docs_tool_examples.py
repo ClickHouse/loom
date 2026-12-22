@@ -10,7 +10,6 @@ nothing.
 
 from __future__ import annotations
 
-import asyncio
 import json
 import re
 from functools import cache
@@ -20,9 +19,8 @@ import jsonschema
 import pytest
 
 from server.core.paths import REPO_ROOT
-from server.settings import settings
-from server.transport import mcp_tools as mt
 from server.transport.mcp_context import CONTEXT_HIDDEN
+from tests.unit.loom_op_marks import listed_tools
 
 PAGES = (
     "docs/reference/mcp.md",
@@ -55,13 +53,7 @@ def _examples(page: str) -> list[tuple[str, str, frozenset[str], dict[str, Any]]
 
 @cache
 def _schema(tool: str, toolset: str) -> dict[str, Any]:
-    monkey = pytest.MonkeyPatch()
-    monkey.setattr(settings, "mcp_toolset", "core")
-    try:
-        tools = asyncio.run(mt._tools_descriptor(toolset=toolset))
-    finally:
-        monkey.undo()
-    return next(t["inputSchema"] for t in tools if t["name"] == tool)
+    return listed_tools(toolset)[tool]["inputSchema"]
 
 
 @pytest.mark.parametrize("page", PAGES)

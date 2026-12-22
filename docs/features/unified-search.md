@@ -468,16 +468,6 @@ the SDKs cannot read a projected or table answer
 }
 ```
 
-On a `?toolset=context` connection the arguments take the options its `loom_search`
-lists ([the `context` toolset](../reference/mcp.md#the-context-toolset)), here one
-passage per document, newest first:
-
-<!-- example: tool=loom_search toolset=context -->
-
-```json
-{ "query": "when can we deploy?", "top_k": 5, "order": "recent", "collapse_documents": true }
-```
-
 The text block starts with the coverage summary (`Searched memory, documents, the profile, conversations.`), then a
 count line (`loom_search 'when can we deploy?': 1 memory, 0 profile, 0 knowledge, 0 conversation hit.`), then the
 sections with hits, then a clause for anything held back. The count line counts only the sections that served a
@@ -535,6 +525,17 @@ sessions were searched ([searching past sessions](./conversations-and-sessions.m
 structured hit keeps `ref`, `thread_id`, `said`, `ts` to the minute, `title`, `by`, `content_excerpt` and a non-home
 `namespace`, each only when set, and `msg_id` only under `bodies` `full` or `unit`. Unlike `context.pack`, the section
 can hold a turn of the current session: an MCP call carries no client session id.
+
+On a `?toolset=context` connection the arguments take the options its `loom_search`
+lists ([the `context` toolset](../reference/mcp.md#the-context-toolset)). This call lists
+documents, one passage each, and past-session turns newest first, and skips memory, the
+profile and the tracker:
+
+<!-- example: tool=loom_search toolset=context -->
+
+```json
+{ "query": "when can we deploy?", "top_k": 5, "order": "recent", "collapse_documents": true }
+```
 
 ### `search.query` over HTTP and the SDKs
 
