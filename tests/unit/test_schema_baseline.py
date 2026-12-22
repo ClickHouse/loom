@@ -400,7 +400,7 @@ def test_the_journal_files() -> None:
         "328_gdrive_rolling_gate.sql",
         "329_knowledge_source_card_deletion_action.sql",
         "330_knowledge_catalog_index.sql",
-        "330_ingestion_failure_class.sql",
+        "331_ingestion_failure_class.sql",
     ]
 
 
