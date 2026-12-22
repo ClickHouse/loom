@@ -11,7 +11,7 @@ import string
 from datetime import UTC, datetime
 from typing import Any
 
-from server.core import usage_counters, write_deadline
+from server.core import label_scope, usage_counters, write_deadline
 from server.core.ch import own_write_reads
 from server.core.datetimes import end_of_second, naive_utc_now
 from server.core.errors import RequestDeadlineError, SelfLinkError, ValidationError
@@ -591,16 +591,19 @@ async def handle_memory_agents_list(
     from server.core.ch import get_client
 
     ch = get_client()
+    params: dict[str, Any] = {"org": input.org}
+    # Under FINAL: the label condition holds of a row's newest version only.
+    names = await label_scope.where(params, org=input.org, targets=[input.namespace])
     rows = await ch.query_all(
-        """
+        f"""
         SELECT DISTINCT agent
-        FROM loom.memory_embeddings
-        WHERE org = {org:String}
-          AND namespace = {ns:String}
+        FROM loom.memory_embeddings FINAL
+        WHERE org = {{org:String}}
+          AND {names}
           AND tombstoned_at IS NULL
         ORDER BY agent
         """,
-        params={"org": input.org, "ns": input.namespace},
+        params=params,
     )
     return MemoryAgentsListOutput(
         agents=[r["agent"] for r in rows if r.get("agent")],

@@ -5,6 +5,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from server.core import label_scope
+from server.core.label_scope import LabelScope
 from server.core.vectors.search_settings import vector_search_settings
 from server.memory.app.served_superseded import served_flags as _served
 from server.memory.domain.search_sql import (
@@ -61,17 +63,18 @@ def _attested_where(input: Any, alias: str = "e") -> list[str]:
     return [attested_copy_sql(alias)]
 
 
-def _anchor_pool_where(input: Any, params: dict[str, Any]) -> list[str]:
-    """Identity predicates of the entity/temporal anchor pool: the fact leg's identity, the
-    query's embedding model, the served statuses, the agent (own rows plus shared), the run and
-    the request's hard tag filter; the caller binds `model` and adds the anchor terms.
+def _anchor_pool_where(input: Any, params: dict[str, Any], label: LabelScope) -> list[str]:
+    """Identity predicates of the entity/temporal anchor pool: the fact leg's identity (the
+    namespace condition of `label`, the request's label scope), the query's embedding
+    model, the served statuses, the agent (own rows plus shared), the run and the request's
+    hard tag filter; the caller binds `model` and adds the anchor terms.
 
     Without them the pool would read past what every other leg serves: another run's trace on
     the strength of the entities it carried, a superseded version or an unapproved proposal,
     or a cosine against another model's vectors."""
     parts = [
         "e.org = {org:String}",
-        "e.namespace = {ns:String}",
+        label_scope.namespaces_sql(label, params, alias="e"),
         "e.embedding_model = {model:String}",
         "e.tombstoned_at IS NULL",
         "e.embedding_dim > 0",
@@ -165,8 +168,9 @@ def anchor_pool_sql(where_sql: str, limit: int) -> str:
             """
 
 
-def key_match_precheck_sql() -> str:
-    """Can any key in the namespace satisfy the arm's stem predicate? Keys only — no FINAL,
+def key_match_precheck_sql(names: str) -> str:
+    """Can any key in the namespace (`names`, its names alone: `label_scope.key_sql`)
+    satisfy the arm's stem predicate? Keys only — no FINAL,
     no vector column, no per-stem weights — stopping at the first row. `(matched >= 2 OR
     (matched >= 1 AND matched = key_parts))` is the wide statement's own qualification
     computed from `memory_key` alone, and every version of a row carries the same key, so an
@@ -182,7 +186,7 @@ def key_match_precheck_sql() -> str:
                 SELECT arrayMap(t -> stem(t, 'en'),
                                 {KEY_PARTS}) AS key_stems
                 FROM loom.memory_embeddings
-                WHERE org = {{org:String}} AND namespace = {{ns:String}}
+                WHERE org = {{org:String}} AND {names}
             )
         )
         WHERE matched >= 2 OR (matched >= 1 AND matched = key_parts)
@@ -190,10 +194,11 @@ def key_match_precheck_sql() -> str:
     """
 
 
-# The idf weights of both key-match statements, from one narrow FINAL pass over the
-# namespace's live keys: the key count, and for each query stem the keys that carry it
-# (`sumMap` over each row's distinct matching stems).
-_KEY_STATS = f"""
+def _key_stats(names: str) -> str:
+    """The idf weights of both key-match statements, from one narrow FINAL pass over the
+    live keys of the namespace (`names`, its names alone): the key count, and for each
+    query stem the keys that carry it (`sumMap` over each row's distinct matching stems)."""
+    return f"""
             (SELECT (toFloat64(count()),
                      sumMap(arrayFilter(s -> has({{stems:Array(String)}}, s),
                                         arrayDistinct(arrayMap(
@@ -201,7 +206,7 @@ _KEY_STATS = f"""
                                             {KEY_PARTS}))) AS ks,
                             arrayResize([toUInt64(1)], length(ks), toUInt64(1))))
                FROM loom.memory_embeddings FINAL
-              WHERE org = {{org:String}} AND namespace = {{ns:String}}
+              WHERE org = {{org:String}} AND {names}
                 AND tombstoned_at IS NULL) AS stats,
             assumeNotNull(tupleElement(assumeNotNull(stats), 1)) AS n_keys,
             mapFromArrays(tupleElement(tupleElement(assumeNotNull(stats), 2), 1),
@@ -211,11 +216,12 @@ _KEY_STATS = f"""
                               {{stems:Array(String)}})) AS q_weight"""
 
 
-def key_match_sql(where_sql: str) -> str:
+def key_match_sql(where_sql: str, names: str) -> str:
     """The key-match arm's statement.
 
-    Two passes over the namespace's keys: `n_keys` and the per-stem document
-    frequencies come from one narrow FINAL scan (`_KEY_STATS`: memory_key and the key
+    Two passes over the namespace's keys (`names`, its names alone; `where_sql` holds the
+    namespace condition): `n_keys` and the per-stem document
+    frequencies come from one narrow FINAL scan (`_key_stats`: memory_key and the key
     columns only); the wide pass carries every column, the vectors included.
     The wide pass filters on the key in PREWHERE — a row whose key shares no stem with the query
     is dropped before its 6 KB of vectors are read. `memory_key` is in the table's ORDER BY, so
@@ -223,7 +229,7 @@ def key_match_sql(where_sql: str) -> str:
     it, a mid-size namespace read 239 MB and 110k rows per call to return 0–5 rows.
     """
     return f"""
-        WITH{_KEY_STATS}
+        WITH{_key_stats(names)}
         SELECT e.memory_key AS memory_key,
                e.memory_type AS memory_type,
                e.content_excerpt AS content_excerpt,
@@ -251,7 +257,7 @@ def key_match_sql(where_sql: str) -> str:
                    arrayCount(t -> has({{stems:Array(String)}}, t), key_stems) AS matched,
                    length(key_stems) AS key_parts
             FROM loom.memory_embeddings FINAL
-            PREWHERE org = {{org:String}} AND namespace = {{ns:String}}
+            PREWHERE org = {{org:String}} AND {names}
               AND arrayExists(t -> has({{stems:Array(String)}}, stem(t, 'en')),
                               {KEY_PARTS})
             
@@ -267,9 +273,9 @@ def key_match_sql(where_sql: str) -> str:
     """
 
 
-def key_match_component_sql(where_sql: str) -> str:
+def key_match_component_sql(where_sql: str, names: str) -> str:
     """The key-match arm's component-only statement: the strength of the keys already in the
-    pool, and nothing else. The same idf weights as `key_match_sql` (`_KEY_STATS`) and the
+    pool, and nothing else. The same idf weights as `key_match_sql` (`_key_stats`) and the
     same predicate and floor, but the candidate read is restricted to `{pool_keys}` and
     touches no vector or text column: the wide FINAL pass that costs 289 of the full
     statement's 304 MiB on a 30k-row namespace is not issued.
@@ -277,7 +283,7 @@ def key_match_component_sql(where_sql: str) -> str:
     missed would not have been served.
     """
     return f"""
-        WITH{_KEY_STATS}
+        WITH{_key_stats(names)}
         SELECT e.memory_key AS memory_key,
                arraySum(arrayMap(q -> log(1.0 + n_keys / greatest(1.0, df[q])),
                         arrayFilter(k -> has({{stems:Array(String)}}, k),
@@ -285,6 +291,8 @@ def key_match_component_sql(where_sql: str) -> str:
         FROM (
             SELECT memory_key, org, namespace, agent, scope, run_id, embedding_model,
                    embedding_dim, tombstoned_at, status, tags,
+                   -- the namespace condition's label columns (`label_scope`)
+                   label_set_id, reach_removed,
                    -- read-scope and as-of columns (`_read_scope_where`)
                    user_id, session_id, created_at, valid_at, temporal_anchor, invalid_at,
                    -- liveness window (`_live_window_where`)
@@ -296,7 +304,7 @@ def key_match_component_sql(where_sql: str) -> str:
                    arrayCount(t -> has({{stems:Array(String)}}, t), key_stems) AS matched,
                    length(key_stems) AS key_parts
             FROM loom.memory_embeddings FINAL
-            WHERE org = {{org:String}} AND namespace = {{ns:String}}
+            WHERE org = {{org:String}} AND {names}
               AND memory_key IN {{pool_keys:Array(String)}}
               
         ) AS e
@@ -309,12 +317,13 @@ def key_match_component_sql(where_sql: str) -> str:
     """
 
 
-def _key_match_where(input: Any, params: dict[str, Any]) -> list[str]:
-    """The key-match arm's identity predicates: the fact leg's identity, the served statuses,
-    the agent (own rows plus shared), the run and the request's hard tag filter."""
+def _key_match_where(input: Any, params: dict[str, Any], label: LabelScope) -> list[str]:
+    """The key-match arm's identity predicates: the fact leg's identity (the namespace
+    condition of `label`, the request's label scope), the served statuses, the agent (own
+    rows plus shared), the run and the request's hard tag filter."""
     where = [
         "e.org = {org:String}",
-        "e.namespace = {ns:String}",
+        label_scope.namespaces_sql(label, params, alias="e"),
         "e.embedding_model = {model:String}",
         "e.embedding_dim > 0",
         "e.tombstoned_at IS NULL",
@@ -337,13 +346,14 @@ def _key_match_where(input: Any, params: dict[str, Any]) -> list[str]:
     )
 
 
-def _digest_descent_where(input: Any, params: dict[str, Any]) -> list[str]:
-    """The descent's predicates over one session's facts: identity, the served statuses, the
-    agent (own plus shared), the run and the request's hard tag filter. `params` gains the
-    bound values it adds."""
+def _digest_descent_where(input: Any, params: dict[str, Any], label: LabelScope) -> list[str]:
+    """The descent's predicates over one session's facts: identity (the namespace condition
+    of `label`, the request's label scope), the served statuses, the agent (own plus
+    shared), the run and the request's hard tag filter. `params` gains the bound values it
+    adds."""
     where = [
         "org = {org:String}",
-        "namespace = {ns:String}",
+        label_scope.namespaces_sql(label, params),
         "session_id = {sid:String}",
         "embedding_model = {model:String}",
         "embedding_dim > 0",

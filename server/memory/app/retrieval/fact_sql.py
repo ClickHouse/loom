@@ -13,7 +13,7 @@ from server.memory.app.retrieval.fact_rank import (
     _FactRankTerms,
     token_or_neighbour,
 )
-from server.memory.domain.search_sql import reads_whole_namespace
+from server.memory.domain.search_sql import names_key_sql, reads_whole_namespace
 from server.memory.domain.search_types import SearchQuery, _CHClient
 
 
@@ -178,15 +178,12 @@ async def _fact_leg_sql(
 
     # PREWHERE only the identity tuple (stable across versions). PREWHERE runs
     # BEFORE ReplacingMergeTree FINAL collapses parts, so a state-of-the-row
-    # predicate (tombstoned_at, status) in PREWHERE would drop the tombstone
-    # row and let FINAL return the original as if undeleted. Those filters
-    # MUST stay in WHERE (post-merge).
-    prewhere_keys = {
-        "e.org = {org:String}",
-        "e.namespace = {ns:String}",
-        "e.scope = {scope:String}",
-    }
+    # predicate (tombstoned_at, status, the label scope's removals) in PREWHERE would
+    # drop the tombstone row and let FINAL return the original as if undeleted. Those
+    # filters MUST stay in WHERE (post-merge); the PREWHERE takes the namespace names.
+    prewhere_keys = {"e.org = {org:String}", "e.scope = {scope:String}"}
     prewhere_clauses = [w for w in where if w in prewhere_keys]
+    prewhere_clauses.insert(1, names_key_sql(q, params))
     rest_clauses = [w for w in where if w not in prewhere_keys]
 
     from server.settings import settings as _vs_settings

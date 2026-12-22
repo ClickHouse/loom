@@ -324,15 +324,20 @@ def test_chunk_date_sql_switch() -> None:
     digest and coalesces it first; `parent` is the event anchor only."""
     from server.memory.app.retrieval.chunks import _chunk_date_sql
 
-    sel, join = _chunk_date_sql("session")
+    params: dict[str, Any] = {}
+    sel, join = _chunk_date_sql(_q(), params, "session")
     assert "ss.session_date" in sel and "loom.session_summaries" in join
     assert "pd.pd_memory_key = c.parent_memory_key" in join
-    sel_p, join_p = _chunk_date_sql("parent")
+    # The digest's table carries no label column: its namespace is the bound `ns`.
+    assert "{ns:String}" in join
+    params_p: dict[str, Any] = {}
+    sel_p, join_p = _chunk_date_sql(_q(), params_p, "parent")
     assert "ss.session_date" not in sel_p and "session_summaries" not in join_p
     assert "pd.temporal_anchor" in sel_p
-    # The clauses bind only parameters every chunk query already carries.
-    for clause in (join, join_p):
-        assert "{org:String}" in clause and "{ns:String}" in clause
+    # The parents' dates are read under the search's label condition, bound in `params`.
+    for clause, bound in ((join, params), (join_p, params_p)):
+        assert "{org:String}" in clause and "(namespace = {ls_t0:String})" in clause
+        assert bound == {"ls_t0": _q().namespace}
 
 
 @pytest.mark.asyncio
@@ -1136,7 +1141,7 @@ async def test_in_a_large_namespace_bm25_hybrid_asks_its_neighbour_test_of_the_n
         "e.memory_key AS memory_key, "
         "cosineDistance(e.embedding, query_vector) AS value_distance "
         "FROM loom.memory_embeddings AS e FINAL "
-        "PREWHERE e.org = {org:String} AND e.namespace = {ns:String} AND e.scope = {scope:String} "
+        "PREWHERE e.org = {org:String} AND e.namespace IN {lk_n:Array(String)} AND e.scope = {scope:String} "
         f"WHERE {scope} "
         "ORDER BY value_distance ASC LIMIT {internal_limit:UInt32} ) "
         "WHERE value_distance < 0.6)"

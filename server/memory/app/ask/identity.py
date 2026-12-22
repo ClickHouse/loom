@@ -10,24 +10,27 @@ from __future__ import annotations
 
 from typing import Any
 
+from server.core import label_scope
 
-def memory_identity_where(
+
+async def memory_identity_where(
     search_input: Any, alias: str = ""
 ) -> tuple[list[str], dict[str, Any]] | None:
-    """(clauses, params) bounding a `loom.memory` read to what memory.search
-    would read for `search_input`; None when the read must not run at all —
-    `loom.memory` holds private rows only, so a shared-scope ask has nothing
-    there it may read. `alias` prefixes the columns (`m` -> `m.agent`). The
-    params use the names `_build_where` binds, so a statement that carries
-    both binds one value for each."""
+    """(clauses, params) bounding a `loom.memory` read under FINAL to what memory.search
+    would read for `search_input`, its namespace condition from `label_scope`; None when
+    the read must not run at all — `loom.memory` holds private rows only, so a
+    shared-scope ask has nothing there it may read. `alias` prefixes the columns
+    (`m` -> `m.agent`). The params use the names `_build_where` binds, so a statement
+    that carries both binds one value for each."""
     if str(getattr(search_input, "scope", "private") or "private") != "private":
         return None
     col = f"{alias}." if alias else ""
-    clauses = [f"{col}org = {{org:String}}", f"{col}namespace = {{ns:String}}"]
-    params: dict[str, Any] = {
-        "org": getattr(search_input, "org", ""),
-        "ns": getattr(search_input, "namespace", ""),
-    }
+    org = str(getattr(search_input, "org", ""))
+    params: dict[str, Any] = {"org": org}
+    names = await label_scope.where(
+        params, org=org, targets=[str(getattr(search_input, "namespace", ""))], alias=alias
+    )
+    clauses = [f"{col}org = {{org:String}}", names]
     # `*` and the `-` sentinel read across agents, as in memory.search.
     agent = str(getattr(search_input, "agent", "*") or "*")
     if agent not in ("*", "-"):

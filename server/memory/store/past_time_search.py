@@ -25,7 +25,9 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from server.core import label_scope
 from server.core.ch_params import chunks
+from server.core.label_scope import LabelScope
 from server.core.repo_base import _CHClient, _default_client
 from server.core.tag_sql import TagFilter, tag_where
 from server.core.vectors.patch_parts import fact_codes_first
@@ -33,7 +35,7 @@ from server.core.vectors.search_settings import vector_search_settings
 from server.identity.domain.read_scope import ReadFilters
 from server.memory.domain.expire_reasons import ANONYMIZED_REASON
 from server.memory.domain.redaction_lineage import REDACTED_VALUE
-from server.memory.domain.search_sql import _build_where
+from server.memory.domain.search_sql import _build_where, names_key_sql
 from server.memory.domain.search_types import SHARED_AGENT, SearchQuery
 from server.memory.store.past_time import (
     _COUNTED,
@@ -186,14 +188,23 @@ def as_of_set(
 
 
 def vector_leg(
-    as_of: AsOfSet, org: str, namespace: str, model: str, vector: list[float], limit: int
+    as_of: AsOfSet,
+    org: str,
+    namespace: str,
+    model: str,
+    vector: list[float],
+    limit: int,
+    *,
+    label: LabelScope,
 ) -> tuple[str, dict[str, Any]]:
     """The vector leg's statement and its parameters: the fact leg of a search with no
     time field over `loom.memory_embeddings AS e FINAL`, its live-state tests and its
-    filters replaced by the semi-join on the as-of set (`_build_where`). The semi-join
-    is in `WHERE`, after `FINAL`; `PREWHERE` holds the identity alone, which is stable
-    across versions. `ORDER BY` is the bare value distance, the form the codes-first
-    read needs. The codes-first setting is the caller's (`codes_settings`)."""
+    filters replaced by the semi-join on the as-of set (`_build_where`), under `label`,
+    what the request may read of the namespace. The semi-join and the namespace
+    condition are in `WHERE`, after `FINAL`; `PREWHERE` holds the identity alone, the
+    namespace by its names, which is stable across versions. `ORDER BY` is the bare
+    value distance, the form the codes-first read needs. The codes-first setting is the
+    caller's (`codes_settings`)."""
     query = SearchQuery(
         org=org,
         namespace=namespace,
@@ -203,10 +214,11 @@ def vector_leg(
         top_k=limit,
         scope="private",
         as_of_set=(as_of.by_hash(), as_of.params),
+        label=label,
     )
     where, params = _build_where(query)
-    identity = {"e.org = {org:String}", "e.namespace = {ns:String}", "e.scope = {scope:String}"}
-    prewhere = " AND ".join(w for w in where if w in identity)
+    identity = {"e.org = {org:String}", "e.scope = {scope:String}"}
+    prewhere = " AND ".join([names_key_sql(query, params), *(w for w in where if w in identity)])
     rest = " AND ".join(w for w in where if w not in identity)
     params["leg_limit"] = int(limit)
     sql = f"""
@@ -313,9 +325,12 @@ def shared_vector_leg(
     limit: int,
     memory_type: str | None = None,
     excluded_types: Sequence[str] = (),
+    *,
+    label: LabelScope,
 ) -> tuple[str, dict[str, Any]]:
     """The vector leg over the shared copies at a record bound: the fact leg of a search
-    with no time field over `e.scope = 'shared'`, its live-state tests replaced by the
+    with no time field over `e.scope = 'shared'` under `label`, what the request may read
+    of the namespace, its live-state tests replaced by the
     semi-join on `{pairs}`, each a shared key with its version at the bound. A promote
     writes the copy and its search row with one version, and a demote or a later
     promote writes a row above it, so a stored vector ranks only a copy unchanged
@@ -323,21 +338,21 @@ def shared_vector_leg(
     codes-first setting (`codes_settings`)."""
     params: dict[str, Any] = {
         "org": org,
-        "ns": namespace,
         "scope": "shared",
         "model": model,
         "q": vector,
         "leg_limit": int(limit),
     }
     of_type = _shared_type_test("e.memory_type", memory_type, excluded_types, params)
+    key = label_scope.key_sql(label, params, alias="e")
+    names = label_scope.namespaces_sql(label, params, alias="e")
     sql = f"""
         SELECT e.agent AS agent, e.user_id AS user_id, e.session_id AS session_id,
                e.memory_key AS memory_key, '' AS sha,
                cosineDistance(e.embedding, {{q:Array(Float32)}}) AS value_distance
         FROM loom.memory_embeddings AS e FINAL
-        PREWHERE e.org = {{org:String}} AND e.namespace = {{ns:String}}
-             AND e.scope = {{scope:String}}
-        WHERE e.embedding_model = {{model:String}} AND e.embedding_dim > 0
+        PREWHERE e.org = {{org:String}} AND {key} AND e.scope = {{scope:String}}
+        WHERE {names} AND e.embedding_model = {{model:String}} AND e.embedding_dim > 0
           AND e.tombstoned_at IS NULL AND {of_type}
           AND (e.memory_key, e.version) IN {{pairs:Array(Tuple(String, UInt64))}}
         ORDER BY value_distance ASC

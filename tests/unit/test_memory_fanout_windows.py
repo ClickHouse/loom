@@ -242,9 +242,10 @@ async def test_additive_producer_bounds_reads_without_changing_rows(monkeypatch,
     class Client:
         async def query_all(self, sql, *, params):
             assert params["org"] == "o"
-            ns = params["ns"]
+            # the namespace condition, or the names alone of a read that serves no row
+            ns = params["ls_t0"] if "ls_t0" in params else params["lk_n"][0]
             # The key arm's keys-only probe is still a separate, scoped query.
-            if set(params) == {"org", "ns", "stems"}:
+            if set(params) == {"org", "lk_n", "stems"}:
                 return [{"any_key": 1}]
             await calls.run(ns)
             return [

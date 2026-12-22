@@ -17,7 +17,7 @@ from server.core.vectors.search_settings import vector_search_settings
 from server.memory.app.retrieval.retry import _call_retrying_empty_block
 from server.memory.domain.passage_trim import trim_chunk_excerpt
 from server.memory.domain.search_parsing import _iso_date
-from server.memory.domain.search_sql import hard_tag_filter, read_bounds
+from server.memory.domain.search_sql import hard_tag_filter, names_key_sql, names_sql, read_bounds
 from server.memory.domain.search_types import (
     SearchHit,
     SearchQuery,
@@ -44,7 +44,9 @@ def _chunk_candidates_sql(limit: int, agent_pred: str, *, with_writer: bool = Fa
     """Stage 1 of the chunk leg: the one query shape the codes-first read
     serves — a bare `ORDER BY cosineDistance LIMIT` over the table with no
     FINAL and no JOIN — returning only the chunk identity, its parent key and
-    its distance.
+    its distance. `agent_pred` carries the namespace condition
+    (`_chunk_identity_pred`); stage 2 re-reads each candidate under FINAL with it, so a
+    version this read keeps and FINAL replaces is not served.
 
     The codec's shortlist over-fetch inherits the vector multiplier (3): 1
     changed the 180-candidate set on the largest tenant (Jaccard 0.636
@@ -65,7 +67,6 @@ def _chunk_candidates_sql(limit: int, agent_pred: str, *, with_writer: bool = Fa
             cosineDistance(c.embedding, {{q:Array(Float32)}}) AS distance
         FROM loom.memory_chunks AS c
         WHERE c.org = {{org:String}}
-          AND c.namespace = {{ns:String}}
           AND c.embedding_model = {{model:String}}
           AND c.embedding_dim > 0
           AND c.tombstoned_at IS NULL
@@ -77,10 +78,12 @@ def _chunk_candidates_sql(limit: int, agent_pred: str, *, with_writer: bool = Fa
 
 
 def _chunk_parent_state(q: SearchQuery, params: dict[str, Any]) -> tuple[list[str], list[str]]:
-    """Share the fact leg's status rules without depending on a vector projection."""
+    """Share the fact leg's status rules without depending on a vector projection. The
+    identity names the namespace (`names_key_sql`); a row the read's label scope leaves
+    out is one the read would not serve, so the namespace condition is a state term."""
     from server.memory.domain.temporal_sql import served_status_sql
 
-    identity = ["org = {org:String}", "namespace = {ns:String}"]
+    identity = ["org = {org:String}", names_key_sql(q, params, alias="")]
     if q.scope == "private" and q.agent not in ("*", "-"):
         identity.append("agent = {agent:String}")
         params["agent"] = q.agent
@@ -91,6 +94,7 @@ def _chunk_parent_state(q: SearchQuery, params: dict[str, Any]) -> tuple[list[st
             include_superseded=q.include_superseded,
             include_proposed=q.include_proposed,
         ),
+        names_sql(q, params, alias=""),
     ]
     return identity, state
 
@@ -151,13 +155,14 @@ def _unserved_parent_pred(identity: list[str], state: list[str], chunks: str) ->
     would not serve (`_chunk_parent_pred`)."""
     known = identity
     if chunks:
+        # identity[:2] is the org and the namespace names (`_chunk_parent_state`)
         known = [
             *identity,
             "(agent, user_id, session_id, memory_key) IN (SELECT agent, "
             "arrayJoin(if(user_id IN ('', '-'), ['', '-'], [user_id])), "
             "arrayJoin(if(session_id IN ('', '-'), ['', '-'], [session_id])), "
-            "parent_memory_key FROM loom.memory_chunks WHERE org = {org:String} "
-            f"AND namespace = {{ns:String}} AND {chunks})",
+            "parent_memory_key FROM loom.memory_chunks WHERE "
+            f"{' AND '.join(identity[:2])} AND {chunks})",
         ]
     return (
         "AND (c.agent, if(c.user_id = '', '-', c.user_id), "
@@ -183,17 +188,47 @@ def _unserved_parent_pred(identity: list[str], state: list[str], chunks: str) ->
 # many rows (hundreds for one key on a large tenant), and a bare join would
 # multiply every chunk by its parent's row count (72.9x over 180 candidates):
 # the stage-2 LIMIT of 90 rows then carries 31 distinct chunks.
-_CHUNK_PARENT_DATE_JOIN = """
+#
+# Keyed, it reads only what stage 1 already knows. The parent side is one row per
+# memory_key and the digest side one row per session_id, so a filter on the group key
+# changes nothing about the max() each group returns — it only stops the read from
+# merging every row of the namespace under FINAL (52k `memory_embeddings` rows for a
+# 3-chunk window on the largest tenant). The candidates' parent keys come from stage 1;
+# the neighbour rows' parents are not known before the read, so they come from a narrow
+# primary-key read of `memory_chunks` over the neighbour windows (no FINAL: a superset
+# of keys is harmless, the join is by key).
+_PARENT_KEYS = "memory_key IN {pd_keys:Array(String)}"
+
+
+def _parent_date_join(q: SearchQuery, params: dict[str, Any], keys: str = "") -> str:
+    """The parent-date side over the parents the read serves (`names_sql`), keyed by
+    `keys` ('' reads the namespace's)."""
+    keyed = f"\n              AND {keys}" if keys else ""
+    return f"""
         LEFT JOIN (
             SELECT memory_key AS pd_memory_key,
                    max(temporal_anchor) AS temporal_anchor,
                    max(valid_at) AS valid_at
             FROM loom.memory_embeddings FINAL
-            WHERE org = {org:String}
-              AND namespace = {ns:String}
-              AND tombstoned_at IS NULL
+            WHERE org = {{org:String}}
+              AND {names_sql(q, params, alias="")}
+              AND tombstoned_at IS NULL{keyed}
             GROUP BY memory_key
         ) AS pd ON pd.pd_memory_key = c.parent_memory_key"""
+
+
+def _neighbour_parent_keys(q: SearchQuery, params: dict[str, Any]) -> str:
+    """The keyed parent-date term of a statement that reads the neighbour windows too:
+    the candidates' parent keys, or a neighbour chunk's."""
+    return f"""({_PARENT_KEYS}
+                   OR memory_key IN (
+                       SELECT parent_memory_key
+                       FROM loom.memory_chunks
+                       WHERE org = {{org:String}}
+                         AND {names_key_sql(q, params, alias="")}
+                         AND (session_id, chunk_index) IN
+                             arrayZip({{nb_sess:Array(String)}}, {{nb_idx:Array(UInt32)}})))"""
+
 
 _CHUNK_SESSION_DATE_JOIN = """
         LEFT JOIN (
@@ -205,49 +240,6 @@ _CHUNK_SESSION_DATE_JOIN = """
               AND valid_at IS NOT NULL
             GROUP BY session_id
         ) AS ss ON ss.ss_session_id = c.session_id"""
-
-
-# The same two joins keyed by what stage 1 already knows. The
-# parent side is one row per memory_key and the digest side one row per
-# session_id, so a filter on the group key changes nothing about the max()
-# each group returns — it only stops the read from merging every row of the
-# namespace under FINAL (52k `memory_embeddings` rows for a 3-chunk window on
-# the largest tenant). The candidates' parent keys come from stage 1; the
-# neighbour rows' parents are not known before the read, so they come from a
-# narrow primary-key read of `memory_chunks` over the neighbour windows (no
-# FINAL: a superset of keys is harmless, the join is by key).
-_CHUNK_PARENT_DATE_JOIN_KEYED = """
-        LEFT JOIN (
-            SELECT memory_key AS pd_memory_key,
-                   max(temporal_anchor) AS temporal_anchor,
-                   max(valid_at) AS valid_at
-            FROM loom.memory_embeddings FINAL
-            WHERE org = {org:String}
-              AND namespace = {ns:String}
-              AND tombstoned_at IS NULL
-              AND memory_key IN {pd_keys:Array(String)}
-            GROUP BY memory_key
-        ) AS pd ON pd.pd_memory_key = c.parent_memory_key"""
-
-_CHUNK_PARENT_DATE_JOIN_KEYED_NEIGHBORS = """
-        LEFT JOIN (
-            SELECT memory_key AS pd_memory_key,
-                   max(temporal_anchor) AS temporal_anchor,
-                   max(valid_at) AS valid_at
-            FROM loom.memory_embeddings FINAL
-            WHERE org = {org:String}
-              AND namespace = {ns:String}
-              AND tombstoned_at IS NULL
-              AND (memory_key IN {pd_keys:Array(String)}
-                   OR memory_key IN (
-                       SELECT parent_memory_key
-                       FROM loom.memory_chunks
-                       WHERE org = {org:String}
-                         AND namespace = {ns:String}
-                         AND (session_id, chunk_index) IN
-                             arrayZip({nb_sess:Array(String)}, {nb_idx:Array(UInt32)})))
-            GROUP BY memory_key
-        ) AS pd ON pd.pd_memory_key = c.parent_memory_key"""
 
 _CHUNK_SESSION_DATE_JOIN_KEYED = """
         LEFT JOIN (
@@ -263,7 +255,12 @@ _CHUNK_SESSION_DATE_JOIN_KEYED = """
 
 
 def _chunk_date_sql(
-    source: str | None = None, *, keyed: bool = False, neighbors: bool = False
+    q: SearchQuery,
+    params: dict[str, Any],
+    source: str | None = None,
+    *,
+    keyed: bool = False,
+    neighbors: bool = False,
 ) -> tuple[str, str]:
     """SELECT expressions and JOIN clauses that date a verbatim chunk.
 
@@ -273,7 +270,7 @@ def _chunk_date_sql(
     `parent`: the parent fact's event anchor only.
     Both return the epoch sentinel for undated rows; `_iso_date` maps it to
     ''. The clauses use the `org` / `ns` query parameters every chunk query
-    already binds.
+    already binds, and bind the namespace condition of the parents' read in `params`.
 
     Under Postgres the parent's dates come from its key's heads (`_ParentHeads.date`), so
     the statement joins no parent dates and selects the session digest's date alone, as
@@ -287,12 +284,11 @@ def _chunk_date_sql(
         ss_join = _CHUNK_SESSION_DATE_JOIN_KEYED if keyed else _CHUNK_SESSION_DATE_JOIN
         return "toString(coalesce(ss.session_date, toDateTime(0))) AS session_date", ss_join
     if keyed:
-        pd_join = (
-            _CHUNK_PARENT_DATE_JOIN_KEYED_NEIGHBORS if neighbors else _CHUNK_PARENT_DATE_JOIN_KEYED
-        )
+        keys = _neighbour_parent_keys(q, params) if neighbors else _PARENT_KEYS
+        pd_join = _parent_date_join(q, params, keys)
         ss_join = _CHUNK_SESSION_DATE_JOIN_KEYED
     else:
-        pd_join = _CHUNK_PARENT_DATE_JOIN
+        pd_join = _parent_date_join(q, params)
         ss_join = _CHUNK_SESSION_DATE_JOIN
     if source == "parent":
         select = (
@@ -375,7 +371,8 @@ def _chunk_stage2_one_trip_sql(
 ) -> str:
     """Stage 2 of the chunk leg in one round trip.
 
-    Two primary-key reads of `memory_chunks FINAL` in one statement: the
+    Two primary-key reads of `memory_chunks FINAL` in one statement, each scoped by
+    its predicate (`cand_pred`, `nb_pred`), which carries the namespace condition: the
     candidate re-read (stage 1's identities, distance looked up by identity,
     the entity-overlap join and the LIMIT) and, when the query carries words, the
     ±1 windows of stage 1's best chunks with their exact `cosineDistance` —
@@ -398,7 +395,6 @@ def _chunk_stage2_one_trip_sql(
     """
     identity = """
               WHERE c.org = {org:String}
-                AND c.namespace = {ns:String}
                 AND c.embedding_model = {model:String}
                 AND c.embedding_dim > 0
                 AND c.tombstoned_at IS NULL
@@ -657,13 +653,14 @@ async def _kept_by_heads(
 
 def _chunk_identity_pred(q: SearchQuery, params: dict[str, Any]) -> str:
     """The chunk leg's identity terms (both stages carry them), binding their
-    parameters into `params`. Per-agent and per-user scoping mirror
+    parameters into `params`: the namespace condition (`names_sql`) first. Per-agent and
+    per-user scoping mirror
     `_build_where` ('*'/'-' = deliberate cross-agent read; no user = every
     user); run scope reads a run's own passages. The session bound of the read (an own_session read scope, or
     the caller's session pick) holds here as on the fact leg; session_id
     leads the chunk table's sort key after the namespace, so it also prunes
     the scan."""
-    terms: list[str] = []
+    terms = [f"AND {names_sql(q, params, alias='c')}"]
     if q.scope == "private" and q.agent not in ("*", "-"):
         terms.append("AND c.agent = {agent:String}")
         params["agent"] = q.agent
@@ -685,15 +682,15 @@ def _chunk_overlap_join(q: SearchQuery, chunk_params: dict[str, Any]) -> tuple[s
         return "", "0"
     # The entities a parent shares with the filter: a cluster's names count once.
     chunk_params["ent_groups"] = q.entity_groups_lower()
-    overlap_join = """
+    overlap_join = f"""
             LEFT JOIN (
                 SELECT memory_key,
                        arrayCount(g -> hasAny(entities, g),
-                                  {ent_groups:Array(Array(String))})
+                                  {{ent_groups:Array(Array(String))}})
                            AS entity_overlap_count
                 FROM loom.memory_embeddings FINAL
-                WHERE org = {org:String}
-                  AND namespace = {ns:String}
+                WHERE org = {{org:String}}
+                  AND {names_sql(q, chunk_params, alias="")}
                   AND tombstoned_at IS NULL
             ) AS eo ON eo.memory_key = c.parent_memory_key
         """
@@ -956,7 +953,7 @@ async def _search_memory_chunks(
     chunk_params["all_sess"] = sorted(
         set(chunk_params["cand_sess"]) | {sess for sess, _i in windows}
     )
-    date_select, date_join = _chunk_date_sql(keyed=True, neighbors=neighbors)
+    date_select, date_join = _chunk_date_sql(q, chunk_params, keyed=True, neighbors=neighbors)
     sql = _chunk_stage2_one_trip_sql(
         cand_pred=scoped(_CAND_CHUNKS),
         nb_pred=scoped(_NB_CHUNKS),
@@ -1071,13 +1068,13 @@ def _chunk_neighbor_sql(
     for an anchor the stage-2 prefetch did not cover. Neighbours are dated
     the same way as their anchors and scoped like them (the leg's identity and
     parent predicates)."""
-    date_select, date_join = _chunk_date_sql()
     neighbor_params: dict[str, Any] = {
         "q": base_params["q"],
         "org": base_params["org"],
         "ns": base_params["ns"],
         "model": base_params["model"],
     }
+    date_select, date_join = _chunk_date_sql(q, neighbor_params)
     for i, (sess, idx) in enumerate(anchor_keys):
         neighbor_params[f"ns{i}"] = sess
         neighbor_params[f"lo{i}"] = max(0, idx - 1)
@@ -1114,7 +1111,6 @@ def _chunk_neighbor_sql(
             FROM loom.memory_chunks AS c FINAL
             {date_join}
             WHERE c.org = {{org:String}}
-              AND c.namespace = {{ns:String}}
               AND c.embedding_model = {{model:String}}
               AND c.embedding_dim > 0
               AND c.tombstoned_at IS NULL

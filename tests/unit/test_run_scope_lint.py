@@ -53,6 +53,9 @@ ALLOW: dict[str, str] = {
     "_chunk_parent_pred": "builds the chunk leg's parent semi-join predicate — narrows the leg that already carries `c.run_id`; serves no row itself",
     "retrieval/chunks.py:parents": "the tag filter's parent read inside _chunk_parent_pred: its WHERE joins the bounds `read_bounds` built there (run included)",
     "_unserved_parent_pred": "builds the chunk leg's unserved-parent exclusion for _chunk_parent_pred — narrows the leg that already carries `c.run_id`; serves no row itself",
+    "_parent_date_join": "the chunk leg's parent-date join: dates chunks the leg's predicates (run included) already chose, one row per parent key; serves no row itself",
+    "_neighbour_parent_keys": "the parent keys of the neighbour windows for _parent_date_join: a superset of keys joined by key onto chunks the leg already scoped; serves no row itself",
+    "_key_stats": "the key-match idf weights: key and stem counts over the namespace's keys, no rows read out (as _probe_key_reuse)",
     # Statement builders: the predicates arrive as `where_sql`
     # from `_anchor_pool_where` / `_digest_descent_where`, which carry the run.
     "anchor_pool_sql": "renders the anchor pool's statement over a where_sql built by _anchor_pool_where (run predicate there)",

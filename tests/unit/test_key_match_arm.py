@@ -26,6 +26,9 @@ from server.memory.app.search.sql import (
     key_match_sql,
 )
 
+# The namespace names the key-match statements read, as the statements bind them here.
+_NAMES = "namespace = {ns:String}"
+
 
 def test_query_stems_drop_stop_words_and_stem() -> None:
     stems = key_match_query_stems("What is the user's task worktree path?")
@@ -136,7 +139,7 @@ def test_key_match_statement_filters_keys_in_prewhere_before_the_wide_read() -> 
     shares a stem with the query; every pass merges under FINAL."""
     from server.memory.app.search.sql import KEY_PARTS, key_match_sql
 
-    sql = key_match_sql("e.org = {org:String} AND e.tombstoned_at IS NULL")
+    sql = key_match_sql("e.org = {org:String} AND e.tombstoned_at IS NULL", _NAMES)
     inner = sql[
         sql.index("FROM loom.memory_embeddings FINAL\n            PREWHERE") : sql.index(") AS e")
     ]
@@ -369,7 +372,7 @@ async def test_gated_pool_reads_when_the_pool_is_thin_and_always_reads(monkeypat
 
 
 def test_component_statement_reads_no_wide_column_and_is_keyed_to_the_pool() -> None:
-    sql = key_match_component_sql("e.org = {org:String}")
+    sql = key_match_component_sql("e.org = {org:String}", _NAMES)
     assert "memory_key IN {pool_keys:Array(String)}" in sql
     assert "embedding," not in sql and "e.embedding" not in sql and "content_excerpt" not in sql
     assert "cosineDistance" not in sql and "L2Distance" not in sql
@@ -436,13 +439,13 @@ async def test_gated_pool_key_reason_reads_components_only(monkeypatch) -> None:
 
 
 def test_precheck_statement_reads_keys_only_without_final() -> None:
-    sql = key_match_precheck_sql()
+    sql = key_match_precheck_sql(_NAMES)
     assert "FROM loom.memory_embeddings\n" in sql and "FINAL" not in sql
     assert "embedding" not in sql.replace("memory_embeddings", "")  # no vector column
     assert "WHERE matched >= 2 OR (matched >= 1 AND matched = key_parts)" in sql
     assert sql.strip().endswith("LIMIT 1")
     # The wide statement's own qualification, nothing narrower: a raw miss here is a FINAL miss there.
-    assert "(matched >= 2 OR (matched >= 1 AND matched = key_parts))" in key_match_sql("1")
+    assert "(matched >= 2 OR (matched >= 1 AND matched = key_parts))" in key_match_sql("1", _NAMES)
 
 
 class _RecordingCH:

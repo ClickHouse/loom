@@ -58,8 +58,10 @@ async def bridge_rows_by_key(search_input: Any, bridge: str, *, top_k: int = 6) 
     slug = key_slug(bridge)
     # The subject is literal text inside the LIKE pattern.
     escaped_slug = slug.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-    identity = memory_identity_where(search_input)
-    if len(slug) < 4 or identity is None:
+    if len(slug) < 4:
+        return []
+    identity = await memory_identity_where(search_input)
+    if identity is None:
         return []
     where, params = identity
     # the hard tags, as the fact legs carry them: an off-tag row must not stand in for

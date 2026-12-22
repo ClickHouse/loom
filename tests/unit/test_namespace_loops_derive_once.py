@@ -395,7 +395,7 @@ async def _file_lookup(
                 h["memory_key"], json.dumps(h["value"]), tags=h["tags"], matched_files=[]
             )
             for h in heads
-            if h["mid"] in params["linked"] and h["namespace"] == params.get("ns")
+            if h["mid"] in params["linked"] and h["namespace"] == params.get("ls_t0")
         ]
 
     ch = listings._directory().on("memory_id IN {linked:Array(UUID)}", linked)

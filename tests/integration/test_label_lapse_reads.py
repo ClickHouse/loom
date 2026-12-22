@@ -1,7 +1,7 @@
-"""A document whose removal entry lapsed is hidden from a reader who does not hold the
-removed namespace: its list, count, search and by-id reads leave it out, and each of their
-statements over a labelled table tests `reach_removed`. A reader who holds it, and an org
-with no removal entry, read the plain namespace filter (docs/architecture/labels.md).
+"""A document or a memory whose removal entry lapsed is hidden from a reader who does not
+hold the removed namespace: its list, count, search and by-id reads leave it out, and each
+of their statements over a labelled table tests `reach_removed`. A reader who holds it, and
+an org with no removal entry, read the plain namespace filter (docs/architecture/labels.md).
 
 Seeds the label columns and the removal entry straight to ClickHouse: no op writes them
 yet. A server process adopts the entry within one grant cache TTL. Skips without
@@ -12,6 +12,7 @@ not reach.
 from __future__ import annotations
 
 import os
+import re
 import uuid
 from typing import Any
 
@@ -26,7 +27,10 @@ from tests.integration.test_copy_rules_stored import ok, post
 # One grant cache TTL (`grant_cache_ttl_seconds`) and a read.
 _ADOPTED_S = float(os.environ.get("LOOM_GRANT_CACHE_TTL_SECONDS", "10")) + 5.0
 _URI = "notes/plan.md"
+_KEY = "plan_goals"
 _ENTRY = "{removed}#0:default_label"
+# A statement's test of the removals, over any alias of the row.
+_TESTS_REMOVALS = re.compile(r"hasAny\((?:\w+\.)?reach_removed,")
 
 
 def _skip_under_postgres(base: str) -> None:
@@ -53,6 +57,24 @@ def _seed(ch_client: Any, org: str, target: str, removed: str) -> None:
         " SETTINGS mutations_sync = 2",
         parameters=params,
     )
+    _seed_removal(ch_client, org, target, removed)
+
+
+def _seed_memory(ch_client: Any, org: str, target: str, removed: str) -> None:
+    """A newer version of the memory row and of its vector carrying the entry, and the
+    removal row."""
+    params = {"org": org, "ns": target, "key": _KEY, "entry": _ENTRY.format(removed=removed)}
+    for table in ("loom.memory", "loom.memory_embeddings"):
+        ch_client.command(
+            f"INSERT INTO {table} SELECT * REPLACE (version + 1 AS version,"
+            f" [{{entry:String}}] AS reach_removed) FROM {table} FINAL"
+            " WHERE org = {org:String} AND namespace = {ns:String} AND memory_key = {key:String}",
+            parameters=params,
+        )
+    _seed_removal(ch_client, org, target, removed)
+
+
+def _seed_removal(ch_client: Any, org: str, target: str, removed: str) -> None:
     ch_client.insert(
         "loom.label_removals",
         [[org, target, removed, 0, "default_label", 1]],
@@ -77,16 +99,20 @@ def _listed(r: httpx.Response) -> bool:
     return any(d.get("source_uri") == _URI for d in r.json().get("rows", []))
 
 
-def _carried(ch_client: Any, calls: dict[str, httpx.Response]) -> dict[str, list[bool]]:
+def _carried(
+    ch_client: Any,
+    calls: dict[str, httpx.Response],
+    tables: frozenset[str] = frozenset({"loom.documents", "loom.chunks"}),
+) -> dict[str, list[bool]]:
     """Per op, whether each of its statements over a labelled table tests the removals."""
     out: dict[str, list[bool]] = {}
     for op, r in calls.items():
         rid = r.headers["X-Request-Id"]
         stmts = statements_by_call(ch_client, op, [rid])[rid]
         out[op] = [
-            "hasAny(" in s.query and "reach_removed" in s.query
+            bool(_TESTS_REMOVALS.search(s.query))
             for s in stmts
-            if s.kind == "Select" and {"loom.documents", "loom.chunks"} & s.tables
+            if s.kind == "Select" and tables & s.tables
         ]
     return out
 
@@ -152,3 +178,87 @@ def test_a_lapsed_removal_hides_the_document_from_a_reader_who_does_not_hold_it(
     calls = _calls(control_plane_url, other_writer, other, target)
     for op, carried in _carried(ch_client, calls).items():
         assert not any(carried), op
+
+
+_MEMORY = frozenset({"loom.memory", "loom.memory_embeddings"})
+
+
+def _memory_calls(base: str, token: str, org: str, ns: str) -> dict[str, httpx.Response]:
+    """The reads of the memory: a list, a search and the owner's org-wide report."""
+    at = {"org": org, "namespace": ns, "agent": "bot", "user_id": "u1"}
+    return {
+        "memory.list": post(base, token, "memory.list", at),
+        "memory.search": post(
+            base, token, "memory.search", {**at, "query": "quarterly plan goals", "top_k": 5}
+        ),
+        "memory.owner_report": post(
+            base, token, "memory.owner_report", {"org": org, "namespace": ns, "user_id": "u1"}
+        ),
+    }
+
+
+def _memory_listed(r: httpx.Response) -> bool:
+    assert r.status_code == 200, r.text[:300]
+    return any(e.get("memory_key") == _KEY for e in r.json().get("entries", []))
+
+
+@pytest.mark.slow
+def test_a_lapsed_removal_hides_the_memory_from_a_reader_who_does_not_hold_it(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any
+) -> None:
+    _skip_under_postgres(control_plane_url)
+    org, tag = unique_org("label-lapse-memory"), uuid.uuid4().hex[:6]
+    target, removed = f"t-{tag}", f"r-{tag}"
+    writer = mint_test_token(org=org, namespaces=[target], roles=["writer"])
+    ok(
+        control_plane_url,
+        writer,
+        "memory.set",
+        {
+            "org": org,
+            "namespace": target,
+            "agent": "bot",
+            "user_id": "u1",
+            "memory_key": _KEY,
+            "value": "The quarterly plan names three goals for the team.",
+        },
+    )
+    params = {"org": org, "ns": target, "key": _KEY}
+
+    def embedded() -> bool:
+        return bool(
+            ch_client.query(
+                "SELECT count() FROM loom.memory_embeddings FINAL WHERE org = {org:String}"
+                " AND namespace = {ns:String} AND memory_key = {key:String}"
+                " AND embedding_dim > 0",
+                parameters=params,
+            ).result_rows[0][0]
+        )
+
+    # The vector is seeded with the head: a vector written after the seed would not carry it.
+    wait_until(embedded, max_wait=60.0, description="the memory's vector written")
+    lacking = mint_test_token(org=org, namespaces=[target], roles=["viewer"])
+    holding = mint_test_token(org=org, namespaces=[target, removed], roles=["viewer"])
+    at = {"org": org, "namespace": target, "agent": "bot", "user_id": "u1"}
+    assert _memory_listed(post(control_plane_url, lacking, "memory.list", at))
+
+    _seed_memory(ch_client, org, target, removed)
+
+    def hidden() -> bool:
+        return not _memory_listed(post(control_plane_url, lacking, "memory.list", at))
+
+    wait_until(hidden, max_wait=_ADOPTED_S, description="the lapsed memory hidden")
+    calls = _memory_calls(control_plane_url, lacking, org, target)
+    hits = calls["memory.search"].json().get("results", [])
+    assert all(h.get("memory_key") != _KEY for h in hits)
+    assert calls["memory.owner_report"].json()["live_rows"] == 0
+    carried = _carried(ch_client, calls, _MEMORY)
+    for op in calls:
+        assert any(carried[op]), (op, carried)
+
+    # A reader who holds the removed namespace reads the row, under the plain filter.
+    calls = _memory_calls(control_plane_url, holding, org, target)
+    assert _memory_listed(calls["memory.list"])
+    assert calls["memory.owner_report"].json()["live_rows"] == 1
+    for op, carried_by in _carried(ch_client, calls, _MEMORY).items():
+        assert not any(carried_by), op

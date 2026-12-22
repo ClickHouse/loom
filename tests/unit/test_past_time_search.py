@@ -11,6 +11,7 @@ from typing import Any
 
 import pytest
 
+from server.core.label_scope import LabelScope
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_search import MemorySearchInput
 from server.memory.app import past_time as reads
@@ -329,7 +330,9 @@ def test_the_as_of_set_reads_a_head_as_two_values_ordered_by_one_number(
 
 def test_the_vector_leg_orders_todays_vectors_of_the_set_by_distance() -> None:
     as_of = _as_of()
-    sql, params = store.vector_leg(as_of, "o", "n", "m", [0.1, 0.2], 60)
+    sql, params = store.vector_leg(
+        as_of, "o", "n", "m", [0.1, 0.2], 60, label=LabelScope(targets=("n",))
+    )
     assert "FROM loom.memory_embeddings AS e FINAL" in sql
     assert "ORDER BY value_distance ASC" in sql and "LIMIT {leg_limit:UInt32}" in sql
     assert as_of.by_hash() in sql and params["leg_limit"] == 60

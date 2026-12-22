@@ -11,7 +11,7 @@ import logging
 from datetime import datetime
 from typing import Any
 
-from server.core import tenant_slots
+from server.core import label_scope, tenant_slots
 from server.core.tag_sql import TagFilter, tag_where
 from server.core.vectors.search_settings import vector_search_settings
 from server.memory.domain.search_parsing import _iso_date, expand_predicate_class
@@ -193,18 +193,7 @@ async def fetch_derived_aggregate(
         where.append("occurred_at IS NOT NULL AND occurred_at <= {until:DateTime}")
         params["until"] = until
     matched_sql = " AND ".join(where)
-    # The liveness test: the memory at the operand's key, judged at its newest
-    # version (FINAL). It reads loom.memory at the matched operands' keys alone,
-    # which is a range of its sort key, never the namespace.
-    where_sql = (
-        matched_sql + " AND (agent, user_id, session_id, memory_key) IN ("
-        "SELECT agent, user_id, session_id, memory_key FROM loom.memory FINAL "
-        "WHERE org = {org:String} AND namespace = {ns:String} "
-        "AND (agent, user_id, session_id, memory_key) IN ("
-        "SELECT agent, user_id, session_id, memory_key "
-        "FROM loom.derived_facts WHERE " + matched_sql + ") "
-        "AND " + GRAPH_HOLDER_SQL + ")"
-    )
+    where_sql = f"{matched_sql} AND {await _live_operands(org, namespace, params, matched_sql)}"
     # Skip indexes off: this is a primary-key read, and the n-gram index on
     # loom.memory's `memory_key` would test every matched key against each of its
     # granules.
@@ -271,6 +260,22 @@ _TEMPORAL_DIFF_MIN_SIMILARITY = 0.35
 _TEMPORAL_DIFF_ANCHOR_MARGIN = 0.05
 
 
+async def _live_operands(org: str, namespace: str, params: dict[str, Any], matched: str) -> str:
+    """The liveness test of the operands `matched` selects: the memory at the operand's
+    key, judged at its newest version (FINAL) under the namespace condition the request
+    reads (`label_scope.where`). It reads loom.memory at the matched operands' keys
+    alone, which is a range of its sort key, never the namespace."""
+    names = await label_scope.where(params, org=org, targets=[namespace])
+    return (
+        "(agent, user_id, session_id, memory_key) IN ("
+        "SELECT agent, user_id, session_id, memory_key FROM loom.memory FINAL "
+        f"WHERE org = {{org:String}} AND {names} "
+        "AND (agent, user_id, session_id, memory_key) IN ("
+        f"SELECT agent, user_id, session_id, memory_key FROM loom.derived_facts WHERE {matched}) "
+        f"AND {GRAPH_HOLDER_SQL})"
+    )
+
+
 async def _resolve_operand_event_date(
     ch: Any,
     *,
@@ -296,12 +301,12 @@ async def _resolve_operand_event_date(
     params: dict[str, Any] = {
         "q": operand_vec,
         "org": org,
-        "ns": namespace,
         "agent": agent,
         **({"run_id": run_id} if run_id else {}),
         "uid": user_id or "-",
         "model": embedding_model,
     }
+    names = await label_scope.where(params, org=org, targets=[namespace])
     # Under a run, the date seed comes from the run's own facts; under the search's hard
     # tag filter, from the rows it keeps.
     run_sql = "AND run_id = {run_id:String}" if run_id else ""
@@ -314,7 +319,7 @@ async def _resolve_operand_event_date(
                temporal_anchor IS NOT NULL AS anchored
         FROM loom.memory_embeddings FINAL
         WHERE org = {{org:String}}
-          AND namespace = {{ns:String}}
+          AND {names}
           AND agent = {{agent:String}}
           AND user_id = {{uid:String}}
           AND embedding_model = {{model:String}}
@@ -400,9 +405,16 @@ async def fetch_current_state_observation(
     ents = [e for e in (entity_filter or []) if e]
     if not ents:
         return []
+    params: dict[str, Any] = {
+        "q": query_vec,
+        "org": org,
+        "uid": user_id or "-",
+        "model": embedding_model,
+        "ents": ents,
+    }
     where = [
         "org = {org:String}",
-        "namespace = {ns:String}",
+        await label_scope.where(params, org=org, targets=[namespace]),
         "user_id = {uid:String}",
         "embedding_model = {model:String}",
         "embedding_dim > 0",
@@ -416,14 +428,6 @@ async def fetch_current_state_observation(
         "coalesce(temporal_anchor, valid_at) IS NOT NULL",
         "hasAny(entities, {ents:Array(String)})",
     ]
-    params: dict[str, Any] = {
-        "q": query_vec,
-        "org": org,
-        "ns": namespace,
-        "uid": user_id or "-",
-        "model": embedding_model,
-        "ents": ents,
-    }
     if agent and agent not in ("*", "-"):
         where.append("agent = {agent:String}")
         params["agent"] = agent

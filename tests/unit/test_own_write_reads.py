@@ -20,6 +20,7 @@ from server.core.ch import (
     sequential_reads,
     sequential_reads_active,
 )
+from server.core.label_scope import LabelScope
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 
 # ---- the scope itself -------------------------------------------------------
@@ -275,7 +276,9 @@ def test_a_section_written_a_moment_ago_is_scored_from_its_own_text(
         async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
             return []  # no vector row yet
 
-    sims = asyncio.run(ps._similarities(_CH(), "o", [row], q, embedder=emb))
+    sims = asyncio.run(
+        ps._similarities(_CH(), "o", [row], q, LabelScope(targets=("n",)), embedder=emb)
+    )
     assert sims == {ps._ident(row): pytest.approx(0.8)}
     assert emb.batches == [[ps.profile_embed_text("drinks", '"likes tea"')]]
     assert queued, "the stale section is still queued for its stored re-embed"
@@ -310,7 +313,9 @@ def test_a_current_vector_is_not_re_embedded(monkeypatch: pytest.MonkeyPatch) ->
                 }
             ]
 
-    sims = asyncio.run(ps._similarities(_CH(), "o", [row], "q", embedder=emb))
+    sims = asyncio.run(
+        ps._similarities(_CH(), "o", [row], "q", LabelScope(targets=("n",)), embedder=emb)
+    )
     assert sims == {ps._ident(row): 0.9} and emb.batches == []
 
 

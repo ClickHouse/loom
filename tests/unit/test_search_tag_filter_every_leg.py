@@ -18,6 +18,7 @@ from typing import Any
 import pytest
 
 import server.memory.app.search_tag_filter as tag_belt
+from server.core.label_scope import LabelScope
 from server.core.tag_sql import TagFilter, tag_where, tags_match
 from server.memory.api.models_search import _MemorySearchHit
 from server.memory.app.retrieval.pool import ChunkId, SetChunkRow, fold_set_chunks
@@ -38,6 +39,11 @@ from server.memory.app.search.vector_legs import _stamp_row_fields
 from server.memory.app.search_tag_filter import stamp_row_tags, tagged_row_hit
 from server.memory.domain.search_sql import _build_where, hard_tag_filter, hard_tag_where
 from server.memory.domain.search_types import SearchHit, SearchQuery
+
+# The plain label scope of the namespace the inputs name.
+_LABEL = LabelScope(targets=("ns",))
+# The namespace names the key-match statements read, as the statements bind them here.
+_NAMES = "namespace = {ns:String}"
 
 TAG = "hasAny(e.tags, {tags:Array(String)})"
 EVERY = "hasAll(e.tags, {tags:Array(String)})"
@@ -157,13 +163,13 @@ def test_tags_match_keeps_the_rows_each_filter_names_and_tag_where_reads_its_col
 
 def test_anchor_pool_where_carries_the_hard_tag_filter() -> None:
     params: dict[str, Any] = {}
-    parts = _anchor_pool_where(_inp(tags=["subsystem:Storages"]), params)
+    parts = _anchor_pool_where(_inp(tags=["subsystem:Storages"]), params, _LABEL)
     assert TAG in parts and params["tags"] == ["subsystem:Storages"]
     params = {}
-    parts = _anchor_pool_where(_inp(tags=["subsystem:Storages"], tags_soft=True), params)
+    parts = _anchor_pool_where(_inp(tags=["subsystem:Storages"], tags_soft=True), params, _LABEL)
     assert TAG not in parts and "tags" not in params
     params = {}
-    parts = _anchor_pool_where(_inp(), params)
+    parts = _anchor_pool_where(_inp(), params, _LABEL)
     assert TAG not in parts and "tags" not in params
     # the statement selects the row's tags so the belt needs no second read
     assert "e.tags AS tags" in anchor_pool_sql(" AND ".join(parts), 30)
@@ -171,28 +177,28 @@ def test_anchor_pool_where_carries_the_hard_tag_filter() -> None:
 
 def test_key_match_where_carries_the_hard_tag_filter_and_the_statements_select_tags() -> None:
     params: dict[str, Any] = {}
-    where = _key_match_where(_inp(tags=["kind:lesson"], agent="bot", run_id="r1"), params)
+    where = _key_match_where(_inp(tags=["kind:lesson"], agent="bot", run_id="r1"), params, _LABEL)
     assert TAG in where and params["tags"] == ["kind:lesson"]
     assert "(e.agent = {agent:String} OR e.scope = 'shared')" in where and params["agent"] == "bot"
     assert "e.run_id = {run_id:String}" in where and params["run_id"] == "r1"
     params = {}
-    assert TAG not in _key_match_where(_inp(tags=["kind:lesson"], tags_soft=True), params)
-    assert TAG not in _key_match_where(_inp(), params)
+    assert TAG not in _key_match_where(_inp(tags=["kind:lesson"], tags_soft=True), params, _LABEL)
+    assert TAG not in _key_match_where(_inp(), params, _LABEL)
     where_sql = " AND ".join(where)
-    assert "e.tags AS tags" in key_match_sql(where_sql)
+    assert "e.tags AS tags" in key_match_sql(where_sql, _NAMES)
     # the component statement's inner projection must expose `tags` for the
     # outer predicate to read
-    comp = key_match_component_sql(where_sql)
+    comp = key_match_component_sql(where_sql, _NAMES)
     assert "tombstoned_at, status, tags," in comp and TAG in comp
 
 
 def test_digest_descent_where_carries_the_hard_tag_filter() -> None:
     params: dict[str, Any] = {}
-    where = _digest_descent_where(_inp(tags=["t1", "t2"], agent="bot"), params)
+    where = _digest_descent_where(_inp(tags=["t1", "t2"], agent="bot"), params, _LABEL)
     assert "hasAny(tags, {tags:Array(String)})" in where and params["tags"] == ["t1", "t2"]
     assert "(agent = {agent:String} OR scope = 'shared')" in where
     params = {}
-    where = _digest_descent_where(_inp(), params)
+    where = _digest_descent_where(_inp(), params, _LABEL)
     assert not any("hasAny(tags" in w for w in where) and "tags" not in params
     sql = digest_descent_sql(" AND ".join(where))
     assert "toString(created_at) AS created_at,\n                       tags" in sql
@@ -596,17 +602,23 @@ def test_the_legs_carry_every_tag_and_the_excluded_tags() -> None:
     inp = _inp(tags=["a", "b"], tags_every=True, exclude_tags=["wip"])
     both = f"({EVERY} AND {EXCLUDED})"
     params: dict[str, Any] = {}
-    assert both in _anchor_pool_where(inp, params)
+    assert both in _anchor_pool_where(inp, params, _LABEL)
     assert params["tags"] == ["a", "b"] and params["exclude_tags"] == ["wip"]
     params = {}
-    assert both in _key_match_where(inp, params)
+    assert both in _key_match_where(inp, params, _LABEL)
     params = {}
     bare = "(hasAll(tags, {tags:Array(String)}) AND NOT hasAny(tags, {exclude_tags:Array(String)}))"
-    assert bare in _digest_descent_where(inp, params)
+    assert bare in _digest_descent_where(inp, params, _LABEL)
     # under tags_soft the excluded tags stay hard; the boosted tags bind nothing here
     params = {}
-    parts = _anchor_pool_where(_inp(tags=["a"], tags_soft=True, exclude_tags=["wip"]), params)
-    assert EXCLUDED in parts and TAG not in parts and params == {"exclude_tags": ["wip"]}
+    parts = _anchor_pool_where(
+        _inp(tags=["a"], tags_soft=True, exclude_tags=["wip"]), params, _LABEL
+    )
+    assert (
+        EXCLUDED in parts
+        and TAG not in parts
+        and params == {"ls_t0": "ns", "exclude_tags": ["wip"]}
+    )
 
 
 @pytest.mark.asyncio

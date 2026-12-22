@@ -29,7 +29,10 @@ def test_stage_one_is_the_shape_the_codes_first_read_serves(
     from server.settings import settings
 
     monkeypatch.setattr(settings, "vector_search_quantized_codes", True)
-    sql = _chunk_candidates_sql(60, "AND c.agent = {agent:String}")
+    # the namespace condition arrives with the identity terms (`_chunk_identity_pred`)
+    sql = _chunk_candidates_sql(
+        60, "AND (c.namespace = {ls_t0:String}) AND c.agent = {agent:String}"
+    )
     assert "FROM loom.memory_chunks AS c\n" in sql or "FROM loom.memory_chunks AS c " in sql
     assert " FINAL" not in sql
     assert "JOIN" not in sql
@@ -38,7 +41,7 @@ def test_stage_one_is_the_shape_the_codes_first_read_serves(
     assert "vector_search_index_fetch_multiplier" in sql
     for pred in (
         "c.org = {org:String}",
-        "c.namespace = {ns:String}",
+        "(c.namespace = {ls_t0:String})",
         "c.embedding_model = {model:String}",
         "c.tombstoned_at IS NULL",
         "AND c.agent = {agent:String}",

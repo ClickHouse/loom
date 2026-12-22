@@ -14,7 +14,7 @@ from typing import Any, Literal, TypedDict
 from fastapi import HTTPException
 
 from server.auth.context import current_auth
-from server.core import pg, usage_counters
+from server.core import label_scope, pg, usage_counters
 from server.core.ch import caller_shaped, get_client
 from server.core.datetimes import naive_utc_now
 from server.core.past_time import Instants
@@ -662,9 +662,10 @@ async def _list_by_score(
         if val != "*":
             predicates.append(f"{axis} = {{{pname}:String}}")
             params[pname] = val
+    # `ns` stays bound for the usage fold's join, whose table holds no label column.
     where = [
         "org = {org:String}",
-        "namespace = {ns:String}",
+        await label_scope.where(params, org=input.org, targets=[input.namespace]),
         "tombstoned_at IS NULL",
         "status != 'rejected'",
         *writer,
@@ -918,9 +919,14 @@ async def handle_memory_aggregate(
     select_clause = ", ".join(select_parts)
     group_clause = "GROUP BY " + ", ".join(group_aliases) if group_aliases else ""
 
+    params: dict[str, Any] = {
+        "org": input.org,
+        "agent": input.agent,
+        "uid": input.user_id,
+    }
     where = [
         "org = {org:String}",
-        "namespace = {ns:String}",
+        await label_scope.where(params, org=input.org, targets=[input.namespace]),
         "agent = {agent:String}",
         "user_id = {uid:String}",
         "tombstoned_at IS NULL",
@@ -928,12 +934,6 @@ async def handle_memory_aggregate(
         # would let a caller test guesses against it by count.
         "sensitivity != 'high'",
     ]
-    params: dict[str, object] = {
-        "org": input.org,
-        "ns": input.namespace,
-        "agent": input.agent,
-        "uid": input.user_id,
-    }
     where.extend(scope_where(request_scope(), params))
     for i, (k, v) in enumerate(input.filter.items()):
         ph = f"f{i}"

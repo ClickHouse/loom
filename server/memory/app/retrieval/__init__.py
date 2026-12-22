@@ -11,6 +11,7 @@ validation, Pydantic output, and tracing; the service owns the query.
 
 Modules, each importing only from those listed before it:
 
+- `label`: the label scope a search reads its namespace under.
 - `retry`: the fresh-part empty-block retry and the per-leg span.
 - `key_axis`: whether the fact leg also ranks by the key embedding.
 - `lexical`: the lexical, IDF and BM25 score expressions.

@@ -8,6 +8,7 @@ from typing import Any
 
 import pytest
 
+from server.core.label_scope import LabelScope
 from server.memory.api.models_search import MemorySearchInput
 from server.memory.app.search.sql import (
     _anchor_pool_where,
@@ -15,6 +16,11 @@ from server.memory.app.search.sql import (
     _key_match_where,
     key_match_component_sql,
 )
+
+# The plain label scope of the namespace the inputs name.
+_LABEL = LabelScope(targets=("n",))
+# The namespace names the key-match statements read, as the statements bind them here.
+_NAMES = "namespace = {ns:String}"
 
 _ARMS = [(_anchor_pool_where, "e."), (_key_match_where, "e."), (_digest_descent_where, "")]
 
@@ -34,6 +40,7 @@ def test_each_arm_carries_the_read_scope(arm: Any, col: str) -> None:
                 session_ids=["s1", "s2"],
             ),
             params,
+            _LABEL,
         )
     )
     assert f"{col}user_id = {{rs_user_id:String}}" in where
@@ -45,11 +52,11 @@ def test_each_arm_carries_the_read_scope(arm: Any, col: str) -> None:
 @pytest.mark.parametrize(("arm", "col"), _ARMS)
 def test_a_namespace_read_adds_nothing(arm: Any, col: str) -> None:
     params: dict[str, Any] = {}
-    where = " AND ".join(arm(_input(), params))
+    where = " AND ".join(arm(_input(), params, _LABEL))
     assert "rs_" not in where and not any(k.startswith("rs_") for k in params)
 
 
 def test_the_component_statement_selects_the_columns_the_predicates_read() -> None:
-    sql = key_match_component_sql("TRUE")
+    sql = key_match_component_sql("TRUE", _NAMES)
     for column in ("user_id", "session_id", "created_at", "valid_at", "invalid_at"):
         assert column in sql

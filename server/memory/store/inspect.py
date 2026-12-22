@@ -1,9 +1,10 @@
 """The reads behind `memory.inspect`: one namespace's live rows split by one identity
 column, the subject's ledger calls, and the version counts of the rows it lists.
 
-Every statement filters on (org, namespace), the prefix of each table's sort key. Every
-read of memory rows that selects them takes the caller's read `scope`; the preview and
-version reads are keyed by the ids those reads returned. The subject's column is one of
+Every statement filters on (org, namespace), the prefix of each table's sort key; a read of
+memory rows takes its namespace condition from `label_scope`. Every read of memory rows
+that selects them takes the caller's read `scope`; the preview and version reads are keyed
+by the ids those reads returned. The subject's column is one of
 three fixed names, never a caller's value; the id is bound.
 """
 
@@ -13,6 +14,8 @@ import json
 from collections.abc import Sequence
 from typing import Any, Literal
 
+from server.core import label_scope
+from server.core.label_scope import LabelScope
 from server.core.repo_base import _CHClient, _default_client
 from server.identity.domain.read_scope import ReadFilters, scope_and
 from server.memory.store.lifecycle import served_rows
@@ -23,10 +26,13 @@ SUBJECT_COLUMN: dict[str, str] = {"user": "user_id", "agent": "agent", "session"
 
 View = Literal["own", "others"]
 
-_LIVE = (
-    "FROM loom.memory FINAL WHERE org = {org:String} AND namespace = {ns:String} "
-    "AND tombstoned_at IS NULL"
-)
+
+def _live(label: LabelScope, params: dict[str, Any]) -> str:
+    """The namespace's live memory rows the request may read."""
+    return (
+        "FROM loom.memory FINAL WHERE org = {org:String} "
+        f"AND {label_scope.namespaces_sql(label, params)} AND tombstoned_at IS NULL"
+    )
 
 
 def _view(subject: str, view: View, scope: ReadFilters, params: dict[str, Any]) -> str:
@@ -35,8 +41,8 @@ def _view(subject: str, view: View, scope: ReadFilters, params: dict[str, Any]) 
     return split + scope_and(scope, params)
 
 
-def _params(org: str, namespace: str, subject_id: str, **extra: Any) -> dict[str, Any]:
-    return {"org": org, "ns": namespace, "id": subject_id, **extra}
+def _params(org: str, subject_id: str, **extra: Any) -> dict[str, Any]:
+    return {"org": org, "id": subject_id, **extra}
 
 
 async def view_counts(
@@ -50,12 +56,14 @@ async def view_counts(
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """(memory_type, status, source_class, rows, first, last) over the view's rows."""
-    params = _params(org, namespace, subject_id)
+    params = _params(org, subject_id)
+    label = await label_scope.scope(org, [namespace])
+    live = _live(label, params)
     return await (ch or _default_client()).query_all(
         f"""
         SELECT memory_type, toString(status) AS status, source_class, count() AS rows,
                min(updated_at) AS first_at, max(updated_at) AS last_at
-        {_LIVE} AND {_view(subject, view, scope, params)}
+        {live} AND {_view(subject, view, scope, params)}
         GROUP BY memory_type, status, source_class
         """,
         params=params,
@@ -74,11 +82,13 @@ async def view_tags(
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """The view's most used tags, (tag, rows)."""
-    params = _params(org, namespace, subject_id, lim=int(limit))
+    params = _params(org, subject_id, lim=int(limit))
+    label = await label_scope.scope(org, [namespace])
+    live = _live(label, params)
     return await (ch or _default_client()).query_all(
         f"""
         SELECT tag, count() AS rows
-        FROM (SELECT arrayJoin(tags) AS tag {_LIVE} AND {_view(subject, view, scope, params)})
+        FROM (SELECT arrayJoin(tags) AS tag {live} AND {_view(subject, view, scope, params)})
         GROUP BY tag ORDER BY rows DESC, tag LIMIT {{lim:UInt32}}
         """,
         params=params,
@@ -96,14 +106,17 @@ async def view_categories(
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """(category_id, rows): the categories the view's rows are filed under."""
-    params = _params(org, namespace, subject_id)
+    params = _params(org, subject_id)
+    label = await label_scope.scope(org, [namespace])
+    live = _live(label, params)
+    # The filings hold no label column: the names alone, joined to the rows the request reads.
     return await (ch or _default_client()).query_all(
         f"""
         SELECT c.category_id AS category_id, count() AS rows
         FROM (SELECT memory_key, category_id FROM loom.memory_categories FINAL
-              WHERE org = {{org:String}} AND namespace = {{ns:String}}
+              WHERE org = {{org:String}} AND {label_scope.key_sql(label, params)}
                 AND tombstoned_at IS NULL) AS c
-        INNER JOIN (SELECT memory_key {_LIVE} AND {_view(subject, view, scope, params)}) AS m
+        INNER JOIN (SELECT memory_key {live} AND {_view(subject, view, scope, params)}) AS m
           ON c.memory_key = m.memory_key
         GROUP BY category_id ORDER BY rows DESC
         """,
@@ -132,13 +145,15 @@ async def view_newest(
     version of its key, or erased, between the two statements) is left out too, so the
     sample can be short of `limit` while older rows are live."""
     client = ch or _default_client()
-    params = _params(org, namespace, subject_id, lim=int(limit))
+    params = _params(org, subject_id, lim=int(limit))
+    label = await label_scope.scope(org, [namespace])
+    live = _live(label, params)
     located = await client.query_all(
         f"""
         SELECT memory_key, toString(memory_id) AS id, version, memory_type,
                toString(status) AS status, source_class, agent, user_id, session_id, actor,
                updated_at, sensitivity, org, namespace, redacted_at
-        {_LIVE} AND {_view(subject, view, scope, params)}
+        {live} AND {_view(subject, view, scope, params)}
         ORDER BY updated_at DESC, memory_key, agent, user_id, session_id
         LIMIT {{lim:UInt32}}
         """,
@@ -148,15 +163,17 @@ async def view_newest(
     pairs = [(r["id"], int(r["version"])) for r in located if r["sensitivity"] != "high"]
     previews: dict[tuple[str, int], str] = {}
     if pairs:
+        # The located versions passed the whole condition; their previews need the names.
+        fetch_params: dict[str, Any] = {"org": org, "pairs": pairs}
         rows = await client.query_all(
-            """
+            f"""
             SELECT toString(memory_id) AS id, version, value_preview, value_len > 2048 AS cut
             FROM loom.memory
-            WHERE org = {org:String} AND namespace = {ns:String}
-              AND (memory_id, version) IN {pairs:Array(Tuple(UUID, UInt64))}
+            WHERE org = {{org:String}} AND {label_scope.key_sql(label, fetch_params)}
+              AND (memory_id, version) IN {{pairs:Array(Tuple(UUID, UInt64))}}
             LIMIT 1 BY memory_id, version
             """,
-            params={"org": org, "ns": namespace, "pairs": pairs},
+            params=fetch_params,
         )
         previews = {
             (r["id"], int(r["version"])): excerpt(str(r["value_preview"]), bool(r["cut"]))
@@ -237,10 +254,6 @@ async def subject_calls(
         LIMIT 200
         """,
         params=_params(
-            org,
-            namespace,
-            subject_id,
-            win=int(window_seconds),
-            skip=list(skip_consumers),
+            org, subject_id, ns=namespace, win=int(window_seconds), skip=list(skip_consumers)
         ),
     )

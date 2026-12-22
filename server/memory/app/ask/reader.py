@@ -140,7 +140,7 @@ async def _trusted_in_pool(search_input: Any, memories: list[Any]) -> list[Any]:
     from server.memory.store.sql import attested_sql
 
     keys = _keys_of(memories)
-    identity = memory_identity_where(search_input)
+    identity = await memory_identity_where(search_input) if keys else None
     if not keys or identity is None:
         return []
     where, params = identity
