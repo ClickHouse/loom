@@ -114,8 +114,9 @@ UNPROJECTED: dict[str, str] = {
     "SkillListInput": "four short fields per skill; a page is read whole",
     "TaskHistoryInput": (
         "at most the oldest 1000 events of one task in seq order, with no cursor, each note"
-        " of at most 8000 characters and reason of at most 2000; an event's patch carries the"
-        " brief, constraints or outcome it changed, which have no cap"
+        " of at most 8000 characters and a reason of about 2000; an accepted event's patch"
+        " carries its constraints, which have no cap, and an edit or finish only the keys"
+        " of its brief or outcome"
     ),
     "UserCorrectionsListInput": (
         "at most 200 events of short fields, the longest an excerpt of at most 400 characters"
