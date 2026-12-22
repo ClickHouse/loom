@@ -702,7 +702,7 @@ async def _settle_abandoned(
     as the paths they refuse would stay live. A commit the mirror lacks stays in the row until
     a full `loom code backfill` run that can clear it (`code_backfill._clear_abandoned`)."""
     from server.code.app.index import gitrepo
-    from server.core.ch import own_write_reads
+    from server.core.ch import own_write_reads, settle_reads
 
     org, ns = cfg.org, cfg.namespace
     try:
@@ -730,7 +730,7 @@ async def _settle_abandoned(
         if paths := sorted(changed):
             # The heal and the tombstones too: each replaces only the rows it reads as live,
             # and a replica behind the abandoned commit hides that commit's rows
-            with own_write_reads():
+            with settle_reads():
                 stored = (await repo.all_state(org, ns)).get(ABANDONED_KEY) or {}
                 todo = await _paths_to_read(cfg, head, stored, row, left, paths)
                 if unsettled := await _settle_paths(repo, cfg, head, todo, result, budget):
@@ -785,7 +785,7 @@ async def _settle_paths(
     """Make the rows of `paths` the head's: read again each one the head has and the entry
     takes, and tombstone the others, their dependents owed first
     (`reconcile.owe_dependents`). Returns the paths left for the next pass. The caller
-    holds `own_write_reads` around it."""
+    holds `settle_reads` around it."""
     from server.code.app.index import gitrepo
     from server.code.app.index.dependents import read_owed
     from server.code.app.index.ingest import replace_file

@@ -8,6 +8,7 @@ import argparse
 import asyncio
 import dataclasses
 import functools
+import inspect
 import json
 import subprocess
 from pathlib import Path
@@ -29,6 +30,7 @@ from server.code.app.index.denylist import denylist_for
 from server.code.app.index.ingest import ingest_file, read_capped, tombstone_file
 from server.code.app.index.pass_budget import CodeIngestResult
 from server.code.app.index.round_reads import RoundReads
+from server.core.ch import decision_reads_var, sequential_reads_active
 from server.settings import settings
 from tests.unit import code_paths_kit as kit
 from tests.unit.claims_fake import memory_claims
@@ -277,6 +279,80 @@ async def test_a_round_that_failed_half_way_leaves_no_row_of_the_commit(
     result = await _settle(store, work, a)
     assert result.errors == []
     assert _live(store) == await _fresh(work, a, A)
+    assert await _row(store) == ""
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("settler", ["settle", "backfill"])
+async def test_a_settle_reads_live_rows_as_decisions(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, settler: str
+) -> None:
+    """A row the query condition cache or a lagging replica hides stays live, and the marker
+    goes. So every read of live rows leaves the cache off and is sequential."""
+    store, work, a, b = await _a_then_b(tmp_path)
+    await _round_of(store, work, a, b)
+    await _abandon(store, a, f"{a}..{b}:1")
+    seen: list[tuple[str, bool]] = []
+    for name in dir(_Store):
+        if name.startswith("live_") or name in ("file_identities", "paths_without_file_row"):
+            read = getattr(store, name)
+            if not inspect.iscoroutinefunction(read):
+                continue
+
+            @functools.wraps(read)
+            async def recorded(*args: Any, _name: str = name, _read: Any = read, **kw: Any) -> Any:
+                seen.append((_name, decision_reads_var.get() and sequential_reads_active()))
+                return await _read(*args, **kw)
+
+            monkeypatch.setattr(store, name, recorded)
+    if settler == "settle":
+        await _settle(store, work, a)
+    else:
+        run = _backfill_run(store, work, a, abandoned=await _row(store))
+        await code_backfill._retire_gone(run, sorted(A), {"errors": 0})
+        await run.batch(sorted(A))
+    assert {name for name, _ in seen} >= {"file_identities", "live_chunks_for_path"}
+    assert [name for name, flag in seen if not flag] == []
+
+
+class _MappedStore(kit.MappedChunks, _Store):
+    """The store of a model whose chunks have a table of their own."""
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("settler", ["settle", "backfill"])
+async def test_a_round_that_wrote_only_mapped_chunks_leaves_none_live(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, settler: str
+) -> None:
+    """The chunks of new.py are its only rows, so nothing else names the path."""
+    kit.map_model(monkeypatch)
+    work = tmp_path / "work"
+    a = _commit(work, dict(A))
+    b = _commit(work, B)
+    git(work, "reset", "-q", "--hard", a)
+    store = _MappedStore()
+    await _index(store, work, a, *sorted(A))
+    insert = store.insert_rows
+
+    async def chunks_only(table: str, rows: list[dict[str, Any]]) -> None:
+        if rows and table != "code_chunks":
+            raise ConnectionError("the insert did not land")
+        await insert(table, rows)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(store, "insert_rows", chunks_only)
+        await _round_of(store, work, a, b)
+    assert {t for t in TABLES if _of(store, t, "new.py")} == {"code_chunks"}
+    await _abandon(store, a, f"{a}..{b}:0")
+    if settler == "settle":
+        assert (await _settle(store, work, a)).errors == []
+        assert _live(store) == await _fresh(work, a, A)
+    else:
+        run = _backfill_run(store, work, a, abandoned=await _row(store))
+        counters = {"errors": 0}
+        await code_backfill._retire_gone(run, sorted(A), counters)
+        assert _of(store, "code_chunks", "new.py") == []
+        await code_backfill._clear_abandoned(run, code_backfill._unread(0, counters))
     assert await _row(store) == ""
 
 

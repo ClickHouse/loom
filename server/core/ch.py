@@ -516,6 +516,15 @@ def decision_reads() -> Iterator[None]:
         decision_reads_var.reset(token)
 
 
+@contextmanager
+def settle_reads() -> Iterator[None]:
+    """The reads a settle replaces and retires live rows by, before it clears the cursor of
+    the commit that wrote them: a row hidden by a lagging replica or by the query condition
+    cache would stay live with nothing left to name it."""
+    with sequential_reads(), decision_reads():
+        yield
+
+
 # The writes of a governance removal (`governance_journal.removal`). Each insert is a quorum
 # insert: acknowledged once a majority of the table's replicas hold it. Its wait ends past
 # Keeper's default session timeout (30 s), by when a replica that died without a clean

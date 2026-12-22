@@ -5,9 +5,11 @@ memory."""
 from __future__ import annotations
 
 import hashlib
+import json
 import uuid
 from collections.abc import Collection
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from typing import Any
 
 from server import __version__
@@ -18,6 +20,7 @@ from server.code.domain.extract.extractor_stamp import (
 )
 from server.code.domain.index import path_snapshot as fmt
 from server.code.domain.index.repos import RepoConfig
+from server.code.store.index import CodeRepo
 from server.core.ch import sequential_reads_active
 
 ORG, NS = "acme", "code-x"
@@ -725,3 +728,65 @@ class MemoryStore:
 
     def batch(self, batch_id: str, org: str = ORG, ns: str = NS) -> dict[str, Any]:
         return self.batches[(org, ns, batch_id)]
+
+
+MAPPED_TABLE = "loom.code_chunks_mapped"
+
+
+def map_model(monkeypatch: Any) -> None:
+    """`MODEL`'s chunk rows live in `MAPPED_TABLE`, as `LOOM_CODE_VECTOR_TABLES` says."""
+    from server.settings import settings
+
+    mapping = json.dumps({MODEL: {"table": MAPPED_TABLE, "dim": 8}})
+    monkeypatch.setattr(settings, "code_vector_tables", mapping)
+
+
+class MappedChunks(MemoryStore):
+    """The repository with `MODEL` mapped (`map_model`): a read of its chunk rows finds them
+    only when the repository's own statement for that read names `MAPPED_TABLE`."""
+
+    async def _names_table(self, read: str, *args: Any) -> bool:
+        statements: list[str] = []
+
+        async def query_all(sql: str, params: Any = None) -> list[Any]:
+            statements.append(sql)
+            return []
+
+        repo: Any = CodeRepo(SimpleNamespace(query_all=query_all))  # type: ignore[arg-type]
+        await getattr(repo, read)(*args)
+        return all(MAPPED_TABLE in sql for sql in statements)
+
+    async def live_chunk_index_for_path(
+        self, org: str, ns: str, path: str, embedding_model: str
+    ) -> list[dict[str, Any]]:
+        args = (org, ns, path, embedding_model)
+        named = await self._names_table("live_chunk_index_for_path", *args)
+        return await super().live_chunk_index_for_path(*args) if named else []
+
+    async def live_chunk_index_for_paths(
+        self, org: str, ns: str, paths: list[str], embedding_model: str
+    ) -> Any:
+        args = (org, ns, paths, embedding_model)
+        named = await self._names_table("live_chunk_index_for_paths", *args)
+        return await super().live_chunk_index_for_paths(*args) if named else {p: [] for p in paths}
+
+    async def live_chunks_for_path(
+        self, org: str, ns: str, path: str, embedding_model: str, *, with_embedding: bool = False
+    ) -> list[dict[str, Any]]:
+        args = (org, ns, path, embedding_model)
+        named = await self._names_table("live_chunks_for_path", *args)
+        return await super().live_chunks_for_path(*args) if named else []
+
+    async def chunks_full_by_ids(
+        self, org: str, ns: str, path: str, embedding_model: str, chunk_ids: list[str]
+    ) -> list[dict[str, Any]]:
+        args = (org, ns, path, embedding_model, chunk_ids)
+        named = await self._names_table("chunks_full_by_ids", *args)
+        return await super().chunks_full_by_ids(*args) if named else []
+
+    async def paths_without_file_row(self, org: str, ns: str, embedding_model: str) -> set[str]:
+        paths = await super().paths_without_file_row(org, ns, embedding_model)
+        if await self._names_table("paths_without_file_row", org, ns, embedding_model):
+            return paths
+        others = [t for t in _KEYS if t != "code_chunks"]
+        return paths & {str(r["path"]) for t in others for r in self.live(t, org, ns)}

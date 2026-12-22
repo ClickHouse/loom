@@ -84,7 +84,7 @@ from server.code.store.index import CodeRepo, build_row, counts_fingerprint
 from server.code.store.index.paths_staging import PathsBatch, PathsPart
 from server.core import jobs, leases, pg
 from server.core.background import gather_or_cancel
-from server.core.ch import sequential_reads
+from server.core.ch import sequential_reads, settle_reads
 from server.core.ch_errors import is_transient_network_error
 from server.core.datetimes import naive_utc_now
 from server.core.errors import BACKEND_NOT_NOW, ValidationError, caller_text
@@ -534,7 +534,7 @@ async def _apply_round(run: _Run, records: list[PathSnapshot]) -> None:
 
     gone: list[dict[str, Any]] = []
     reads: Any  # the repository, with the round's reads answered from memory
-    with sequential_reads():
+    with settle_reads() if run.settles else sequential_reads():
         async with RoundReads(run.repo, run.org, run.ns) as reads:
             await reads.prefetch_live([r.path for r in records], model)
             await _write_file_rows(reads, run, live)
@@ -666,7 +666,7 @@ async def _retire_unlisted(run: _Run) -> Outcome | None:
     # left a live row of: the file row is the first row of a path it writes
     # (`_write_file_rows`) and the last one it retires (`_retire_files`). A commit of this
     # deployment writes it after the others, so those paths are read too when one waits.
-    with sequential_reads():
+    with settle_reads():
         live = await run.repo.live_path_set(run.org, run.ns)
         if run.settles:
             live |= await run.repo.paths_without_file_row(run.org, run.ns, run.model)
@@ -676,7 +676,7 @@ async def _retire_unlisted(run: _Run) -> Outcome | None:
         await _name(run)
         gone: list[dict[str, Any]] = []
         reads: Any
-        with sequential_reads():  # live rows the rounds before may have just written
+        with settle_reads():  # live rows the rounds before may have just written
             async with RoundReads(run.repo, run.org, run.ns) as reads:
                 await reads.prefetch_live(paths, run.model)
                 for path in paths:

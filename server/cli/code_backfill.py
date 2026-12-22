@@ -289,14 +289,14 @@ class _Run:
         run: the org's switch held it, or a write of it failed. While a commit that left the
         branch waits to be settled its reads are sequential: an ingest replaces only the
         rows it reads as live, and a lagging replica hides that commit's."""
-        from server.core.ch import own_write_reads
+        from server.core.ch import settle_reads
 
         repair = _is_repair(self.args)
         if not self.rules_read:
             self.counters[RULES_UNREAD] = 1
         with (
             capture_repair(self.org, self.ns) if repair else contextlib.nullcontext() as retired,
-            own_write_reads() if self.abandoned else contextlib.nullcontext(),
+            settle_reads() if self.abandoned else contextlib.nullcontext(),
         ):
             held = await _held_batch(
                 self.repo,
@@ -769,12 +769,12 @@ async def _retire_gone(run: _Run, tree: list[str], counters: dict[str, int]) -> 
     from server.code.app.index import gitrepo
     from server.code.app.index.denylist import under_prefixes
     from server.code.app.index.ingest import retire_file, tombstone_file
-    from server.core.ch import own_write_reads
+    from server.core.ch import settle_reads
 
     if run.abandoned:
         unnamed = await gitrepo.unread_names(run.cfg.git_dir, run.head, tree)
         tree = [p for p in tree if p not in unnamed and under_prefixes(run.cfg.path_prefixes, p)]
-    with own_write_reads():
+    with settle_reads():
         live = {path for path, _commit, _blob in await run.repo.file_identities(run.org, run.ns)}
         if run.abandoned:
             live |= await _leftovers(run, tree, counters)
@@ -784,7 +784,7 @@ async def _retire_gone(run: _Run, tree: list[str], counters: dict[str, int]) -> 
     )
     for path in gone:
         try:
-            with own_write_reads():
+            with settle_reads():
                 await retire(run.repo, run.org, run.ns, path=path, embedding_model=run.model_name)
         except Exception as e:  # noqa: BLE001 — per-file, keep going
             counters["errors"] += 1

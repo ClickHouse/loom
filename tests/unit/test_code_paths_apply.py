@@ -43,7 +43,7 @@ from server.code.domain.index import repos, tier_health
 from server.code.domain.index import state as index_state
 from server.code.workers import paths_apply as worker
 from server.core import org_registry
-from server.core.ch import sequential_reads_active
+from server.core.ch import decision_reads_var, sequential_reads_active
 from server.core.datetimes import naive_utc_now
 from server.core.errors import BackendTimeoutError, BackendUnavailableError, ValidationError
 from server.llm import customer
@@ -591,22 +591,27 @@ async def test_a_complete_snapshot_retires_the_paths_it_does_not_list(
     assert len(env.store.live("code_files", ORG, NS)) == 2
 
 
+@pytest.mark.parametrize("settles", [False, True], ids=["no-cursor", "settles-a-cursor"])
 async def test_the_live_rows_a_round_and_a_retire_round_read_are_read_sequentially(
-    env: Any, monkeypatch: pytest.MonkeyPatch
+    env: Any, monkeypatch: pytest.MonkeyPatch, settles: bool
 ) -> None:
     """A round compares the rows it writes with the live rows of its paths, and a retire
     round tombstones the live rows of the paths it retires. The batch or round before
     may have written those rows a moment ago, on another replica: every such read is
-    sequentially consistent, so a row it would miss is not left live."""
+    sequentially consistent, so a row it would miss is not left live. A snapshot that
+    settles a cursor reads them without the query condition cache too."""
     held = [_file("src/a.py", "f", commit=A), _file("src/old.py", "g", commit=A)]
     assert await _apply(env, _ship(env, 1, held, commit_sha=A)) == "applied"
+    if settles:
+        await env.store.set_state(ORG, NS, ABANDONED_KEY, f"{A}..{C}:1")
     seen: list[tuple[str, bool]] = []
     for name in dir(env.store):
         if name.startswith("live_") and name != "live_path_set":
             read = getattr(env.store, name)
 
             async def recorded(*args: Any, _name: str = name, _read: Any = read, **kw: Any) -> Any:
-                seen.append((_name, sequential_reads_active()))
+                uncached = decision_reads_var.get() or not settles
+                seen.append((_name, sequential_reads_active() and uncached))
                 return await _read(*args, **kw)
 
             monkeypatch.setattr(env.store, name, recorded)
@@ -1660,7 +1665,13 @@ async def _left_without_a_file_row(env: Any, path: str) -> None:
         await env.store.insert_rows(table, [{**row, "path": path}])
 
 
-async def test_a_complete_snapshot_retires_a_path_with_rows_and_no_file_row(env: Any) -> None:
+@pytest.mark.parametrize("mapped", [False, True], ids=["default-table", "mapped-table"])
+async def test_a_complete_snapshot_retires_a_path_with_rows_and_no_file_row(
+    env: Any, monkeypatch: pytest.MonkeyPatch, mapped: bool
+) -> None:
+    if mapped:
+        kit.map_model(monkeypatch)
+        env.store = kit.MappedChunks()
     first = _ship(env, 1, [_file("src/a.py", "f", commit=A)], commit_sha=A)
     assert await _apply(env, first) == "applied"
     await _left_without_a_file_row(env, "src/new.py")
