@@ -56,8 +56,9 @@ _REFRESH_TASKS = TaskSet()
 
 # A refresh holds the namespace's lease while it runs. ClickHouse-only, CI calls that land
 # on different replicas then run one pass, not one each; in Postgres mode the ingest pass
-# holds it too, for each entry it runs, so that pass and a refresh never index one entry at
-# once. A dead holder's lease expires after the entry lock's TTL (`entry_lease_ttl_s`).
+# holds it too, for each entry it runs, and so does `loom code backfill`, so no two of them
+# index one entry at once. A dead holder's lease expires after the entry lock's TTL
+# (`entry_lease_ttl_s`).
 def refresh_lease_name(org: str, ns: str) -> str:
     return f"code_refresh:{quote(org, safe='')}/{quote(ns, safe='')}"
 

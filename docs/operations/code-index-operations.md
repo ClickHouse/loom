@@ -731,6 +731,11 @@ worker's per-repository lease, with no model call, so link state does not wait f
 `memory_code_links` interval; a busy lease or a failed recheck is logged and left to
 that worker.
 
+In Postgres mode `loom code backfill` takes the same lease, except with `--phase embed`,
+from before it resolves the head to the end of the run, and waits for it up to the
+`code_ingest` deadline, so neither the pass nor a refresh indexes the entry beside it. A run
+that loses the lease stops; run it again to resume.
+
 Open pull requests are not indexed; the working tree stays the client's own.
 
 ### Entry shards

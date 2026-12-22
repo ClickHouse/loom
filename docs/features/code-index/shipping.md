@@ -42,11 +42,11 @@ serving deployment applied, which a delta follows on from.
    `include_contrib_paths`, `exclude_generated` and `ignore_file`.
 2. Finishes its own batch first when one waits in the spool: it uploads only the parts the
    serving deployment lacks and follows the batch.
-3. Takes the entry's refresh lease, which a refresh and the Postgres-mode ingest pass hold
-   while they write the entry's rows, reads the rows of each path the shipment holds in
-   rounds of 100 paths from the eight index tables, and writes the shipment to the spool.
-   When this instance's head moved while the rows were read, it reads them once more,
-   then exits 75.
+3. Takes the entry's refresh lease, which a refresh, and in Postgres mode the ingest pass
+   and `loom code backfill`, hold while they write the entry's rows, reads the rows of each
+   path the shipment holds in rounds of 100 paths from the eight index tables, and writes
+   the shipment to the spool. When this instance's head moved while the rows were read, it
+   reads them once more, then exits 75.
 4. Cuts the shipment into parts of up to 4 MiB, outside the lease, uploads them part 0
    first with `code.paths_ingest`, and reads the batch's status every 15 seconds until it
    is applied or failed, for up to an hour. Once it is applied, the spool records its batch
@@ -76,15 +76,17 @@ instance's head and the paths of `--paths-file`, each inside the entry's prefixe
 excludes. It also holds every path with a row written since the recorded batch's rows were
 read: the ingest pass rewrites rows that no commit names, such as a dependent file it
 re-extracts, a path the rules at the head now refuse, or a heal. A row's write time is taken
-when the ingest pass builds the row, and the pass inserts a round's rows when the round
-ends, even when the supervisor cancels the pass at `LOOM_CODE_INGEST_MAX_PASS_SECONDS`.
-Under ClickHouse alone a read can fall between the two, so a path written within twice that
-time (30 minutes by default) before a read is sent again by the next delta. In Postgres mode
-the pass holds the entry's refresh lease from the build to the insert, and the read takes
-that lease, so only a path written within five minutes before the read, a margin for clock
-skew, is sent again. A path this instance no longer holds is sent as deleted. With the
-serving entry at this instance's head and nothing written or listed since, nothing is sent
-and the run exits 0.
+when the ingest pass or `loom code backfill` builds the row, and both insert a round's rows
+when the round ends, the pass even when the supervisor cancels it at
+`LOOM_CODE_INGEST_MAX_PASS_SECONDS`. In Postgres mode both hold the entry's refresh lease
+from the build to the insert, and the read takes that lease, so only a path written within
+five minutes before the read, a margin for clock skew, is sent again. Under ClickHouse alone
+neither takes the lease and a read can fall between the two, so a path written within twice
+that cap (30 minutes by default) before a read is sent again by the next delta. Nothing
+bounds a backfill's round there: stop the ship timer while a backfill runs, or send a
+complete snapshot (`--complete`) after one. A path this instance no longer holds is sent as
+deleted. With the serving entry at this instance's head and nothing written or listed since,
+nothing is sent and the run exits 0.
 
 ## Exit codes and output
 

@@ -23,6 +23,7 @@ from server.cli._client import typed_command
 from server.cli.code_maintenance import _compact_after_bulk
 from server.cli.code_run import _identity, _local_entry, _note, _repo_cfg, code_command
 from server.code.store.index.repair_evidence import capture_repair
+from server.core import leases, pg
 from server.core.background import gather_or_cancel
 from server.llm import customer
 
@@ -432,10 +433,52 @@ async def _index_phase(
 
 
 async def _backfill(args: argparse.Namespace) -> int:
-    # The run's `--workers` processes close on this stack once the run returns, its
-    # records written, as one process retires after its command returns.
-    async with contextlib.AsyncExitStack() as stack:
-        return await _backfill_run(args, stack)
+    # The run's `--workers` processes close on this stack once the run returns, its records
+    # written, as one process retires after its command returns; the refresh lease a run
+    # takes in Postgres mode is released after them.
+    try:
+        async with contextlib.AsyncExitStack() as stack:
+            return await _backfill_run(args, stack)
+    except leases.LeaseLost as e:
+        print(
+            f"the lease {e} was lost, so another process may index the entry now: the run "
+            "stopped; run it again to resume",
+            file=sys.stderr,
+        )
+        return 1
+
+
+async def _held_refresh_lease(stack: contextlib.AsyncExitStack, org: str, ns: str) -> bool:
+    """In Postgres mode, the entry's refresh lease, held on `stack` until the run's
+    `--workers` processes have closed. code.refresh and the ingest pass hold it while they
+    write the entry's rows, so neither indexes the entry beside this run, and `loom code
+    ship` reads no row of it between a round's build and its insert. The run waits for it as
+    long as an ingest pass may hold it; False, said on stderr, when it stayed held or the
+    store did not answer."""
+    from server.code.app.index.entry_lock import entry_lease_ttl_s
+    from server.code.app.ingest import refresh_lease_name
+    from server.workers.registry import pass_deadline_seconds
+
+    name = refresh_lease_name(org, ns)
+
+    def waiting(holder: str) -> None:
+        print(f"waiting for the refresh lease {name}, held by {holder}")
+
+    lease = leases.cluster_lease(
+        name,
+        ttl_s=entry_lease_ttl_s(),
+        wait_s=pass_deadline_seconds("code_ingest"),
+        on_wait=waiting,
+    )
+    try:
+        await stack.enter_async_context(lease)
+    except leases.LeaseBusy:
+        print(f"the refresh lease {name} stayed held: run the backfill again", file=sys.stderr)
+        return False
+    except leases.LeaseUnavailable as e:
+        print(f"the refresh lease {name} cannot be taken: {e}", file=sys.stderr)
+        return False
+    return True
 
 
 async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitStack) -> int:
@@ -465,6 +508,9 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
     if not await asyncio.to_thread(os.path.isdir, git_dir):
         print(f"git dir {git_dir} missing — {init_hint(args)}", file=sys.stderr)
         return 2
+    # Before the head is resolved: the run indexes the head it finds once it holds the entry.
+    if pg.enabled() and not await _held_refresh_lease(stack, org, ns):
+        return 1
 
     head = await _backfill_head(git_dir, cfg, args)
     prefixes = cfg.path_prefixes
@@ -722,10 +768,10 @@ async def _retire_orphan_contracts(run: _Run, counters: dict[str, int]) -> None:
     paths the index no longer holds, 100 paths at a time, each path counted in
     `contracts_retired`. Those are the rows of files deleted or renamed while a build
     that did not retire them served, which the re-read of the tip cannot see. A path's
-    rows younger than two ingest passes are kept (`orphan_contract_paths`): the sweep
-    holds no ingest lease, and a file being ingested writes them before its file row.
-    A failed read or write is named on stderr and counted in `errors`, and the run
-    still closes its index phase; the next run retires what is left."""
+    rows younger than two ingest passes are kept (`orphan_contract_paths`): under ClickHouse
+    alone an ingest pass may run beside the sweep, and a file being ingested writes them
+    before its file row. A failed read or write is named on stderr and counted in `errors`,
+    and the run still closes its index phase; the next run retires what is left."""
     from server.code.store.index import CodeRepo
     from server.settings import settings
 
