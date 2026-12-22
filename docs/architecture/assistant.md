@@ -101,7 +101,8 @@ version; a code citation needs a returned path and line span; a document citatio
 a returned source and section; a help citation requires text from `help.get` for the
 page or section. An outline from a truncated or continuation read supplies no evidence
 for unread sections.
-A SQL block must match a successful `insights.query` statement. A citation no receipt
+A SQL block must match a successful `insights.query` statement
+([citing a document-set statement](#citing-a-document-set-statement)). A citation no receipt
 verifies does not withhold the answer: it ends with that citation marked `verified: false`
 and the reason, as the whole answer and `assistant.ask` return it and as the stream's last
 event sends it, and the answer's support is `unsupported` unless another citation verified.
@@ -174,6 +175,16 @@ same fields.
 | `tags`                      | Its tags, at most 20.                                         |
 | `snippet`                   | The cited passage, else its start, at most 200 characters.    |
 | `sql_digest`                | For `sql`: the digest of the statement the read ran.          |
+| `doc_sets`                  | For `sql`: each document set the statement read (below).      |
+
+A `sql` citation's `doc_sets` pairs each set its call sent with the set the answer
+reported, by name, in name order. Each entry has the set's `name` and every filter as the
+op applied it, as the set's comment line in the statement names it (blank tags dropped,
+each prefix stripped and named once), each empty or false when not sent: `predicate` (its
+`contains`), `contains_whole`, `query`, `match`, `tags`, `tags_every`, `prefix` (its
+`uri_prefix`), `sources`, `kinds` and `window` (its `since`, `until` and `date`, or null
+when it sent neither bound). From the answer it has `documents`, `truncated` and `cut`
+(the cut's reason).
 
 A document citation whose read carried no title, link or date, such as a
 `knowledge.grep` line, takes them from the document's live row, in one read per answer.
@@ -181,6 +192,40 @@ That read runs only at addresses a verified receipt named and only in the answer
 namespace, which is never a mirror's, so no mirror row is read. A failed read leaves the
 fields the receipt gave and notes the degradation; the citation stays verified. Nothing
 is stored: the snippet and tags leave only in the response, never on the ledger.
+
+### Citing a document-set statement
+
+An answer cites a SQL result as a fenced `sql` block. A statement that reads document sets
+([document sets](../reference/sql-surface.md#document-sets)) runs as the SQL headed by one
+comment line per set, which `insights.query` returns as `statement`, with `sql_digest`, its
+digest. The same SQL run with different sets returns different statements and digests, so
+the instruction and the tool's description tell the model to cite the returned statement,
+comment lines included, or the SQL it sent when the result returns none (a call with no
+set). A `sql` citation binds to one call that ran (`_sql_match` in
+`server/assistant/app/evidence.py`). A call the tool refused, such as for a reply past
+its budget, read nothing and binds no citation: the SQL it sent binds to a retry of it
+that ran, such as one with a lower `limit`, and is unread when none did. Among the calls
+that ran:
+
+1. A block whose text is a statement a call returned binds to that call, so each of two
+   runs of one SQL with different sets verifies against its own receipt, with its own
+   `sql_digest` and `doc_sets`.
+2. Otherwise a block whose text is the SQL a call sent binds only when every call that
+   sent it ran the same statement: one run, or runs with the same sets. When the runs'
+   sets differ, the citation is unverified, never bound to the first or the last run,
+   and its reason says the SQL ran more than once with different document sets and to
+   cite the statement the result returned.
+
+Texts compare exactly once their outer whitespace is stripped: a statement with a comment
+line reordered or rewritten, or with only some of its comment lines dropped, matches no
+call, since two runs with different sets differ only there. One with every comment line
+dropped is the SQL the call sent, under rule 2. A text no call returned or sent is
+unverified as unread. The check reads only the answer's own receipts, in process, and runs
+no statement. The assistant reads `statement`, `sql_digest`, `columns`, `rows` and
+`truncated` from an `insights.query` result, and the op keeps those fields' names and
+meaning (`tests/unit/test_insights_query_fields.py`). Ask AI shows each statement under
+its step ([steps](#steps)) and has no control that runs `insights.query`: the op stays out
+of the dashboard (`server/operations/dashboard.py`).
 
 ### What an answer searched
 
@@ -315,7 +360,13 @@ the model chose, `host` for the host's own step), `duration_ms`, `phase` and `la
 `loom.context` and `loom.tool` event, listing that call's step, and once more just before
 the first text chunk that is not blank, with the `answering` step ("Writing the answer")
 last: a model turn that goes on to call tools may stream blank text first. `loom.citations`
-carries the same list as the last `loom.step`. A whole answer carries no steps.
+carries the same list as the last `loom.step`. A whole answer carries no steps. An
+`insights.query` step also carries `statement`, the statement the call ran as its result
+returned it (the SQL itself for a call with no document set, and none for a failed call,
+such as one the tool refused), so a person can read what a count counted; it never carries
+the result's rows, and no other step carries the field. A statement is at most the SQL's
+20,000 characters and one comment line per set, and like the rest of a step it is neither
+logged nor stored by the server.
 
 The phase is `searching`, `reading`, `counting`, `querying`, `charting`, `answering` or
 `wrapping_up`, and each op of the assistant's toolset has one, with fixed words for its
@@ -335,8 +386,10 @@ with "…". A label never holds the question, the model's text, a call's other a
 (`query`, `tags`, `uri_prefix`) or a result's body. The server makes labels per request,
 and neither logs nor stores them; Ask AI keeps them in the browser's conversation history,
 with the answer and its citations. Ask AI shows the latest label as its working line, and
-the labels of the answer's calls under **What it read**. `loom.assistant.first_step_ms`
-times a streamed answer's first step from its opening
+the labels of the answer's calls under **What it read**, each statement under its step's
+label as written, in a box of capped height that scrolls and takes keyboard focus, with a
+button that copies it whole; the chat keeps it with the step in the browser.
+`loom.assistant.first_step_ms` times a streamed answer's first step from its opening
 ([telemetry](../features/observability/telemetry.md)).
 
 Each tool has a run id and an existing request-ledger row. Model progress records the
@@ -971,8 +1024,9 @@ Each call writes one `agent_events` row with its row count and latency (identifi
 in `server/observability/event_args.py`) and the statement's digest and length. The
 `sql` argument joins the ledger's text keys, which record a digest, never the text; a
 restricted namespace drops text keys from the ledger, so the op also records the digest
-as `sql_digest`, an identifier key. Citation verification matches SQL against the
-arguments of a successful request-owned `insights.query` receipt. The analyst profile
+as `sql_digest`, an identifier key. A `sql` citation binds to the statement a
+request-owned call that ran returned, else the SQL it sent
+([citing a document-set statement](#citing-a-document-set-statement)). The analyst profile
 holds `log_queries_cut_to_length = 1` and `log_formatted_queries = 0` as `CONST`, so
 `system.query_log`, the span log and the server log record each statement the analyst
 runs without its text: its user, timing, rows read and settings, the scope and its

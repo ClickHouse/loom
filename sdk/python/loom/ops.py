@@ -8631,6 +8631,34 @@ class AssistantCitation(TypedDict, total=False):
     tags: NotRequired[list[str]]
     snippet: NotRequired[str]
     sql_digest: NotRequired[str]
+    doc_sets: NotRequired[list["CitationDocSet"]]
+
+
+class CitationDocSet(TypedDict, total=False):
+    "One document set that a sql citation's statement read."
+
+    name: Required[str]
+    predicate: NotRequired[str]
+    contains_whole: NotRequired[bool]
+    query: NotRequired[str]
+    match: NotRequired[Literal["any", "all"]]
+    tags: NotRequired[list[str]]
+    tags_every: NotRequired[bool]
+    prefix: NotRequired[list[str]]
+    sources: NotRequired[list[str]]
+    kinds: NotRequired[list[str]]
+    window: NotRequired[Optional["DocSetWindow"]]
+    documents: NotRequired[int]
+    truncated: NotRequired[bool]
+    cut: NotRequired[str]
+
+
+class DocSetWindow(TypedDict, total=False):
+    "The dates a document set kept its documents between."
+
+    since: NotRequired[str]
+    until: NotRequired[str]
+    date: NotRequired[Literal["modified", "created"]]
 
 
 class Coverage(TypedDict, total=False):

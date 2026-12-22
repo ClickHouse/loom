@@ -477,6 +477,7 @@ type AssistantCitation struct {
 	Tags       *[]string                            `json:"tags,omitempty"`
 	Snippet    *string                              `json:"snippet,omitempty"`
 	SQLDigest  *string                              `json:"sql_digest,omitempty"`
+	DocSets    *[]CitationDocSet                    `json:"doc_sets,omitempty"`
 }
 
 // AssistantCompletion is a model used by Loom operations.
@@ -1455,6 +1456,24 @@ type CitationAnswer struct {
 	Recheck    *string                 `json:"recheck,omitempty"`
 	TextSHA256 *string                 `json:"text_sha256,omitempty"`
 	Discussion Optional[DiscussionHit] `json:"discussion,omitempty"`
+}
+
+// CitationDocSet is a model used by Loom operations.
+type CitationDocSet struct {
+	Name          string                 `json:"name"`
+	Predicate     *string                `json:"predicate,omitempty"`
+	ContainsWhole *bool                  `json:"contains_whole,omitempty"`
+	Query         *string                `json:"query,omitempty"`
+	Match         *string                `json:"match,omitempty"`
+	Tags          *[]string              `json:"tags,omitempty"`
+	TagsEvery     *bool                  `json:"tags_every,omitempty"`
+	Prefix        *[]string              `json:"prefix,omitempty"`
+	Sources       *[]string              `json:"sources,omitempty"`
+	Kinds         *[]string              `json:"kinds,omitempty"`
+	Window        Optional[DocSetWindow] `json:"window,omitempty"`
+	Documents     *int64                 `json:"documents,omitempty"`
+	Truncated     *bool                  `json:"truncated,omitempty"`
+	Cut           *string                `json:"cut,omitempty"`
 }
 
 // CitationRef is a model used by Loom operations.
@@ -7329,6 +7348,13 @@ type DocSetSpec struct {
 	Since         Optional[string] `json:"since,omitempty"`
 	Until         Optional[string] `json:"until,omitempty"`
 	Date          *string          `json:"date,omitempty"`
+}
+
+// DocSetWindow is a model used by Loom operations.
+type DocSetWindow struct {
+	Since *string `json:"since,omitempty"`
+	Until *string `json:"until,omitempty"`
+	Date  *string `json:"date,omitempty"`
 }
 
 // DocumentChecksHeld is a model used by Loom operations.

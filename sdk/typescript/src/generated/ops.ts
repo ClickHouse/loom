@@ -139,6 +139,48 @@ export interface AssistantCitation {
   snippet?: string;
   /** For sql: the digest of the statement the read ran. */
   sql_digest?: string;
+  /** For sql: the document sets the statement read, in name order. */
+  doc_sets?: CitationDocSet[];
+}
+
+export interface CitationDocSet {
+  /** The set's name: the statement read it as `docs_<name>`. */
+  name: string;
+  /** The literal text its documents hold (`contains`); '' for none. */
+  predicate?: string;
+  /** True when `predicate` matched whole identifiers only. */
+  contains_whole?: boolean;
+  /** The words its documents hold (`query`); '' for none. */
+  query?: string;
+  /** With `query`: any word kept a document, or all of them. */
+  match?: "any" | "all";
+  /** The tags its documents carry: one of them, or each with `tags_every`. */
+  tags?: string[];
+  /** True when its documents carry every tag of `tags`. */
+  tags_every?: boolean;
+  /** The address prefixes its documents start with (`uri_prefix`). */
+  prefix?: string[];
+  /** The sources its documents came from; empty for all. */
+  sources?: string[];
+  /** The kinds of source its documents came from; empty for all. */
+  kinds?: string[];
+  /** The dates its documents fall between; null for no date filter. */
+  window?: DocSetWindow | null;
+  /** How many documents it held. */
+  documents?: number;
+  /** True when more documents matched than it held. */
+  truncated?: boolean;
+  /** Why it held fewer: cap or deadline; '' when it held every match. */
+  cut?: string;
+}
+
+export interface DocSetWindow {
+  /** The earliest date kept, ISO UTC; '' for none. */
+  since?: string;
+  /** The latest date kept, ISO UTC; '' for none. */
+  until?: string;
+  /** The date compared: modified or created. */
+  date?: "modified" | "created";
 }
 
 export interface Coverage {

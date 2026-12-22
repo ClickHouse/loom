@@ -1,8 +1,9 @@
 """What an assistant answer is doing, as steps a person follows: one per tool call, plus
 the host's own steps, each with a phase and a one-line label. A label is built only from
 catalogue source names a search resolved, the title of the document a read returned and
-fixed words per op, never from the model's text or a result's body. Pure: authenticated calls
-and receipts belong to the app layer (docs/architecture/assistant.md#steps)."""
+fixed words per op, never from the model's text or a result's body. A SQL query's step
+also shows the statement it ran, never its rows. Pure: authenticated calls and receipts
+belong to the app layer (docs/architecture/assistant.md#steps)."""
 
 from __future__ import annotations
 
@@ -10,6 +11,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, Final, Literal
 
+from server.assistant.domain.citations import statement_ran
 from server.assistant.domain.searched import page_handle
 
 Phase = Literal[
@@ -23,7 +25,8 @@ LABEL_MAX: Final = 80  # not a setting: one line of a progress display
 class Step:
     """One step of an answer: the op it called ("" for a host step), whether it succeeded,
     who started it (`host_context`, `model_tool` or `host`), how long it took, its phase,
-    and its label, plain text of at most `LABEL_MAX` characters."""
+    and its label, plain text of at most `LABEL_MAX` characters. A SQL query's step also
+    carries the statement it ran, as its result returned it (`statement_ran`)."""
 
     op: str
     ok: bool
@@ -31,6 +34,7 @@ class Step:
     duration_ms: int
     phase: Phase
     label: str
+    statement: str | None = None
 
 
 # Every assistant op's phase: a toolset op without a row fails its answers (reported as
@@ -147,7 +151,11 @@ def step_of(
     phase = PHASE_BY_OP[op]
     if not ok:
         return Step(op, False, origin, duration_ms, phase, FAILED_LABEL[phase])
-    return Step(op, True, origin, duration_ms, phase, _label(op, arguments, result or {}))
+    result = result or {}
+    label = _label(op, arguments, result)
+    # The statement alone, never the result's rows.
+    statement = statement_ran(arguments, result) if op == "insights.query" else ""
+    return Step(op, True, origin, duration_ms, phase, label, statement or None)
 
 
 def host_step(phase: Phase) -> Step:

@@ -12534,6 +12534,67 @@ pub enum AssistantCitationDateKind {
     Empty,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum CitationDocSetMatch {
+    #[serde(rename = "any")]
+    Any,
+    #[serde(rename = "all")]
+    All,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum DocSetWindowDate {
+    #[serde(rename = "modified")]
+    Modified,
+    #[serde(rename = "created")]
+    Created,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct DocSetWindow {
+    #[serde(default = "default_doc_set_window_since")]
+    pub since: String,
+    #[serde(default = "default_doc_set_window_until")]
+    pub until: String,
+    #[serde(default = "default_doc_set_window_date")]
+    pub date: DocSetWindowDate,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct CitationDocSet {
+    pub name: String,
+    #[serde(default = "default_citation_doc_set_predicate")]
+    pub predicate: String,
+    #[serde(default = "default_citation_doc_set_contains_whole")]
+    pub contains_whole: bool,
+    #[serde(default = "default_citation_doc_set_query")]
+    pub query: String,
+    #[serde(rename = "match", default = "default_citation_doc_set_match")]
+    pub r#match: CitationDocSetMatch,
+    #[serde(default = "default_citation_doc_set_tags")]
+    pub tags: Vec<String>,
+    #[serde(default = "default_citation_doc_set_tags_every")]
+    pub tags_every: bool,
+    #[serde(default = "default_citation_doc_set_prefix")]
+    pub prefix: Vec<String>,
+    #[serde(default = "default_citation_doc_set_sources")]
+    pub sources: Vec<String>,
+    #[serde(default = "default_citation_doc_set_kinds")]
+    pub kinds: Vec<String>,
+    #[serde(default = "default_citation_doc_set_window")]
+    pub window: Option<DocSetWindow>,
+    #[serde(default = "default_citation_doc_set_documents")]
+    pub documents: Integer,
+    #[serde(default = "default_citation_doc_set_truncated")]
+    pub truncated: bool,
+    #[serde(default = "default_citation_doc_set_cut")]
+    pub cut: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct AssistantCitation {
@@ -12581,6 +12642,8 @@ pub struct AssistantCitation {
     pub snippet: String,
     #[serde(default = "default_assistant_citation_sql_digest")]
     pub sql_digest: String,
+    #[serde(default = "default_assistant_citation_doc_sets")]
+    pub doc_sets: Vec<CitationDocSet>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -123364,6 +123427,57 @@ fn default_assistant_citation_snippet() -> String {
 }
 fn default_assistant_citation_sql_digest() -> String {
     serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_citation_doc_set_predicate() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_citation_doc_set_contains_whole() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_citation_doc_set_query() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_citation_doc_set_match() -> CitationDocSetMatch {
+    serde_json::from_str("\"any\"").expect("schema default")
+}
+fn default_citation_doc_set_tags() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_citation_doc_set_tags_every() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_citation_doc_set_prefix() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_citation_doc_set_sources() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_citation_doc_set_kinds() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_doc_set_window_since() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_doc_set_window_until() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_doc_set_window_date() -> DocSetWindowDate {
+    serde_json::from_str("\"modified\"").expect("schema default")
+}
+fn default_citation_doc_set_window() -> Option<DocSetWindow> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_citation_doc_set_documents() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_citation_doc_set_truncated() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_citation_doc_set_cut() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_assistant_citation_doc_sets() -> Vec<CitationDocSet> {
+    serde_json::from_str("[]").expect("schema default")
 }
 fn default_assistant_ask_output_citations() -> Vec<AssistantCitation> {
     serde_json::from_str("[]").expect("schema default")
