@@ -1,7 +1,8 @@
 """The commit a batch's parts name is the one the watermark moves to, so it obeys the
 rule the record's commit_sha does: 7 to 64 hex characters. Parts that name anything
-longer than the record's id fail the batch before any row; parts that spell the
-record's abbreviated id out in full apply and move the watermark to the full id."""
+else, even text that starts with the record's id, fail the batch before any row; parts
+that spell the record's abbreviated id out in full apply and move the watermark to the
+full id."""
 
 from __future__ import annotations
 

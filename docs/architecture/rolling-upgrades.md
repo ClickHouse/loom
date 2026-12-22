@@ -14960,6 +14960,7 @@ in ClickHouse as before.
      root: a value each build seals opens on the other (`sealed_values_across`), and N-1
      serves `insights.query` only once it opens the analyst secrets N sealed
      (`Scenario.analysis_across`).
+
 659. **A tracker source of teams** (`346_linear_issues_gate.sql`, no statement;
      `LINEAR_ISSUES_MIGRATION`). N-1 knows no `team` or `workspace` item and no item
      `include`. N adds or updates a `linear` source holding one only once
