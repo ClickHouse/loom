@@ -128,6 +128,8 @@ _OPEN = (
 _TERRAFORM = 'resource "aws_instance" "web" {\n  user_data = <<-EOT\n    echo hi\n  EOT\n}\n'
 # a base list on the line after its class's name
 _WRAPPED = "public class Ledger\n    : Entity {\n    public int Id { get; set; }\n}\n"
+# a return type on the line after the parameter list
+_RETURNS = "class Meter {\n    func total(a: Int)\n        -> Int {\n        return a\n    }\n}\n"
 
 # path -> (the definition's qualified name, its file)
 _FILES = {
@@ -159,6 +161,7 @@ _FILES = {
     "db/o.sql": ("db.o::open_orders", _OPEN),
     "w.tf": ("root::aws_instance.web", _TERRAFORM),
     "B.cs": ("root.B::Ledger", _WRAPPED),
+    "f.swift": ("root.f::Meter::total", _RETURNS),
 }
 _TEXT = {"body"}  # a comment or a reindent: the text as written only
 _BODY = {"body", "doc_blind"}  # a child's body
@@ -219,6 +222,8 @@ _EDITS = [
     # the name's line moves the head print, but not the doc-blind one, which the
     # quiet-change rule reads first
     ("B.cs", "Ledger\n    : Entity", "Ledger : Entity", _TEXT | {"sig"}),
+    # a known limit: a return type on a later line is not in the head
+    ("f.swift", "-> Int", "-> String", _OWN),
     # a string ends at its line: the next line of one loses its spaces, and so do the
     # lines after a quote that closes no string
     ("db/v.sql", "b , c", "b, c", _TEXT),
@@ -487,6 +492,7 @@ _PINNED = {
     "a.proto": "dc2eddea6a31007b",
     "a.rb": "c72158cce2216885",
     "a.scala": "cc7f9d1eb1d64b14",
+    "f.swift": "bf597e855c6bf66d",
     "l.proto": "bde0ad7af7ec9729",
     "db/ch.sql": "1b285e100c726f7d",
     "db/o.sql": "dbb3a74bb0dfa69e",

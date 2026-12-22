@@ -96,11 +96,7 @@ COMMENT_SYNTAX: Final[Mapping[str, CommentSyntax]] = {
 
 
 # The languages whose lexer splits tokens at punctuation, so whitespace beside it is
-# layout (`_kept`): `id : ID!` is `id: ID!`. Ruby and the shell are not among them (a
-# space there separates a call's arguments: `f -1` is not `f - 1`), nor Swift (it decides
-# whether an operator is prefix, postfix or infix), Scala (an identifier can end in
-# operator characters after `_`: `empty_? : Boolean` is not `empty_?: Boolean`), YAML
-# (`key:value` is no pair) or markup, whose text keeps its spaces.
+# layout (`_kept`): `id : ID!` is `id: ID!`.
 _FREE_SPACING: Final = frozenset(
     {
         "sql",

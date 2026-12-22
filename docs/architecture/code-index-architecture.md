@@ -2248,9 +2248,11 @@ to one, or from a tab to a space, keeps them, where a grammar lane's prints move
 Where whitespace beside punctuation is layout (SQL, proto, Thrift, Prisma, FlatBuffers,
 GraphQL, C#, Kotlin, PHP, Jsonnet, HCL), a layout pass runs over the comment-blanked lines
 before that fold (`_LAYOUT`, `_kept`). Every other language has none, and its prints only
-fold whitespace: Ruby, the shell, Swift and Scala, where a space beside punctuation can
-separate arguments or tokens (`empty_? : Boolean` is not `empty_?: Boolean` in Scala), and
-Lua, TLA+, the config languages (YAML, TOML, …) and markup. In the pass:
+fold whitespace. In Ruby and the shell a space separates a call's arguments (`f -1` is not
+`f - 1`), in Swift it decides whether an operator is prefix, postfix or infix, in Scala an
+identifier can end in operator characters after `_` (`empty_? : Boolean` is not
+`empty_?: Boolean`), in YAML `key:value` is no pair, and markup's text keeps its spaces;
+Lua, TLA+ and the other config languages (TOML, …) have none either. In the pass:
 
 - A string runs from a quote (`"` or `'`) to the next same quote on its line, past a
   backslash escape, or to the line's end when none follows, and is held as written. A
@@ -2285,16 +2287,18 @@ prints as the number `1.2`.
 A head runs from the definition's first line through the attribute and annotation lines
 before the line naming it (`[HttpGet]`, `@Throws(...)`), on through the lines a parameter
 list stays open over, and stops at the first line break outside parentheses or at the body
-before it: `{`, `=>`, or `=` after the parameter list (`fun total() = a + b`). Where it
-names, nests and ends is read outside strings, so `@GetMapping("/orders")` is an
-annotation over `fun orders(...)`, not the line naming it. A SQL function's or procedure's
-head runs through its parameters and what it returns, to `AS`, `IS`, `BEGIN` or `$$`; a
-ClickHouse function's parameters follow its `AS` (`AS (x, k) -> k * x`), so its head runs
-to the `->`. Any other SQL head and a Markdown head is its first line, as a SQL table's
-`(` opens its columns. A proto or Prisma field, a C# auto-property and a GraphQL field
-other than a root operation type's are not definitions in the index, so they stay in the
-container's own text. A language with no comment syntax there (Markdown, plain text) only
-has its whitespace folded.
+before it: `{`, `=>`, or `=` after the parameter list (`fun total() = a + b`). A return
+type or a `where` clause on a later line is outside it, a known limit: Swift's `-> Int` on
+the line after `func total(a: Int)` is not in the function's head. Where it names, nests
+and ends is read outside strings, so `@GetMapping("/orders")` is an annotation over
+`fun orders(...)`, not the line naming it. A SQL function's or procedure's head runs
+through its parameters and what it returns, to `AS`, `IS`, `BEGIN` or `$$`; a ClickHouse
+function's parameters follow its `AS` (`AS (x, k) -> k * x`), so its head runs to the
+`->`. Any other SQL head and a Markdown head is its first line, as a SQL table's `(` opens
+its columns. A proto or Prisma field, a C# auto-property and a GraphQL field other than a
+root operation type's are not definitions in the index, so they stay in the container's
+own text. A language with no comment syntax there (Markdown, plain text) only has its
+whitespace folded.
 
 ## The code hook
 
