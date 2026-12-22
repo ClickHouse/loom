@@ -1097,8 +1097,8 @@ def test_an_assistant_worklist_result_is_cut_to_the_tool_result_bound(
     when its kind is not marked truncated, or when another connection's result is cut."""
     import contextvars
 
+    from server.observability.assistant_call import set_assistant_call
     from server.settings import settings
-    from server.transport.assistant_call import set_assistant_call
     from tests.unit.test_native_assistant import _widest_worklist_answer
 
     bound = settings.assistant_max_tool_result_chars
@@ -1135,10 +1135,10 @@ def test_an_assistant_worklist_replay_is_cut_as_the_served_answer_was(
     import contextvars
     from types import SimpleNamespace
 
+    from server.observability.assistant_call import set_assistant_call
     from server.operations.registry import OPERATIONS_BY_NAME
     from server.settings import settings
     from server.transport import gates
-    from server.transport.assistant_call import set_assistant_call
     from tests.unit.test_native_assistant import _widest_worklist_answer
 
     stored = _widest_worklist_answer("upstream_changed", 5)

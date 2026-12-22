@@ -3120,8 +3120,8 @@ CONTEXT_TOOL_DESCRIPTIONS: dict[str, str] = {
 
 
 # Descriptions for the assistant toolset, where the tools these replace point at
-# `loom_search`, `loom_op` or code tools the connection does not carry. Each names only
-# tools the assistant listing has, and says what a citation takes from the result.
+# `loom_op` or code tools the connection does not carry. Each names only tools the
+# assistant listing has, and says what a citation takes from the result.
 ASSISTANT_TOOL_DESCRIPTIONS: dict[str, str] = {
     # The answer's citation check matches the statement itself, not a digest the answer
     # writes (`_sql_match` in server/assistant/app/evidence.py).
@@ -3263,6 +3263,16 @@ ASSISTANT_TOOL_DESCRIPTIONS: dict[str, str] = {
         "and quote the passage you rely on. "
         "`lines: {start, end}` or `chars: {start, end}` returns only that span; a long "
         "text comes a page at a time, and `cut.next` reads on."
+    ),
+    "search.query": (
+        "Search the namespace's memories and documents in one ranked call. A `memory` hit "
+        "carries its `memory_key`, `version`, identity and dates, a `knowledge` hit the "
+        "document's `source_uri`, `section` breadcrumb and `revision`: cite those. For an "
+        "exact string (an error code, an id, a file name) send it as `contains`, with "
+        "`contains_whole: true` to match it only as a whole identifier, in any case. Read a "
+        "hit's item whole with memory.get or knowledge.get. A hit is the nearest passage, "
+        "not an answer, and an empty section means nothing matched there, not that the "
+        "fact is false."
     ),
     "code.search": (
         "Search the shared code index of a repository by concept ('quota enforcement'). "

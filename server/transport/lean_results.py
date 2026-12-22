@@ -41,8 +41,8 @@ from server.memory.api.models_loom_search import DecisionQuoteHit
 from server.memory.domain import prompt_fence
 from server.memory.domain.lineage import citation_prefix
 from server.memory.domain.review_state import Confirmation
+from server.observability.assistant_call import assistant_call
 from server.observability.degradations import on_response
-from server.transport.assistant_call import assistant_call
 
 # Ranking and accounting detail the model never acts on. `explanation` is
 # the per-hit provenance note the text block already folds into `why`.

@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from server.core.errors import BackendUnavailableError
+from server.llm import endpoint_posture
 from server.memory.api.models_loom_search import TRACKER_HIT_FIELDS
 from server.observability import degradations
 from server.tracker.app.handlers import search_record
@@ -212,13 +213,18 @@ async def tracker_leg(
 def _noted(plan: TrackerSearchPlan, section: dict[str, Any] | None) -> dict[str, Any] | None:
     """`section`, each of its records noted where a reply budget cut parks it: under the
     org the plan read, which a record does not name, and, for the records of a duplicate
-    check of one tracker, which name none, in that tracker (`parked.note_records`)."""
+    check of one tracker, which name none, in that tracker (`parked.note_records`). Each
+    tracker the plan read is noted for a caller that hands the answer to a model
+    (`endpoint_posture.note_quoted`): the leg reads trackers the caller may read, up to
+    the fan-out cap (`prepare_tracker_search`), whatever namespace the search addresses."""
     # Imported here: `parked` imports the plan module, which imports this one.
     from server.memory.app.loom_search import parked
 
     if section is not None:
         only = plan.namespaces[0] if len(plan.namespaces) == 1 else ""
         parked.note_records(plan.org, section, only)
+        for namespace in plan.namespaces:
+            endpoint_posture.note_quoted(plan.org, namespace, records="tracker")
     return section
 
 

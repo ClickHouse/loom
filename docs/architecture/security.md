@@ -3898,10 +3898,12 @@ redirect hop it follows) asks `server/llm/endpoint_posture.py` whether the call 
   read's result is among their messages, and each namespace whose stored text a tool's
   result holds, noted inside the tool call where the text goes into its answer or to a
   model (`endpoint_posture.watch_quotes`): the tracker a code search's history records
-  were read from, the code namespace and the trackers a `memory.ask` record answer
-  quotes, the namespaces of a code read's lessons, and what the call's own model calls
-  carried. A result holding records of a kind the call noted no namespace for (a code
-  search's tracker records; a record answer's code items or tracker records, by its
+  were read from, the trackers a `search.query` tracker section read (those the caller
+  may read, up to a cap, whatever namespace it addresses), the code namespace and the
+  trackers a `memory.ask` record answer quotes, the namespaces of a code read's lessons,
+  and what the call's own model calls carried. A result holding records of a kind the
+  call noted no namespace for (a code search's or a search's tracker records, a later
+  search page's among them; a record answer's code items or tracker records, by its
   keys) counts as no single namespace, whatever else the call noted. An answer whose token
   reads mirrored sources (a namespace with them, asked under session protection) counts as
   carrying a mirror's text from its first turn: its tools serve those documents under the

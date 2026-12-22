@@ -283,6 +283,52 @@ async def test_cursors_are_written_under_the_subjects_namespace(state) -> None:
         ("", NAMESPACE, f"unparsed/o/{CNS}"),
     ]
     assert state.values["", NAMESPACE, f"seen/o/{CNS}"] == '{"after": ["k"]}'
+    resume = anchor_follow.unparsed_after_cursor(NAMESPACE, "o", CNS)
+    assert resume.name == f"unparsed_after/o/{CNS}"
+
+
+# the cursors a repository keeps under a subject's namespace, by their key's prefix
+_CURSORS = {
+    "recheck/": anchor_follow.progress_cursor,
+    "unparsed/": anchor_follow.unparsed_cursor,
+    "unparsed_after/": anchor_follow.unparsed_after_cursor,
+}
+# code namespace names that hold the separator, the escape character or what an escape
+# looks like
+_NAMES = ["team/x", "50%", "a%2Fb", "a%25b"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cns", _NAMES)
+async def test_a_plain_orgs_cursor_keys_join_its_names_as_they_are(state, cns: str) -> None:
+    """Fails when the key of an org whose name holds no `/` or `%` is not the two names
+    joined as they are, whatever the code namespace's name holds: the cursor a
+    deployment holds under that key would start again."""
+    for prefix, build in _CURSORS.items():
+        assert build(NAMESPACE, "o", cns).name == f"{prefix}o/{cns}"
+    subject = _Anchors()
+    subject.next_page = ("k",)
+    await anchor_follow.catch_up(subject, "o", cns, "h1", _files(), _Result(), batch=10)
+    assert sorted(k for _, _, k in state.values) == [f"seen/o/{cns}", f"unparsed/o/{cns}"]
+
+
+@pytest.mark.asyncio
+async def test_two_repositories_whose_names_join_to_one_string_keep_their_own_cursors(
+    state,
+) -> None:
+    """Fails when a cursor's key does not name one repository: each of two repositories
+    whose names join to one string resumes from its own cursor."""
+    pairs = [("a/b", "c"), ("a", "b/c")]
+    for prefix, build in _CURSORS.items():
+        names = [build(NAMESPACE, org, cns).name for org, cns in pairs]
+        assert names == [f"{prefix}a%2Fb/c", f"{prefix}a/b/c"]
+    files, result = _files(), _Result()
+    for (org, cns), page in zip(pairs, ("k1", "k2"), strict=True):
+        subject = _Anchors()
+        subject.next_page = (page,)
+        await anchor_follow.catch_up(subject, org, cns, "h1", files, result, batch=10)
+    seen = {k: v for (_, _, k), v in state.values.items() if k.startswith("seen/")}
+    assert seen == {"seen/a%2Fb/c": '{"after": ["k1"]}', "seen/a/b/c": '{"after": ["k2"]}'}
 
 
 @pytest.mark.asyncio

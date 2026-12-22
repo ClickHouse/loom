@@ -1448,6 +1448,11 @@ async def test_a_result_holding_records_of_a_kind_no_call_noted_is_held(monkeypa
     noted = {(ORG, "code-x"), (ORG, "qa-x")}
     assert await carried("loom_code_search", search, lessons, ("qa-x", "tracker")) == noted
     assert await carried("loom_code_search", {"results": []}) == set()
+    # a search's tracker section, which a later page serves with no note
+    found = {"memory": {"results": []}, "tracker": {"mode": "search", "results": items}}
+    assert await carried("loom_search", found) == {unnamed}
+    assert await carried("loom_search", found, ("qa-x", "tracker")) == {(ORG, "qa-x")}
+    assert await carried("loom_search", {"memory": {"results": []}}) == set()
 
     keys = ["gh_item:code-x:117585", "tracker_item:qa-x:117585"]
     record = {"answer": "#117585 is an issue", "source": "record", "memory_keys": keys}
@@ -1481,6 +1486,29 @@ async def test_a_result_holding_records_of_a_kind_no_call_noted_is_held(monkeypa
     }
     synthesized = {"answer": "An answer.", "source": "synthesized"}
     assert await carried("loom_memory_ask", synthesized) == set()
+
+
+async def test_a_searchs_tracker_section_notes_each_tracker_its_plan_read(monkeypatch) -> None:
+    """The tracker section of `search.query` reads trackers whatever namespace the
+    search addresses: a section with records notes each tracker the plan read for the
+    caller watching, and a search that found none notes nothing."""
+    from server.llm import endpoint_posture
+    from server.memory.app.loom_search import tracker_leg
+
+    record = {"namespace": "qa-x", "kind": "issue", "number": 7, "title": "export crash"}
+    sections: list[dict[str, Any] | None] = [{"mode": "search", "results": [record]}, None]
+
+    async def similar(plan: Any, query: str, top_k: int) -> dict[str, Any] | None:
+        return sections.pop(0)
+
+    monkeypatch.setattr(tracker_leg, "_similar_section", similar)
+    deadline = asyncio.get_running_loop().time() + 30
+    plan = tracker_leg.TrackerSearchPlan(ORG, ("qa-x", "qa-y"), deadline, 8)
+    for scopes in ({(ORG, "qa-x"), (ORG, "qa-y")}, set()):
+        with endpoint_posture.watch_quotes() as quoted:
+            await tracker_leg.tracker_leg("export crash", plan=plan)
+        assert quoted.scopes == scopes
+        assert quoted.records == ({"tracker"} if scopes else set())
 
 
 async def test_two_tool_calls_at_once_keep_their_notes_apart(monkeypatch) -> None:

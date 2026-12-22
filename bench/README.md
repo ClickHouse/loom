@@ -355,6 +355,14 @@ External harnesses with loom plugged in live in their own folders:
   the ledger that a question after a greeting reads the prefix the greeting cached.
   Spends model money and changes two live settings while it runs, caching and its
   lifetime (pinned to `5m`), putting both back at its end.
+- **`assistant_corpus.py`** — whether an answer in a namespace with documents cites the
+  document an identifier names and none whose identifier only contains it: `build`
+  writes a target, a case variant and two decoys for each of 30 identifiers
+  (`fixtures/assistant_corpus/`), `run --set identifiers` asks each question through
+  `assistant.ask` and judges its citations, and `clean` deletes the documents. It needs
+  a namespace whose catalogue holds a document source, else it stops with `withheld`,
+  and reads each answer's ledger row through ClickHouse (`--ch-url`) to withhold a line
+  whose answer ran outside corpus mode. Spends model money.
 - **`session_ab.py`** — cost per session on a consumer's own traffic, paired
   by PR / issue, from the agent's invocation ledger. `--metric` reads a series
   ledger instead (the Harbor corrections study): per-arm means, the paired

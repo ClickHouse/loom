@@ -124,7 +124,7 @@ Then it writes from each build and reads from the other, and checks:
   served by N-1 for the caller alone, with no echo and the field in `ignored_args`; N
   narrows it to the audience, which reads no ordinary namespace, and answers the
   namespace as one that does not exist; while N-1 serves, N reports
-  `audience: pending` (rule 654; skipped where N-1 carries the audience gate migration);
+  `audience: pending` (rule 656; skipped where N-1 carries the audience gate migration);
 - a workstream brief each build saves from its own branch reads on N with both
   branches, which the revisions view fills from the head row any build writes, and on
   N-1 with both revisions; while N-1 serves, N refuses `session.brief_close` with a 503
@@ -2835,7 +2835,7 @@ class Scenario:
         N narrows it: `everyone` reads no ordinary namespace, so N refuses the gate's
         namespace in the words it refuses a namespace that does not exist, apart from the
         request id and the name. While N-1 serves, N reports
-        `audience: pending` (rule 654 of `docs/architecture/rolling-upgrades.md`). A base
+        `audience: pending` (rule 656 of `docs/architecture/rolling-upgrades.md`). A base
         build that carries the gate migration is no such replica."""
         if any((self.builds["N-1"].tree / "schemas" / "migrations").glob("*_audience_gate.sql")):
             print("  skip  audience: N-1 carries the audience gate")
