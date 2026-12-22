@@ -43,7 +43,8 @@ Search every plane of the caller's Loom content in one call.
 | `kinds` | `list[str]` | *(computed)* | Keep only documents from sources of these kinds (a source's `kind`); with `sources`, both must hold. |
 | `order` | `Literal['relevance', 'recent'] \| None` | `None` | relevance: best first. recent: newest first by last change; the knowledge section reads by words in date order with no reranker and pages past `top_k` by its `cut.next`, conversations list newest first, and memory, profile and tracker are… |
 | `recipe` | `Literal['', 'fast', 'balanced', 'quality', 'verbatim', 'code', 'temporal', 'graph']` | `''` | Named `memory.search` preset for the memory leg (`fast`, `balanced`, `quality`, ...); empty = the server's defaults. |
-| `bodies` | `Literal['full', 'excerpt', 'none', 'unit']` | `'excerpt'` | What each memory hit carries: `excerpt` (the first 200 characters; a decision or a constraint as stored), `full` (the stored clip; a `kind:summary` row its head, `next` reads the rest), `none` (keys and scores only) or `unit` (whole values… |
+| `bodies` | `Literal['full', 'excerpt', 'none', 'unit'] \| None` | `None` | What each hit carries; unset serves each section's stored unit, a memory hit's write-time clip (a `kind:summary` row its head, `next` reads the rest) and a document's matched passage, whatever the namespace's retrieval defaults set. |
+| `body_budget_tokens` | `int \| None` | `None` | Tokens `bodies: "unit"` spends on whole memory values, 200 to 32,000; unset spends memory.search's 4,000. |
 | `explain` | `bool` | `False` | Every section unwithheld, and the ranking terms of each memory hit. |
 | `live` | `bool` | `False` | Search the asker's connected sources and the search operations of the live sources of the namespaces read, without storing their results; off by default. |
 | `live_deadline_ms` | `int \| None` | `None` | Milliseconds the live sources may take, default `knowledge_live_search_timeout_s`, clamped to `knowledge_live_search_timeout_max_s` and named in `applied` when clamped. |
@@ -81,6 +82,7 @@ Options this op takes and [`knowledge.search`](knowledge.md#knowledgesearch) doe
 | `agent` | The reading agent of the memory section. |
 | `as_of` | A memory validity time, which documents have none of. |
 | `bodies` | What each memory hit carries. |
+| `body_budget_tokens` | Tokens of whole memory values under bodies unit. |
 | `explain` | Shows why each memory hit ranked and every section a leading answer holds back; knowledge.search has neither. |
 | `include_scoped` | A memory option: rows kept for one session, branch or person. |
 | `kinds_first` | A memory option: rows of these kinds first. |

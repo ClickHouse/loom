@@ -263,6 +263,9 @@ DOCUMENT_MAPS = frozenset(
         "rolling_expired",
     }
 )
+# The sync state's end of a source's first full listing that completed, set once: a source
+# without it is still backfilling (mode advice demotes none such).
+FIRST_FULL_KEY = "first_full_at"
 
 
 # `KnowledgeSource.access`: who a source's documents are shown to.
@@ -1217,11 +1220,10 @@ class RemovalMark(NamedTuple):
     done: bool  # the link repair left the source holding no item
 
 
-def removal_mark(detail: str, source_id: str) -> RemovalMark | None:
-    """The mark in the stored sync state `detail` that `knowledge.source.remove` retired
-    the source `source_id` (`REMOVAL_MARK`); None when it names no removal, another
-    source's, or a time it cannot read."""
-    mark = json_object(detail).get(REMOVAL_MARK)
+def removal_mark(mark: object, source_id: str) -> RemovalMark | None:
+    """The mark `mark`, a sync state's `REMOVAL_MARK` member, that `knowledge.source.remove`
+    retired the source `source_id`; None when it names no removal, another source's, or
+    a time it cannot read."""
     if not isinstance(mark, dict) or mark.get("source_id") != source_id:
         return None
     try:
@@ -1696,6 +1698,7 @@ __all__ = [
     "DISCOVER_ORG_WIDE",
     "DOCUMENTS_BEFORE_GATE",
     "DOCUMENT_MAPS",
+    "FIRST_FULL_KEY",
     "GDRIVE_DEFAULT_INCLUDE",
     "GDRIVE_FORMATS",
     "GDRIVE_FORMATS_MIGRATION",

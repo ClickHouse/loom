@@ -4124,6 +4124,12 @@ type Message = wire.Message
 // MineEntry is a model used by Loom operations.
 type MineEntry = wire.MineEntry
 
+// ModeAdvice is a model used by Loom operations.
+type ModeAdvice = wire.ModeAdvice
+
+// ModeMove is a model used by Loom operations.
+type ModeMove = wire.ModeMove
+
 // ModeView is a model used by Loom operations.
 type ModeView = wire.ModeView
 

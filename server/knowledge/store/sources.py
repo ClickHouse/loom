@@ -95,6 +95,7 @@ from server.knowledge.domain.sources import (
     NAMESPACE_ACCESS,
     PASSED_STATUSES,
     READS_AS,
+    REMOVAL_MARK,
     STATE_KEY_PREFIX,
     SYNC_STATE_CONSUMER,
     SYNC_STATE_COPY,
@@ -1583,6 +1584,46 @@ async def read_follow_states(
         keys[str(r["state_key"])]: {m: json_object(str(r.get(m) or "")) for m in _FOLLOW_MEMBERS}
         for r in rows
     }
+
+
+# The member of a sync state a source's removal writes, which the governance pass's link
+# repair reads alone.
+_REMOVAL_MARKS = (
+    f"SELECT namespace, state_key, JSONExtractRaw(detail, '{REMOVAL_MARK}') AS mark "
+    f"FROM {STATE_TABLE} FINAL "
+    "WHERE org = {org:String} "
+    "AND (namespace, state_key) IN {keys:Array(Tuple(String, String))}"
+)
+
+
+async def read_removal_marks(
+    org: str, sources: Mapping[tuple[str, str], str], *, ch: _CHClient | None = None
+) -> dict[tuple[str, str], dict[str, Any]]:
+    """{(namespace, name): removal mark} of the sources of `org` whose sync state holds
+    one (`REMOVAL_MARK`), `sources` being {(namespace, name): source id}, as
+    `read_states_of` reads them. ClickHouse answers the member alone, not the rest of
+    `detail` (its maps by document among it); a Postgres head's `detail` holds no map by
+    document, so `read_states_of` serves it. A decision statement: it chooses which
+    removed sources the governance pass retracts."""
+    if not sources:
+        return {}
+    if pg.enabled():
+        states = await read_states_of(org, sources)
+        details = {key: json_object(state["detail"]) for key, state in states.items()}
+        return {
+            key: detail[REMOVAL_MARK]
+            for key, detail in details.items()
+            if isinstance(detail.get(REMOVAL_MARK), dict)
+        }
+    keys = {(namespace, state_key(name)): (namespace, name) for namespace, name in sources}
+    client = ch or _default_client()
+    marks: dict[tuple[str, str], dict[str, Any]] = {}
+    with decision_reads():
+        for some in ch_params.chunks(list(keys)):
+            for r in await client.query_all(_REMOVAL_MARKS, params={"org": org, "keys": some}):
+                if mark := json_object(str(r.get("mark") or "")):
+                    marks[keys[(str(r["namespace"]), str(r["state_key"]))]] = mark
+    return marks
 
 
 # The members of a source's sync state the scheduled probes read once a source can be due:
