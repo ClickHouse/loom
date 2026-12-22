@@ -3,6 +3,7 @@
   "audit.list::reply_item_offset": 1,
   "audit.list::reply_offset": 1,
   "audit.list::reply_set": 1,
+  "audit.reads::reply_chars": 1,
   "blacklist.list::audience": 1,
   "blacklist.list::include_per_item": 1,
   "blacklist.list::reply_chars": 1,

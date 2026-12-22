@@ -442,6 +442,10 @@ was served the page. It lasts `memory_search_page_ttl_s` seconds (1800 by defaul
 page was served; a later one is refused with 422 and reason `page_expired`, and the walk
 starts again from the first page. A walk of a whole window follows the pages to the end.
 
+A page is never cut to a reply budget, since its `next` resumes after its last row and would
+skip the receipts a cut left out: a page over the call's `reply_chars` is refused with 422 and
+reason `reply_budget_too_small`, which names `limit` to narrow.
+
 While any live server runs an earlier release, the op answers 503 `OVERLOADED` with reason
 `rollout_incomplete` and `retry_after_s` 30.
 

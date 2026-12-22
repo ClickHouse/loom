@@ -46,6 +46,7 @@ List the read receipts of the namespaces the caller administers, a page at a tim
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str \| None` | `None` | The one namespace to read; unset, every namespace the caller administers in the org. |
 | `actor` | `list[str] \| None` | `None` | Only receipts whose reader is exactly one of these principals, at most 20; unset: every reader. |
@@ -70,7 +71,7 @@ List the read receipts of the namespaces the caller administers, a page at a tim
 | `set_changed` | `bool \| None` | True when the set a continuation reads changed since its first page. |
 | `rows` | `list[ReceiptRow]` | The page of receipts, newest first (ties broken by `receipt_id`). |
 | `since` | `datetime` | The window read, as resolved: every later page reads the same one. |
-| `until` | `datetime` |  |
+| `until` | `datetime` | The window's end, exclusive, as resolved. |
 | `private_read` | `bool` | Whether the page read the org's private receipts. |
 | `next` | `NextCall \| None` | The call that reads the next, older page; None on the last page. |
 

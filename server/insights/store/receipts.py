@@ -264,6 +264,10 @@ async def read_export_page(
     part the window touches; smaller pages read those granules again on every page."""
     stores: list[Store] = ["ordinary", "private"] if scope.private else ["ordinary"]
     if after is not None:
+        if after.store not in stores:
+            # A walk past the ordinary store, in a scope that no longer reads the private
+            # one: none of its rows are left.
+            return [], None
         stores = stores[stores.index(after.store) :]
     bound = {**scope.params, **params, "org": org, "lo": since, "hi": until}
     rows: list[dict[str, Any]] = []

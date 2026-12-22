@@ -228,6 +228,18 @@ async def test_the_export_reads_the_private_store_once_the_ordinary_one_runs_out
     assert position == ExportPosition("private", ("n1", _at(2026, 12, 1), "k"))
 
 
+async def test_a_private_position_in_a_scope_without_the_private_store_ends_the_walk() -> None:
+    """A walk past the ordinary store, continued by a caller whose scope no longer reads the
+    private one, has no rows left and reads nothing."""
+    ch = Recording()
+    rows, position = await receipts.read_export_page(
+        ORG, SCOPE, "", {}, since=_at(2026, 11, 1), until=_at(2026, 12, 10),
+        after=ExportPosition("private", ("n1", _at(2026, 11, 30), "k")), limit=1,
+        ch=ch,  # type: ignore[arg-type]
+    )  # fmt: skip
+    assert (rows, position) == ([], None) and ch.calls == []
+
+
 @pytest.mark.parametrize("table", receipts.TABLES.values())
 def test_the_export_block_is_the_receipt_tables_granule(table: str) -> None:
     """A block of `GRANULE_ROWS` is one granule of each receipt table: a granularity changed

@@ -42,6 +42,7 @@ from tests.unit.tracked_files import tracked
 BY_NAME = {op.name: op for op in ALL_OPERATIONS}
 # The ops whose reply is never cut, each with why.
 WHOLE_ONLY = {
+    "audit.reads": "its `next` resumes after the page's last row, past any row a cut left out",
     "erasure.speaker_preview": "a confirmation erases what the preview lists",
     "memory.chain": "its edges name its nodes, and its own boolean `cut` is the walk's",
 }
@@ -259,6 +260,7 @@ DECLARED = {
     "code.read": ("self", (), ()),
     "code.diagram": ("self", (), ()),
     "code.rename_plan": ("self", (), ()),
+    "audit.reads": ("whole", (), ("limit",)),
     "erasure.speaker_preview": ("whole", (), ("namespaces",)),
     "memory.chain": ("whole", (), ("depth", "direction")),
 }

@@ -426,6 +426,7 @@ export interface ItemFilter {
 }
 
 export interface AuditReadsInput {
+  reply_chars?: number | null;
   org: string;
   namespace?: string | null;
   /** Only receipts whose reader is exactly one of these principals, at most 20; unset: every reader. */

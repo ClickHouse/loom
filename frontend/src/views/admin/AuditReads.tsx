@@ -12,6 +12,7 @@ import {
   type ReceiptRow,
   type WhoAmI,
 } from "../../api";
+import { fieldError } from "../../components/ui/fieldError";
 import { ListState } from "../../components/ui/ListState";
 import { ListTime } from "../../components/ui/ListTime";
 import { Loading } from "../../components/ui/Loading";
@@ -217,9 +218,13 @@ export function AuditReads({
   }, [org, applied, period]);
   const pages = useReceiptPages(first);
   const narrowed = JSON.stringify(applied) !== JSON.stringify(NO_FILTERS);
+  // The API filters by an item, one kind and one key, never by a kind alone: Apply waits for
+  // the key rather than list every kind under a kind it shows as applied.
+  const keyMissing = draft.kind !== "" && !draft.key.trim();
   const set = (change: Partial<ReadFilters>) => setDraft((d) => ({ ...d, ...change }));
   const apply = (e: FormEvent) => {
     e.preventDefault();
+    if (keyMissing) return;
     setApplied({ ...draft, key: draft.kind ? draft.key : "" });
   };
   const clear = () => {
@@ -276,6 +281,7 @@ export function AuditReads({
             // A key reads one item only under its kind.
             disabled={!draft.kind}
             onChange={(key) => set({ key })}
+            {...fieldError("reads-item-key-error", keyMissing ? words.ITEM_KEY_NEEDED : null)}
           />
           <TextField
             label={words.REQUEST_ID}
@@ -285,7 +291,7 @@ export function AuditReads({
           />
         </div>
         <div className="mt-3 flex gap-2">
-          <Button type="primary" htmlType="submit">
+          <Button type="primary" htmlType="submit" disabled={keyMissing}>
             {words.APPLY_FILTERS}
           </Button>
           <Button type="secondary" htmlType="button" disabled={!narrowed} onClick={clear}>

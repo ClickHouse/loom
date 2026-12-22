@@ -611,18 +611,19 @@ type AuditListRow struct {
 
 // AuditReadsInput is the request to audit.reads.
 type AuditReadsInput struct {
-	Org       string               `json:"org"`
-	Namespace Optional[string]     `json:"namespace,omitempty"`
-	Actor     Optional[[]string]   `json:"actor,omitempty"`
-	Bot       Optional[string]     `json:"bot,omitempty"`
-	Person    Optional[string]     `json:"person,omitempty"`
-	SourceID  Optional[string]     `json:"source_id,omitempty"`
-	Item      Optional[ItemFilter] `json:"item,omitempty"`
-	RequestID Optional[string]     `json:"request_id,omitempty"`
-	Since     Optional[string]     `json:"since,omitempty"`
-	Until     Optional[string]     `json:"until,omitempty"`
-	Limit     *int64               `json:"limit,omitempty"`
-	Cursor    Optional[string]     `json:"cursor,omitempty"`
+	ReplyChars Optional[int64]      `json:"reply_chars,omitempty"`
+	Org        string               `json:"org"`
+	Namespace  Optional[string]     `json:"namespace,omitempty"`
+	Actor      Optional[[]string]   `json:"actor,omitempty"`
+	Bot        Optional[string]     `json:"bot,omitempty"`
+	Person     Optional[string]     `json:"person,omitempty"`
+	SourceID   Optional[string]     `json:"source_id,omitempty"`
+	Item       Optional[ItemFilter] `json:"item,omitempty"`
+	RequestID  Optional[string]     `json:"request_id,omitempty"`
+	Since      Optional[string]     `json:"since,omitempty"`
+	Until      Optional[string]     `json:"until,omitempty"`
+	Limit      *int64               `json:"limit,omitempty"`
+	Cursor     Optional[string]     `json:"cursor,omitempty"`
 }
 
 // AuditReadsOutput is the response from audit.reads.

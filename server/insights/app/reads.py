@@ -209,11 +209,11 @@ async def reads_scope(org: str, namespace: str | None) -> ReadsScope | None:
             term, bound = none_of("namespace", unadministered, "ns_unadmin")
             where += f" AND {term}"
             params |= bound
-        # The collections the view keeps, as `every_namespace_scope` read them.
-        readable = list(view.params.get("col_readable", []))
+        # Of the collections the view keeps, as `every_namespace_scope` read them, those the
+        # caller administers.
         params |= {
             "col_prefix": COLLECTION_PREFIX,
-            "col_admin": await _administered_collections(auth, org, readable),
+            "col_admin": await _administered_collections(auth, org, view.collections()),
         }
         return ReadsScope(where + _ADMIN_COLLECTIONS, params)
     # Never `resolve_org_scope` alone: a member's list holds its viewer namespaces too.

@@ -9406,6 +9406,7 @@ class AuditListRow(TypedDict, total=False):
 class AuditReadsInput(TypedDict, total=False):
     "List the read receipts of the namespaces the caller administers, a page at a time."
 
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     namespace: NotRequired[Optional[str]]
     actor: NotRequired[Optional[list[str]]]
@@ -9428,6 +9429,7 @@ class ItemFilter(TypedDict, total=False):
 class AuditReadsBody(TypedDict, total=False):
     "List the read receipts of the namespaces the caller administers, a page at a time."
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[Optional[str]]
     actor: NotRequired[Optional[list[str]]]

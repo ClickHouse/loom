@@ -66,6 +66,8 @@ export const SOURCE = "Source";
 export const ITEM_KIND = "Item kind";
 export const ANY_KIND = "Any kind";
 export const ITEM_KEY = "Item key";
+/** Under the Item key field while a kind is picked and no key is typed. */
+export const ITEM_KEY_NEEDED = "Type the item's key to filter by one item, or pick Any kind.";
 export const REQUEST_ID = "Request id";
 export const APPLY_FILTERS = "Apply filters";
 export const CLEAR_FILTERS = "Clear filters";

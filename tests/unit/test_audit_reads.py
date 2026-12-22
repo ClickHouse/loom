@@ -104,7 +104,7 @@ class World:
         self.classified = True
         self.asked: list[str] = []
         self.read: list[str] = []
-        self.collections: list[str] | None = None
+        self.collections: list[str] = []
         self.collection_roles: dict[str, Role | None] = {}
         self.rows: list[dict[str, Any]] = []
         self.pages: list[dict[str, Any]] = []
@@ -173,8 +173,10 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
         w.gated.append(op)
 
     async def every_namespace_scope(org: str, **k: Any) -> OrgScopeFilter:
-        """The view as the real one binds it: the readable collections, then the hidden."""
-        where, params = collections_where(w.collections)
+        """The view as the real one binds it: the readable collections (no term for a
+        platform admin, who reads every one), then the hidden."""
+        everywhere = w.auth is None or w.auth.has_role(Role.PLATFORM_ADMIN)
+        where, params = collections_where(None if everywhere else w.collections)
         return OrgScopeFilter(
             accessible=True,
             where=where + " AND namespace NOT IN {ns_hidden:Array(String)}",
@@ -289,6 +291,14 @@ async def test_an_org_admins_view_drops_the_collections_it_only_views(world: Wor
     )
     assert scope.params["col_admin"] == ["col-team"] and scope.params["col_prefix"] == "col-"
     assert scope.private is False and out.private_read is False
+
+
+def test_the_org_scope_names_the_collections_its_term_binds() -> None:
+    where, params = collections_where(["col-team"])
+    assert OrgScopeFilter(True, where, params).collections() == ["col-team"]
+    # A filter with no collection term admits every collection: it names none.
+    with pytest.raises(ValueError, match="no collection term"):
+        OrgScopeFilter(True, "", {}).collections()
 
 
 async def test_an_org_admins_view_is_never_wider_than_the_namespaces_it_may_name(

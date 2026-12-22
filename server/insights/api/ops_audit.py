@@ -10,6 +10,7 @@ from server.insights.api.models_reads import AuditReadsInput, AuditReadsOutput
 from server.insights.app.audit import handle_audit_list
 from server.insights.app.reads import handle_audit_reads
 from server.operations.base import Operation, Role
+from server.operations.reply_shape import ReplyShape
 
 audit_list = Operation(
     name="audit.list",
@@ -46,6 +47,9 @@ audit_reads = Operation(
     skip_namespace_authz=True,
     row_scoped=True,
     audit=False,  # reading receipts writes no audit row, as reading the audit log writes none
+    # Never cut: `next` resumes after the page's last row, so a cut would skip the rows it
+    # left out. A page past the budget is refused, naming `limit` to narrow.
+    reply_shape=ReplyShape(kind="whole", narrow=("limit",)),
 )
 
 

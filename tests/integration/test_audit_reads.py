@@ -6,9 +6,10 @@ admin also reads the org's private receipts but none of a restricted namespace i
 grant on, another org's caller gets what a missing namespace gets, an org admin reads no
 restricted namespace or collection it only views, each filter returns exactly the rows it
 matches and only in the caller's view, a person matches by subject as by address, 120
-receipts page as 50, 50 and 20 through `next` and the SDK's iterator, a continuation past
-its lifetime is refused, and a read of receipts writes no audit row but the access row a
-restricted namespace's reads leave.
+receipts page as 50, 50 and 20 through `next` and the SDK's iterator, and a read of
+receipts writes no audit row but the access row a restricted namespace's reads leave. A
+continuation's lifetime is pinned in the unit tests with a fake clock: shortening the live
+setting here would expire the parked search pages of every case running beside it.
 
 Two cases read the receipts real reads write: a bot's listing of three mirrored copies is
 one request of three private receipts in the platform admin's view, and a person's read in
@@ -20,7 +21,6 @@ from __future__ import annotations
 import asyncio
 import json
 import sys
-import time
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -38,7 +38,6 @@ from server.core.ch import get_client  # noqa: E402
 from tests.integration import _in_process  # noqa: E402
 from tests.integration._eventually import (  # noqa: E402
     eventually,
-    overrides_adopted_sync,
     wait_until,
 )
 from tests.integration._resources import grant_rows, register_rows, unique_org  # noqa: E402
@@ -628,40 +627,6 @@ def test_loom_call_reads_one_page_and_writes_no_audit_row(
         lambda: _ledger(ch_client, walked["subject"]), max_wait=30, description="a ledger row"
     )
     assert _audit_rows(ch_client, ORG, walked["ns"]) == []
-
-
-def test_a_continuation_past_its_lifetime_is_refused_as_expired(
-    control_plane_url: str, ch_client: Any
-) -> None:
-    ns = _ns("expiry")
-    _insert(ch_client, "loom.read_receipts", [_receipt(ns, i) for i in range(3)])
-    token = _admin(ns)
-    operator = mint_token(
-        subject="ar-operator", org="*", namespaces=["*"], roles=["platform_admin"], ttl_seconds=600
-    )
-
-    def lifetime(**body: Any) -> None:
-        r = _post(
-            control_plane_url, operator, {"name": "memory_search_page_ttl_s", **body},
-            "admin/settings.set",
-        )  # fmt: skip
-        assert r.status_code == 200, r.text
-
-    lifetime(value=2)
-    try:
-        overrides_adopted_sync()
-        first = _post(control_plane_url, token, {"org": ORG, "namespace": ns, "limit": 1})
-        assert first.status_code == 200, first.text
-        follow = first.json()["next"]["arguments"]
-        time.sleep(3)
-        expired = _post(control_plane_url, token, follow)
-        assert expired.status_code == 422, expired.text
-        detail = expired.json()["detail"]
-        assert detail["reason"] == "page_expired"
-        assert "memory_search_page_ttl_s" in detail["message"]
-    finally:
-        lifetime(clear=True)
-        overrides_adopted_sync()  # every process keeps continuations as long as shipped
 
 
 @pytest.mark.skip(reason="needs labelled reads, which no write path records")

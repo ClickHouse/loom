@@ -15,6 +15,7 @@ from pydantic import BaseModel, Field
 
 from server.core.input_bounds import ClosedModel
 from server.core.read_envelope import Envelope, NextCall
+from server.operations.reply_shape import ReplyChars
 
 # As audit.list pages (models_audit.py).
 _MAX_LIMIT = 500
@@ -29,7 +30,7 @@ class ItemFilter(ClosedModel):
     key: str = Field(min_length=1, max_length=2048)
 
 
-class AuditReadsInput(BaseModel):
+class AuditReadsInput(ReplyChars):
     """List the read receipts of the namespaces the caller administers, a page at a time."""
 
     org: str
@@ -114,6 +115,7 @@ class AuditReadsOutput(Envelope):
     rows: list[ReceiptRow] = Field(max_length=_MAX_LIMIT)
     # The window read, as resolved: every later page reads the same one.
     since: datetime
+    # The window's end, exclusive, as resolved.
     until: datetime
     # Whether the page read the org's private receipts.
     private_read: bool = False

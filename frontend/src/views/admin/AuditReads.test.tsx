@@ -195,6 +195,24 @@ describe("what the tab sends", () => {
     });
     expect(sent().cursor).toBeUndefined();
   });
+
+  it("holds Apply while a kind is picked with no key, since the API filters by an item", async () => {
+    reads.mockImplementation(serve([receipt(1)]));
+    showTab();
+    await screen.findByRole("table", { name: words.READS_TABLE });
+    const calls = reads.mock.calls.length;
+    await pick(words.ITEM_KIND, "document");
+    const apply = screen.getByRole("button", { name: words.APPLY_FILTERS });
+    expect(apply).toBeDisabled();
+    expect(screen.getByLabelText(words.ITEM_KEY)).toHaveAccessibleDescription(words.ITEM_KEY_NEEDED);
+    await userEvent.type(screen.getByLabelText(words.ITEM_KEY), "  {Enter}");
+    expect(reads.mock.calls.length).toBe(calls);
+    expect(screen.getByRole("button", { name: words.CLEAR_FILTERS })).toBeDisabled();
+    await userEvent.type(screen.getByLabelText(words.ITEM_KEY), "k1");
+    expect(apply).toBeEnabled();
+    await userEvent.click(apply);
+    await waitFor(() => expect(sent().item).toEqual({ kind: "document", key: "k1" }));
+  });
 });
 
 describe("accessibility", () => {
