@@ -374,6 +374,57 @@ def test_a_grants_only_bots_refusal_does_not_tell_what_the_audience_reads(
     assert refused["code"] == "AUTH_INSUFFICIENT"
 
 
+def test_a_pinned_persons_audience_is_decided_by_the_tokens_own_spelling(
+    reads: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a token pinned to its person's rows has another person's audience
+    looked up: the read scope refuses every narrowed read of it `audience_user_rows`, so
+    a person who does not exist, or a directory that cannot be read, answered 422
+    `audience_unresolved` where a person who exists answered 403. The caller named by the
+    token's own spelling is served; another spelling of it is refused, fail closed."""
+    pinned = AuthInfo(
+        subject=HOME,
+        org=ORG,
+        namespaces=(HOME, SHARED, CALLERS_ONLY),
+        roles=(Role.VIEWER,),
+        is_service_account=False,
+        read_scope="own_user",
+        read_user_id=HOME,
+    )
+    looked_up: list[str] = []
+    owners: dict[str, Any] = {}
+
+    async def _owner(org: str, name: str) -> str | None:
+        looked_up.append(name)
+        if isinstance(owners.get("unreadable"), Exception):
+            raise owners["unreadable"]
+        return owners.get(name)
+
+    monkeypatch.setattr(aliases, "verified_owner", _owner)
+    answers = []
+    for directory in (
+        {"bob": "bob", f"{HOME}@corp.example": HOME},  # each exists
+        {},  # neither does
+        {"unreadable": RuntimeError("the directory cannot be read")},
+    ):
+        owners.clear()
+        owners.update(directory)
+        for named in ("user:bob", f"user:{HOME}@corp.example"):
+            result = _call({"audience": named, "namespace": SHARED}, pinned)
+            assert result["isError"] is True, result
+            answers.append(
+                {k: v for k, v in result["structuredContent"].items() if k != "request_id"}
+            )
+    assert all(a == answers[0] for a in answers), answers
+    assert (answers[0]["code"], answers[0]["reason"]) == ("AUTH_INSUFFICIENT", "audience_user_rows")
+    assert looked_up == []
+    owners.clear()
+    owners[HOME] = HOME
+    assert _search({"audience": f"User:{HOME}", "namespace": SHARED}, pinned)["audience"] == (
+        f"user:{HOME}"
+    )
+
+
 def test_a_refused_subjects_fetch_of_items_is_refused_whatever_the_audience_reads(
     reads: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -259,13 +259,14 @@ async def resolve(
     of an op that answers content which the gate does not refuse whatever it names
     (`gates.audience`), or the download route; any other reads for the caller alone, and
     an op that answers no content names its `audience` field in `ignored_args`.
-    `pinned`: the token reads one user's rows (`read_user_id`), which the op gate refuses
-    under any audience that narrows the read (`gates.read_scope`). Raises, before
+    `pinned`: the token reads one user's rows (`read_user_id`), which a content read
+    never serves under an audience that narrows it (`gates.read_scope`). Raises, before
     anything is read for the request:
     400 `audience_conflict` when the field and the header name different audiences, 403
     `audience_bound` when the token's `aud_principal` names another, 403
-    `audience_user_rows` for a pinned token's audience that narrows the read whatever it
-    names (`_narrows_unread`), so the answer tells nothing of whom it names, and 422
+    `audience_user_rows` for a pinned token's audience other than the caller by the
+    token's own spelling (`_names_the_caller`), decided with no lookup, so the answer
+    is the same whether whom it names exists, and 422
     `audience_unresolved` for an audience that names nothing, no group of the org with a
     member, no person of the org, or one whose membership cannot be read (the same words
     as the absent case of its kind, so a client never retries into a read). Each is
@@ -299,16 +300,21 @@ async def resolve(
         requested = claim
     if not requested.sent:
         return base
-    if pinned and _narrows_unread(base, requested):
+    if pinned and not _names_the_caller(base, requested):
         raise _refused(AuthInsufficientError(_PINNED_REFUSED, reason="audience_user_rows"))
     return await _resolved(base, requested)
 
 
-def _narrows_unread(base: Reach, audience: Audience) -> bool:
-    """Whether `audience` narrows `base` whatever it names, known before it is looked up:
-    any audience narrows a reach that reads as no person, or as a trusted bot acting by
-    attribution, and any but a person's (`user:`) narrows every reach."""
-    return audience.kind != "user" or base.mode == "attribution" or not base.person
+def _names_the_caller(base: Reach, audience: Audience) -> bool:
+    """Whether `audience` names the person `base` reads as, by the spelling the token
+    carries (`person`: its subject, or the subject it acts for), decided with no lookup.
+    No audience names a reach that reads as no person, or as a trusted bot acting by
+    attribution, which every audience narrows. Another spelling of the same person (an
+    address of a handle, or the reverse), which only the directory could tell, counts as
+    another person, so it is refused: fail closed."""
+    if audience.kind != "user" or base.mode == "attribution" or not base.person:
+        return False
+    return audience.name == base.person.strip().lower()
 
 
 async def _resolved(base: Reach, audience: Audience) -> Reach:
