@@ -69,6 +69,7 @@ def test_a_request_waits_until_the_turn_it_starts_reports(world: _World) -> None
     assert _done(claimed.claim, qualification=_qualification()).qualification == "stored"
     after = world.detail()
     assert conformance.requested(after, conformance.spec_digest(src)) is None
+    assert QUALIFY_REQUESTED_KEY not in after
     assert contract_view.view(src, after, CardContract(), admin=True).qualify_requested_at is None
 
 

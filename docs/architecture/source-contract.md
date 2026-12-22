@@ -161,8 +161,8 @@ turn reported on the digest a day ago or more, so a word the upstream stops meet
 found within a day. A qualification turn is an ordinary turn: the worker runs the
 harness, then lists, so no source loses a turn to it. The request waits in the source's
 sync state as `qualify_requested_at`, and the contract view shows it to a namespace admin
-until a turn claimed after it reports. A worker that runs no qualification turns leaves
-it there until it is upgraded. `sync_now` with `qualify` also asks for a turn, as a plain
+until a turn claimed after it reports, whose last commit removes it. A worker that runs
+no qualification turns leaves it there until it is upgraded. `sync_now` with `qualify` also asks for a turn, as a plain
 `sync_now` does, so the worker's next claim runs it. It refuses a source no worker is
 assigned (`qualify_not_applicable`: a native kind's release proves its words), a call
 that also sends `full` or `accept_absent` (`qualify_alone`), and a paused source.
@@ -186,14 +186,14 @@ copy only to the readers its list admits. The leak probe checks the second throu
 read path a search takes (`source_access.probe_plan`, then `ReadPlan.check`), never
 through the list check alone. A claim lists the worker's `features`; for a mirrored
 source whose worker lists `qualify_canary`, a qualification turn's `qualify` names a
-`canary`: a document id, a member's email and a group, from one random nonce, at the
-reserved `.invalid` domain so that no reader holds them. The worker puts that document
-after the harness and before the listing, its access list naming the member and the
-group, keeps its id out of the listing's absence check, and says on the turn's last
-commit whether the put was stored (`canary_put`). The probe takes none of the source's
-room: the put stores it at the cap, and the source's own documents are counted without
-it. When that commit's report passes `document_permissions`, the server reads the copy
-as three readers:
+`canary`: a document id, a member's email and a group, from one random nonce. The email
+is at the reserved `.invalid` domain and the group is a random name no group directory
+maps, so no reader holds either. The worker puts that document after the harness and
+before the listing, its access list naming the member and the group, keeps its id out of
+the listing's absence check, and says on the turn's last commit whether the put was
+stored (`canary_put`). The probe takes none of the source's room: the put stores it at
+the cap, and the source's own documents are counted without it. When that commit's
+report passes `document_permissions`, the server reads the copy as three readers:
 
 | Case         | Reader                                      | Served |
 | ------------ | ------------------------------------------- | ------ |
@@ -208,10 +208,17 @@ the mirror does not hold (`not_stored`), a copy outside a mirror (`namespace_wid
 read that bound no source, held no bound for it or failed, a read of the probe's own
 that raised included (`unread`), since its refusals prove nothing, or a commit without
 `canary_put` (`not_put`). The probe replaces only the worker's pass: a word the worker
-failed stays failed. The server retires the copy once the commit lands, and a turn that
-ends with no last commit has its copy retired at the source's next claim. A probe that
-fails logs `source leak probe failed` with its case, under the query tag
-`source_leak_probe`.
+failed stays failed. The server retires the copy once the commit's state write lands, so
+a last commit sent again after a failure reads the same copy; a turn that ends with no
+last commit has its copy retired at the source's next claim. A probe that fails logs
+`source leak probe failed` with its case, under the query tag `source_leak_probe`.
+
+The claim records the canary in the sync state (`qualify_turn`), one write under the
+namespace's sources lease. A spec that runs no qualification sends no report, so while
+the digest has no stored report, two turns in a row that named a canary and ended with
+no report stop the claims naming one (`qualify_unreported`); the second turn retries a
+put that was paced or not answered. Once the digest has a stored report, claims name
+one again.
 
 A claim answered `none` lists, among its attention, each mirrored source whose
 `document_permissions` the probe failed, or that no probe has proven while the worker
@@ -223,14 +230,16 @@ access list.
 
 A stored report that no longer proves a word an earlier live run under the same digest
 proved sets `requalify` in the source's sync state: the digest, the words owed, when and
-the run's reason. A probe that read nothing (`unread`) says nothing of the upstream: it
-stores the word unproven and owes nothing for it, but the earlier proof stands
-(`qualify_proven`), so a later run that fails the word owes it. A later report keeps
-`requalify`, adding any word it lost too, until one proves every owed word, which
-clears it; a report of another digest owes nothing. `capabilities_for` reads the newest
-report, so a lost word is unproven at once and the mode it held drops with it. A change
-logs `source requalify failed` with the words at warning, and `source requalify passed`
-at info once it clears.
+the run's reason. A `document_permissions` pass no probe judged says nothing of the
+upstream: a probe that read nothing (`unread`), or none that ran (`leak_probe_pending`),
+as for a source whose access was widened to the namespace or a turn whose claim an
+older build answered. It stores the word unproven and owes nothing for it, but the
+earlier proof stands (`qualify_proven`), so a later run that fails the word owes it. A
+later report keeps `requalify`, adding any word it lost too, until one proves every owed
+word, which clears it; a report of another digest owes nothing. `capabilities_for` reads
+the newest report, so a lost word is unproven at once and the mode it held drops with
+it. A change logs `source requalify failed` with the words at warning, and
+`source requalify passed` at info once it clears.
 
 The contract view shows a namespace admin `requalify` on the stored report. The
 catalogue leg copies it into a `contract` row of `loom.knowledge_source_stats` for each

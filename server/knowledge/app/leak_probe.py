@@ -4,12 +4,13 @@ then `ReadPlan.check`), never through the list check alone
 (docs/architecture/source-contract.md#the-leak-probe).
 
 A qualification turn of a mirrored source, from a worker that lists `qualify_canary`,
-puts one access probe: a copy whose list names one email and one group that no reader
-holds, since `.invalid` is a reserved domain. Once the turn's last commit lands, the
-server reads it as a reader on no list, as a reader named like the group, and as the
-member; then it judges the member's copy one second past the source's bound on a list's
-age. Only the member's current read may be served, the positive control. Any other
-answer keeps `document_permissions` unproven, under the case that failed.
+puts one access probe: a copy whose list names one email at the reserved `.invalid`
+domain and one random group name no group directory maps, so no reader holds either.
+Once the turn's last commit lands, the server reads it as a reader on no list, as a
+reader named like the group, and as the member; then it judges the member's copy one
+second past the source's bound on a list's age. Only the member's current read may be
+served, the positive control. Any other answer keeps `document_permissions` unproven,
+under the case that failed.
 """
 
 from __future__ import annotations

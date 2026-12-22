@@ -398,24 +398,26 @@ Causes and remedies:
     `stale_served`: it served the probe past the source's bound on a list's age. Report
     it as a defect with the case.
   - `member`: the read path refused the one reader the list admits. A worker whose clock
-    is off by more than the source's bound puts a list the server reads as too old or
-    from the future: check the worker host's clock, then report it as a defect if it
-    holds.
+    is behind by more than the source's bound puts a list the server reads as too old,
+    and one whose clock is ahead by any amount puts a list from the future: check the
+    worker host's clock, then report it as a defect if it holds.
   - `not_stored`: the worker said its put was stored, but at the last commit the
     source's mirror held no probe copy, or the source names no mirror. Check that the
     source is still assigned with mirrored access to the same mirror, and whether a
     removal or an erasure of the mirror ran during the turn.
   - `namespace_wide`: the source keeps its copies in the namespace, not in a mirror, so
     no per-document list holds; assign it with mirrored access to prove the word.
-- **The worker stopped putting the access probe.** `document_permissions` reads
-  `leak_probe_pending` or `leak_probe:not_put`: upgrade the worker, or find why its put
-  was refused; the worker logs `source access probe not stored` with the server's code
-  or status for each refused put.
+- **The worker did not store the access probe.** `document_permissions` reads
+  `leak_probe:not_put`: find why its put was refused; the worker logs
+  `source access probe not stored` with the server's code or status for each refused
+  put.
 
-A probe that read nothing (`leak_probe:unread`: its registry, lease or copy read failed)
-stores the word unproven and owes nothing, so it raises no incident of its own; the next
-run reads again, and owes the word if it fails where an earlier run proved it. Each
-failure logs `source leak probe failed` with its case.
+A pass no probe judged stores the word unproven and owes nothing, so it raises no
+incident of its own: a probe that read nothing (`leak_probe:unread`: its registry, lease
+or copy read failed), and a run with no probe (`leak_probe_pending`: the source reads
+namespace-wide, its worker puts no probe, or a replica of the release before answered
+the claim). A later run that fails the word where an earlier run proved it owes it. Each
+probe failure logs `source leak probe failed` with its case.
 
 Once fixed, run the qualification again with `knowledge.source.sync_now` and
 `qualify: true`. A run that proves every lost word clears the incident at the

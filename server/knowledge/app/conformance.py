@@ -12,7 +12,8 @@ A turn qualifies on a namespace admin's request, then while no report holds for 
 digest, and once a day after a live one (`qualify_due`). A `document_permissions` pass is
 held until the server's leak probe of the turn's access probe confirms it
 (`leak_probe`). A run that no longer proves a word the last run that read it under the
-same digest proved sets `requalify` until a later run proves it again.
+same digest proved sets `requalify` until a later run proves it again; a pass no probe
+judged reads nothing of the upstream and owes nothing.
 
 A worker's done commit also carries the contract its spec declares (data sets, lag bounds,
 terms, credential mode), stored for the assigned digest beside the report. A contract of
@@ -101,6 +102,9 @@ TIMED_OUT_RUNS: Final = 2
 LEAK_PROBE_PENDING: Final = "leak_probe_pending"
 # The leak probe's failure when its own reads bound no source or failed.
 PROBE_UNREAD: Final = "leak_probe:unread"
+# The reasons of a `document_permissions` result no leak probe judged: none ran, or its
+# own reads failed. Neither says anything of the upstream.
+_UNJUDGED: Final = frozenset({LEAK_PROBE_PENDING, PROBE_UNREAD})
 # {holder, reason, canary, issued_at}: the qualification a claim handed out, until that
 # turn's last commit or the source's next claim, which retires the canary it names.
 TURN_KEY: Final = "qualify_turn"
@@ -108,8 +112,15 @@ TURN_KEY: Final = "qualify_turn"
 # earlier report under the same digest proved.
 REQUALIFY_KEY: Final = "requalify"
 # {digest, words}: the words the last run that read them proved under the digest, kept
-# through a report whose leak probe read nothing, so a later run that fails one owes it.
+# through a report no leak probe judged, so a later run that fails one owes it.
 PROVEN_KEY: Final = "qualify_proven"
+# {digest, turns}: how many turns of the digest in a row named an access probe and ended
+# with no report, as every turn of a spec that runs no qualification does.
+UNREPORTED_KEY: Final = "qualify_unreported"
+# not a setting: the turns in a row that named an access probe and ended with no report
+# after which a claim names none until the digest has a report: one more try for a put
+# that was paced or not answered.
+UNREPORTED_TURNS: Final = 2
 # not a setting: a live report is run again once a day, so a word the upstream stopped
 # keeping is found within a day.
 REQUALIFY_INTERVAL_S: Final = 86_400
@@ -184,6 +195,32 @@ def qualify_due(detail: Mapping[str, Any], profile_digest: str, *, now: datetime
     return "first" if report is None else "retry"
 
 
+def _unreported_turns(detail: Mapping[str, Any], profile_digest: str) -> int:
+    held = detail.get(UNREPORTED_KEY)
+    if not isinstance(held, Mapping) or held.get("digest") != profile_digest:
+        return 0
+    turns = held.get("turns")
+    return turns if type(turns) is int else 0
+
+
+def names_probe(detail: Mapping[str, Any], profile_digest: str) -> bool:
+    """Whether a qualification turn of `profile_digest` names an access probe: not once
+    UNREPORTED_TURNS turns in a row that named one ended with no report while the digest
+    has none stored, as a spec that runs no qualification does, so its claims write
+    nothing; again once the digest has a report."""
+    report = parse_report(detail.get(REPORT_KEY))
+    if report is not None and report.spec_digest == profile_digest:
+        return True
+    return _unreported_turns(detail, profile_digest) < UNREPORTED_TURNS
+
+
+def unreported(detail: dict[str, Any], profile_digest: str) -> dict[str, Any]:
+    """The sync detail once the last commit of a turn of `profile_digest` whose claim
+    named an access probe carried no report."""
+    turns = _unreported_turns(detail, profile_digest) + 1
+    return {**detail, UNREPORTED_KEY: {"digest": profile_digest, "turns": turns}}
+
+
 def proves_permissions(report: KnowledgeSourceWorkerQualification) -> bool:
     """Whether the worker's harness passed `document_permissions`, which only the leak
     probe confirms."""
@@ -232,10 +269,16 @@ def requalify_of(detail: Mapping[str, Any], profile_digest: str) -> Mapping[str,
     return None
 
 
-def _unread(stored: Mapping[str, Any]) -> frozenset[str]:
-    """The words of a stored report the leak probe could not read: it says nothing of
-    the upstream, so they are stored unproven and owe nothing."""
-    return frozenset(r["word"] for r in stored["results"] if r["reason"] == PROBE_UNREAD)
+def _unjudged(stored: Mapping[str, Any]) -> frozenset[str]:
+    """`document_permissions` when the stored report holds it as no leak probe judged it:
+    none ran, as for a source read namespace-wide or a turn whose claim a build without
+    the probe answered, or the probe's own reads failed. Either says nothing of the
+    upstream, so the word is stored unproven and owes nothing."""
+    return frozenset(
+        r["word"]
+        for r in stored["results"]
+        if r["word"] == PERMISSIONS and r["reason"] in _UNJUDGED
+    )
 
 
 def _last_proven(detail: Mapping[str, Any], profile_digest: str) -> frozenset[str]:
@@ -260,17 +303,17 @@ def _requalified(
     reason: str,
 ) -> None:
     """Set `after`'s `requalify` to the words the new report does not prove that the last
-    run that read them proved (`_last_proven`), but for one the leak probe could not
-    read, or that a `requalify` of the digest still owed; drop it once the new report
-    proves them all. A `requalify` that still owes a word keeps when it was set and why.
-    A word the probe could not read stays among the words last proven."""
+    run that read them proved (`_last_proven`), but for one no leak probe judged
+    (`_unjudged`), or that a `requalify` of the digest still owed; drop it once the new
+    report proves them all. A `requalify` that still owes a word keeps when it was set
+    and why. A word no probe judged stays among the words last proven."""
     held = requalify_of(before, profile_digest)
     owed = set(held.get("words") or ()) if held is not None else set()
     proven = proven_words(after[REPORT_KEY], profile_digest)
-    last, unread = _last_proven(before, profile_digest), _unread(after[REPORT_KEY])
-    owed |= last - unread
+    last, unjudged = _last_proven(before, profile_digest), _unjudged(after[REPORT_KEY])
+    owed |= last - unjudged
     owed -= proven
-    after[PROVEN_KEY] = {"digest": profile_digest, "words": sorted(proven | (last & unread))}
+    after[PROVEN_KEY] = {"digest": profile_digest, "words": sorted(proven | (last & unjudged))}
     if not owed:
         after.pop(REQUALIFY_KEY, None)
         return
@@ -296,9 +339,11 @@ def recorded(
     the turn's last commit, its `document_permissions` pass the leak probe's outcome
     `probe`; another digest's is not stored. Either counts as the turn's try, so the next
     turn does not ask again before RETRY_AFTER_S, and answers a request made by the
-    claim. A stored report whose run ran out of time extends the digest's run of such
-    reports; any other report ends it. A stored report also sets or clears `requalify`,
-    naming the qualification's `reason`, and records the words last proven."""
+    claim, which it removes: a try the build before records names no claim, and would
+    ask it again. A stored report whose run ran out of time extends the digest's run of
+    such reports; any other report ends it. A stored report also sets or clears
+    `requalify`, naming the qualification's `reason`, records the words last proven and
+    ends the digest's turns with no report."""
     if not done:
         return detail, "not_last_commit"
     stored = report.spec_digest == profile_digest
@@ -310,8 +355,12 @@ def recorded(
     if stored and _timed_out(report):
         tried["timed_out"] = _timed_out_runs(_tried(detail, profile_digest)) + 1
     after = {**detail, TRIED_KEY: tried}
+    asked = parsed_time(detail.get(QUALIFY_REQUESTED_KEY))
+    if asked is not None and asked <= claimed_at:
+        del after[QUALIFY_REQUESTED_KEY]
     if not stored:
         return after, "other_digest"
+    after.pop(UNREPORTED_KEY, None)
     after[REPORT_KEY] = report_json(report, now=now, probe=probe)
     _requalified(detail, after, profile_digest, now=now, reason=reason)
     return after, "stored"

@@ -88,6 +88,7 @@ def test_a_request_comes_before_every_other_rule_until_a_turn_reports_after_it()
     # The turn that ran it reports after the request: the request is answered.
     answered = _run(asked, _report(**_BOTH), NOW + timedelta(hours=1), reason="request")
     assert conformance.requested(answered, DIGEST) is None
+    assert QUALIFY_REQUESTED_KEY not in answered
     assert conformance.qualify_due(answered, DIGEST, now=NOW + timedelta(hours=2)) is None
     # A request for a spec no turn reported on waits too.
     assert conformance.requested(asked, OTHER) == NOW + timedelta(minutes=5)
@@ -107,6 +108,43 @@ def test_a_request_made_while_a_turn_runs_waits_for_the_next_turn() -> None:
     # answers no request.
     unnamed = {**ran, conformance.TRIED_KEY: {"digest": DIGEST, "at": (NOW + 2 * DAY).isoformat()}}
     assert conformance.requested(unnamed, DIGEST) == claimed + timedelta(minutes=5)
+
+
+def test_an_answered_request_goes_so_a_try_that_names_no_claim_asks_nothing() -> None:
+    """Fails when the last commit of a turn claimed at or after a request leaves the
+    request in the sync state, whether it stores the report or not: a record of a try
+    that names no claim, as a build before this one writes it, would ask it again."""
+    asked = {QUALIFY_REQUESTED_KEY: NOW.isoformat()}
+    answered = _run(asked, _report(**_BOTH), NOW + timedelta(hours=1), claimed=NOW)
+    assert QUALIFY_REQUESTED_KEY not in answered
+    unnamed = {**answered, conformance.TRIED_KEY: {"digest": DIGEST, "at": (NOW + DAY).isoformat()}}
+    assert conformance.requested(unnamed, DIGEST) is None
+    other, status = conformance.recorded(
+        asked,
+        _report(OTHER, **_BOTH),
+        profile_digest=DIGEST,
+        done=True,
+        now=NOW + timedelta(hours=1),
+        claimed_at=NOW,
+    )
+    assert status == "other_digest" and QUALIFY_REQUESTED_KEY not in other
+
+
+def test_a_probe_is_named_until_two_probed_turns_end_with_no_report() -> None:
+    """Fails when a spec whose probed turns send no report keeps costing each claim a
+    probe, when a probe's put that was paced or not answered gets no second turn, or
+    when a stored report of the digest, or a count of another digest's turns, keeps the
+    probe off."""
+    once = conformance.unreported({}, DIGEST)
+    assert conformance.names_probe(once, DIGEST)
+    twice = conformance.unreported(once, DIGEST)
+    assert twice[conformance.UNREPORTED_KEY] == {"digest": DIGEST, "turns": 2}
+    assert not conformance.names_probe(twice, DIGEST)
+    assert conformance.names_probe(twice, OTHER)
+    # A report a build that keeps no count stored names the probe again.
+    report = _run({}, _report(**_BOTH), NOW)[conformance.REPORT_KEY]
+    assert conformance.names_probe({**twice, conformance.REPORT_KEY: report}, DIGEST)
+    assert conformance.UNREPORTED_KEY not in _run(twice, _report(**_BOTH), NOW)
 
 
 def test_only_a_stored_live_report_runs_nightly() -> None:
@@ -216,6 +254,24 @@ def test_a_probe_that_read_nothing_owes_no_word_and_keeps_one_owed() -> None:
     leaked = WordResult("document_permissions", "failed", "leak_probe:non_member", "")
     owed = _run(proven, passed, NOW + DAY, probe=leaked)
     still = _run(owed, passed, NOW + 2 * DAY, probe=unread)
+    assert conformance.requalify_of(still, DIGEST)["words"] == ["document_permissions"]  # type: ignore[index]
+
+
+def test_a_pass_no_probe_judged_owes_no_word_and_keeps_one_owed() -> None:
+    """Fails when a `document_permissions` pass held because no probe ran, as on a source
+    widened to the namespace or a turn whose claim a build without the probe answered,
+    owes the word an earlier probe proved, so its `requalify` never clears; erases that
+    proof; or clears a word a probe that read the copy failed."""
+    passed = _report(document_permissions=("proven", ""))
+    proven = _run({}, passed, NOW, probe=PROVEN)
+    held = _run(proven, passed, NOW + DAY)
+    assert _words(held)["document_permissions"] == ("failed", conformance.LEAK_PROBE_PENDING)
+    assert conformance.REQUALIFY_KEY not in held
+    assert held[conformance.PROVEN_KEY] == {"digest": DIGEST, "words": ["document_permissions"]}
+    leaked = WordResult("document_permissions", "failed", "leak_probe:member", "")
+    failed = _run(held, passed, NOW + 2 * DAY, probe=leaked)
+    assert conformance.requalify_of(failed, DIGEST)["words"] == ["document_permissions"]  # type: ignore[index]
+    still = _run(failed, passed, NOW + 3 * DAY)
     assert conformance.requalify_of(still, DIGEST)["words"] == ["document_permissions"]  # type: ignore[index]
 
 

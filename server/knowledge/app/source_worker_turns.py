@@ -532,12 +532,10 @@ def _unqualified(
 
 class _Started(NamedTuple):
     """What a claimed turn starts from: the source with the sync state read under its
-    lease and that state's detail, how many copies it holds, the upstream ids of its
-    exclusion list, and the turn's upstream share (None for a claim that asked for
-    none)."""
+    lease, how many copies it holds, the upstream ids of its exclusion list, and the
+    turn's upstream share (None for a claim that asked for none)."""
 
     found: _Due
-    detail: dict[str, Any]
     copies: int
     excluded: list[str]
     budget: KnowledgeSourceWorkerBudget | None
@@ -603,7 +601,7 @@ async def _under_lease(
         if want_rps is not None:
             budget = await TurnBudget.of(src, _holder(claim), detail).lease(want_rps)
         excluded = exclusions.upstream_ids(src.source_id, listed)
-        return _Started(fresh, detail, copies, excluded, budget, qualify)
+        return _Started(fresh, copies, excluded, budget, qualify)
     except BaseException:
         await finish_cleanup(
             _release(domain.turn_lease_name(src.org, src.namespace, src.name), _holder(claim)),
@@ -628,11 +626,17 @@ def _qualify_turn(
 ) -> KnowledgeSourceWorkerQualify | None:
     """The qualification a turn of `src` claimed at `claimed_at` runs
     (`conformance.qualify_due`), with an access probe for a mirrored source whose worker
-    puts one; None when none is due."""
-    reason = conformance.qualify_due(detail, config.profile_digest, now=claimed_at)
+    puts one, while its spec sends reports (`conformance.names_probe`); None when none
+    is due."""
+    digest = config.profile_digest
+    reason = conformance.qualify_due(detail, digest, now=claimed_at)
     if reason is None:
         return None
-    probed = src.access == MIRRORED_ACCESS and conformance.QUALIFY_CANARY in features
+    probed = (
+        src.access == MIRRORED_ACCESS
+        and conformance.QUALIFY_CANARY in features
+        and conformance.names_probe(detail, digest)
+    )
     return KnowledgeSourceWorkerQualify(
         reason=reason, canary=leak_probe.new_canary() if probed else None
     )
@@ -1008,13 +1012,7 @@ async def _commit(
             **report,
         )
         after, answer.qualification = _record_qualification(
-            turn,
-            input,
-            after,
-            now=now,
-            claimed_at=turn.claimed_at,
-            qualified=qualified,
-            probe=probe,
+            turn, input, after, now=now, qualified=qualified, probe=probe
         )
         await store.write_state(
             src.org,
@@ -1024,8 +1022,10 @@ async def _commit(
             state_value=turn.stored.get("state_value", ""),
             detail=after,
         )
-        if answer.qualification == "stored":
-            _count_qualification(src, after, before=detail, digest=turn.config.profile_digest)
+        await _probe_retired(turn, qualified)
+        _count_qualification(
+            src, after, answer.qualification, before=detail, digest=turn.config.profile_digest
+        )
         _count_field_profile(after["counts"], state.counts if same_turn else {})
         if input.done:
             _verified(src)
@@ -1042,27 +1042,38 @@ async def _canary_probed(
     """The access probe the turn's claim recorded, read on its last commit (`{}` for any
     other commit, and for a turn whose claim recorded none), and the leak probe of it,
     run when the report that commit carries passes `document_permissions`: failed
-    `not_put` when the worker did not store it. The access probe is retired either way,
-    through the steps that retire an observed copy. No probe for a report that does not
-    pass the word.
+    `not_put` when the worker did not store it. No probe for a report that does not
+    pass the word. The copy is retired once the commit's state write lands
+    (`_probe_retired`).
     It runs under the commit's sources lease, which every source write of the namespace
     waits for: three read plans and their checks, once a day for each mirrored source,
     so the probe's outcome lands in the same state write as the report it judges."""
     qualified = _claimed_qualification(turn.detail, turn.holder) if input.done else {}
     document_id = _canary_id(qualified)
-    if not document_id:
-        return qualified, None
-    uri = copy_uri(turn.src, document_id)
-    probe = None
     report = input.qualification
-    if report is not None and conformance.proves_permissions(report):
-        probe = (
-            await leak_probe.probe(turn.src, uri, qualified["canary"])
-            if input.canary_put
-            else leak_probe.failed("not_put")
+    if not document_id or report is None or not conformance.proves_permissions(report):
+        return qualified, None
+    if not input.canary_put:
+        return qualified, leak_probe.failed("not_put")
+    uri = copy_uri(turn.src, document_id)
+    return qualified, await leak_probe.probe(turn.src, uri, qualified["canary"])
+
+
+async def _probe_retired(turn: Turn, qualified: Mapping[str, Any]) -> None:
+    """Retire the access probe the turn's claim recorded (`qualified`) once the state
+    write of the last commit that judged it landed, through the steps that retire an
+    observed copy: a last commit that failed before that write is sent again, and its
+    probe reads the same copy. A retirement that fails leaves the copy, whose list admits
+    no reader, to a full listing's absence check."""
+    document_id = _canary_id(qualified)
+    if not document_id:
+        return
+    try:
+        await _retire_uris(turn, [copy_uri(turn.src, document_id)])
+    except Exception as e:  # noqa: BLE001 — the commit landed; a probe left behind admits no reader
+        log.warning(
+            "knowledge.source.worker: retiring the access probe failed: %s", type(e).__name__
         )
-    await _retire_uris(turn, [uri])
-    return qualified, probe
 
 
 def _record_qualification(
@@ -1071,15 +1082,16 @@ def _record_qualification(
     after: dict[str, Any],
     *,
     now: datetime,
-    claimed_at: datetime,
     qualified: Mapping[str, Any],
     probe: WordResult | None,
 ) -> tuple[dict[str, Any], conformance.Status | Literal[""]]:
-    """`after` with the qualification report and the declared contract the commit of the
-    turn claimed at `claimed_at` carries recorded for the assigned digest, the report's
-    `document_permissions` pass the leak `probe`'s outcome, and without the record of the
-    turn's access probe `qualified`, which its last commit ends; and what became of the
-    report ('' for none)."""
+    """`after` with the qualification report and the declared contract the turn's commit
+    carries recorded for the assigned digest, the report's `document_permissions` pass
+    the leak `probe`'s outcome, and without the record of the turn's access probe
+    `qualified`, which its last commit ends, counted as a turn with no report when that
+    commit carries none; and what became of the report ('' for none)."""
+    claimed_at = turn.claimed_at
+    assert claimed_at is not None  # the retry of an ended turn records nothing
     digest = turn.config.profile_digest
     status: conformance.Status | Literal[""] = ""
     if input.qualification is not None:
@@ -1099,6 +1111,8 @@ def _record_qualification(
     )
     if qualified:
         after.pop(conformance.TURN_KEY, None)
+        if input.qualification is None:
+            after = conformance.unreported(after, digest)
     return after, status
 
 
@@ -1146,11 +1160,18 @@ def _count_field_profile(counts: dict[str, int], before: dict[str, int]) -> None
 
 
 def _count_qualification(
-    src: KnowledgeSource, after: Mapping[str, Any], *, before: Mapping[str, Any], digest: str
+    src: KnowledgeSource,
+    after: Mapping[str, Any],
+    status: conformance.Status | Literal[""],
+    *,
+    before: Mapping[str, Any],
+    digest: str,
 ) -> None:
     """Count and log the results of the report `after` stores, a held
     `document_permissions` pass as failed, and a change of its `requalify` from `before`'s:
-    words and codes, never a value."""
+    words and codes, never a value. Nothing unless the commit's `status` says stored."""
+    if status != "stored":
+        return
     stored = after[conformance.REPORT_KEY]
     conformance.log_requalify(
         src,
