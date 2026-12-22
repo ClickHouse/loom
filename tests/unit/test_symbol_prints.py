@@ -130,6 +130,16 @@ _TERRAFORM = 'resource "aws_instance" "web" {\n  user_data = <<-EOT\n    echo hi
 _WRAPPED = "public class Ledger\n    : Entity {\n    public int Id { get; set; }\n}\n"
 # a return type on the line after the parameter list
 _RETURNS = "class Meter {\n    func total(a: Int)\n        -> Int {\n        return a\n    }\n}\n"
+# a return type on a line of its own before the name
+_PENDING = (
+    "public class Orders {\n    public static IReadOnlyList<Order>\n        Pending(int limit) {\n"
+    "        return null;\n    }\n}\n"
+)
+# a body on its head's line that no `{`, `=>` or `=` after a parameter list opens
+_STACK = "class Stack {\n  def isEmpty: Boolean = size == 0\n}\n"
+_READER = "class Account\n  def name; @name; end\nend\n"
+# a URL on a later line of a multi-line string
+_RAW = 'class Client {\n    val base = """\n        https://api.example.com/v1\n    """\n}\n'
 
 # path -> (the definition's qualified name, its file)
 _FILES = {
@@ -162,6 +172,10 @@ _FILES = {
     "w.tf": ("root::aws_instance.web", _TERRAFORM),
     "B.cs": ("root.B::Ledger", _WRAPPED),
     "f.swift": ("root.f::Meter::total", _RETURNS),
+    "P.cs": ("root.P::Orders::Pending", _PENDING),
+    "s.scala": ("root.s::Stack.isEmpty", _STACK),
+    "r.rb": ("root.r::Account#name", _READER),
+    "K.kt": ("root.K::Client", _RAW),
 }
 _TEXT = {"body"}  # a comment or a reindent: the text as written only
 _BODY = {"body", "doc_blind"}  # a child's body
@@ -222,8 +236,10 @@ _EDITS = [
     # the name's line moves the head print, but not the doc-blind one, which the
     # quiet-change rule reads first
     ("B.cs", "Ledger\n    : Entity", "Ledger : Entity", _TEXT | {"sig"}),
-    # a known limit: a return type on a later line is not in the head
+    # known limits: a return type on a later line is not in the head, nor are the name
+    # and the parameters after a return type on a line of its own
     ("f.swift", "-> Int", "-> String", _OWN),
+    ("P.cs", "int limit", "long limit", _OWN),
     # a string ends at its line: the next line of one loses its spaces, and so do the
     # lines after a quote that closes no string
     ("db/v.sql", "b , c", "b, c", _TEXT),
@@ -260,6 +276,9 @@ _EDITS = [
     ("a.md", "How we bill.", "How we bill .", _OWN),
     ("db/v.sql", "'a ,", "'a,", _OWN),  # the line a string opens on
     ("db/v.sql", "c' AS t", "c'AS t", _OWN),  # and the code after its closing quote
+    ("db/v.sql", "AS t\n", "AS t -- label\n", _OWN),  # a comment there too
+    # and a comment marker on a later line of a multi-line string blanks the rest of it
+    ("K.kt", "/v1", "/v2", _TEXT),
     ("n.php", "array( 1, 2 )", "array( 1, 3 )", _OWN),
     ("N.cs", "i++ + j", "i + ++j", _BODY),  # two operators, not `i+++j` either way
     ("N.cs", "i - -1", "i --1", _BODY),  # `-` joins a sign after it: `--` is one operator
@@ -274,6 +293,9 @@ _EDITS = [
     # an expression body on its head's line
     ("O.cs", "=> a + b;", "=> a + b + c;", _BODY),
     ("A.kt", "= a + b", "= a + b + c", _BODY),
+    # but one no `{`, `=>` or `=` after a parameter list opens is in the head
+    ("s.scala", "size == 0", "size == 1", _OWN | {"sig"}),
+    ("r.rb", "@name;", "@full_name;", _OWN | {"sig"}),
     # a field or a line of the container's own added, removed or retyped
     ("a.proto", "int64 id = 1;", "string id = 1;", _OWN),
     ("a.proto", "  string note = 2;\n", "", _OWN),
@@ -483,8 +505,10 @@ _PINNED = {
     "B.cs": "418e62d0ef7aac19",
     "C.cs": "f9b6b5786d4af7e8",
     "G.cs": "637033a82f5c97ad",
+    "K.kt": "51a77d2390ba7d29",
     "N.cs": "05689f01edfea6d3",
     "O.cs": "a66f4a147d7e5536",
+    "P.cs": "d8bfa359bd6a45c5",
     "R.kt": "c684b7a40bf9c91c",
     "RO.kt": "a3cd9fbad30596bd",
     "a.lua": "bcd8608fbfac9ba7",
@@ -498,12 +522,14 @@ _PINNED = {
     "db/o.sql": "dbb3a74bb0dfa69e",
     "db/schema.sql": "af26d32b4e09f4ea",
     "db/tax.sql": "6d03b8f7bf8c27c2",
-    "db/v.sql": "ef87303eed48e48d",
+    "db/v.sql": "e078d904f7b21ee2",
     "models/orders.sql": "a22f5107f0ae6c07",
     "n.php": "992a55e8a0afb204",
     "q.graphql": "341eca7d72c55525",
+    "r.rb": "125fd1061fe50d24",
     "s.graphql": "78ed063720a80e9d",
     "s.prisma": "479aa83cd6e906c1",
+    "s.scala": "d158b78920dd8ad6",
     "s.thrift": "128151126eaa6c77",
     "t.thrift": "aa0c0fd068bfce96",
     "w.tf": "a67d86834d05407a",

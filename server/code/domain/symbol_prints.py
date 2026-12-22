@@ -10,8 +10,7 @@ skips its strings, and the prints are read from what is left:
 - `body`: the text as written;
 - `doc_blind`: the text without comments, every run of whitespace one space, so a comment
   edit, a reflow or a reindent leaves it;
-- `sig`: its head (`_head`: its attributes, the line naming it with a wrapped parameter
-  list's lines, up to its body);
+- `sig`: its head (`_head`);
 - `own`: `doc_blind`'s text with each direct child definition (a method, a nested type, a
   SQL column) written as its name and head, so a child's body edit leaves it while a
   child added, removed, renamed or retyped, or a line of the container's own (a proto
@@ -140,9 +139,9 @@ _SCANNERS: Final = {language: _scanner(s) for language, s in COMMENT_SYNTAX.item
 _OPERATORS: Final = frozenset("-+*/%=<>!&|^~?.")
 _SIGNS: Final = frozenset("-+")
 _BEFORE_SIGN: Final = frozenset("=<>*/")
-# `_LAYOUT` matches a string, or a whitespace run with punctuation on either side, for
-# `_kept` to print. It runs over the lines before they are folded, so a string ends at its
-# line. Each whitespace alternative matches a run only from its first character (`(?<!`
+# `_LAYOUT` matches a string, or a whitespace run beside punctuation, for `_kept` to
+# print. It runs over the lines before they are folded, so a string ends at its line.
+# Each whitespace alternative matches a run only from its first character (`(?<!`
 # before a possessive `\s++`): one free to start inside a run would read the rest of it
 # again from each of its characters, quadratic in a run between two words, which neither
 # matches.
@@ -220,10 +219,10 @@ def clean_lines(text: str, language: str) -> list[str]:
 # a line that starts with one is an attribute or an annotation: `[HttpGet]`, `@Override`,
 # `#[Route('/x')]`
 _ANNOTATIONS = ("[", "@", "#[")
-# what a head ends at after the name: a line break outside parentheses, a body's `{` or
-# `=>`, and `=` once a parameter list closed (`fun total() = a + b`); before that, `=`
-# binds a value (`M.total = function(a, b)`), which stays in the head as a constant's
-# does on the grammar lanes
+# what a head ends at: a line break outside parentheses, a body's `{` or `=>`, and `=`
+# once a parameter list closed (`fun total() = a + b`); before that, `=` binds a value
+# (`M.total = function(a, b)`), which stays in the head as a constant's does on the
+# grammar lanes
 _HEAD_ENDS = re.compile(r"[(){\n]|=>|(?<![=!<>])=(?!=)")
 # the languages whose definition's head is its first line: a SQL table's `(` opens its
 # columns, a Markdown heading is one line
@@ -239,12 +238,9 @@ _SQL_ROUTINE_ENDS = re.compile(r"[()]|\b(?:AS|IS)\b(?!\s*\()|\bBEGIN\b|\$\$|->",
 
 def _head(lines: Sequence[str], name: str, language: str, kind: str) -> str:
     """A definition's head from its comment-blanked lines, without its blank lines and
-    not folded (`_printed` folds it); '' when all are blank. It runs from its first line
-    holding more than whitespace through the attribute and annotation lines before the
-    line naming it, and from the name on through the lines a parenthesis stays open over
-    (a wrapped parameter list), up to its body. Where it names, nests and ends is read
-    outside strings: `@GetMapping("/orders")` does not name `orders`. A SQL function's or
-    procedure's head ends at its body; any other SQL or Markdown head is its first line."""
+    not folded (`_printed` folds it); '' when all are blank. Where it starts and stops,
+    and its known limits, are in
+    docs/architecture/code-index-architecture.md#definition-prints."""
     rows = [row for row in lines if row.strip()]
     routine = language == "sql" and kind in _SQL_ROUTINES
     if not rows or language in _LINE_HEADS and not routine:

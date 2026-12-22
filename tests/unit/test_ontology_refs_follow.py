@@ -9,9 +9,11 @@
 - A definition renamed on a lane without a grammar reads Renamed, or Unresolved for a
   small one under an unrelated name, and a reformat there is quiet.
 - On such a lane a leaf reads Changed only with its head: an HCL block's attribute, a
-  Jsonnet local's field and a Swift return type on the line after the parameter list are
-  quiet, the last for the function's class too, while an HCL `module` block, a container,
-  reads a members change.
+  Jsonnet local's field, a Swift return type on the line after the parameter list and a
+  C# method's parameters under its return type's own line are quiet, the last two for
+  the function's class too, while an HCL local's value and a Scala body on its head's
+  line read a signature change, and an HCL `module` block, a container, reads a members
+  change.
 - A Markdown section reads Changed with its lines around the change, read again against
   its baseline at each change. When that baseline has left the mirror, the lists the row
   holds stay until a later change; after it, as when the row holds none, the section's
@@ -84,13 +86,21 @@ type Dispatcher struct {
 WISHLIST_GRAPHQL = "type Wishlist {\n  id: ID!\n  items: [String!]!\n}\n"
 TERRAFORM = (
     'resource "aws_instance" "web" {\n  instance_type = "t3.micro"\n}\n\n'
-    'module "vpc" {\n  cidr = "10.0.0.0/16"\n}\n'
+    'module "vpc" {\n  cidr = "10.0.0.0/16"\n}\n\n'
+    'locals {\n  region = "us-east-1"\n}\n'
 )
 JSONNET = "local cfg = {\n  replicas: 3,\n};\ncfg\n"
 # a return type on the line after the parameter list
 METER_SWIFT = (
     "class Meter {\n    func total(a: Int)\n        -> Int {\n        return a\n    }\n}\n"
 )
+# a return type on a line of its own before the name
+PENDING_CS = (
+    "public class Orders {\n    public static IReadOnlyList<Order>\n        Pending(int limit) {\n"
+    "        return null;\n    }\n}\n"
+)
+# a body on its head's line
+STACK_SCALA = "class Stack {\n  def isEmpty: Boolean = size == 0\n}\n"
 # a definition without a grammar, and its rename: each keeps a word of its old name, as a
 # small definition's rename must for the follow to name it (`successor._kin`)
 RENAMES = [
@@ -689,11 +699,18 @@ async def test_a_graphql_reformat_is_quiet(table: RefsTable, repo: _Repo) -> Non
         ),
         # but a `module` block is a container, whose own lines are compared
         ("main.tf", TERRAFORM, "module.vpc", "10.0.0.0", "10.1.0.0", "changed", "members"),
+        # a local's value is on its head's line
+        ("main.tf", TERRAFORM, "local.region", "us-east-1", "eu-west-1", "changed", "signature"),
         ("app.jsonnet", JSONNET, "cfg", "replicas: 3", "replicas: 4", "current", ""),
         # a return type on the line after the parameter list is in neither the function's
         # head nor the line its class holds for it
         ("a.swift", METER_SWIFT, "total", "-> Int", "-> String", "current", ""),
         ("a.swift", METER_SWIFT, "Meter", "-> Int", "-> String", "current", ""),
+        # nor are the name and the parameters after a return type on a line of its own
+        ("O.cs", PENDING_CS, "Pending", "int limit", "long limit", "current", ""),
+        ("O.cs", PENDING_CS, "Orders", "int limit", "long limit", "current", ""),
+        # but a body on its head's line is in the head
+        ("a.scala", STACK_SCALA, "isEmpty", "size == 0", "size == 1", "changed", "signature"),
     ],
 )
 async def test_without_a_grammar_a_leaf_reads_changed_only_with_its_head(
@@ -707,11 +724,10 @@ async def test_without_a_grammar_a_leaf_reads_changed_only_with_its_head(
     state: str,
     change: str,
 ) -> None:
-    """A leaf is compared by its head, which on a lane without a grammar stops at the end
-    of the line its parameter list closes on or at its body's `{`, so an edit after it
-    reads quiet, and so does the class around a function, which holds that head for it. A
-    container's own lines are compared: a `module` block's argument reads a members
-    change."""
+    """A leaf is compared by its head, as `symbol_prints` reads it, so an edit outside it
+    reads quiet, and so does the class around a function, which holds that head for it,
+    while an edit inside it reads a signature change. A container's own lines are
+    compared: a `module` block's argument reads a members change."""
     c0 = repo.commit({path: src})
     file = await memory_links.parsed(ORG, CNS, c0, path)
     assert file is not None

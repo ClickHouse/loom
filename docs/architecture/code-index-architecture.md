@@ -2242,8 +2242,17 @@ strings. The prints come from what is left: the text, the text with its whitespa
 the head, the text with each direct child definition written as its name and head, and
 those children alone. Every print but the text writes the definition's own name `_`, so a
 definition renamed with no other edit keeps them. Every print but the text also folds each
-whitespace run to one space, a string's too, a known limit: a string edited from two spaces
-to one, or from a tab to a space, keeps them, where a grammar lane's prints move.
+whitespace run to one space, a string's too, a known limit: a string edited from two
+spaces to one, or from a tab to a space, keeps them, where a grammar lane's prints move.
+
+The scan's string runs from a quote of its language (`CommentSyntax.quotes`) to the next
+same quote on its line, past a backslash escape, or to the line's end when none follows,
+so a stray quote hides no comment on the lines after it. A string cannot cross a line
+break, a known limit with two sides. A comment marker on a later line of a multi-line
+string blanks the rest of that line, so an edit after it (in a URL, past its `//`) moves
+only the text. On the line a multi-line string closes on, its closing quote opens a string
+as any quote there does, so a comment after it is read as text: in a SQL view,
+`b , c' AS t -- label` keeps `-- label` in every print.
 
 Where whitespace beside punctuation is layout (SQL, proto, Thrift, Prisma, FlatBuffers,
 GraphQL, C#, Kotlin, PHP, Jsonnet, HCL), a layout pass runs over the comment-blanked lines
@@ -2254,14 +2263,12 @@ identifier can end in operator characters after `_` (`empty_? : Boolean` is not
 `empty_?: Boolean`), in YAML `key:value` is no pair, and markup's text keeps its spaces;
 Lua, TLA+ and the other config languages (TOML, …) have none either. In the pass:
 
-- A string runs from a quote (`"` or `'`) to the next same quote on its line, past a
-  backslash escape, or to the line's end when none follows, and is held as written. A
-  string cannot cross a line break, so on a later line of a multi-line string, of a
-  heredoc (PHP, HCL), of a Jsonnet `|||` block or of a SQL `$$` body, the text outside such
-  quotes is laid out as code: in `It's late, isn't it , sorry` the string is
-  `'s late, isn'`, and the space before the last comma is dropped. On the line a
-  multi-line string closes on, its closing quote opens a string as any quote there does,
-  so the code after it keeps its spaces up to the next same quote or the line's end:
+- A string, read as the comment scan reads one, is held as written. As it cannot cross a
+  line break, on a later line of a multi-line string, of a heredoc (PHP, HCL), of a
+  Jsonnet `|||` block or of a SQL `$$` body, the text outside such quotes is laid out as
+  code: in `It's late, isn't it , sorry` the string is `'s late, isn'`, and the space
+  before the last comma is dropped. On the line a multi-line string closes on, the code
+  after its closing quote keeps its spaces up to the next same quote or the line's end:
   `c' AS t` does not print as `c'AS t`.
 - Outside strings, a whitespace run is dropped when the character before or after it is
   not a letter, a digit or `_`, so `id : ID!` prints as `id:ID!`. A run between two of
@@ -2287,18 +2294,24 @@ prints as the number `1.2`.
 A head runs from the definition's first line through the attribute and annotation lines
 before the line naming it (`[HttpGet]`, `@Throws(...)`), on through the lines a parameter
 list stays open over, and stops at the first line break outside parentheses or at the body
-before it: `{`, `=>`, or `=` after the parameter list (`fun total() = a + b`). A return
-type or a `where` clause on a later line is outside it, a known limit: Swift's `-> Int` on
-the line after `func total(a: Int)` is not in the function's head. Where it names, nests
-and ends is read outside strings, so `@GetMapping("/orders")` is an annotation over
-`fun orders(...)`, not the line naming it. A SQL function's or procedure's head runs
-through its parameters and what it returns, to `AS`, `IS`, `BEGIN` or `$$`; a ClickHouse
-function's parameters follow its `AS` (`AS (x, k) -> k * x`), so its head runs to the
-`->`. Any other SQL head and a Markdown head is its first line, as a SQL table's `(` opens
-its columns. A proto or Prisma field, a C# auto-property and a GraphQL field other than a
-root operation type's are not definitions in the index, so they stay in the container's
-own text. A language with no comment syntax there (Markdown, plain text) only has its
-whitespace folded.
+before it: `{`, `=>`, or `=` after the parameter list (`fun total() = a + b`). A body on
+the head's line that none of those opens is in the head: Scala's
+`def isEmpty: Boolean = size == 0` and Ruby's `def name; @name; end` are their own heads.
+Two known limits follow. When a line before the one naming the definition is no attribute
+or annotation line (a return type or modifiers on a line of their own), the head stops on
+that line, so the name and the parameter list after it are outside it: a C# method written
+`public static IReadOnlyList<Order>` over `Pending(int limit)` has its first line as its
+head. And a return type or a `where` clause on a later line is outside it: Swift's
+`-> Int` on the line after `func total(a: Int)` is not in the function's head. Where it
+names, nests and ends is read outside strings, so `@GetMapping("/orders")` is an
+annotation over `fun orders(...)`, not the line naming it. A SQL function's or procedure's
+head runs through its parameters and what it returns, to `AS`, `IS`, `BEGIN` or `$$`; a
+ClickHouse function's parameters follow its `AS` (`AS (x, k) -> k * x`), so its head runs
+to the `->`. Any other SQL head and a Markdown head is its first line, as a SQL table's
+`(` opens its columns. A proto or Prisma field, a C# auto-property and a GraphQL field
+other than a root operation type's are not definitions in the index, so they stay in the
+container's own text. A language with no comment syntax there (Markdown, plain text) only
+has its whitespace folded.
 
 ## The code hook
 
