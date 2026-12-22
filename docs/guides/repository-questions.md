@@ -208,8 +208,11 @@ provider requests clear the failure state.
 Synthesis keeps the provider-bounded response without a second character cut. An
 output-token limit sets `partial`; filtering or a provider refusal abstains. Failed
 synthesis returns `abstain: true`, `abstain_reason: "synthesis_unavailable"` and
-`coverage: "none"` with the available citations. Answers from
-failed retrieval legs or interrupted synthesis are not stored in the answer cache,
+`coverage: "none"` with the available citations. A question embedding or a synthesis
+held for its model endpoint
+([model endpoint posture](../architecture/security.md#model-endpoint-posture)) sends
+nothing and answers as a failed one does. Answers from failed retrieval legs or
+interrupted synthesis are not stored in the answer cache,
 including as negative answers. Fix provider credentials or limits and make a fresh
 request; no cache purge is needed for those failed responses.
 

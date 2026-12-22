@@ -298,6 +298,7 @@ async def test_a_code_search_cause_is_judged_by_the_namespace_of_each_pick(sent)
 async def test_a_code_answer_is_judged_by_its_units_and_its_memory_excerpts(
     sent, monkeypatch
 ) -> None:
+    """Held, the answer is the cited evidence's abstain, as for a failed synthesis."""
     from server.code.app import answers
 
     async def no_memory(question: str, asking_org: str) -> answers.MemoryContext:
@@ -307,22 +308,22 @@ async def test_a_code_answer_is_judged_by_its_units_and_its_memory_excerpts(
         excerpt = answers.MemoryExcerpt("why", "the reason", "why")
         return answers.MemoryContext(org=ORG, namespace="secret", items=(excerpt,))
 
-    async def answer(units: list[object]) -> object:
+    async def held(units: list[object]) -> bool:
+        """Whether the synthesis was held: the answer is the cited evidence's abstain."""
         ctx = SimpleNamespace(repo=None, org="beta", ns="open", question="q", model="m")
         retrieval = SimpleNamespace(units=units, history={}, history_as_caller=False)
-        return await answers._grounded_answer(ctx, WireLLM(sent), retrieval, [])
+        answer = await answers._grounded_answer(ctx, WireLLM(sent), retrieval, [])
+        return answer.abstain_reason == "synthesis_unavailable"
 
     monkeypatch.setattr(answers, "_inject_memory_context", no_memory)
     # The code org is beta: `secret` is restricted only in acme, the bound memory's org.
     with customer.for_org("beta", namespace="open"):
-        with pytest.raises(ModelEndpointInsecure):
-            await answer([code_unit("a"), code_unit("b", MIRROR)])
+        assert await held([code_unit("a"), code_unit("b", MIRROR)])
         monkeypatch.setattr(answers, "_inject_memory_context", bound_memory)
-        with pytest.raises(ModelEndpointInsecure):
-            await answer([code_unit("a")])
+        assert await held([code_unit("a")])
         assert sent == []
         monkeypatch.setattr(answers, "_inject_memory_context", no_memory)
-        await answer([code_unit("a"), code_unit("b", "secret")])
+        assert not await held([code_unit("a"), code_unit("b", "secret")])
     assert len(sent) == 1
 
 
