@@ -120,6 +120,10 @@ def test_an_arm_field_pair_differs_in_that_field_alone() -> None:
     same = _report(_scores(3, 0.5), params={"rerank": "off", "search_mode": "hybrid"})
     with pytest.raises(SystemExit, match="do not differ in rerank"):
         gate(base, same, arm_field="rerank")
+    # The server strips `rerank`, so a padded copy of the baseline's value is the same arm.
+    padded = _report(_scores(3, 0.5), params={"rerank": "off ", "search_mode": "hybrid"})
+    with pytest.raises(SystemExit, match="do not differ in rerank"):
+        gate(base, padded, arm_field="rerank")
     moved = _report(_scores(3, 0.5), instrument={**INSTRUMENT, "embedding_dim": 16})
     with pytest.raises(SystemExit, match="not one measurement: they differ on embedding_dim"):
         gate(_report(_scores(3, 0.5)), moved, arm_field="rerank")

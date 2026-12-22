@@ -93,10 +93,15 @@ def arm_values(
     return baseline.get(part, {}).get(arm), treatment.get(part, {}).get(arm)
 
 
+def _read(value: Any) -> Any:
+    """A knob's value as the server reads it: a string stripped (`rerank`'s reading)."""
+    return value.strip() if isinstance(value, str) else value
+
+
 def _unnamed(value: Any) -> bool:
     """Whether a knob's value names nothing: null, or a string the server strips to
-    nothing (`rerank`'s reading)."""
-    return value is None or (isinstance(value, str) and not value.strip())
+    nothing."""
+    return _read(value) in (None, "")
 
 
 def check_pair(
@@ -109,7 +114,8 @@ def check_pair(
     """Refuse (SystemExit naming the field) two reports that are not one measurement or
     differ in more than their one arm, a request knob (`arm_field`) or a runtime setting
     (`arm_setting`): `params` or recorded `settings` that differ on another key, an arm
-    that holds one value in both, and a report that names no value for the arm. A knob a
+    that holds one value in both as the server reads it (`_read`), and a report that names
+    no value for the arm. A knob a
     report left out, or sent blank or null, ran at the op's default, which may be the
     other arm's value, and a setting it did not record cannot be shown to have run."""
     if (arm_field is None) == (arm_setting is None):
@@ -135,7 +141,7 @@ def check_pair(
             f"a report does not record {arm_setting}: run each arm with --setting {arm_setting}"
         )
     one, other = arm_values(baseline, treatment, arm_field=arm_field, arm_setting=arm_setting)
-    if one == other:
+    if _read(one) == _read(other):
         raise SystemExit(f"the arms do not differ in {arm_field or arm_setting}")
 
 
