@@ -514,7 +514,7 @@ when to run each are in [Maintenance](../operations/maintenance.md) and
 ```text
 loom call <op | /path> [name=text ...] [name:=json ...] [--data JSON|@file|-]
           [--org ORG] [--namespace NS] [--method GET|POST] [--run-id ID]
-          [--show-request-id] [--server URL] [--profile NAME]
+          [--audience AUDIENCE] [--show-request-id] [--server URL] [--profile NAME]
 loom call <op> --help
 loom call --list [PREFIX]
 ```
@@ -545,6 +545,17 @@ its `name:=json` as a JSON value, and nothing is typed, read from a file or chec
 `--run-id ID` labels an op call with a [run](../features/runs.md#what-is-listed) through
 the `X-Loom-Run-Id` header and is refused with a `/path`. `--show-request-id` prints
 `request-id: <id>` on standard error after the answer.
+
+`--audience AUDIENCE` names who will read the answer (`group:<id>`, `everyone`, `public`
+or a person) and sends it as the `X-Loom-Audience` header; without it the command sends
+`LOOM_AUDIENCE` when set. A content read then serves only what both the caller and the
+audience may read, and an answer that does not echo the audience was served for the
+caller alone: the command prints `loom call: not applied by this server: audience; try
+again after the upgrade` and exits 1
+([reading for an audience](../guides/audience-scoped-retrieval.md#clients-that-carry-the-audience)).
+The `loom docs` commands take `--audience` too, and a command they print repeats it. This
+answer audience is not the `--audience` of `loom bot create`, the OIDC audience a CI
+trust's token must name.
 
 The answer is printed as JSON on standard output. After it, on standard error, comes
 `not applied by the server: <field>, ...` for a field the server served the call without.
@@ -647,7 +658,7 @@ python scripts/codegen/docs_reference.py
 | `loom login` | Sign in to a Loom server on any browser with a one-time code. | `--profile`, `--server`, `--no-browser`, `--org`, `--wait` |
 | `loom logout` | End the stored session on the server and forget it here. | `--profile` |
 | `loom whoami` | Show who the server verifies you as, with the credential a call sends. | `--profile` |
-| `loom call` | Call any operation or API route with the stored session (`loom call --help`). | `--profile`, `--server`, `<target>`, `<fields>`, `--data`, `--org`, `--namespace`, `--method`, `--run-id`, `--show-request-id`, `--list` |
+| `loom call` | Call any operation or API route with the stored session (`loom call --help`). | `--profile`, `--server`, `<target>`, `<fields>`, `--data`, `--org`, `--audience`, `--namespace`, `--method`, `--run-id`, `--show-request-id`, `--list` |
 | `loom token` | Make, list and revoke your own tokens for CI and agents (`loom token --help`). |  |
 | `loom token create` | a token that reads everything you belong to, or only the namespaces named | `--profile`, `--server`, `--name`, `--namespace-role`, `--namespace`, `--saves-to`, `--ttl-days` |
 | `loom token list` | the tokens you made | `--profile`, `--server` |

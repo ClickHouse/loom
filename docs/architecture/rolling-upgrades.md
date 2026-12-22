@@ -15076,6 +15076,29 @@ in ClickHouse as before.
      `tests/unit/test_ledger_credential_args.py` checks N's side; the mixed-version gate
      does not check this rule.
 
+663. **A bot that must name an audience is registered once every process refuses its
+     content reads without one** (`333_require_audience_gate.sql`, no statement;
+     `bot_flags.REQUIRE_AUDIENCE_MIGRATION`). N enforces `require_audience`: such a bot's
+     content read that names no audience by its field, the `X-Loom-Audience` header or its
+     token answers 400 `VALIDATION_FAILED` (`reason: audience_required`) before any read,
+     and the watch stream, which serves task content and takes no audience, refuses its
+     token 403 `audience_unsupported`. N-1 refuses a token that carries the flag with 503
+     `AUTH_UNAVAILABLE` (`reason: bot_flags_pending`, `Retry-After: 30`; rule 590). The
+     flag waits for its own migration, not for rule 591's or 594's: a fleet past those
+     still holds N-1 processes that would refuse the bot. So N sets the flag only once
+     `machines.fleet_at` says every live process runs migration 333: until then
+     `bots.create` answers 422 naming the migration and `loom bot create` exits 2. Setting
+     or dropping the flag is a replace, which ends the bot's earlier tokens (rule 591). A
+     rollback to N-1 needs no check, since N-1 refuses the bot's tokens 503; a rollback
+     past N-1 lists the bot with the other flagged bots, as `docs/operations/upgrades.md`
+     says. The SDKs and `loom call` send an audience as the header and take an answer
+     without its echo as not applied, which is how N-1 answers.
+     `tests/unit/test_reach_require_audience.py`, `tests/unit/test_bearer_audience.py`,
+     `tests/unit/test_account_admin_replace.py` and `tests/unit/test_bot_cli.py` check N's
+     side; the mixed-version gate checks N-1's 503, N's 422 while N-1 serves, the
+     registration once it stops, and N's refusal of the bot's search that names no
+     audience.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
@@ -15233,6 +15256,12 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   no echo and the field in `ignored_args`, while this build narrows it, refuses the
   namespace as one that does not exist and reports `audience: pending`
   (`audience_across`, rule 660; skipped where the base build has the gate);
+- while a base build without the require-audience gate serves, this build refuses to
+  register a bot that must name an audience with a 422 naming the migration, and the base
+  build refuses such a bot's token 503 `bot_flags_pending` with a 30-second retry; once
+  the base build stops, this build registers the bot and refuses its search that names no
+  audience 400 `audience_required` (`audience_required_bots_wait_for_the_fleet`, rule
+  595; skipped where the base build has the gate);
 - a report filed through this build that cites a schema check's result is served by
   this build with the reference, and this build takes more evidence on it; a base build
   that does not know the reference kind serves the report without the reference and

@@ -3,10 +3,12 @@ an audience-bound token (`aud_principal`) and an `X-Loom-Audience` header 403
 `audience_unsupported` once the token is verified, counted once; MCP refuses a request
 that sends the header, and an audience-bound token on its prompts, resources and
 `loom_activate`, before anything is rendered; MCP's startup instructions leave the
-caller's profile out for such a token."""
+caller's profile out for such a token. A bot that must name an audience is refused the
+same way on the one such route that serves content."""
 
 from __future__ import annotations
 
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -167,6 +169,52 @@ async def test_mcp_refuses_a_session_end_that_sends_the_header(
     assert refused.json()["error"]["data"]["reason"] == "audience_unsupported"
     assert refusals == ["audience_unsupported"]
     assert served.status_code == 200 and closed == ["s-1"], "the control"
+
+
+async def test_a_bot_that_must_name_an_audience_is_refused_only_where_content_is_served(
+    monkeypatch: pytest.MonkeyPatch, refusals: list[str]
+) -> None:
+    """Fails when the watch stream serves task content to a bot that must name an
+    audience, which that route cannot take, or when a route that answers no content (an
+    upload, `/v1/me/*`) refuses the bot."""
+    from server.auth.bot_flags import BotFlags
+    from server.tasks.app import watch_routes
+
+    flagged = principal("viewer", bot_flags=BotFlags(require_audience=True))
+    _serving(monkeypatch, flagged)
+    request = SimpleNamespace(headers={"Authorization": "Bearer t"})
+    with pytest.raises(HTTPException) as refused:
+        await watch_routes._bearer_auth(request)  # type: ignore[arg-type]
+    assert refused.value.status_code == 403
+    detail = refused.value.detail
+    assert detail["reason"] == "audience_unsupported"
+    assert detail["message"].startswith("this bot must name an audience on content reads")
+    assert refusals == ["audience_unsupported"]
+    assert await bearer.verify_bearer_header("Bearer t") is flagged
+    assert await bearer.verify_bearer_header("Bearer t", audience="route") is flagged
+    unflagged = principal("viewer")
+    _serving(monkeypatch, unflagged)
+    assert await bearer.verify_bearer_header("Bearer t", serves_content=True) is unflagged
+    assert refusals == ["audience_unsupported"]
+
+
+async def test_mcp_resources_serve_a_bot_that_must_name_an_audience(
+    monkeypatch: pytest.MonkeyPatch, refusals: list[str]
+) -> None:
+    """The primer answers no content read: the flagged bot is served, while a token bound
+    to an audience is still refused there."""
+    from server.auth.bot_flags import BotFlags
+
+    async def rendered(req_id: Any, *_: Any, **__: Any) -> dict[str, Any]:
+        return {"jsonrpc": "2.0", "id": req_id, "result": {"contents": []}}
+
+    monkeypatch.setattr(mcp, "_read_resource", rendered)
+    monkeypatch.setattr(mcp.mcp_skills, "answer", lambda *_: None)
+    request = {"jsonrpc": "2.0", "id": 1, "method": "resources/read", "params": {"uri": "x"}}
+    flagged = principal("viewer", bot_flags=BotFlags(require_audience=True))
+    answer = await mcp._dispatch_request(request, flagged)
+    assert answer is not None and answer["result"] == {"contents": []}
+    assert refusals == []
 
 
 @pytest.mark.parametrize("method", ["prompts/get", "resources/read"])

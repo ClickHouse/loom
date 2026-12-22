@@ -532,12 +532,20 @@ Every registry operation not in `_MCP_HIDDEN_OPS` is a tool:
   reads as stored.
 - **Input schema.** The op's Pydantic input model without the fields the
   server fills itself (`org`, `agent`, `user_id`, `session_id`, `consumer`),
-  the dashboard-only fields (`_HIDDEN_OP_PROPS` in
+  `audience`, the dashboard-only fields (`_HIDDEN_OP_PROPS` in
   `server/transport/mcp_schemas.py`) and every field marked `MCP_HIDDEN`;
   `namespace` stays as an optional property. Hidden fields stay accepted by
   name: the continuation fields `reply_offset`, `reply_item_offset` and
   `reply_set` appear only inside a cut reply's rendered `next`
   ([continuing a cut answer](read-envelope.md#continuing-a-cut-answer)).
+  `audience`, who will read the answer of a content read, is the caller's
+  to name, not the model's: the content tools (`loom_search`, `loom_fetch`,
+  `loom_context_pack` and the content ops `loom_op` routes) take it by name, and
+  `loom_op`'s help rows list it. MCP refuses an `X-Loom-Audience` header, so a bot
+  registered with `require_audience` sends the argument on every content read,
+  or is refused with reason `audience_required`. A `loom_search` answer for an
+  audience says so in an `audience:` line of its text, and its structured
+  result keeps the `audience` echo.
   `loom_memory_get` lists `agent`, `user_id` and `session_id`, each with
   its description, on every toolset and profile. On the assistant toolset each
   names the search hit's own field, as on its other reads; on every other

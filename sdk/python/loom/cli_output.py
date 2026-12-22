@@ -60,9 +60,14 @@ from loom.session_protection import SessionProtectionUnavailable
 FAILURES = (LoomError, httpx.HTTPError, ValueError, OSError, SessionProtectionUnavailable)
 
 
-# The options that select a server, an org and a stored session, with the name each has
-# on the parsed arguments.
-_SESSION_OPTIONS = (("--org", "org"), ("--server", "server"), ("--profile", "profile"))
+# The options that select a server, an org, a stored session and the audience its answers
+# are read for, with the name each has on the parsed arguments.
+_SESSION_OPTIONS = (
+    ("--org", "org"),
+    ("--server", "server"),
+    ("--profile", "profile"),
+    ("--audience", "audience"),
+)
 
 
 def utc_minute(value: object) -> str:
@@ -83,8 +88,8 @@ def option(flag: str, value: str) -> list[str]:
 
 
 def session_words(args: argparse.Namespace, *, org: str | None = None) -> list[str]:
-    """The `--org`, `--server` and `--profile` the run was given, as a printed command
-    repeats them; `org`, when given, in place of the run's own."""
+    """The `--org`, `--server`, `--profile` and `--audience` the run was given, as a
+    printed command repeats them; `org`, when given, in place of the run's own."""
     given = {name: getattr(args, name, None) for _, name in _SESSION_OPTIONS}
     if org is not None:
         given["org"] = org

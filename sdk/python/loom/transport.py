@@ -45,7 +45,7 @@ import httpx
 
 from loom._address import not_sendable, path_shown, sendable, server_shown
 from loom._logging import is_header_name, logger, redact_headers, redact_secret
-from loom._not_applied import check_applied
+from loom._not_applied import AUDIENCE_HEADER, check_applied
 from loom._protected_stream import protect_event_stream
 from loom._version import __version__
 from loom.credentials import (
@@ -635,6 +635,11 @@ class Transport:
     request: the promise that text of a private source reaches nothing this client
     sends later on its own. It needs the `session_protection` capsule that keeps the
     promise; a capsule without the option sends no declaration.
+
+    `audience` names who will read every answer (`group:<id>`, `everyone`, `public` or
+    `user:<person>`), sent as `X-Loom-Audience` with every request: a content read serves
+    only what both the caller and the audience may read and echoes it, which the
+    not-applied check requires, and any other call ignores it. '' sends none.
     """
 
     # Cap a single pre-flight sleep so a long Reset can't stall a caller forever.
@@ -656,6 +661,7 @@ class Transport:
         session_protection: SessionProtection | None = None,
         declare_session_protection: bool = False,
         key_source: str = "api_key",
+        audience: str = "",
     ) -> None:
         # Refused when built, not on the first call. `key_source` names where `api_key`
         # came from (`Credential.source`) in a refusal of it.
@@ -685,6 +691,15 @@ class Transport:
             )
             _set_sdk_class(bad, "input", False)
             raise bad
+        #: Who every answer will reach, sent as `X-Loom-Audience`; '' sends none.
+        self.audience: str = audience.strip()
+        if not _header_text(self.audience):
+            bad = LoomError(
+                "Transport: audience must be printable ASCII: it holds a line break or another "
+                "character outside printable ASCII"
+            )
+            _set_sdk_class(bad, "input", False)
+            raise bad
         # `auth` (a `loom login` profile) sends and refreshes its own token.
         self._auth = auth
         self.session_protection = session_protection
@@ -711,6 +726,9 @@ class Transport:
             # A client default, so operation posts, raw requests, uploads and streams all
             # carry the declaration.
             defaults[SESSION_PROTECTION_HEADER] = "v1"
+        if self.audience:
+            # A client default too: a download takes the audience as an operation does.
+            defaults[AUDIENCE_HEADER] = self.audience
         self._client = httpx.AsyncClient(
             base_url=self._base_url,
             timeout=self._timeout_s,
