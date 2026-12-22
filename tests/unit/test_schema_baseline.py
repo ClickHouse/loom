@@ -395,7 +395,7 @@ def test_the_journal_files() -> None:
         "323_bot_flags_gate.sql",
         "324_item_link_writers.sql",
         "325_entity_records.sql",
-        "318_provenance_columns.sql",
+        "326_provenance_columns.sql",
     ]
 
 
