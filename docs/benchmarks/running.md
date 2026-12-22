@@ -571,7 +571,7 @@ the two runs under equal `params` (`--arm-setting search_fusion_weights`). A set
 needs each run to record the setting's value in force (`--setting`, with an admin token),
 and the gate refuses two runs that record one value or none, so a change that never
 reached the server cannot pass. A field arm needs each run to name the knob's value
-(`--param literal=VALUE`): a report that left it out, or sent it empty or null, ran at
+(`--param literal=VALUE`): a report that left it out, or sent it blank or null, ran at
 the op's default, which may be the other arm's value, and is refused. Per query class
 the gate judges the treatment's nDCG@10 non-inferior at -3 points by the paired bootstrap
 ([the verdict](./methodology.md#the-verdict)). A class under 300 queries is `unresolved`,

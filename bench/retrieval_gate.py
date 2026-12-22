@@ -10,7 +10,7 @@ knob both carry in `params` (`--arm-field`), or a runtime setting changed betwee
 two runs (`--arm-setting`), whose value in force each run recorded in `settings` (the
 harness's `--setting NAME`). Two runs of one arm are refused, so a setting that was not
 changed, or had not reached the server, never passes as a treatment. A field arm that a
-report left out, or sent empty or null, is refused too: that knob ran at the op's
+report left out, or sent blank or null, is refused too: that knob ran at the op's
 default.
 
 Per class the treatment is judged non-inferior by the paired bootstrap of each query's
@@ -93,6 +93,12 @@ def arm_values(
     return baseline.get(part, {}).get(arm), treatment.get(part, {}).get(arm)
 
 
+def _unnamed(value: Any) -> bool:
+    """Whether a knob's value names nothing: null, or a string the server strips to
+    nothing (`rerank`'s reading)."""
+    return value is None or (isinstance(value, str) and not value.strip())
+
+
 def check_pair(
     baseline: Mapping[str, Any],
     treatment: Mapping[str, Any],
@@ -104,7 +110,7 @@ def check_pair(
     differ in more than their one arm, a request knob (`arm_field`) or a runtime setting
     (`arm_setting`): `params` or recorded `settings` that differ on another key, an arm
     that holds one value in both, and a report that names no value for the arm. A knob a
-    report left out, or sent empty or null, ran at the op's default, which may be the
+    report left out, or sent blank or null, ran at the op's default, which may be the
     other arm's value, and a setting it did not record cannot be shown to have run."""
     if (arm_field is None) == (arm_setting is None):
         raise ValueError("one arm: a field or a setting")
@@ -116,11 +122,11 @@ def check_pair(
         if differ:
             raise SystemExit(f"the arms differ in more than their arm: on {', '.join(differ)}")
     if arm_field is not None and any(
-        r.get("params", {}).get(arm_field) in (None, "") for r in (baseline, treatment)
+        _unnamed(r.get("params", {}).get(arm_field)) for r in (baseline, treatment)
     ):
         raise SystemExit(
             f"a report names no {arm_field} value: run each arm with --param {arm_field}=VALUE,"
-            " since a knob left out, empty or null runs at the op's default"
+            " since a knob left out, blank or null runs at the op's default"
         )
     if arm_setting is not None and any(
         arm_setting not in r.get("settings", {}) for r in (baseline, treatment)
