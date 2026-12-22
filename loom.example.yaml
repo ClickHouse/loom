@@ -1117,9 +1117,9 @@ settings:
   # [live]
   # oauth_unused_client_seconds: 86400
 
-  # Workload-token exchanges (RFC 8693) one trust may make in 10 minutes,
-  # deployment-wide; past it /oauth/token answers 429 until older ones age out.
-  # [restart]
+  # Token exchanges (RFC 8693) one trust may make in 10 minutes, deployment-wide: a
+  # workload's, and a delegating bot's for every person it reads as; past it
+  # /oauth/token answers 429 until older ones age out. [restart]
   # workload_exchanges_per_trust: 50000
 
   # Workload-token exchanges one agent of a trust (a token with an agent claim) may make
@@ -1236,6 +1236,15 @@ settings:
   # [restart]
   # jwt_end_user_jwks_refresh_seconds: 300.0
 
+  # `on`: a bot that sends a DPoP proof to /oauth/token gets a token bound to its key
+  # (RFC 9449); `off` binds no new token (a bound one still needs its proof). [live]
+  # auth_sender_constrained_tokens: "off"
+
+  # Transmitters whose session-revoked events end a person's earlier tokens: JSON or
+  # base64 {issuer: {"jwks_url", "audience", "orgs"}}. Empty: /v1/auth/security-events
+  # answers 404. [restart]
+  # auth_security_event_transmitters_json: ""
+
   # Kill switch for restricted namespaces. True requires a token naming the namespace
   # and a live direct grant, except registered-repository viewer reads by a token that
   # wields platform_admin (docs/architecture/security.md, who wields platform_admin).
@@ -1309,9 +1318,10 @@ settings:
   # policy_namespace_rows_ttl_seconds: 300
 
   # Lets bots registered with delegation consented ask people for consent to read as
-  # them, and records each approval. No endpoint exchanges an approval's code for a
-  # token, so a bot reads with its own roles. Off: no consent link is issued and no
-  # approval is recorded. [live]
+  # them, records each approval and issues the tokens it allows. Off: no consent link is
+  # issued, no approval is recorded, no delegation token is issued and every one already
+  # issued is refused. Turn it on once every replica runs a build that serves the
+  # authorization page. [live]
   # auth_delegation_enabled: false
 
   # Days a consent lasts from its approval. [live]
@@ -1319,6 +1329,15 @@ settings:
 
   # Seconds a consent link can be opened; a stale link records nothing. [live]
   # auth_delegation_link_ttl_s: 600
+
+  # Seconds a delegation access token lives; the bot exchanges again for the next one.
+  # [live]
+  # auth_delegation_token_ttl_s: 300
+
+  # Days before a consent expires that the token exchange and whoami carry a renewal
+  # link, which the bot shows the person, at most half of auth_delegation_max_days; 0
+  # sends none. [live]
+  # auth_delegation_renew_notice_days: 7
 
   # --- timeouts, budgets and caches ---
 
@@ -1386,6 +1405,11 @@ settings:
   # Seconds an answer's first model call waits, at most, for the answer writing the same
   # prompt prefix to the provider's cache to begin its response; 0 sends at once. [live]
   # assistant_prompt_cache_wait_s: 10.0
+
+  # Seconds a completed answer's turn key keeps refusing a repeat of its question, at
+  # most the idempotency store's 24 h row lifetime, so its marker expires with the row.
+  # [live]
+  # assistant_turn_key_window_s: 3600
 
   # The online answer judge's input token budget, which its fingerprint names
   # (`answer_judge.fingerprint_in_force`). [live]
@@ -4481,6 +4505,10 @@ settings:
   # least live_registration_recheck_s. [live]
   # live_registration_check_max_age_s: 7200
 
+  # Distinct values of one admin-selected column that join its table's schema card. A
+  # column with more is left out of the index. Zero turns the value index off. [live]
+  # live_value_index_max_values: 1000
+
   # The operator's settings profile a live ClickHouse registration's user must have
   # enabled, else its checklist refuses it. Empty = none. [restart]
   # ch_profile_live: ""
@@ -4499,6 +4527,11 @@ settings:
   # Cosine similarity a catalogue card's line needs to be a loom_search hit; a card
   # whose name the query names exactly is served whatever its similarity. [live]
   # mcp_loom_search_catalog_min_similarity: 0.3
+
+  # The most a caller's own catalogue card reads of the last 30 days lift a card, as a
+  # share of the best score, among the 20 after the exact names, which stay first. 0 =
+  # off. [live]
+  # search_catalog_usage_prior_weight: 0.0
 
   # loom_search's profile leg: sections the words missed pass by cosine against
   # `label\nvalue` at this hard floor. 0 = lexical only. [restart]
@@ -6166,9 +6199,19 @@ settings:
 
   # Read receipts in loom.read_receipts: one row per memory row, document chunk or
   # namespace's skill a read's answer carried, with the revision the read held (version
-  # and hash, never content or query text). Off stops new rows; stored ones expire by
-  # the table's TTL. [live]
+  # and hash, never content or query text). Off stops new rows, except those of a read
+  # `audit_reads_required` covers; stored ones expire by the table's TTL. [live]
   # read_receipts_enabled: true
+
+  # Which reads commit their receipts before the reply, and are refused when they
+  # cannot: "off" (none), "bots" (a read a bot makes or is behind) or "all" (every read
+  # with a token). [live]
+  # audit_reads_required: "off"
+
+  # Milliseconds a covered read's receipts wait in ClickHouse's shared async-insert
+  # buffer: lower adds less latency and writes more parts (at most 1000 / this value a
+  # second). [live]
+  # audit_receipt_commit_ms: 50
 
   # Cosine floor: hits below it are dropped as noise (ANN always returns top_k). The
   # backstop when rerank is bypassed or fails. [restart]
@@ -6876,6 +6919,10 @@ settings:
   # bucket's size; a trusted caller draws none. [live]
   # ratelimit_subject_fraction: 1.0
 
+  # On a rate limiter error: refuse (503 rate_limiter_unavailable), admit_interactive (a
+  # person's own interactive reads) or admit (every call). [live]
+  # ratelimit_on_error: "refuse"
+
   # Share rate buckets across one server's web workers via a memory-mapped file, so a
   # keep-alive client pinned to one worker sees the full rate. auto = when web_workers >
   # 1; on = always; off = per-process buckets whose rate is divided by replicas ×
@@ -6998,8 +7045,8 @@ settings:
   # budget_spend_cache_seconds: 60.0
 
   # Seconds the last read still answers a check that goes ahead uncapped when its read
-  # fails (a request's paid call) while the next reads fail; at least
-  # budget_spend_cache_seconds. [live]
+  # fails (a request's paid call), and a bot's daily cost quota, while the next reads
+  # run or fail; at least budget_spend_cache_seconds. [live]
   # budget_spend_stale_seconds: 600.0
 
   # True: reads call no LLM (ask synthesis: 409), skip the spelling-fix and
@@ -7649,7 +7696,11 @@ settings:
   # rows from, so a page should end well inside pg_commit_lock_timeout_ms, which a
   # commit queued behind a migration's ALTER waits. A memory with more revisions is a
   # page of its own, and a user page also scans the consolidated heads of those
-  # namespaces. [live]
+  # namespaces. It also bounds a page of a user erasure's verifier rewrite
+  # (`pg_verified_by.scrub`): the heads of any writer, and as many commits, that one
+  # transaction rewrites while holding those heads' locks, so a commit of one of them
+  # waits for that page, and each page is followed by a wait for the publishers that may
+  # still send a row it rewrote. [live]
   # pg_erasure_page_rows: 2000
 
   # --- timeouts, budgets and caches ---

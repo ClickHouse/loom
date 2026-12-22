@@ -11,12 +11,15 @@ The row is written by the op, over what its answer carries, so a hit the op trim
 transcript row a context pack drops, an item past a section budget) is never counted. The
 op's handler is wrapped where the op is declared; a handler another op calls directly
 records nothing of its own. Not written: a `memory.search` sent with `auto_touch: false`
-or a `memory.ask` with `reinforce: false` (evaluation reads), a key lookup (`memory.get`,
-`memory.bulk_get`, `memory.list`: the agent names the key it reads), a read by the
-dashboard or the assistant (a person inspecting), and a measurement read (a bench label,
-or the `*` / `-` agent with no named consumer behind it, as
-`recall_credit.is_measurement_read` says). The code plane's reads that annotate code with
-the memories naming it (code.review_brief, lesson notes) are not memory recalls.
+or a `memory.ask` with `reinforce: false` (evaluation reads), a call that continues a cut
+answer (it names a position earlier pages served, `read_envelope.continues`, or it is a
+`memory.search` page of the hits a reply budget cut: the first page wrote every key of
+the answer), a key lookup (`memory.get`, `memory.bulk_get`, `memory.list`: the agent
+names the key it reads), a read by the dashboard or the assistant (a person inspecting),
+and a measurement read (a bench label, or the `*` / `-` agent with no named consumer
+behind it, as `recall_credit.is_measurement_read` says). The code plane's reads that
+annotate code with the memories naming it (code.review_brief, lesson notes) are not memory
+recalls.
 """
 
 from __future__ import annotations
@@ -28,6 +31,7 @@ from datetime import date, timedelta
 from typing import Any, Protocol
 
 from server.core.datetimes import naive_utc_now
+from server.core.read_envelope import continues
 from server.identity.app.request_scope import request_scope
 from server.memory.app import after_write, recall_credit
 from server.memory.domain.context_layout import STACK_ROW_LAYERS
@@ -114,6 +118,9 @@ def records_served[I: _AgentRead, O](
             # Through `__wrapped__` (the handler, set by functools.wraps), so a test can
             # stand in the answer of a registered op and check what the op records.
             out = await handle.__wrapped__(input)
+            if continues(input):
+                # A later page of a cut answer: the first page wrote every key of it.
+                return out
             try:
                 keys = keys_of(input, out)
                 if keys:
@@ -136,8 +143,9 @@ def _hit_keys(hits: Iterable[Any], namespace: str) -> Keys:
 
 def search_keys(input: Any, out: Any) -> Keys:
     """memory.search: the hits served, the taken-up ones with them, unless the caller
-    asked for no usage."""
-    if not input.auto_touch:
+    asked for no usage or the answer is a page of the hits a reply budget cut from an
+    earlier one (`_reply_cut`), whose call wrote every key of its answer."""
+    if not input.auto_touch or getattr(out, "_reply_cut", False):
         return []
     return _hit_keys([*out.results, *getattr(out, "taken_up_results", ())], input.namespace)
 

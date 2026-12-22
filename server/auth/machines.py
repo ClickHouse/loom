@@ -25,8 +25,6 @@ ClickHouse table.
 
 from __future__ import annotations
 
-import base64
-import hashlib
 import json
 import logging
 import time
@@ -37,6 +35,7 @@ import httpx
 import jwt
 
 from server.auth import bot_flags, pg_machines
+from server.auth.dpop import thumbprint
 from server.auth.keyring import MIN_RSA_BITS
 from server.core import governance_journal, mode_steps, pg, pg_registry, star_patterns
 from server.core.ch import get_client, own_write_reads
@@ -57,9 +56,13 @@ _PLATFORM_ADMIN_MIGRATION = 76  # schemas/migrations/076_machine_platform_admin.
 ACCESS_TOKEN_MIGRATION = 77  # schemas/migrations/077_machine_access_token_ttl.sql
 ASSERTION_TYPE = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer"
 TOKEN_EXCHANGE = "urn:ietf:params:oauth:grant-type:token-exchange"
-SUBJECT_TOKEN_TYPES = frozenset(
-    {"urn:ietf:params:oauth:token-type:jwt", "urn:ietf:params:oauth:token-type:id_token"}
-)
+# RFC 8693 token types: a JWT (a workload's token, a delegating bot's key proof), an OIDC
+# ID token, a delegating bot's refresh grant, and the access token an exchange answers.
+JWT_TOKEN_TYPE = "urn:ietf:params:oauth:token-type:jwt"
+REFRESH_TOKEN_TYPE = "urn:ietf:params:oauth:token-type:refresh_token"
+ACCESS_TOKEN_TYPE = "urn:ietf:params:oauth:token-type:access_token"
+# What a workload's exchange takes as its subject token.
+SUBJECT_TOKEN_TYPES = frozenset({JWT_TOKEN_TYPE, "urn:ietf:params:oauth:token-type:id_token"})
 KEY_ALGORITHMS = frozenset({"ES256", "RS256", "EdDSA"})
 _WORKLOAD_ALGORITHMS = ["RS256", "ES256"]
 _ASSERTION_MAX_S = 300  # an assertion is made for one request, not kept
@@ -150,16 +153,21 @@ FLEET_CACHE_S = 30.0  # not a setting: how long a process may lag the end of a r
 _fleet: TtlCache[int, bool] = TtlCache(FLEET_CACHE_S, name="auth.fleet_at", maxsize=64)
 
 
-async def fleet_at_cached(migration: int) -> bool:
-    """`fleet_at`, kept `FLEET_CACHE_S` per migration in this process. A fleet that cannot
-    be read answers False and is kept for no later call."""
+async def fleet_state_cached(migration: int) -> bool | None:
+    """`fleet_state`, a True or False answer kept `FLEET_CACHE_S` per migration in this
+    process; None, a fleet that cannot be read, is kept for no later call."""
     ready = _fleet.get(migration, MISS)
     if ready is MISS:
         ready = await fleet_state(get_client(), migration)
-        if ready is None:
-            return False
-        _fleet.put(migration, ready)
-    return bool(ready)
+        if ready is not None:
+            _fleet.put(migration, ready)
+    return ready
+
+
+async def fleet_at_cached(migration: int) -> bool:
+    """`fleet_at`, kept `FLEET_CACHE_S` per migration in this process. A fleet that cannot
+    be read answers False and is kept for no later call."""
+    return await fleet_state_cached(migration) is True
 
 
 async def require_fleet(ch: Any, migration: int) -> None:
@@ -170,11 +178,15 @@ async def require_fleet(ch: Any, migration: int) -> None:
 
 
 class Refused(Exception):
-    """A proof Loom does not accept; `error` is the OAuth error code."""
+    """A proof Loom does not accept; `error` is the OAuth error code, and `extra` the
+    fields the answer carries beside it, each a string the server built."""
 
-    def __init__(self, error: str, description: str = "") -> None:
+    def __init__(
+        self, error: str, description: str = "", *, extra: dict[str, str] | None = None
+    ) -> None:
         super().__init__(description or error)
         self.error, self.description = error, description
+        self.extra = extra or {}
 
 
 # The token subject of a machine identity: `sa:<name>`, its agents' `sa:<name>:<agent>`.
@@ -638,14 +650,6 @@ async def _copy_page(ch: _CHClient, after: str | None, limit: int) -> list[dict[
     )
 
 
-# The members an RFC 7638 thumbprint hashes, per key type.
-_THUMBPRINT_MEMBERS = {
-    "EC": ("crv", "kty", "x", "y"),
-    "RSA": ("e", "kty", "n"),
-    "OKP": ("crv", "kty", "x"),
-}
-
-
 def public_jwks(public_pem: bytes) -> str:
     """A JWKS holding one public key (PEM: P-256, RSA of 2048 bits or more, or
     Ed25519), with its algorithm and its RFC 7638 thumbprint as `kid`."""
@@ -662,10 +666,7 @@ def public_jwks(public_pem: bytes) -> str:
         jwk, alg = OKPAlgorithm.to_jwk(key, as_dict=True), "EdDSA"
     else:
         raise ValueError("use a P-256, Ed25519 or RSA (2048 bits or more) public key")
-    members = _THUMBPRINT_MEMBERS[jwk["kty"]]
-    canonical = json.dumps({m: jwk[m] for m in members}, separators=(",", ":"), sort_keys=True)
-    kid = base64.urlsafe_b64encode(hashlib.sha256(canonical.encode()).digest()).rstrip(b"=")
-    return json.dumps({"keys": [{**jwk, "alg": alg, "use": "sig", "kid": kid.decode()}]})
+    return json.dumps({"keys": [{**jwk, "alg": alg, "use": "sig", "kid": thumbprint(jwk)}]})
 
 
 def generate_key() -> tuple[bytes, bytes]:

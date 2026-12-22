@@ -5,8 +5,8 @@ from __future__ import annotations
 import gc
 import sys
 import time
-from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from collections.abc import AsyncIterator, Callable, Iterator
+from contextlib import asynccontextmanager, contextmanager
 from typing import Any
 
 from server.code.domain.index.repos import RepoConfig
@@ -16,6 +16,18 @@ def git_config(env: dict[str, str]) -> dict[str, str]:
     """The `-c key=value` pairs an environment hands git (`GIT_CONFIG_KEY_i`)."""
     n = int(env.get("GIT_CONFIG_COUNT", "0"))
     return {env[f"GIT_CONFIG_KEY_{i}"]: env[f"GIT_CONFIG_VALUE_{i}"] for i in range(n)}
+
+
+def free_leases(monkeypatch: Any) -> None:
+    """Every `leases.cluster_lease` held at once, with no lease store: for a command that
+    takes the entry's refresh lease, such as `loom code backfill`, on stubbed stores."""
+    from server.core import leases
+
+    @asynccontextmanager
+    async def held(*_a: Any, **_k: Any) -> AsyncIterator[None]:
+        yield None
+
+    monkeypatch.setattr(leases, "cluster_lease", held)
 
 
 def repo_config(**overrides: Any) -> RepoConfig:

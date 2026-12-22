@@ -939,7 +939,8 @@ async def handle_namespace_list_mine(
     directory ties to it (`server.auth.aliases`: a person's login handle and
     verified email are one principal, as the read gate counts them). Also auto-claims
     `personal-<sub>` if it doesn't yet exist — the dashboard calls this on
-    load, so the personal namespace lazily-creates on first visit.
+    load, so the personal namespace lazily-creates on first visit. A delegation token
+    lists only the namespaces its role map names, never the rest of the person's.
     """
     from server.auth.aliases import subject_aliases
     from server.code.domain.index.repos import derived_once
@@ -968,6 +969,11 @@ async def handle_namespace_list_mine(
     # nothing to complete either.
     owner = caller if auth is not None else ""
     fetched = await _membership_rows(ch, input.org, subjects, owner=owner)
+    if auth is not None and auth.act:
+        # A delegation token learns of the person's account only what its consent and its
+        # bot's roles bound: the namespaces its role map names. Its claim-only rows below
+        # are the map's own names, and inherited rows are only a client token's.
+        fetched = [r for r in fetched if auth.effective_role(input.org, r["namespace"]) is not None]
     owned_rows = [r for r in fetched if r.get("owned")]
     grant_rows = _one_per_namespace([r for r in fetched if not r.get("owned")])
     # the configured kinds, and each grant a token inherits when `_inherited_rows` asks

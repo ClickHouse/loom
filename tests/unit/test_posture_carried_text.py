@@ -7,6 +7,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
+from collections.abc import Callable
 from datetime import datetime
 from types import SimpleNamespace
 from typing import Any
@@ -182,12 +184,73 @@ class _Index:
         return None
 
 
+class _Table(_Index):
+    """The vector table of a tracker the embed pass has not filled."""
+
+    async def namespace_stats(self, org: str, ns: str) -> dict[str, int]:
+        return {"live": 0}
+
+
+class _NoCursor:
+    """The embed pass never ran: no catch-up."""
+
+    async def get(self, org: str, ns: str, kind: str) -> None:
+        return None
+
+
+class _Tracker:
+    """Pull request 7 of a tracker, its title naming the tracker, and the one issue its
+    lexical leg finds; its vector table holds no row."""
+
+    async def similar_item(self, org: str, ns: str, number: int) -> dict[str, Any]:
+        return {"kind": "pr", "number": number, "title": f"crash in {ns}", "body": "the trace"}
+
+    async def token_stats(self, org: str, ns: str) -> dict[str, Any]:
+        return {}
+
+    async def similar_lexical(self, org: str, ns: str, *, kind: str, **_: Any) -> list[dict]:
+        if kind != "issue":
+            return []
+        title = f"a crash in {ns}"
+        return [{"kind": "issue", "number": 3, "source_id": f"{ns}#3", "title": title, "bm25": 1.0}]
+
+    async def similar_vector_local(self, *args: Any, **kwargs: Any) -> list[dict[str, Any]]:
+        return []
+
+
+def _wire_trackers(monkeypatch: pytest.MonkeyPatch, linked: dict[str, list[str]]) -> None:
+    """tracker.similar through its legs over `_Tracker` sources, nothing stored in the
+    vector table and no catch-up: a search of a code namespace in `linked` reads its
+    trackers, the first one bound to it."""
+    from server.tracker.app import binding, embed_index, similar
+    from server.tracker.app import source as tsource
+
+    async def bound(org: str, ns: str, *, hides_answer: bool = True) -> str:
+        return linked[ns][0] if linked.get(ns) else ""
+
+    async def readable(org: str, ns: str, *, hides_answer: bool = True) -> list[str]:
+        return list(linked.get(ns, []))
+
+    monkeypatch.setattr(binding, "authorized_tracker_namespace", bound)
+    monkeypatch.setattr(binding, "authorized_tracker_namespaces", readable)
+    monkeypatch.setattr(tsource, "tracker_source", lambda org, ns: _Tracker())
+    monkeypatch.setattr(similar, "_embed_repo", lambda: _Table())
+    monkeypatch.setattr(embed_index, "cursor_state", lambda: _NoCursor())
+
+
+def _vector_dropped(notes: list[str]) -> bool:
+    """Whether the notes name the vector leg left out for a call held unsent."""
+    return any(
+        n.startswith("tracker: vector_leg_dropped (MODEL_ENDPOINT_INSECURE: ") for n in notes
+    )
+
+
 async def test_the_tracker_catch_up_is_judged_by_the_tracker_it_embeds(
-    embedder, sent, monkeypatch
+    embedder, sent, monkeypatch, caplog
 ) -> None:
     """tracker.similar's and the duplicate check's vector leg embeds the items changed
     since the pass, which a code namespace's binding makes another tracker than the
-    request's namespace; held, the table's answer stands."""
+    request's namespace; held, the table's answer stands, with no log line of its own."""
     from server.tracker.app import embed_index, similar
 
     class _Cursor:
@@ -196,9 +259,13 @@ async def test_the_tracker_catch_up_is_judged_by_the_tracker_it_embeds(
 
     monkeypatch.setattr(embed_index, "cursor_state", lambda: _Cursor())
     with customer.for_org(ORG, namespace="code-open"), degradations.unit():
-        held = await similar._vector_catch_up(_Changed(), _Index(), ORG, "secret", kinds=["issue"])
+        with caplog.at_level(logging.INFO, logger=similar.logger.name):
+            held = await similar._vector_catch_up(
+                _Changed(), _Index(), ORG, "secret", kinds=["issue"]
+            )
         assert (held.status, held.embedded, sent) == ("tracker_unavailable", 0, [])
         assert _held_note("tracker: vector_fresh_dropped")
+        assert [r for r in caplog.records if r.name == similar.logger.name] == []
         went = await similar._vector_catch_up(_Changed(), _Index(), ORG, "qa-open", kinds=["issue"])
     assert (went.status, went.embedded) == ("served", 1)
     assert _texts(sent) == ["crash in qa-open\nthe trace"]
@@ -206,8 +273,8 @@ async def test_the_tracker_catch_up_is_judged_by_the_tracker_it_embeds(
 
 async def test_a_tracker_items_text_is_judged_by_its_tracker(embedder, sent) -> None:
     """The vector leg's query is the item's own text when the table holds no vector for
-    it; a pasted text is the caller's. A hold is the request's answer, as for a
-    restricted tracker addressed directly (`customer.HOLDS`)."""
+    it; a pasted text is the caller's. A held query raises to the leg, which is left out
+    (the searches below)."""
     from server.tracker.app import similar
 
     item = {"kind": "issue", "body": "the trace"}
@@ -230,44 +297,35 @@ async def test_linked_trackers_are_searched_judged_by_the_first_trackers_item(
     embedder, sent, monkeypatch
 ) -> None:
     """A search of a repository's linked trackers by issue number searches the others by
-    the first tracker's item text."""
-    from server.tracker.api.models import TrackerSimilarInput, TrackerSimilarOutput
-    from server.tracker.app import common, similar
-    from server.tracker.app import source as tsource
+    the first tracker's item text. A restricted first tracker holds every tracker's
+    vector leg, which is left out: each tracker answers by its lexical leg."""
+    from server.tracker.api.models import TrackerSimilarInput
+    from server.tracker.app import similar
 
-    trackers: list[str] = []
-
-    async def linked(org: str, namespace: str) -> list[str]:
-        return trackers
-
-    class _First:
-        async def similar_item(self, org: str, ns: str, number: int) -> dict[str, Any]:
-            return {"title": f"crash in {ns}", "body": "the trace"}
-
-    async def one(input: Any) -> TrackerSimilarOutput:  # each tracker's vector leg
-        if input.namespace != trackers[0]:
-            await similar._vector_query(_Index(), input, SimpleNamespace(number=0, title=""), None)
-        return TrackerSimilarOutput()
-
-    monkeypatch.setattr(common, "linked_trackers", linked)
-    monkeypatch.setattr(tsource, "tracker_source", lambda org, ns: _First())
-    monkeypatch.setattr(similar, "_similar_one", one)
-    asked = TrackerSimilarInput(org=ORG, namespace="code-open", issue_number=7)
+    linked: dict[str, list[str]] = {}
+    _wire_trackers(monkeypatch, linked)
+    asked = TrackerSimilarInput(
+        org=ORG, namespace="code-open", issue_number=7, legs=["lexical", "vector"]
+    )
+    with customer.for_org(ORG, namespace="code-open"), degradations.unit():
+        linked["code-open"] = ["secret", "qa-open"]
+        held = await similar.handle_tracker_similar(asked)
+        assert sent == [] and _vector_dropped(degradations.current())
+    assert (held.namespaces, held.legs["vector"]) == (["secret", "qa-open"], "tracker_unavailable")
+    assert {it["title"] for it in held.items} == {"a crash in secret", "a crash in qa-open"}
     with customer.for_org(ORG, namespace="code-open"):
-        trackers[:] = ["secret", "qa-open"]
-        with pytest.raises(ModelEndpointInsecure):
-            await similar.handle_tracker_similar(asked)
-        assert sent == []
-        trackers[:] = ["qa-first", "qa-open"]
+        linked["code-open"] = ["qa-first", "qa-open"]
         await similar.handle_tracker_similar(asked)
-    assert _texts(sent) == ["\ncrash in qa-first\nthe trace"]
+    # the first tracker's own query, then the other's by the first's item text
+    assert _texts(sent) == ["crash in qa-first\nthe trace", "\ncrash in qa-first\nthe trace"]
 
 
 async def test_a_bisect_embeds_the_trackers_issue_text_judged_by_the_tracker(
     embedder, sent, monkeypatch
 ) -> None:
     """code.bisect_candidates given only an issue number ranks the window by the issue's
-    text, read from the bound tracker; text the caller sends is the caller's."""
+    text, read from the bound tracker; text the caller sends is the caller's. Held, the
+    window is read and ranks without its vector leg."""
     from server.code.app import bisect
 
     class _Window:
@@ -298,21 +356,22 @@ async def test_a_bisect_embeds_the_trackers_issue_text_judged_by_the_tracker(
         )
         return await task
 
-    with customer.for_org(ORG, namespace="code-open"):
-        with pytest.raises(ModelEndpointInsecure):
-            await prefetch("secret")
+    with customer.for_org(ORG, namespace="code-open"), degradations.unit():
+        assert await prefetch("secret") == ({1: {"pr_number": 1, "title": "a change"}}, [], "")
         assert sent == []
+        assert _held_note("embedder: fusion_vector_leg_dropped")
         await prefetch("secret", "my report")
         await prefetch("qa-open")
     assert _texts(sent) == ["my report", "the issue of qa-open"]
 
 
 async def test_a_bisect_rerank_is_judged_by_the_tracker_and_keeps_the_fused_order(
-    sent, monkeypatch
+    sent, monkeypatch, caplog
 ) -> None:
-    """The rerank's prompt holds the tracker's PRs; held, the fused order stands."""
+    """The rerank's prompt holds the tracker's PRs; held, the fused order stands, with no
+    log line of its own."""
     import server.llm.client as llm_client
-    from server.code.app import bisect
+    from server.code.app import bisect, bisect_fusion
     from server.tracker.domain import bisect as bi
 
     monkeypatch.setattr(
@@ -338,9 +397,11 @@ async def test_a_bisect_rerank_is_judged_by_the_tracker_and_keeps_the_fused_orde
         )
 
     with customer.for_org(ORG, namespace="code-open"), degradations.unit():
-        assert await second("secret") == (pool, {"status": "failed", "trigger": "asked"})
+        with caplog.at_level(logging.INFO, logger=bisect_fusion.logger.name):
+            assert await second("secret") == (pool, {"status": "failed", "trigger": "asked"})
         assert sent == []
         assert _held_note("llm: bisect_rerank_skipped")
+        assert [r for r in caplog.records if r.name == bisect_fusion.logger.name] == []
         await second("qa-open")
     assert len(sent) == 1
 
@@ -488,17 +549,21 @@ async def test_a_bisect_holds_its_rerank_over_a_restricted_linked_trackers_prs(
     assert len(_prompts(sent)) == 1
 
 
-async def test_a_bisect_of_a_restricted_trackers_issue_with_no_text_is_held(
+async def test_a_bisect_of_a_restricted_trackers_issue_with_no_text_ranks_without_its_vector(
     bisect_op, sent
 ) -> None:
     """Through the handler: given an issue number and no text, the report the fusion embeds
-    is the bound tracker's issue text. A restricted tracker holds the request (503
-    MODEL_ENDPOINT_INSECURE) with nothing sent; the caller's own text, or an ordinary
-    tracker's issue, is embedded."""
+    is the bound tracker's issue text. A restricted tracker holds the embedding with
+    nothing sent, and the request answers from the scan (the window here is empty),
+    naming the vector leg it left out; the caller's own text, or an ordinary tracker's
+    issue, is embedded."""
     bisect_op.bound = "secret"
-    with pytest.raises(ModelEndpointInsecure):
-        await bisect_op.run()
+    degradations.begin()
+    held = await bisect_op.run()
+    assert [c["pr_number"] for c in held.candidates] == [700]
     assert sent == []
+    dropped = "embedder: fusion_vector_leg_dropped (MODEL_ENDPOINT_INSECURE: "
+    assert any(note.startswith(dropped) for note in degradations.current())
     await bisect_op.run(text="my report")
     bisect_op.bound = "qa-open"
     await bisect_op.run()
@@ -534,7 +599,8 @@ async def test_a_bisects_wider_window_embeds_the_issue_text_judged_by_the_tracke
     embedder, sent, monkeypatch
 ) -> None:
     """A weak fused top reads a wider window and embeds the report again: the tracker's
-    issue text there too when the caller sent none."""
+    issue text there too when the caller sent none. Held, the wider window joins without
+    its vector leg."""
     import server.llm.client as llm_client
     from server.code.app import bisect
     from server.tracker.domain import bisect as bi
@@ -567,10 +633,15 @@ async def test_a_bisects_wider_window_embeds_the_issue_text_judged_by_the_tracke
             pool_scope=[(ORG, tracker)],
         )
 
+    with customer.for_org(ORG, namespace="code-open"), degradations.unit():
+        ranked, rerank = await second("secret")
+        assert sent == [] and rerank["status"] == "failed"  # the rerank is held as well
+        assert [c.pr_number for c in ranked] == [1, 2]
+        assert {note.split(" (")[0] for note in degradations.current()} == {
+            "embedder: fusion_vector_leg_dropped",
+            "llm: bisect_rerank_skipped",
+        }
     with customer.for_org(ORG, namespace="code-open"):
-        with pytest.raises(ModelEndpointInsecure):
-            await second("secret")
-        assert sent == []
         await second("secret", "my report")  # its rerank is held and keeps the fused order
         await second("qa-open")
     assert _texts(sent) == ["my report", "the issue of qa-open"]
@@ -1417,126 +1488,75 @@ async def test_what_a_tool_request_notes_reaches_its_receipt_through_the_mcp_tra
     assert (second.quoted, second.quoted_records) == (frozenset(), frozenset())
 
 
-def test_a_held_call_answers_503_over_http(embedder, sent, monkeypatch) -> None:
-    """Over the HTTP transport, a request whose model call is held answers 503
-    MODEL_ENDPOINT_INSECURE and sends nothing: tracker.similar of a repository's linked
-    trackers by issue number, the first tracker restricted."""
+def _similar_over_http(monkeypatch: pytest.MonkeyPatch) -> Callable[[dict[str, Any]], Any]:
+    """tracker.similar on the HTTP transport, posted by `alice` of ORG."""
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
 
-    from server.tracker.api.models import TrackerSimilarOutput
     from server.tracker.api.ops import tracker_similar
-    from server.tracker.app import common, similar
-    from server.tracker.app import source as tsource
     from server.transport import http as http_mod
     from tests.unit.mcp_probe import serve_probe
 
-    trackers: list[str] = []
-
-    async def linked(org: str, namespace: str) -> list[str]:
-        return trackers
-
-    class _First:
-        async def similar_item(self, org: str, ns: str, number: int) -> dict[str, Any]:
-            return {"title": f"crash in {ns}", "body": "the trace"}
-
-    async def one(input: Any) -> TrackerSimilarOutput:  # each tracker's vector leg
-        if input.namespace != trackers[0]:
-            await similar._vector_query(_Index(), input, SimpleNamespace(number=0, title=""), None)
-        return TrackerSimilarOutput()
-
-    monkeypatch.setattr(common, "linked_trackers", linked)
-    monkeypatch.setattr(tsource, "tracker_source", lambda org, ns: _First())
-    monkeypatch.setattr(similar, "_similar_one", one)
     serve_probe(monkeypatch)
     monkeypatch.setattr(http_mod, "ALL_OPERATIONS", [tracker_similar])
     app = FastAPI()
     app.include_router(http_mod.build_router())
 
-    def similar_to_7() -> httpx.Response:
-        return TestClient(app).post(
-            "/v1/tracker.similar",
-            json={"namespace": "n", "issue_number": 7},
-            headers={"Authorization": "Bearer alice"},
-        )
+    def post(body: dict[str, Any]) -> httpx.Response:
+        auth = {"Authorization": "Bearer alice"}
+        return TestClient(app).post("/v1/tracker.similar", json=body, headers=auth)
 
-    trackers[:] = ["secret", "qa-open"]
-    held = similar_to_7()
-    assert held.status_code == 503, held.text
-    assert held.json()["detail"]["code"] == "MODEL_ENDPOINT_INSECURE"
-    assert sent == []
-    trackers[:] = ["qa-first", "qa-open"]
-    assert similar_to_7().status_code == 200
-    assert _texts(sent) == ["\ncrash in qa-first\nthe trace"]
+    return post
 
 
-def test_a_single_trackers_vector_leg_held_answers_503_over_http(
+def test_a_linked_trackers_search_held_answers_without_its_vector_leg_over_http(
     embedder, sent, monkeypatch
 ) -> None:
-    """tracker.similar of a repository bound to one tracker, through the real op, its legs
-    and its vector leg: the query is the item's own text, the tracker's, so a restricted
-    tracker holds the embedding inside the vector leg, and the hold passes the leg's guard
-    and the legs' gather to answer 503 MODEL_ENDPOINT_INSECURE with nothing sent."""
-    from fastapi import FastAPI
-    from fastapi.testclient import TestClient
+    """Over the HTTP transport, tracker.similar of a repository's linked trackers by issue
+    number, the first tracker restricted: each tracker's vector leg is held with nothing
+    sent, and the request answers 200 from the trackers' lexical legs, `degraded` naming
+    the vector leg left out and `legs` reading it `tracker_unavailable`."""
+    linked = {"n": ["secret", "qa-open"]}
+    _wire_trackers(monkeypatch, linked)
+    post = _similar_over_http(monkeypatch)
+    asked = {"namespace": "n", "issue_number": 7, "legs": ["lexical", "vector"]}
+    held = post(asked)
+    assert held.status_code == 200, held.text
+    assert sent == [] and _vector_dropped(held.json()["degraded"])
+    assert held.json()["legs"]["vector"] == "tracker_unavailable"
+    titles = {it["title"] for it in held.json()["items"]}
+    assert titles == {"a crash in secret", "a crash in qa-open"}
+    linked["n"] = ["qa-first", "qa-open"]
+    assert post(asked).status_code == 200
+    assert _texts(sent) == ["crash in qa-first\nthe trace", "\ncrash in qa-first\nthe trace"]
 
-    from server.tracker.api.ops import tracker_similar
-    from server.tracker.app import binding, embed_index, similar
-    from server.tracker.app import source as tsource
-    from server.transport import http as http_mod
-    from tests.unit.mcp_probe import serve_probe
 
-    bound = {"n": "secret"}
-
-    async def primary(org: str, ns: str, *, hides_answer: bool = True) -> str:
-        return bound.get(ns, "")
-
-    async def linked(org: str, ns: str, *, hides_answer: bool = True) -> list[str]:
-        return [bound[ns]] if ns in bound else []
-
-    class _Tracker:
-        """Pull request 7 of the tracker, its title naming the tracker; no other rows."""
-
-        async def similar_item(self, org: str, ns: str, number: int) -> dict[str, Any]:
-            return {"kind": "pr", "number": number, "title": f"crash in {ns}", "body": "the trace"}
-
-        async def token_stats(self, org: str, ns: str) -> dict[str, Any]:
-            return {}
-
-        async def similar_vector_local(self, *args: Any, **kwargs: Any) -> list[dict[str, Any]]:
-            return []
-
-    class _Table(_Index):
-        async def namespace_stats(self, org: str, ns: str) -> dict[str, int]:
-            return {"live": 0}
-
-    class _NoCursor:  # the pass never ran: no catch-up
-        async def get(self, org: str, ns: str, kind: str) -> None:
-            return None
-
-    monkeypatch.setattr(binding, "authorized_tracker_namespace", primary)
-    monkeypatch.setattr(binding, "authorized_tracker_namespaces", linked)
-    monkeypatch.setattr(tsource, "tracker_source", lambda org, ns: _Tracker())
-    monkeypatch.setattr(similar, "_embed_repo", lambda: _Table())
-    monkeypatch.setattr(embed_index, "cursor_state", lambda: _NoCursor())
-    serve_probe(monkeypatch)
-    monkeypatch.setattr(http_mod, "ALL_OPERATIONS", [tracker_similar])
-    app = FastAPI()
-    app.include_router(http_mod.build_router())
-
-    def similar_to_7() -> httpx.Response:
-        return TestClient(app).post(
-            "/v1/tracker.similar",
-            json={"namespace": "n", "issue_number": 7, "legs": ["vector"]},
-            headers={"Authorization": "Bearer alice"},
-        )
-
-    held = similar_to_7()
-    assert held.status_code == 503, held.text
-    assert held.json()["detail"]["code"] == "MODEL_ENDPOINT_INSECURE"
-    assert sent == []
-    bound["n"] = "qa-open"
-    went = similar_to_7()
+def test_a_single_trackers_held_vector_leg_is_left_out_over_http(
+    embedder, sent, monkeypatch
+) -> None:
+    """tracker.similar of a repository bound to one tracker, through the real op and its
+    legs: the query is the item's own text, the tracker's, so a restricted tracker holds
+    the embedding inside the vector leg with nothing sent. The leg reads
+    `tracker_unavailable`, `degraded` names it, and the lexical leg answers; asked for the
+    vector leg alone, it answers no items and `tracker_unavailable`. An ordinary tracker's
+    item is embedded."""
+    linked = {"n": ["secret"]}
+    _wire_trackers(monkeypatch, linked)
+    post = _similar_over_http(monkeypatch)
+    asked = {"namespace": "n", "issue_number": 7, "legs": ["lexical", "vector"]}
+    held = post(asked)
+    assert held.status_code == 200, held.text
+    out = held.json()
+    assert sent == [] and _vector_dropped(out["degraded"])
+    assert (out["legs"]["lexical"], out["legs"]["vector"]) == ("served", "tracker_unavailable")
+    assert [it["title"] for it in out["items"]] == ["a crash in secret"]
+    assert not out["tracker_unavailable"]
+    alone = post({**asked, "legs": ["vector"]})
+    assert alone.status_code == 200, alone.text
+    assert sent == [] and _vector_dropped(alone.json()["degraded"])
+    assert (alone.json()["items"], alone.json()["tracker_unavailable"]) == ([], True)
+    linked["n"] = ["qa-open"]
+    went = post(asked)
     assert went.status_code == 200, went.text
     assert went.json()["legs"]["vector"] == "not_computed"
     assert _texts(sent) == ["crash in qa-open\nthe trace"]

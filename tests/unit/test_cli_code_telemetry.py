@@ -137,6 +137,32 @@ def test_a_failed_shutdown_is_one_line_with_no_traceback(cli_spans: Any, capsys:
     assert dict(span.attributes or {})["loom.cli.exit_code"] == 1
 
 
+def test_a_connect_that_finds_no_clickhouse_records_the_exit_the_command_returns(
+    cli_spans: Any, capsys: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`loom code ship` returns 75 when the connect before the run fails, and its log line
+    and root span say 75 too; a command that names no such exit exits 1."""
+    from server.cli import code_ship
+    from server.cli._ch import ClickHouseUnreachable
+    from server.core import ch
+
+    monkeypatch.setattr(ch.get_client(), "connect", AsyncMock(side_effect=OSError("refused")))
+    assert code_ship._cmd_ship(SimpleNamespace()) == code_ship.RETRY
+    err = capsys.readouterr().err
+    assert "loom code ship: ✗ could not connect to ClickHouse" in err
+    assert "cli.code.ship: exit 75" in err
+
+    async def _sub() -> int:
+        return 0
+
+    with pytest.raises(ClickHouseUnreachable):
+        code_run._run("backfill", _sub())
+    assert "cli.code.backfill: exit 1" in capsys.readouterr().err
+    exits = {s.name: dict(s.attributes or {}) for s in cli_spans.get_finished_spans()}
+    assert exits["cli.code.ship"]["loom.cli.exit_code"] == 75
+    assert exits["cli.code.backfill"]["loom.cli.exit_code"] == 1
+
+
 def test_cli_logging_goes_to_stderr_once(fresh_cli_logging: None) -> None:
     code_run._setup_cli_logging()
     code_run._setup_cli_logging()

@@ -13,7 +13,7 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from pathlib import Path
-from types import MappingProxyType
+from types import MappingProxyType, SimpleNamespace
 from typing import Any
 
 import aiohttp
@@ -22,10 +22,15 @@ import pytest
 from clickhouse_connect.driver.exceptions import DatabaseError, OperationalError
 
 from server.auth import authz, fail_closed, machines
+from server.auth.context import current_auth, current_auth_var
+from server.auth.jwt import AuthInfo
 from server.core import lease_writes, leases, request_work
 from server.core.datetimes import naive_utc_now_ms
 from server.core.errors import (
+    BackendUnavailableError,
     ErasureRunningError,
+    HoldsUnreadableError,
+    LegalHoldError,
     LoomServerError,
     NotFoundError,
     OverloadedError,
@@ -33,7 +38,9 @@ from server.core.errors import (
 )
 from server.core.listed_names import quoted_name, quoted_scope
 from server.core.secrets_at_rest import seal, unseal
-from server.knowledge.app import gaps
+from server.knowledge.app import address_copies, gaps, legal_holds, writes
+from server.knowledge.domain.legal_holds import HoldsUnreadable
+from server.knowledge.domain.sources import LIVE_CARDS_ACTOR
 from server.live.api.models_sources import (
     LiveSourceAddInput,
     LiveSourceListInput,
@@ -41,12 +48,14 @@ from server.live.api.models_sources import (
     LiveSourceRotateInput,
     LiveSourceRow,
 )
-from server.live.app import broker, checklist, engines, registrations
+from server.live.app import broker, cards, checklist, engines, registrations
 from server.live.app import sources as handlers
 from server.live.domain import checks
 from server.live.domain.model import LegFailure, Limits, SourceRow
 from server.live.store import remote_clickhouse, sources
 from server.live.store import specs as spec_store
+from server.memory.app.provenance import writer_actor
+from server.observability import audit
 from server.settings import settings
 from tests.fixtures.live.engine import Hang, ScriptedEngine
 from tests.fixtures.live.registrations import leg, operation, reach
@@ -77,6 +86,16 @@ class Store:
     race: Callable[[], Any] | None = None
     # The target's answers to the checklist's statements after the login.
     target: FakeTarget = field(default_factory=FakeTarget)
+    # The cards runs scheduled (with whether each refreshes the catalogue first), the names
+    # whose schema cards were retired, the namespaces whose catalogue index was refreshed,
+    # the cards a hold keeps, and the documents left under a name's card prefix with those
+    # of them a hold would keep.
+    refreshes: list[tuple[str, str, str]] = field(default_factory=list)
+    catalogue_refreshes: list[bool] = field(default_factory=list)
+    retired: list[str] = field(default_factory=list)
+    published: list[tuple[str, str]] = field(default_factory=list)
+    retirement: cards.Retirement = field(default_factory=cards.Retirement)
+    cards_left: cards.Retirement = field(default_factory=cards.Retirement)
 
     def newest(self, org: str, ns: str, name: str) -> dict[str, Any] | None:
         mine = [
@@ -144,6 +163,10 @@ class Store:
 
 
 _T = datetime(2026, 1, 2, 3, 4, 5)
+# The fixture fakes the retirement and the dry run's count; the tests of what a remove
+# retires, or would, run these.
+_RETIRE_REGISTRATION = cards.retire_registration
+_LEFT_UNDER = cards.left_under
 # The items a passing add runs: every one before the golden check.
 _READ_ONLY_ITEMS: tuple[checks.CheckCode, ...] = (
     "host",
@@ -261,6 +284,19 @@ def store(monkeypatch: pytest.MonkeyPatch) -> Iterator[Store]:
     async def row_reach(org: str, ns: str, role: Any = None) -> bool | None:
         return True
 
+    async def retire_registration(
+        org: str, ns: str, name: str, *, requester: str
+    ) -> cards.Retirement:
+        s.retired.append(name)
+        return s.retirement
+
+    async def left_under(org: str, ns: str, name: str) -> cards.Retirement:
+        return s.cards_left
+
+    def schedule_refresh(org: str, ns: str, name: str, *, catalogue: bool = False) -> None:
+        s.refreshes.append((org, ns, name))
+        s.catalogue_refreshes.append(catalogue)
+
     class NoSpecs:
         """The spec store's reads: no spec rows."""
 
@@ -289,6 +325,10 @@ def store(monkeypatch: pytest.MonkeyPatch) -> Iterator[Store]:
     monkeypatch.setattr(remote_clickhouse, "query", s.target.query)
     monkeypatch.setattr(authz, "row_reach", row_reach)
     monkeypatch.setattr(spec_store, "_default_client", NoSpecs)
+    monkeypatch.setattr(cards, "schedule_refresh", schedule_refresh)
+    monkeypatch.setattr(cards, "retire_registration", retire_registration)
+    monkeypatch.setattr(cards, "left_under", left_under)
+    monkeypatch.setattr(cards, "publish", lambda *where: s.published.append(where))
     yield s
 
 
@@ -736,13 +776,24 @@ async def test_readd_cannot_change_engine(store: Store, monkeypatch: pytest.Monk
 async def test_remove_dry_run_then_apply(store: Store, monkeypatch: pytest.MonkeyPatch) -> None:
     store.seed(active_spec="d2")
     store.operations[("acme", "team", "events", "d2")] = 2
+    store.cards_left = store.retirement = cards.Retirement(retired=3)
     dry = await handlers.handle_remove(_remove(apply=False))
     assert (dry.removed, dry.dry_run, dry.operations) == (True, True, 2)
-    assert dry.summary == "Removes events, its stored credential and its 2 operations."
-    assert len(store.rows) == 1
+    assert (dry.cards_retired, dry.cards_kept) == (3, 0)
+    assert dry.summary == (
+        "Removes events, its stored credential and its 2 operations. "
+        "Its cards would be retired from search."
+    )
+    assert len(store.rows) == 1 and store.retired == [] and store.published == []
     done = await handlers.handle_remove(_remove(apply=True))
-    assert (done.removed, done.dry_run) == (True, False)
-    assert done.summary == "Removed events, its stored credential and its 2 operations."
+    assert (done.removed, done.dry_run, done.cards_retired, done.cards_kept) == (True, False, 3, 0)
+    assert done.summary == (
+        "Removed events, its stored credential and its 2 operations. "
+        "Its cards were retired from search."
+    )
+    # The cards go before the tombstone, under the registration's cards claim, and the
+    # namespace's catalogue index is refreshed after it.
+    assert store.retired == ["events"] and store.published == [("acme", "team")]
     gone = store.rows[-1]
     assert (gone["deleted"], gone["credential_enc"], gone["check_state"]) == (1, "", "refused")
     assert {
@@ -754,23 +805,393 @@ async def test_remove_dry_run_then_apply(store: Store, monkeypatch: pytest.Monke
         for k, v in store.rows[0].items()
         if k not in ("deleted", "credential_enc", "check_state", "version", "updated_at")
     }
+    store.cards_left = store.retirement = cards.Retirement()
     missing = await handlers.handle_remove(_remove(apply=True))
-    assert (missing.removed, missing.operations) == (False, 0)
+    assert (missing.removed, missing.operations, missing.cards_retired) == (False, 0, 0)
     assert missing.summary == "No live source named events in team; nothing was removed."
+    nothing = await handlers.handle_remove(_remove(apply=False))
+    assert nothing.summary == "No live source named events in team; nothing was removed."
+    # Documents left under the name: the dry run says the applied remove retires them,
+    # and names those a hold would keep, as the applied remove does.
+    store.cards_left = cards.Retirement(retired=2)
+    left = await handlers.handle_remove(_remove(apply=False))
+    assert (left.removed, left.dry_run, left.cards_retired, left.cards_kept) == (False, True, 2, 0)
+    assert left.summary == (
+        "No live source named events in team; the schema cards left under its name would "
+        "be retired from search."
+    )
+    store.cards_left = cards.Retirement(retired=2, held=1)
+    some = await handlers.handle_remove(_remove(apply=False))
+    assert (some.removed, some.cards_retired, some.cards_kept) == (False, 2, 1)
+    assert some.summary == (
+        "No live source named events in team; the schema cards left under its name would "
+        "be retired from search, except 1 kept under a legal hold."
+    )
+    store.cards_left = cards.Retirement(held=2)
+    held = await handlers.handle_remove(_remove(apply=False))
+    assert (held.removed, held.cards_retired, held.cards_kept) == (False, 0, 2)
+    assert held.summary == (
+        "No live source named events in team; no schema card left under its name would be "
+        "retired from search: 2 kept under a legal hold."
+    )
+    store.cards_left = cards.Retirement(retired=1)
     store.seed(source_name="events", version=90, active_spec="d1")
     store.operations[("acme", "team", "events", "d1")] = 1
     one = await handlers.handle_remove(_remove(apply=False))
-    assert one.summary == "Removes events, its stored credential and its operation."
+    cards_said = " Its cards would be retired from search."
+    assert one.summary == "Removes events, its stored credential and its operation." + cards_said
     store.seed(source_name="events", version=91)
     assert (await handlers.handle_remove(_remove(apply=False))).summary == (
-        "Removes events and its stored credential."
+        "Removes events and its stored credential." + cards_said
     )
     store.seed(source_name="events", version=92, credential_enc="", active_spec="d1")
     assert (await handlers.handle_remove(_remove(apply=False))).summary == (
-        "Removes events and its operation."
+        "Removes events and its operation." + cards_said
     )
     store.seed(source_name="events", version=93, credential_enc="")
+    assert (await handlers.handle_remove(_remove(apply=False))).summary == (
+        "Removes events." + cards_said
+    )
+    # A source with no card, such as one never ready, gets no sentence of its cards.
+    store.cards_left = cards.Retirement()
     assert (await handlers.handle_remove(_remove(apply=False))).summary == "Removes events."
+    store.cards_left = cards.Retirement(held=2)
+    assert (await handlers.handle_remove(_remove(apply=False))).summary == (
+        "Removes events. None of its cards would be retired from search: 2 kept under a legal hold."
+    )
+
+
+async def test_an_applied_remove_names_the_cards_a_hold_keeps(store: Store) -> None:
+    store.seed(credential_enc="")
+    store.cards_left = cards.Retirement(retired=3, held=2)
+    dry = await handlers.handle_remove(_remove(apply=False))
+    assert (dry.removed, dry.dry_run, dry.cards_kept) == (True, True, 2)
+    assert dry.summary == (
+        "Removes events. Its cards would be retired from search, except 2 kept under a legal hold."
+    )
+    store.retirement = cards.Retirement(retired=3, held=2)
+    done = await handlers.handle_remove(_remove(apply=True))
+    assert done.cards_kept == 2
+    assert done.summary == (
+        "Removed events. Its cards were retired from search, except 2 kept under a legal hold."
+    )
+
+
+async def test_a_card_kept_while_the_holds_are_unreadable_is_named_apart(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a remove whose card deletes met holds it could not read says the cards
+    were kept under a legal hold, which no one placed."""
+    deletes: dict[str, Exception | None] = {
+        "live-card:events:db.a": None,
+        "live-card:events:db.b": LegalHoldError("held"),
+        "live-card:events:db.c": HoldsUnreadableError("unreadable"),
+    }
+
+    async def page(org: str, ns: str, prefix: str) -> dict[str, Any]:
+        return {uri: object() for uri in deletes}
+
+    async def delete(body: Any, **_: Any) -> Any:
+        if (refusal := deletes[body.source_uri]) is not None:
+            raise refusal
+        return SimpleNamespace(deleted=True, conflict=False)
+
+    async def emit(*_: Any, **__: Any) -> None:
+        return None
+
+    monkeypatch.setattr(cards, "retire_registration", _RETIRE_REGISTRATION)
+    monkeypatch.setattr(cards, "_stored", page)
+    monkeypatch.setattr(writes, "handle_knowledge_delete", delete)
+    monkeypatch.setattr(audit, "emit", emit)
+    store.seed(credential_enc="")
+    done = await handlers.handle_remove(_remove(apply=True))
+    assert (done.removed, done.cards_retired, done.cards_kept) == (True, 1, 2)
+    assert done.summary == (
+        "Removed events. Its cards were retired from search, except 1 kept under a legal "
+        "hold and 1 kept while the legal holds could not be read."
+    )
+    gone = await handlers.handle_remove(_remove(apply=True))
+    assert (gone.removed, gone.cards_retired, gone.cards_kept) == (False, 1, 2)
+    assert gone.summary == (
+        "No live source named events in team; the schema cards left under its name were "
+        "retired from search, except 1 kept under a legal hold and 1 kept while the legal "
+        "holds could not be read."
+    )
+    del deletes["live-card:events:db.a"]
+    kept = await handlers.handle_remove(_remove(apply=True))
+    assert (kept.removed, kept.cards_retired, kept.cards_kept) == (False, 0, 2)
+    assert kept.summary == (
+        "No live source named events in team; no schema card left under its name was retired "
+        "from search: 1 kept under a legal hold and 1 kept while the legal holds could not be "
+        "read."
+    )
+
+
+@pytest.mark.parametrize(
+    ("admin", "single_user", "caller"),
+    [
+        (
+            AuthInfo(
+                subject="admin@example.com",
+                org="acme",
+                namespaces=("team",),
+                roles=("admin",),
+                is_service_account=False,
+            ),
+            "",
+            "human:admin@example.com",
+        ),
+        (None, "you", "human:you"),
+    ],
+    ids=["token", "single-user"],
+)
+async def test_a_removes_card_deletes_run_as_the_cards_writer_and_audit_its_caller(
+    store: Store,
+    monkeypatch: pytest.MonkeyPatch,
+    admin: AuthInfo | None,
+    single_user: str,
+    caller: str,
+) -> None:
+    """Fails when the `knowledge.delete` row of a card an applied remove deletes names the
+    cards writer, which asked for none of them, rather than the admin who sent the remove,
+    a token's or, with none, the single user's; or when the delete itself runs as anyone
+    but the cards writer, which the lock requires. A cards run, which carries no caller,
+    is audited as the cards writer."""
+    stored = ["live-card:events:db.events", "live-card:events:db.users"]
+    deleted_as: list[tuple[str, object]] = []
+    audited: list[tuple[str, str]] = []
+
+    async def page(org: str, ns: str, prefix: str) -> dict[str, Any]:
+        return {uri: object() for uri in stored}
+
+    async def delete(body: Any, **_: Any) -> Any:
+        deleted_as.append((writer_actor(), current_auth()))
+        return SimpleNamespace(deleted=True, conflict=False)
+
+    async def emit(event: str, *, actor: str, subject: Any = None, **_: Any) -> None:
+        if event == "knowledge.delete":
+            audited.append((subject["source_uri"], actor))
+
+    monkeypatch.setattr(cards, "retire_registration", _RETIRE_REGISTRATION)
+    monkeypatch.setattr(cards, "_stored", page)
+    monkeypatch.setattr(writes, "handle_knowledge_delete", delete)
+    monkeypatch.setattr(audit, "emit", emit)
+    # With no token: the one user of a server without sign-in, deciding over HTTP from
+    # this machine.
+    monkeypatch.setattr("server.auth.single_user.single_user_subject", lambda: single_user)
+    monkeypatch.setattr("server.auth.single_user.single_user_person", lambda: single_user)
+    store.seed(credential_enc="")
+    bound = current_auth_var.set(admin)
+    try:
+        done = await handlers.handle_remove(_remove(apply=True))
+    finally:
+        current_auth_var.reset(bound)
+    assert (done.removed, done.cards_retired) == (True, 2)
+    assert deleted_as == [(LIVE_CARDS_ACTOR, None)] * 2
+    assert sorted(audited) == [(uri, caller) for uri in stored]
+    audited.clear()
+    assert await cards._retire("acme", "team", stored[0]) == cards.Retirement(retired=1)
+    assert audited == [(stored[0], LIVE_CARDS_ACTOR)]
+
+
+async def test_a_remove_waits_for_no_cards_step_past_its_bound(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A cards step that keeps the claim refuses the remove before anything is retired
+    or written; the remove may be sent again."""
+    monkeypatch.setattr(cards, "RETIRE_WAIT_S", 0.05)
+    store.seed()
+    store.held.add("live.cards/acme/team/events")
+    e = await _refusal(handlers.handle_remove(_remove(apply=True)))
+    assert e.code == "OVERLOADED"
+    assert store.retired == [] and len(store.rows) == 1
+
+
+async def test_a_remove_waiting_for_a_cards_step_marks_itself(store: Store) -> None:
+    """While a cards step holds the claim, the waiting remove holds its mark, which the
+    cards run reads before its next step, and lets go of it when it ends. Fails when the
+    remove waits unmarked: a run of many steps takes the claim again between them, and
+    the remove almost never gets it before the run ends."""
+    claim, mark = "live.cards/acme/team/events", "live.cards.removing/acme/team/events"
+    store.seed()
+    store.held.add(claim)
+    marked: list[bool] = []
+
+    async def step_ends() -> None:
+        await asyncio.sleep(0.1)
+        marked.append(mark in store.held)
+        store.held.discard(claim)
+
+    task = asyncio.create_task(step_ends())
+    done = await handlers.handle_remove(_remove(apply=True))
+    await task
+    assert done.removed and marked == [True] and store.held == set()
+
+
+async def test_a_remove_waits_for_a_card_owed_to_clickhouse(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A card a cards step wrote that still waits on its publication to ClickHouse, which
+    a page of the stored cards misses, refuses the remove before anything is retired or
+    written: the card would outlive the tombstone. The remove may be sent again, and no
+    cards run is scheduled, since no card went."""
+    owed: list[tuple[str, str, str, str]] = []
+
+    async def owed_under(org: str, ns: str, prefix: str, actor: str) -> bool:
+        owed.append((org, ns, prefix, actor))
+        return True
+
+    monkeypatch.setattr(address_copies, "owed", owed_under)
+    store.seed()
+    e = await _refusal(handlers.handle_remove(_remove(apply=True)))
+    assert e.code == "OVERLOADED" and "still being published" in e.message
+    assert owed == [("acme", "team", "live-card:events:", LIVE_CARDS_ACTOR)]
+    assert store.retired == [] and store.refreshes == []
+    assert len(store.rows) == 1 and store.published == []
+
+
+@pytest.mark.parametrize("cause", ["claim", "erasure"])
+async def test_a_tombstone_refused_after_the_retirement_schedules_the_cards_again(
+    store: Store, monkeypatch: pytest.MonkeyPatch, cause: str
+) -> None:
+    """The namespace's claim held past WRITE_WAIT_S, or an erasure of the namespace,
+    refuses the tombstone once the cards are retired: the source serves on, and a cards
+    run is scheduled to write its cards again."""
+    monkeypatch.setattr(registrations, "WRITE_WAIT_S", 0.05)
+    store.seed()
+    if cause == "claim":
+        store.held.add("live.sources/acme/team")
+    else:
+        store.erasing = True
+    e = await _refusal(handlers.handle_remove(_remove(apply=True)))
+    assert isinstance(e, OverloadedError if cause == "claim" else ErasureRunningError)
+    assert store.retired == ["events"] and len(store.rows) == 1
+    assert store.refreshes == [("acme", "team", "events")] and store.published == []
+
+
+async def test_a_retirement_failed_part_way_schedules_the_cards_again(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The second card's retirement fails after the first went: the remove fails before
+    the tombstone, the source serves on, and a cards run is scheduled to write its cards
+    again."""
+    stored = {"live-card:events:db.events", "live-card:events:db.users"}
+
+    async def page(org: str, ns: str, prefix: str) -> dict[str, Any]:
+        return {uri: object() for uri in stored if uri.startswith(prefix)}
+
+    async def retire(org: str, ns: str, uri: str, requester: str = "") -> cards.Retirement:
+        if uri == "live-card:events:db.users":
+            raise BackendUnavailableError("the document store is unreachable")
+        stored.discard(uri)
+        return cards.Retirement(retired=1)
+
+    monkeypatch.setattr(cards, "retire_registration", _RETIRE_REGISTRATION)
+    monkeypatch.setattr(cards, "_stored", page)
+    monkeypatch.setattr(cards, "_retire", retire)
+    store.seed()
+    e = await _refusal(handlers.handle_remove(_remove(apply=True)))
+    assert isinstance(e, BackendUnavailableError)
+    assert stored == {"live-card:events:db.users"} and len(store.rows) == 1
+    assert store.refreshes == [("acme", "team", "events")] and store.published == []
+
+
+async def test_an_applied_remove_waits_for_the_namespaces_claim(store: Store) -> None:
+    store.seed()
+    store.held.add("live.sources/acme/team")
+
+    async def release() -> None:
+        await asyncio.sleep(0.1)
+        store.held.discard("live.sources/acme/team")
+
+    task = asyncio.create_task(release())
+    done = await handlers.handle_remove(_remove(apply=True))
+    await task
+    assert done.removed and store.rows[-1]["deleted"] == 1 and store.refreshes == []
+
+
+async def test_a_card_a_released_hold_kept_goes_with_the_next_remove(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A hold keeps one card through the remove; once it is released, a remove of the
+    name no source holds retires it, and one more finds nothing to retire."""
+    stored = {"live-card:events:db.events", "live-card:events:db.users", "live-card:other:db.t"}
+    holds = {"live-card:events:db.events"}
+
+    async def page(org: str, ns: str, prefix: str) -> dict[str, Any]:
+        return {uri: object() for uri in stored if uri.startswith(prefix)}
+
+    async def retire(org: str, ns: str, uri: str, requester: str = "") -> cards.Retirement:
+        if uri in holds:
+            return cards.Retirement(held=1)
+        stored.discard(uri)
+        return cards.Retirement(retired=1)
+
+    async def held_documents(org: str, ns: str, uris: list[str], **_: Any) -> dict[str, Any]:
+        if unreadable:
+            raise HoldsUnreadable("TimeoutError")
+        return {uri: (1,) for uri in uris if uri in holds}
+
+    unreadable = False
+    monkeypatch.setattr(cards, "retire_registration", _RETIRE_REGISTRATION)
+    monkeypatch.setattr(cards, "left_under", _LEFT_UNDER)
+    monkeypatch.setattr(cards, "_stored", page)
+    monkeypatch.setattr(cards, "_retire", retire)
+    monkeypatch.setattr(legal_holds, "held_documents", held_documents)
+    store.seed(credential_enc="")
+    dry = await handlers.handle_remove(_remove(apply=False))
+    assert (dry.removed, dry.cards_kept) == (True, 1)
+    done = await handlers.handle_remove(_remove(apply=True))
+    assert (done.removed, done.cards_kept) == (True, 1)
+    assert stored == {"live-card:events:db.events", "live-card:other:db.t"}
+    # The dry run predicts what the applied remove then answers.
+    dry = await handlers.handle_remove(_remove(apply=False))
+    assert (dry.removed, dry.cards_kept) == (False, 1)
+    assert dry.summary == (
+        "No live source named events in team; no schema card left under its name would be "
+        "retired from search: 1 kept under a legal hold."
+    )
+    held = await handlers.handle_remove(_remove(apply=True))
+    assert (held.removed, held.cards_kept) == (False, 1)
+    assert held.summary == (
+        "No live source named events in team; no schema card left under its name was "
+        "retired from search: 1 kept under a legal hold."
+    )
+    holds.clear()
+    # Holds that cannot be read keep every card, as the delete then refuses.
+    unreadable = True
+    unread = await handlers.handle_remove(_remove(apply=False))
+    assert (unread.cards_kept, unread.summary) == (
+        1,
+        "No live source named events in team; no schema card left under its name would be "
+        "retired from search: 1 kept while the legal holds could not be read.",
+    )
+    unreadable = False
+    dry = await handlers.handle_remove(_remove(apply=False))
+    assert (dry.cards_retired, dry.cards_kept, dry.summary) == (
+        1,
+        0,
+        "No live source named events in team; the schema cards left under its name would "
+        "be retired from search.",
+    )
+    again = await handlers.handle_remove(_remove(apply=True))
+    assert (again.removed, again.cards_retired, again.cards_kept) == (False, 1, 0)
+    assert again.summary == (
+        "No live source named events in team; the schema cards left under its name were "
+        "retired from search."
+    )
+    assert stored == {"live-card:other:db.t"}
+    last = await handlers.handle_remove(_remove(apply=True))
+    assert last.summary == "No live source named events in team; nothing was removed."
+
+
+async def test_add_and_rotate_schedule_a_cards_run(store: Store) -> None:
+    await handlers.handle_add(_first())
+    assert store.refreshes == [("acme", "team", "events")]
+    await handlers.handle_rotate(_rotate(credential="n3w"))
+    assert store.refreshes == [("acme", "team", "events")] * 2
+    # An add makes the source's catalogue line; a rotate changes nothing in it.
+    assert store.catalogue_refreshes == [True, False]
 
 
 async def test_first_add_takes_the_engine_default_port(

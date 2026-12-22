@@ -228,7 +228,7 @@ that moves it.
 | `loom.audit_outbox`                     | `(org, namespace, row_hash)`                               | the audit rows an erasure removed before ClickHouse had them, and those a claim deferred because the holder it replaced may still insert them, until the delivery pass publishes them; keys and ids, no values                                                                                                                                                                                                                                                                                                                                                                                |
 | `loom.knowledge_heads`                  | `(org, namespace, source_uri)`                             | the head of each knowledge source: the complete `loom.documents` row ([knowledge documents](#knowledge-documents)), and the revision and version of the chunks it serves ([knowledge search](#knowledge-search))                                                                                                                                                                                                                                                                                                                                                                              |
 | `loom.knowledge_deliveries`             | `(org, namespace, source_uri, version)`                    | what a document commit still owes ClickHouse (bits: 1 the document row, always set, 2 the older chunks' retirement; published whole), its row, lease and token                                                                                                                                                                                                                                                                                                                                                                                                                                |
-| `loom.erased_documents`                 | `(org, namespace, doc_id)`                                 | deletion evidence: the `doc_id` of every version of each document an erasure removed, ClickHouse's included, refused at a commit; no content, kept `LOOM_PG_ERASURE_EVIDENCE_HOURS`                                                                                                                                                                                                                                                                                                                                                                                                           |
+| `loom.erased_documents`                 | `(org, namespace, doc_id)`                                 | deletion evidence: the `doc_id` of every version of each document an erasure removed, ClickHouse's included, and of none it kept under a legal hold, refused at a commit; no content, kept `LOOM_PG_ERASURE_EVIDENCE_HOURS`                                                                                                                                                                                                                                                                                                                                                                   |
 | `loom.knowledge_jobs`                   | `(org, namespace, ingestion_id)`                           | each ingestion job: its complete `loom.knowledge_ingestions` row, the queue's columns, the token that fences its run's reads and saves, the lease that holds it, and when a cancel was asked for ([ingestion jobs](#ingestion-jobs))                                                                                                                                                                                                                                                                                                                                                          |
 | `loom.knowledge_uploads`                | `(org, namespace, upload_id)`                              | each verified upload `knowledge.ingest` names, with the columns of ClickHouse's `loom.knowledge_uploads`: its original is kept from the originals sweep and from another user's erasure until it expires, and the retention sweep deletes the row 7 days after; the first boot under this authority copies the unexpired ClickHouse rows (`server/knowledge/store/pg_uploads.py`)                                                                                                                                                                                                             |
 | `loom.code_coverage_watches`            | `(org, namespace, commit_sha, inbox)`                      | each inbox waiting for every index tier of a code namespace to cover a commit, with the ClickHouse table's columns but its version and deletion flag; the notify pass deletes it 3 days after delivery or 30 days undelivered, and the first boot under this authority copies the undelivered ClickHouse rows (`server/code/store/pg_coverage_watches.py`)                                                                                                                                                                                                                                    |
@@ -259,6 +259,7 @@ that moves it.
 | `loom.scim_users`                       | `(org, id)`                                                | the people the identity provider provisions over SCIM (the userName, the email, the emails list it sent, whether active or deleted) and the subjects a deactivation revoked, the cell token's under org '' with the id `scim.user_id` makes, every text stored escaped (`pg.escape_text`), updated in place; copied from ClickHouse at the upgrade's boot, deactivated and deleted rows too; kept, as ClickHouse keeps them                                                                                                                                                                   |
 | `loom.sso_links`                        | `(org, namespace, email)`                                  | the password accounts carried over to single sign-on: the email each is linked to, who linked it, the domain and issuer that vouched for it, and whether it is linked now, rewritten in place by a link or an unlink in the transaction that moves the org's grant generation; read beside `loom.namespaces` in one statement, and by email across orgs on its own index; copied from ClickHouse at the upgrade's boot, unlinked rows too; kept, as ClickHouse keeps every row                                                                                                                |
 | `loom.upstream_budgets`                 | `(org, credential_id, upstream, method_class)`             | one upstream budget per credential, upstream and method class: its GCRA time, declared, header and learned rates, pause, fair shares and holds, judged on the Postgres clock and written by a compare-and-set on its fencing token; a grant commits synchronously; empty at the switch to this authority, nothing copying the KeeperMap keys ([upstream budgets](upstream-budgets.md))                                                                                                                                                                                                        |
+| `loom.legal_holds`                      | `(org, namespace, hold_no)`                                | the record of the [legal holds](legal-holds.md#a-restore): each hold's newest ClickHouse `loom.legal_holds` row, upserted after its ClickHouse insert, the higher version kept; no request and no deleting path reads it, each pass of the release leg compares versions with it, and `loom reconcile` alone reads its rows, to bring the restored store's holds up to the other's                                                                                                                                                                                                            |
 
 A head is the row `loom.memory FINAL` would serve: a commit replaces it only when its
 version is not older, as `ReplacingMergeTree(version)` decides. Holding the row
@@ -1994,7 +1995,7 @@ holds, and the key of an org whose name holds neither character joins the two na
 they are. The worker splits a `seq/` or `rescan/` key at its first `/`
 (`state_keys.scope_of`). A key whose first part it writes for no org names no scope: it
 is not read, and is deleted only once that part names no live org
-([rolling upgrades](rolling-upgrades.md), rule 625).
+([rolling upgrades](rolling-upgrades.md), rule 641).
 
 A pass reads its generations once, inside `pg.durable_transaction()`, leaving out policy
 scopes and deleted orgs, and writes no cursor above them, so no failover takes back a seq a
@@ -2309,20 +2310,43 @@ stores an answer) and records when in `loom.idempotency_fences`, holding the org
 lock for those two statements only; a request that meets the lock answers
 `IDEMPOTENT_IN_PROGRESS` and retries. It then deletes the answers claimed before that
 time, which the census also counts; a retry that takes over a fenced claim restarts its
-`created_at`, so its answer is not residue.
+`created_at`, so its answer is not residue. A user erasure's rewrite of the user's name
+on other writers' documents (`document_people.scrub`) marks nothing: the replay after a
+Postgres restore runs its Postgres side whatever the restored row marks, on the heads
+and owed rows that name the user with a name set up to the second the erasure completed
+in, but those of a held document the erasure waits on or that ClickHouse still names the
+user on
+([backup and recovery](../operations/backup-and-recovery.md#restoring-one-store)).
 
 Two steps of a user erasure rewrite rows of any writer in place rather than remove the
 user's own: `pg_verified_by.scrub` writes `<erased>` where a memory head or journal row
-names the user as its verifier, and `documents.tombstone` (`scrub_pg_document_people`)
-where a document head or owed row names the user in a people column. Neither is paged.
-Each is one transaction that locks, by key, every head of the organization naming the
-user, then those rows' deliveries, and holds the locks until it commits: the verifier step
-scans the journal before it locks, and under the locks reads and rewrites only by key and
-by seq. A commit of one of those heads, such as another writer's update of a memory the
-user checked or of a document that names the user, waits for that transaction; a commit
-of any other head does not. The hold grows with the number of heads naming the user, not
-with the scope, so a user who checked or is named in many rows holds those writers'
-commits for the length of the rewrite.
+names the user as its verifier, and `document_people.scrub` (`scrub_pg_document_people`)
+where a document head or owed row names the user in a people column. Each locks, by key,
+the heads of the organization naming the user and holds the locks until it commits. A
+commit of one of those heads, such as another writer's update of a memory the user
+checked or of a document that names the user, waits for that commit; a commit of any
+other head does not.
+
+The verifier step scans the journal under no lock, then runs in pages: transactions of at
+most `pg_erasure_page_rows` heads, by key from the last one the page before locked, and
+as many of the commits whose journal rows name the user, by (namespace, seq). A page
+locks and rewrites its heads, reads by seq the journal rows committed since the last read
+(among them any that a commit of one of its heads wrote before the lock), then fences the
+deliveries of its batch of commits, locks their markers and late-stamped rows and
+rewrites their journal rows, so a commit of a head the user checked waits for one page,
+not for the rewrite. Each page then waits out the leases its fence read. Only the last
+page marks the step, so a Postgres restore to a point between two pages leaves the step
+to run again. A run that stopped between a page's commit and its wait left a publisher
+that may still send a row as it was, and the next run finds that row rewritten: before
+its first page, each run reads the latest `fenced_until` of the organization's
+deliveries, which a fence keeps until the insert bound has passed after it, and waits
+that out with the first page's leases, a redaction's or another erasure's fence included.
+A head that comes to name the user after its key was passed is counted by the census,
+and the resumed saga runs the step again.
+
+The document step is one transaction that holds the locks of every document head naming
+the user, so its hold grows with the number of those heads, not with the scope, and a
+user named in many documents holds those writers' commits for the length of the rewrite.
 
 The audit trail outlives the memory, and the erasure does not wait for ClickHouse to
 take it: the delivery pass publishes the outbox once no publisher of those rows can
@@ -2797,6 +2821,15 @@ keyed by `(org, namespace, source_uri, version)`, holds what a commit still owes
 ClickHouse (bits: 1 the `loom.documents` row, 2 the retirement of the source's older
 chunk versions), its own copy of the row, a lease and its token
 (`schemas/pg_migrations/002_knowledge_documents.sql`, `004_knowledge_chunk_heads.sql`).
+A head also keeps the time of its first commit, `first_committed_at`
+(`148_knowledge_head_first_commit.sql`): the column's default sets it when the head is
+inserted, by a write or by `loom authority migrate`'s copy, and no commit writes it, so
+it is no earlier than the address's first head in its namespace: a head stored before
+the column reads the time the column was added, and a head `loom authority migrate`
+copied the time of its copy. A write over a deleted document's head is a commit and
+keeps it; a head an erasure removed and a later write inserts again takes a new time.
+The replay of a namespace erasure after a ClickHouse restore reads it
+([erasures and legal holds](legal-holds.md#erasures-and-legal-holds)).
 
 Every document write reaches Postgres through one funnel,
 `documents.insert_one` / `insert_many` (`server/knowledge/store/documents.py`), which

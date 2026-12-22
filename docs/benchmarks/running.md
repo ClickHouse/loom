@@ -273,9 +273,11 @@ the delta and interval when the comparison is not withheld), each arm's answer
 correctness, judge errors and reader tokens. The reader has no tools, so the arm measures
 what the delivered text changes in an answer, not tool calls. The paid arm refuses to
 start when its worst case exceeds what `--max-usd` leaves, and starts only after the free
-report is written and every free gate passed. Its verdict sets the exit code: 1 on `fail`,
-3 when `withheld` or `unresolved`. `--agent --dry-run` prints its calls and worst-case
-spend. Run the paid arm only on the owner's request.
+report is written and every free gate passed. Its verdict sets the exit code (1 on `fail`,
+3 when `withheld` or `unresolved`), so the arm prints its verdict on every run, as the
+block for a published pair and as the reason for a withheld one, and the harness takes
+no `--gate`. `--agent --dry-run` prints its calls and worst-case spend. Run the paid arm
+only on the owner's request.
 
 ## 1. Prepare a server with real providers
 
@@ -557,8 +559,8 @@ other one a pass of the treatment. It prints every report's metrics, overall and
 kind, and with a treatment the mean of the treatments minus the baseline per query, with
 its paired bootstrap interval over the fixture's clusters
 ([the bootstrap](./methodology.md#paired-clustered-bootstrap)). One report prints its
-metrics and no interval. Reports that differ in corpus, query set, chunk count or embedder
-are refused. The committed reports and their comparison are in
+metrics and no interval. Reports that differ in corpus, query set, chunk count, embedder
+or the op searched are refused. The committed reports and their comparison are in
 [results](./results.md#document-search-with-and-without-a-model-reranker).
 
 A change to a ranking default, such as a fusion weight in `search_fusion_weights`, ships
@@ -584,6 +586,44 @@ PYTHONPATH=$PWD .venv/bin/python bench/beir_knowledge.py --data bench/datasets/b
   --out /tmp/beir_weights.json
 PYTHONPATH=$PWD .venv/bin/python bench/retrieval_gate.py \
   /tmp/beir_baseline.json /tmp/beir_weights.json --arm-setting search_fusion_weights
+```
+
+`--op search.query`, on either harness, asks `search.query` for its knowledge section
+alone and scores that section's hits as an agent gets them: under the similarity floor,
+and with `literal` at that op's default unless the arm sets it. An arm sets only the knobs
+`search.query` takes, its floor `min_similarity` among them. The op takes no reranker, so
+the section reranks as the deployment does by default: the report counts the reranked
+answers in `reranked` and records the reranker in force
+(`knowledge_search_rerank_default`) in `settings`, an admin read as with `--setting`, so
+the gate refuses a pair whose reranker changed between the arms. On either op the report
+counts in `literal_ran` the queries whose literal passes ran (the knowledge leg's
+`literal` in `coverage` reads `first` or `none`), and a query whose passes failed
+(`dropped`) fails the run, so no report scores a failed pass as a ranking without one. A
+default of `search.query`, such as `literal`, is judged on two such reports of one ingest
+(SciFact holds 300 judged test queries):
+
+```bash
+PYTHONPATH=$PWD .venv/bin/python bench/beir_knowledge.py --fetch scifact
+PYTHONPATH=$PWD .venv/bin/python bench/beir_knowledge.py --data bench/datasets/beir/scifact \
+  --namespace beir-scifact --phase ingest
+for arm in off auto; do
+  PYTHONPATH=$PWD .venv/bin/python bench/beir_knowledge.py --data bench/datasets/beir/scifact \
+    --namespace beir-scifact --phase search --op search.query --param literal=$arm \
+    --out /tmp/beir_literal_$arm.json
+done
+PYTHONPATH=$PWD .venv/bin/python bench/retrieval_gate.py \
+  /tmp/beir_literal_off.json /tmp/beir_literal_auto.json --arm-field literal
+```
+
+Its effect on identifier queries is measured against a baseline's recorded identifier hits
+by [the parity replay](#parity-replay) through `search.query`: the `identifier_recall`
+gate passes when the default finds every baseline hit still upstream, and
+`--identifier-gate` fails a hit that holds the identifier only inside a longer one.
+
+```bash
+PYTHONPATH=$PWD .venv/bin/python bench/baseline_replay.py --op search.query \
+  --classes identifier_only,identifier_with_meaning --identifier-gate \
+  --recording recording.jsonl --map idmap.csv --server "$LOOM_BASE_URL" --out /tmp/parity
 ```
 
 ### Windows per content class
@@ -1866,8 +1906,11 @@ command itself; neither is edited by hand.
 `bench/baseline_replay.py` measures a loaded Loom deployment against a baseline search
 system, from a recording of the baseline's queries and the documents it ranked for each,
 and an id map that gives each of those documents its Loom address. It only reads: it writes
-nothing to the server, calls no model and opens no ClickHouse connection. The SDK package
-`loom.parity` holds the implementation and its thresholds.
+nothing to the server and opens no ClickHouse connection. It calls no model, except that
+under `--op search.query` the server reranks each search with its default reranker
+(`knowledge_search_rerank_default`), a model call for each query and namespace when that
+reranker is a model. The SDK package `loom.parity` holds the implementation and its
+thresholds.
 
 ```bash
 PYTHONPATH=$PWD .venv/bin/python bench/baseline_replay.py \
@@ -1876,10 +1919,10 @@ PYTHONPATH=$PWD .venv/bin/python bench/baseline_replay.py \
   --principal-token reference=env:REFERENCE_TOKEN --out /tmp/parity
 ```
 
-| Phase       | Calls                                                                                   | Reports                                                                                                                         |
-| ----------- | --------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
-| 1 coverage  | `knowledge.get` of each mapped address, once per token, namespace, address and time     | per principal and class: present, missing by state, the map's reasons, gaps, unmapped, deleted upstream, stale map rows         |
-| 2 retrieval | `knowledge.search` of each query, once per namespace it names, hits folded to documents | recall@k, overlap@k and RBO against the recorded ranking; identifier misses and decoys; reach loss; the gaps the searches named |
+| Phase       | Calls                                                                                                                              | Reports                                                                                                                         |
+| ----------- | ---------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| 1 coverage  | `knowledge.get` of each mapped address, once per token, namespace, address and time                                                | per principal and class: present, missing by state, the map's reasons, gaps, unmapped, deleted upstream, stale map rows         |
+| 2 retrieval | `knowledge.search` of each query (`search.query` under `--op search.query`), once per namespace it names, hits folded to documents | recall@k, overlap@k and RBO against the recorded ranking; identifier misses and decoys; reach loss; the gaps the searches named |
 
 **Recording.** JSONL, one recorded query a line; unknown keys are ignored. At most 100,000
 queries, and 1 MiB a line.
@@ -1919,12 +1962,32 @@ under the default token, which `default=env:VAR` names, else `--token-env`
 principals should: a document the reference token reads and the query's principal does
 not is a reach loss, unless the recording waives it.
 
-**Time.** Every call sends `known_as_of`, the query's `recorded_at` unless `--as-of`
-names one time for all, so a document written after the recording does not count for
-Loom. A search at a past time reads one namespace, so a query over several sends one
-search per namespace with `namespace_scope: "this"` and merges the answers by rank. A
-server that does not apply `known_as_of`, or any other field every search sends, stops the
-run.
+**Time.** Every call of the default replay sends `known_as_of`, the query's `recorded_at`
+unless `--as-of` names one time for all, so a document written after the recording does
+not count for Loom. A search at a past time reads one namespace, so a query over several
+sends one search per namespace with `namespace_scope: "this"` and merges the answers by
+rank. A server that does not apply `known_as_of`, or any other field every search sends,
+stops the run.
+
+**Through `search.query`.** `--op search.query` measures what an agent's default search
+finds: phase 2 asks `search.query` for its knowledge section (`sections: ["knowledge"]`)
+in place of `knowledge.search`, sending no ranking knob, so the op's own defaults rank it,
+its literal passes and its reranker included. The one knob it fixes is `dedupe: false`, the
+`knowledge.search` default, so each copy of a passage is a hit at its own rank with its own
+text; the op's own default folds a copy into another hit's `alternates`, which carry no
+text. A search at a past time runs no literal
+passes, so this replay reads at the present time: neither phase sends `known_as_of`, a
+document counts as present when Loom holds it now, and `--as-of` is refused. It still
+sends one search per namespace with `namespace_scope: "this"`, each with
+`coverage: "full"`, which keeps the knowledge leg's `literal`. `search.query` takes no
+`source_classes`, `formats` or `block_types`, so a query that recorded one is not
+comparable, and so is a query with no word: `search.query` refuses it (422
+`ORDER_RECENT_NEEDS_A_WORD`) or, under a recorded filter, lists its documents newest first
+(`applied` names `order` served `recent`), which is no ranking. A knowledge section that
+failed, was cut off or was skipped stops the run, and so does one whose literal passes
+failed (the knowledge leg's `literal` reads `dropped`), so no report scores a failed pass
+as the default's ranking. The identifier classes of such a run measure the default
+ranking against the baseline's identifier hits.
 
 **Gaps.** An answer for a past time carries a coverage block whose `gaps` name what it may
 leave out: a retention window removed content, the time is before retained history, writes
@@ -1934,13 +1997,13 @@ by the gaps its searches named (`gaps`), so a document Loom lacks reads apart fr
 server said it may have left out. `todays`, today's title and tags standing in for those
 of then, is not counted. Gaps change no measure and no gate.
 
-**What it never sends.** Every search sends `rerank: "none"`, whatever the deployment's
-default reranker, and none of `narrow_spans`, `glossary`, `live_sources` or a synthesis
-option; an answer that names a reranker stops the run. A recorded filter outside the
-replay's list (`tags`, `tags_every`, `exclude_tags`, `since`, `until`, `uri_prefix`,
-`contains`, `contains_whole`, `match`, `source_classes`, `formats`, `block_types`), or one
-the server names in `ignored_args`, makes its query not comparable: the query is left out
-of the measures and counted.
+**What it never sends.** Every `knowledge.search` sends `rerank: "none"`, whatever the
+deployment's default reranker, and no search sends any of `narrow_spans`, `glossary`,
+`live_sources` or a synthesis option; a `knowledge.search` answer that names a reranker
+stops the run. A recorded filter outside the replay's list (`tags`, `tags_every`,
+`exclude_tags`, `since`, `until`, `uri_prefix`, `contains`, `contains_whole`, `match`,
+`source_classes`, `formats`, `block_types`), or one the server names in `ignored_args`,
+makes its query not comparable: the query is left out of the measures and counted.
 
 **Measures.** k is `--k` (default 10). E is the recording's first k documents, less those
 deleted upstream, unmapped, withheld by a map state or waived; L is Loom's first k
@@ -1964,17 +2027,18 @@ counted as found by link.
 The identifier classes are `identifier_only` and `identifier_with_meaning`; the literal
 classes add `all_words`. A cell that measured no query has no gate.
 
-**Report and exit codes.** `--out` (default `parity-report`) receives
-`parity-report.json` and `parity-report.md`, each readable by its owner alone. They hold
-addresses, baseline ids, counts and request ids; `--show-queries` adds the query text, and
-document text is never written. `--json` prints the JSON report in place of the summary;
-progress goes to standard error. The exit code is 0 when every gate passes; 1 when a gate
-fails, or when the run was refused or not answered, which writes no report; 2 for bad flags
-or input, an `--out` the report cannot be written to among them, which is checked before
-the first request; and 130 on an interrupt, which writes the report so far marked
-incomplete, with the phase it reached and the queries that phase finished, and no gate
-judged. `loom.parity.replay.run` treats a cancellation as an interrupt;
-`loom.parity.replay.replay` lets a cancellation propagate.
+**Report and exit codes.** `--out` (default `parity-report`) receives `parity-report.json`
+and `parity-report.md`, each readable by its owner alone. They hold addresses, baseline
+ids, counts and request ids; `--show-queries` adds the query text, and document text is
+never written. The summary names the op searched and the time both phases read at.
+`--json` prints the JSON report in place of the summary; progress goes to standard error.
+The exit code is 0 when every gate passes; 1 when a gate fails, or when the run was
+refused or not answered, which writes no report; 2 for bad flags or input, an `--out` the
+report cannot be written to among them, which is checked before the first request; and 130
+on an interrupt, which writes the report so far marked incomplete, with the phase it
+reached and the queries that phase finished, and no gate judged. `loom.parity.replay.run`
+treats a cancellation as an interrupt; `loom.parity.replay.replay` lets a cancellation
+propagate.
 
 **Determinism.** No clock is read. `--sample N --seed S` draws N queries per class with a
 generator seeded by S and the class. Each request's `X-Request-Id` is derived from the
@@ -2002,13 +2066,14 @@ python -m loom parity run --recording recording.jsonl --map idmap.csv \
 
 Where the server package is installed, `loom parity run` is the same command: its `loom`
 hands `loom parity` to the SDK. The command sends `GET /v1/whoami`, `knowledge.get` and
-`knowledge.search`, and nothing else. It goes only to the server that `--server` or
-`LOOM_BASE_URL` names, never to the one `loom login` signed in to. A query whose principal
-no `--principal-token` maps replays under the token `default=env:VAR` names, else the first
-of `LOOM_API_KEY`, the file `LOOM_API_KEY_FILE` names, `token` in `~/.loom/config.json`
-and, with `LOOM_API_KEY_FILE` unset, `~/.loom/token`. That is the order of every other
-`loom` command less a bot's `LOOM_CLIENT_ID` and a stored sign-in, which is never read: it
-is a person's session, not a viewer token.
+`knowledge.search` (`search.query` under `--op search.query`), and nothing else. It goes
+only to the server that `--server` or `LOOM_BASE_URL` names, never to the one `loom login`
+signed in to. A query whose principal no `--principal-token` maps replays under the token
+`default=env:VAR` names, else the first of `LOOM_API_KEY`, the file `LOOM_API_KEY_FILE`
+names, `token` in `~/.loom/config.json` and, with `LOOM_API_KEY_FILE` unset,
+`~/.loom/token`. That is the order of every other `loom` command less a bot's
+`LOOM_CLIENT_ID` and a stored sign-in, which is never read: it is a person's session, not
+a viewer token.
 
 A missing server or default token is bad input: exit 2.
 
@@ -2240,7 +2305,7 @@ skips paths with a `datasets` segment.
 | `bench/fixtures/code_plane_ablation/`                                            | 2 tasks, arm A and arm C transcripts                                            | `code_plane_ablation.py selftest`, `acceptance/plugin.py`               | Synthetic transcripts that prove the scorer                                                               |
 | `bench/acceptance/fixtures/shunt_decisions.json`                                 | 10 cases                                                                        | `acceptance/plugin.py`                                                  | Read / Grep decisions the plugin's code shunt must make                                                   |
 | `bench/code_ask_cache_threshold/pairs.json`                                      | 42 paraphrase, 43 different, 22 different-identifier pairs                      | `code_ask_cache_threshold/measure.py`                                   | Written from a live `code.ask` cache's questions ([results](./results.md#codeask-answer-cache-threshold)) |
-| `bench/vocabulary_delivery/fixture/`                                             | 24 terms, 18 memories, 120 questions, 59 drift cases, a 21-file service         | `vocabulary_delivery`                                                   | Invented service, terms and prompts; gold written by hand                                                 |
+| `bench/vocabulary_delivery/fixture/`                                             | 24 terms, 18 memories, 120 questions, 61 drift cases, a 21-file service         | `vocabulary_delivery`                                                   | Invented service, terms and prompts; gold written by hand                                                 |
 | `bench/skill_eval/tasks/*.md`, `replays/*.jsonl`                                 | 3 briefs, 2 recorded agents                                                     | `skill_eval.py`                                                         | See [skill eval](./skill-eval.md)                                                                         |
 
 Each JSONL fixture opens with `//` lines stating its provenance, how its gold was built and

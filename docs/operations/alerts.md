@@ -105,6 +105,54 @@ First step: the server log's `read_receipts` lines (`rows dropped past the queue
 column a migration has not added, a full disk); a slow one points at the ClickHouse server
 that ran it. Rows already lost do not come back.
 
+## LoomReadReceiptsRefused
+
+Reads were refused in the last 10 minutes because their read receipts could not be
+committed before the reply (`loom.read_receipts.commit_refused` rose).
+`audit_reads_required` covers these reads (`bots`: a bot's reads, and the reads a bot makes
+for a person; `all`: every read with a caller's token), and a covered read never drops its
+receipts: it answers 503 `BACKEND_UNAVAILABLE` with reason `read_receipts_unavailable` and
+serves nothing. A commit waits for a majority of the receipt table's replicas, so on a
+two-replica self-hosted ClickHouse one replica down refuses every covered read
+([required receipts](../architecture/read-receipts.md#required-receipts)).
+
+First step: `/v1/health` and `system.replicas` (`active_replicas` below `total_replicas` for
+`read_receipts` or `read_receipts_private`), then the server log, which has a line for
+each cause but one, at most once a minute:
+
+- `read receipts not committed to <table>`: no quorum or the store did not confirm the
+  insert, with the ClickHouse error;
+- `read receipts not written: … (the read was refused)`: a live replica is older than
+  the receipts' migration, or the list of live replicas was not read;
+- `read receipts of <op> not recorded (the read was refused`: the rows could not be built.
+
+A read refused because too many of the process's receipts already waited on their commit
+logs no line: `loom.read_receipts.commit_wait` shows the commits that hold them, running
+near their 5-second quorum wait.
+
+Bring the stopped replica back. To keep serving through one replica's loss, add a third
+replica in a third zone or move to shared storage; until then, `audit_reads_required` set
+to `off` serves the reads with their receipts queued after the answer (`loom settings set
+audit_reads_required off`).
+
+## LoomRateLimiterAdmittedOnError
+
+Calls were admitted in the last 15 minutes while the rate limiter raised
+(`loom.ratelimit.admitted_on_error` rose). `ratelimit_on_error` is `admit`, or
+`admit_interactive` and a person's own interactive read met the error, so those calls ran
+with no bucket drawn: no namespace, org, caller or bot limit held them. Under the default,
+`refuse`, a limiter error answers 503 `BACKEND_UNAVAILABLE` with reason
+`rate_limiter_unavailable` instead, which `loom.ratelimit.refused_on_error` counts and the
+server-fault rules read
+([rate limits](../architecture/failure-and-recovery.md#rate-limits)).
+
+First step: `ops.incidents` lists an `admission` entry per limiter gate with the error's
+kind, and the server log holds one `rate limiter failed at the <gate> gate` line per gate
+every 15 minutes with the counts. A shared bucket table that cannot be opened or written
+(the host's `ratelimit_shared_path`, its disk) is the usual cause; fix it, or set
+`ratelimit_on_error` back to `refuse` (`/v1/admin/settings.set`, applied on the next error)
+to stop admitting unmetered calls while it is fixed.
+
 ## LoomLatencyBudgetFastBurn
 
 Over the last hour and the last 5 minutes, more than 14.4% of one SLO class's `ok` requests
@@ -425,14 +473,15 @@ One or more active sources have a card whose examples last failed, for 30 minute
 `loom.catalog.cards_probe_failing`, counted by each `knowledge_source_governance` pass).
 A card's examples are the questions an admin says the source answers. They run as a plain
 reader of the namespace when they change, daily, and again after a complete listing of a
-source whose card they flag. An example fails when its search finds nothing. A card also
-fails when an example relies on a field the source's last complete listing did not provide
-([card examples](../features/knowledge.md#card-examples-and-field-checks)). An example the
-probe could not run, such as during an embedder outage, flags nothing.
+source whose card they flag. An example fails when its read finds nothing, when the
+answer misses the example's expected property, or when the read it names is refused. A
+card also fails when an example relies on a field the source's last complete listing did
+not provide ([card examples](../features/knowledge.md#card-examples-and-field-checks)). An
+example the probe could not run, such as during an embedder outage, flags nothing.
 
 First step: `ops.incidents` names each source as a `source_contract` incident with the
-reason `card_probe_failing`, such as "1 of 3 examples found nothing". `knowledge.catalog`
-with `fields: ["probe"]` shows the card's examples, each one's outcome and
+reason `card_probe_failing`, such as "1 of 3 examples failed". `knowledge.catalog` with
+`fields: ["probe"]` shows the card's examples, each one's outcome and reason and
 `missing_fields`.
 
 Causes and remedies:
@@ -443,6 +492,12 @@ Causes and remedies:
 - **The data moved.** The upstream renamed a field or stopped sending it, or the source's
   items no longer hold what the example asks for. Fix the source, or change the example
   with `knowledge.source.update` (`examples`), which runs it at once.
+- **The expected call no longer fits.** A reason `call_refused:<CODE>` says the read an
+  example names was refused, such as a search whose `sources` names a source the
+  namespace's readers can no longer read (`VALIDATION_FAILED`). A `knowledge.get` of an
+  address that is gone is not refused: it finds no document and reads `min_hits`. Change
+  the example's `expected_call`
+  ([example questions](../features/knowledge.md#example-questions)).
 - **A mirrored source's items are private.** The probe reads as a viewer in no group, so
   it finds nothing a mirror's access lists keep to their readers. Choose examples any
   reader of the namespace can find, or remove them.
@@ -700,6 +755,36 @@ deployment as a whole.
 First step: set `LOOM_OIDC_JIT_ORG_MODE=fixed` and restart the first cell, which stops new
 personal orgs and leaves every existing org serving, then list the new orgs with
 `org.list(origin="jit")`.
+
+## LoomDelegationRefusals
+
+Delegation refusals were more than a fifth of the delegation tokens issued plus those
+refusals for 15 minutes, at more than 3 a minute (`loom.auth.delegation`, outcomes
+`refused`, `inactive` and `unavailable` against those and `issued`). A per-request check
+that passes is not counted, so one bot that keeps calling with a token whose person left
+can fire it while its exchanges succeed. Bots that read as people get no token, or their
+calls answer 401 or 503.
+
+First step: the outcome that rose.
+
+- `unavailable`: a consent, bot or account read failed, ran past its deadline or was shed,
+  or a replica's revocation list is stale, so nothing could be judged and each answer was
+  a 503. Check ClickHouse (and Postgres under the Postgres memory authority) as for
+  [LoomInstanceBackendUnavailable](#loominstancebackendunavailable).
+- `inactive`: `auth_delegation_enabled` was turned off, a bot was disabled, or a person
+  was deactivated (SCIM, or no live grant left). A request answers 401 with the reason
+  `delegation_inactive` while the setting is off, for a disabled bot until the revocation
+  list holds its cutoff, and for a person whose account is not active. At the token
+  endpoint, `inactive` is a redemption or exchange answered `invalid_grant` for a revoked
+  bot or person, an inactive account or an unprovisioned person. A disabled bot's
+  redemption and exchange answer `invalid_client` at its key proof, and with the setting
+  off the token endpoint answers `unauthorized_client` before any key is proved: neither
+  is counted. Once the revocation list holds a disabled bot or a SCIM deactivation, the
+  request answers `revoked` instead (or `invalid` where SCIM refuses first), which this
+  metric does not count. Turn the setting back on if that was not meant, or tell the
+  bot's owner which people left.
+- `refused`: consents were revoked or expired, or a bot presents codes or refresh grants
+  that do not hold. The people need to approve the bot again through a new consent link.
 
 ## LoomRetentionRestampBehind
 

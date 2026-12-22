@@ -800,6 +800,53 @@ async def test_an_answer_whose_key_a_fence_deleted_is_claimed_afresh(conn: Any) 
     assert await _replayed("later") == ANSWER
 
 
+async def test_a_marker_written_over_a_reused_row_keeps_none_of_its_columns(
+    conn: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A completed answer's turn-key marker is written in place over the row its key left
+    (an expired marker, or a claim): every column of the row is the marker's, its body
+    sealed, and it reads back."""
+    await conn.execute(
+        "INSERT INTO loom.idempotency (org, key_hash, subject, operation, request_digest, "
+        "state, lease_until, status_code, response_body, response_headers, row_namespace, "
+        "handler_checks, created_at, expires_at) VALUES ('o', 'turn', 'old', 'memory.set', "
+        "'d', 'running', now() + interval '1 min', 200, $1, '{\"X-Loom-H\": \"1\"}', 'n', "
+        "'{\"o|n\": \"writer\"}', now() - interval '2 days', now() - interval '1 s')",
+        ANSWER,
+    )
+
+    @contextlib.asynccontextmanager
+    async def connection() -> AsyncIterator[Any]:
+        yield conn
+
+    monkeypatch.setattr(pg, "connection", connection)
+    owner = idempotency.Scope(key="turn", org="o", subject="s")
+    marker = {"run_id": "assistant-" + "0" * 32, "state": "completed"}
+    await idempotency.record_marker(
+        owner, marker, operation="assistant.ask", status_code=409, ttl_s=60
+    )
+    row = dict(await conn.fetchrow("SELECT * FROM loom.idempotency WHERE key_hash = 'turn'"))
+    lived = (row.pop("expires_at") - row.pop("created_at")).total_seconds()
+    assert set(row.pop("response_body")) == {SEALED}
+    assert row == {
+        "org": "o",
+        "key_hash": "turn",
+        "subject": "s",
+        "operation": "assistant.ask",
+        "request_digest": "",
+        "state": "done",
+        "lease_token": 1,
+        "lease_until": None,
+        "revisions": [],
+        "status_code": 409,
+        "response_headers": {},
+        "row_namespace": None,
+        "handler_checks": None,
+    }
+    assert 0 < lived <= 60
+    assert await idempotency.read_marker(owner) == marker
+
+
 async def test_a_claim_from_before_the_orgs_fence_stores_no_answer(conn: Any) -> None:
     """A claim a commit marked `committed` is not fenced: its answer's store after the fence
     stores nothing, as the erasure deletes the claim and the key a store would make now

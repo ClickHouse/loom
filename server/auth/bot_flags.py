@@ -11,7 +11,8 @@ This build enforces `read_only`, `grants_only` and `acting_for` (`ENFORCED`). A
 read-only bot's token is read with every role at viewer, whichever build minted it
 (`server.auth.jwt.verify_token`). A grants-only bot grants and revokes for persons up
 to its maximum role (`check_grant_change`), its content read is answered as a missing
-namespace, and every other call is refused 403 `grants_only` (`refusal`). A strict bot
+namespace, every other op is refused 403 `grants_only` (`refuses_op`, `refusal`), and
+so is every route outside the op endpoint (`refuses`, `route_refusal`). A strict bot
 acting for a person reads only what that person may read, within its own roles
 (`server.auth.gateway.effective_auth`). A token carrying any other flag, or a key or
 value this build cannot read, is refused when it is authenticated with 503
@@ -84,6 +85,7 @@ _MAX_ROLES: Final[Mapping[str, Role]] = {
     "viewer": Role.VIEWER,
     "writer": Role.WRITER,
 }
+MaxRole = Literal["viewer", "writer"]
 ActingFor = Literal["attribution", "strict"]
 _ACTING_FOR: Final[Mapping[str, ActingFor]] = {
     "": "attribution",
@@ -167,9 +169,15 @@ def from_row(row: Mapping[str, Any]) -> BotFlags:
     )
 
 
+def max_role_of(word: MaxRole) -> Role:
+    """The role a grants-only bot's maximum names, as `bots.create` takes it."""
+    return _MAX_ROLES[word]
+
+
 def to_row(flags: BotFlags) -> FlagColumns:
-    """The row columns of `flags`, `from_row`'s inverse: what a writer of the bot's row
-    stores, each default in the word the column's default spells."""
+    """The row columns of the flags this build reads, each default in the word the
+    column's default spells. `unknown` is never stored: a `from_row` result passed back
+    through it would drop a word this build cannot read."""
     max_role = flags.grants_only_max_role
     return {
         "read_only": flags.read_only,
@@ -248,6 +256,14 @@ def refuses(auth: AuthorizationClaims) -> bool:
     return auth.bot_flags.grants_only
 
 
+def refuses_op(auth: AuthorizationClaims, op: Operation) -> bool:
+    """Whether the op gate refuses `auth` calling `op` whatever the call names
+    (`refusal` words it): a grants-only bot's call of any op but the grant ops
+    (`GRANT_OPS`), which check the subject and the role themselves
+    (`check_grant_change`)."""
+    return refuses(auth) and op.name not in GRANT_OPS
+
+
 def route_refusal(*, transport: str, surface: str = "other") -> BotFlagRefusal:
     """A grants-only bot's refusal on a route outside the op endpoint, counted in
     `loom.auth.refusals` as `grants_only`."""
@@ -259,13 +275,12 @@ def route_refusal(*, transport: str, surface: str = "other") -> BotFlagRefusal:
 def refusal(
     auth: AuthorizationClaims, op: Operation, org: str, namespace: str | None
 ) -> BotFlagRefusal | None:
-    """A grants-only bot's answer to `op`: None for the grant ops (`GRANT_OPS`), which
-    check the subject and the role themselves (`check_grant_change`); the person
+    """The op gate's answer to `op` when it refuses `auth` (`refuses_op`): the person
     erasure's ops 403 `grants_only` by name; a content read is refused in the words the
     gate gives a namespace that does not exist, with no reason, join hint or next step
-    that would tell the two apart; any other op 403 `grants_only`. None for every other
-    token."""
-    if not refuses(auth) or op.name in GRANT_OPS:
+    that would tell the two apart; any other op 403 `grants_only`. None for every call
+    it serves."""
+    if not refuses_op(auth, op):
         return None
     if op.returns_content and op.name not in PERSON_ERASURE_OPS:
         message = authz.missing_namespace_message(auth, op.required_role, org, namespace)

@@ -365,7 +365,8 @@ Keep a fixed list of questions, each with the documents the other system ranked 
 and replay it against Loom. `loom parity run` reads a recording of those questions and
 an id map that gives each of the other system's documents its Loom address, sends
 `knowledge.get` and `knowledge.search` under a viewer token, writes nothing and calls no
-model ([parity replay](../benchmarks/running.md#parity-replay)).
+model, except under `--op search.query` below
+([parity replay](../benchmarks/running.md#parity-replay)).
 
 Each question is read at its `recorded_at`, so a document Loom stored after that time is
 not found. Record the questions once the corpus is loaded, or pass `--as-of` with a time
@@ -394,6 +395,11 @@ parity: pass
 - **Per source.** Keep one recording for each source and replay each: a report counts
   by principal and class, so a source whose filter or reach is wrong fails in its own
   report.
+- **What an agent's search finds.** `--op search.query` runs phase 2 through the
+  knowledge section of `search.query`, the search agents call, ranked by its defaults,
+  and reads both phases at the present time instead of each `recorded_at`, with no
+  `known_as_of`. Its defaults include the deployment's default reranker, so each search
+  calls a model, once per question and namespace, when that reranker is a model.
 - The exit code is 0 when every gate passes and 1 when one fails, so the replay runs as
   a job.
 
