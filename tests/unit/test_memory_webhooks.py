@@ -760,9 +760,7 @@ async def test_a_failed_retire_write_is_logged_or_raised_when_strict(
     row = _memory_row("k", memory_type=memory_type)
     if strict:
         with pytest.raises(RuntimeError, match=f"the {fails} write failed"):
-            await handlers.retire_tombstoned(
-                row, before=datetime(2026, 1, 2), types={memory_type}
-            )
+            await handlers.retire_tombstoned(row, before=datetime(2026, 1, 2), types={memory_type})
     else:
         assert await handlers._retire_derived(row, version=11, op="memory.delete") == (0, 0)
 

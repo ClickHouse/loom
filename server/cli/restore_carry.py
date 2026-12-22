@@ -182,18 +182,25 @@ _CLEAR_CALLS = (
 _PROOF_PAGE = 500  # not a setting: the keys one read of a stopped store names
 # The tombstones of rows stored with no hash of their value (written before the column, or
 # restored from a snapshot entry without one) in a scope with a point refusal: the
-# delete's refusal holds the hash of the value, matched in `_unhashed`. A redaction of one
-# replaces the value the refusal's hash names, and keeps the empty hash: it is matched
-# whatever its value. Either is no delete, as in `_named_deletes`, when it is a move's own
-# tombstone and the row it moved to (`moved_to`) leads to a live head the store still
-# serves (`_moved_live`), and either needs a call as any other (`_proofs`). An apply's
-# tombstone and a sweep's are read by `_DELETES`.
+# delete's refusal holds the hash of the value, matched in `_unhashed`. So are those of an
+# object value whose hash no point refusal of its identity holds: the native JSON column
+# drops a null field, so the hash stored of the value sent is not that of the value it
+# serves, which the delete refused. A redaction of an unhashed one replaces the value the
+# refusal's hash names, and keeps the empty hash: it is matched whatever its value. Either
+# is no delete, as in `_named_deletes`, when it is a move's own tombstone and the row it
+# moved to (`moved_to`) leads to a live head the store still serves (`_moved_live`), and
+# either needs a call as any other (`_proofs`). An apply's tombstone and a sweep's are
+# read by `_DELETES`.
 _UNHASHED = (
     "SELECT namespace, agent, user_id, session_id, memory_key, memory_id, version, "
     "'' AS swept, tombstoned_at, source_trace, memory_type, {served} AS served, "
-    "isNotNull(redacted_at) AS scrubbed, duplicate_of AS moved_to "
-    "FROM loom.memory_versions "
-    "WHERE org = {{org:String}} AND tombstoned_at IS NOT NULL AND content_sha256 IN ('', '0') "
+    "isNotNull(redacted_at) AND content_sha256 IN ('', '0') AS scrubbed, "
+    "duplicate_of AS moved_to FROM loom.memory_versions "
+    "WHERE org = {{org:String}} AND tombstoned_at IS NOT NULL "
+    "AND (content_sha256 IN ('', '0') OR (length(toString(value_json)) > 2 "
+    "AND (namespace, agent, user_id, session_id, content_sha256) NOT IN (SELECT scope_value, "
+    "agent, user_id, session_id, digest FROM loom.memory_refusals WHERE org = {{org:String}} "
+    "AND scope_kind = 'identity' AND kind = 'value'))) "
     "AND NOT startsWith(source_trace, {{carried:String}}) "
     "AND NOT startsWith(expire_reason, {{sweep:String}}) "
     "AND (namespace, agent, user_id, session_id) IN (SELECT scope_value, agent, user_id, "
@@ -1553,12 +1560,12 @@ async def _named_deletes(ch: Any, marks: dict[str, str]) -> AsyncIterator[dict[s
 
 
 async def _unhashed(ch: Any, org: str) -> AsyncIterator[dict[str, Any]]:
-    """The tombstones `_UNHASHED` reads whose value a point refusal of its own identity
-    holds, or whose value a redaction replaced, a page at a time, each page's refusals
-    read once the page is read. A redacted one cannot tell its value: it is matched
-    whatever its value, and needs a call as any other (`_proofs`). Neither is one a move
-    wrote to a row that leads to a live head in the store (`_moved_live`), which removed
-    nothing."""
+    """The tombstones `_UNHASHED` reads whose served value a point refusal of its own
+    identity holds, or an unhashed one's a redaction replaced, a page at a time, each
+    page's refusals read once the page is read. A redacted one cannot tell its value: it
+    is matched whatever its value, and needs a call as any other (`_proofs`). Neither is
+    one a move wrote to a row that leads to a live head in the store (`_moved_live`),
+    which removed nothing."""
     from server.core.repo_base import query_all_sliced
     from server.memory.domain.delete_marks import RESTORE_CARRY_TRACE
     from server.memory.domain.expire_reasons import SWEEP_REASON_PREFIX
