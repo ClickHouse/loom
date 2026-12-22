@@ -23,7 +23,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from collections.abc import Awaitable, Callable, Collection, Iterable
+from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal, Protocol
 
@@ -47,6 +47,8 @@ if TYPE_CHECKING:
     from server.knowledge.api.models_docset import LiteralOutcome
     from server.knowledge.app.repo_docs import RepoSearchRequest
     from server.knowledge.app.source_access import ReadPlan
+    from server.knowledge.app.source_filter import SourceSelection
+    from server.knowledge.domain.search_order import Order
     from server.live.domain.model import LegResult
     from server.memory.api.models_loom_search import SearchInput
     from server.memory.app.loom_search.tracker_leg import TrackerSearchPlan
@@ -80,6 +82,19 @@ def plan_filters(input: SearchInput) -> frozenset[PlanFilter]:
         "uri_prefix": bool(input.uri_prefix),
     }
     return frozenset(name for name, set_ in on.items() if set_)
+
+
+@dataclass(frozen=True)
+class Seen:
+    """The refs a request's `exclude` names, by the section that serves them: document
+    hit refs, conversation turn refs, memory keys and catalogue card addresses."""
+
+    documents: tuple[str, ...] = ()
+    turns: frozenset[str] = frozenset()
+    keys: tuple[str, ...] = ()
+    # The `catalog://` addresses a catalogue hit's `next` reads: a hit whose card the
+    # caller has read is left out.
+    cards: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -127,16 +142,44 @@ class SearchPlan:
     # The page `page` names, as the handler read it to check it before the plan; the
     # memory section serves it without reading it again. None on a first page.
     parked: ParkedPage | None = None
+    # The order the request is served in (`search_order.order_for`): relevance, or newest
+    # first, which a query with no word and a filter lists in (`listing`).
+    order: Order = "relevance"
+    # The query holds no word: the knowledge section lists what its filters keep.
+    listing: bool = False
+    # `order` as the rule served it otherwise than sent; None when served as sent.
+    order_applied: Applied | None = None
+    # The sources `sources` and `kinds` select, resolved once for the sections that
+    # honour them; None when the request sends neither.
+    selection: SourceSelection | None = None
+    # The refs `exclude` names, which the knowledge, conversation and memory sections
+    # leave out.
+    exclude: Seen = Seen()
 
 
 def filter_skip(
-    name: str, plan: SearchPlan, honours: frozenset[PlanFilter] = frozenset()
+    name: str,
+    plan: SearchPlan,
+    honours: frozenset[PlanFilter] = frozenset(),
+    *,
+    sources: bool = False,
 ) -> LegCoverage | None:
     """The skipped leg of section `name` when the request sets a literal filter outside
-    `honours`, the ones the section applies: it serves no hit lacking the literal. None
-    when it honours every one the request sets."""
-    if plan.filters - honours:
+    `honours`, the ones the section applies, or a source filter the section does not
+    honour (`sources`): it serves no hit the filter leaves out. None when it honours
+    every one the request sets."""
+    if plan.filters - honours or (plan.selection is not None and not sources):
         return LegCoverage(leg=name, state="skipped", reason="filtered_out")
+    return None
+
+
+def order_skip(name: str, plan: SearchPlan) -> LegCoverage | None:
+    """The skipped leg of a section that ranks by relevance alone: `no_query` for a
+    query with no word, `order_recent` for a search ordered by date. None otherwise."""
+    if plan.listing:
+        return LegCoverage(leg=name, state="skipped", reason="no_query")
+    if plan.order == "recent":
+        return LegCoverage(leg=name, state="skipped", reason="order_recent")
     return None
 
 
@@ -205,6 +248,9 @@ class SectionResult:
     # What the section's literal passes did, which its leg names once the answer-first
     # rules trimmed the answer; None for no literal.
     literal: LiteralOutcome | None = None
+    # The passages `collapse_documents` folded into each of the section's document hits,
+    # by hit ref, which the answer counts for the hits left after the trims.
+    documents_folded: Mapping[str, int] = field(default_factory=dict)
 
 
 class Section(Protocol):

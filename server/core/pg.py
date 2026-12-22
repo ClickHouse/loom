@@ -32,7 +32,7 @@ from asyncio import sleep
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager, asynccontextmanager, contextmanager, suppress
 from datetime import UTC, datetime
-from typing import Any, Literal
+from typing import Any, Literal, Protocol
 from uuid import UUID
 
 from server.core import (
@@ -443,6 +443,13 @@ class Args:
     def __call__(self, value: Any) -> str:
         self.values.append(value)
         return f"${len(self.values)}"
+
+
+class Scope(Protocol):
+    """A caller's org scope over `namespace` (`server.auth.context.OrgScopeFilter`) as
+    Postgres terms, each value bound through `bind` (an `Args`)."""
+
+    def pg_terms(self, bind: Callable[[Any], str]) -> list[str]: ...
 
 
 # A JSON value Loom writes in place of text Postgres cannot store (a NUL character, a lone
@@ -1979,7 +1986,8 @@ async def bound_lock_waits(conn: Any) -> None:
 
 
 # The advisory lock of an org's idempotency keys (`$1`, the org): a request claiming a key
-# tries it shared, and an erasure's idempotency step fences the org's claims under it alone.
+# tries it shared, an answer's store waits for it shared, and an erasure's idempotency step
+# fences the org's claims and deletes its answer keys under it alone.
 _IDEMPOTENCY_LOCK_KEY = "hashtextextended('loom.idempotency/' || $1::text, 0)"
 
 
@@ -1988,6 +1996,12 @@ async def try_claim_lock(conn: Any, org: str) -> bool:
     erasure's step holds or waits for it."""
     sql = f"SELECT pg_try_advisory_xact_lock_shared({_IDEMPOTENCY_LOCK_KEY})"
     return bool(await conn.fetchval(sql, org))
+
+
+async def claim_lock(conn: Any, org: str) -> None:
+    """The org's idempotency lock, shared, to the end of the transaction, waited for while
+    an erasure's step holds it: that step is brief."""
+    await conn.execute(f"SELECT pg_advisory_xact_lock_shared({_IDEMPOTENCY_LOCK_KEY})", org)
 
 
 async def fence_lock(conn: Any, org: str) -> None:

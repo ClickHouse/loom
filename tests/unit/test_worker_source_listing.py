@@ -52,7 +52,11 @@ def _no_card_retirements_or_access_count_reads(monkeypatch: pytest.MonkeyPatch) 
     # tested in test_catalog_admin.py, test_connected_source_operations.py,
     # test_knowledge_sources.py and test_source_access_counts.py, so the grants these
     # tests count are the worker entry's.
-    monkeypatch.setattr(source_ops.catalog_admin, "cards_of", AsyncMock(return_value={}))
+    monkeypatch.setattr(
+        source_ops.catalog_admin,
+        "cards_of",
+        AsyncMock(return_value=source_ops.catalog_admin.Cards()),
+    )
     monkeypatch.setattr(source_ops, "_fill_retirements", AsyncMock())
     monkeypatch.setattr(source_ops, "_fill_access_counts", AsyncMock())
 

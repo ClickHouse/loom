@@ -1,0 +1,95 @@
+[
+  {
+    "key": "definition/chargeback",
+    "value": {
+      "term": "chargeback",
+      "body": "Filed by the card issuer; count it on the dispute date, not the order date."
+    },
+    "relations": []
+  },
+  {
+    "key": "places/depot-7",
+    "value": "Depot 7 handles the parcels of the northern suburbs.",
+    "relations": [{ "subject": "depot-7", "relation": "part_of", "object": "zone-north" }]
+  },
+  {
+    "key": "places/depot-8",
+    "value": "Depot 8 opened next to depot 7 and shares its trucks.",
+    "relations": [{ "subject": "depot-8", "relation": "part_of", "object": "zone-north" }]
+  },
+  {
+    "key": "places/zone-north",
+    "value": "The north zone covers the two northern depots.",
+    "relations": [{ "subject": "zone-north", "relation": "part_of", "object": "region-east" }]
+  },
+  {
+    "key": "places/region-east",
+    "value": "Region east was redrawn last year and now reports through the north zone.",
+    "relations": [{ "subject": "region-east", "relation": "part_of", "object": "zone-north" }]
+  },
+  {
+    "key": "conventions/deploys",
+    "value": "Deploys of the order service happen on weekdays before 15:00.",
+    "relations": []
+  },
+  {
+    "key": "conventions/migrations",
+    "value": "A schema migration ships one release before the code that reads its columns.",
+    "relations": []
+  },
+  {
+    "key": "conventions/integration-tests",
+    "value": "Integration tests run against a throwaway Postgres started for each test module.",
+    "relations": []
+  },
+  {
+    "key": "decisions/money-in-cents",
+    "value": "Money is stored as integer cents everywhere; a float amount is refused in review.",
+    "relations": []
+  },
+  {
+    "key": "decisions/proto-field-numbers",
+    "value": "Public API messages live in package orders.v1 and never reuse a field number.",
+    "relations": []
+  },
+  {
+    "key": "decisions/coupon-stacking",
+    "value": "The spring review decided against stacking discount codes.",
+    "relations": []
+  },
+  {
+    "key": "lessons/label-test-clock",
+    "value": "The shipping label test was flaky because it read the wall clock; it now takes a fixed time.",
+    "relations": []
+  },
+  {
+    "key": "lessons/weekend-bank-file",
+    "value": "Weekend payout batches closed late because the bank file arrived after midnight.",
+    "relations": []
+  },
+  {
+    "key": "facts/support-hours",
+    "value": "Support answers tickets between 08:00 and 20:00 CET.",
+    "relations": []
+  },
+  {
+    "key": "facts/invoice-currency",
+    "value": "Invoices are issued in the buyer's currency, and the books are converted to euros every night.",
+    "relations": []
+  },
+  {
+    "key": "facts/admin-tool",
+    "value": "The admin tool writes through the same API as the storefront.",
+    "relations": []
+  },
+  {
+    "key": "facts/refund-emails",
+    "value": "Refund emails are sent by the notification service, not by the order service.",
+    "relations": []
+  },
+  {
+    "key": "facts/carrier-cutoff",
+    "value": "The parcel carrier collects from both depots at 17:00 on weekdays.",
+    "relations": []
+  }
+]

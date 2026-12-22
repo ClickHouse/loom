@@ -27,13 +27,15 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field
 
+from server.core.content_tag import CONTENT
 from server.memory.domain.memory_stage import MemoryStage, SaidBy
 from server.memory.domain.proposal_policy import ProposalPolicy
 from server.memory.domain.provenance import SourceState
+from server.operations.arguments import PerItemInput
 from server.operations.reply_shape import ReplyChars
 
 
-class MemoryProposalsInput(ReplyChars):
+class MemoryProposalsInput(ReplyChars, PerItemInput):
     org: str
     namespace: str
     # Narrow the listing: a key prefix (`lesson_`), any-match tags.
@@ -179,7 +181,7 @@ class ReplacedMemory(BaseModel):
     # The stored content hash; "" for a high row.
     content_sha256: str = ""
     # The first 400 characters of the value; "" for a high row.
-    value_preview: str = ""
+    value_preview: Annotated[str, CONTENT] = ""
     # Pinned, locked or a definition: a keep cannot supersede it, so it is flagged beside
     # the kept memory; revise it with the kept text instead (memory.update_by_id).
     by_edit: bool = False
@@ -187,7 +189,7 @@ class ReplacedMemory(BaseModel):
     # (memory.update_by_id `tags`): its own tags and the session memory's roles joined
     # with the user's, without decision:proposed. [] for a high row, which is never
     # revised.
-    kept_tags: list[str] = Field(default_factory=list)
+    kept_tags: Annotated[list[str], CONTENT] = Field(default_factory=list)
 
 
 class MemoryProposal(BaseModel):
@@ -206,10 +208,10 @@ class MemoryProposal(BaseModel):
     # The first 400 characters of the value; "" for a high row, read by key (memory.get),
     # and for a row whose text the listing did not read, whose `citation_check` then
     # says `unavailable`.
-    value_preview: str = ""
+    value_preview: Annotated[str, CONTENT] = ""
     # Sensitivity tier ('' | low | medium | high).
     sensitivity: str = ""
-    tags: list[str] = Field(default_factory=list)
+    tags: Annotated[list[str], CONTENT] = Field(default_factory=list)
     created_at: str = ""
     # Graded runs that relied on its current text (run.complete memories_used +
     # run.grade): the runs that named its key and started at or after that text was
@@ -273,7 +275,7 @@ class MemoryProposal(BaseModel):
     same_text_total: int = 0
     # With mine: the tags a keep of it stores, and an edit of it should send (its tags
     # without decision:proposed, its roles joined with the user's).
-    kept_tags: list[str] = Field(default_factory=list)
+    kept_tags: Annotated[list[str], CONTENT] = Field(default_factory=list)
     # On a session memory, in a namespace that is the caller's own: the live memories its
     # writer wrote under the key it was captured over (or a sibling of it) that keeping
     # it replaces: each superseded and restorable, except a `by_edit` one, which the keep

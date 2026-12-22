@@ -27,7 +27,7 @@ READER = "mcp_mapped"
 # A connection id at the worker: the stricter of the server's bound and this one.
 _REF = re.compile(r"[a-z0-9][a-z0-9-]{0,31}")
 # The codes the engine counts on one document before it goes on with the turn.
-_ONE_DOCUMENT = frozenset({"protocol", "too_large", "denied"})
+_ONE_DOCUMENT = frozenset({"protocol", "too_large", "denied", "profile_refused"})
 
 # The host's two functions: `call_tool(ref, tool, arguments)` and `list_tools(ref)`.
 # Each raises `ReaderError` with one of the reader's codes, and nothing else.
@@ -130,6 +130,19 @@ class HostBackend:
     async def still_bound(self, binding: SyncBinding) -> bool:
         return self._allowed(binding.ref)
 
+    def link_pattern(self, binding: SyncBinding) -> str:
+        """The link pattern the bound mapping declares; '' for none."""
+        mapping = self._mappings.get(binding.profile_digest)
+        return (mapping.link_pattern or "") if mapping is not None else ""
+
+    def declared_contract(self, binding: SyncBinding) -> dict[str, Any] | None:
+        """The contract the bound mapping's `conformance` block declares; None for none."""
+        mapping = self._mappings.get(binding.profile_digest)
+        conformance = mapping.conformance if mapping is not None else None
+        if conformance is None or conformance.contract is None:
+            return None
+        return conformance.contract.wire()
+
     def qualification_plan(self, binding: SyncBinding) -> Subject | None:
         """The bound mapping as the conformance harness qualifies it: over a recorded
         epoch, a reader of the mapping and its live operations, which call the
@@ -162,4 +175,5 @@ class HostBackend:
             make_reader=make_reader,
             credential_mode="connected",
             live_ops=tuple(MappedOperation(op, mapping, caller_of) for op in mapping.live_ops),
+            link_pattern=mapping.link_pattern or "",
         )

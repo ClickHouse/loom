@@ -547,9 +547,10 @@ test("no field of a candidate holds a login or a part of a secret, for an origin
     }
   }
   // Each named and short one is a candidate as a configured repository, and all but a
-  // bare host as an origin; an `atOwner` one as an origin alone; a path on the machine
-  // is neither.
-  assert.equal(candidates, 2 * (named.length + short.length) - 1 + atOwner.length);
+  // bare host and a host in brackets that no `:` follows (`[2001:db8::1]/acme/api`,
+  // the name of an entry and no remote git reads) as an origin; an `atOwner` one as an
+  // origin alone; a path on the machine is neither.
+  assert.equal(candidates, 2 * (named.length + short.length) - 2 + atOwner.length);
   // A login before a host and a name: the candidate is named by the host and the name,
   // and is at that host, which its reduction names.
   assert.deepEqual(checkoutRemotes(tmpRepo("ci:made-up@git.example/api"), {}), [

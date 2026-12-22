@@ -185,7 +185,7 @@ async def test_a_hyde_call_slower_than_its_setting_falls_back_to_the_query(
     inp = MemorySearchInput(org="o", namespace="n", agent="a", query="where", hyde=True)
     with caplog.at_level(logging.WARNING):
         vec = await embed._embed_search_query(inp, _Embedder(), "where", "", budget, work, clock)  # type: ignore[arg-type]
-    assert vec and "HyDE generation failed" in caplog.text
+    assert vec and "memory.search: hypothetical answer failed" in caplog.text
 
 
 def test_the_shared_http_clients_take_their_timeout_and_pool_from_settings(
@@ -238,7 +238,9 @@ async def test_a_rerank_endpoint_call_waits_its_setting(
     monkeypatch.setattr(settings, "memory_search_rerank_timeout_s", 3.5)
     monkeypatch.setattr(settings, "rerank_endpoints_json", '{"gw": "https://rerank.example/v1"}')
     candidate = rerank.RerankCandidate("k", "ns", "text", "fact", 0.5)
-    kept = await rerank.rerank(endpoint="gw", prompt_template="", query="q", candidates=[candidate])
+    kept = await rerank.rerank(
+        endpoint="gw", prompt_template="", query="q", candidates=[candidate], org="o"
+    )
     assert kept == [candidate]  # fail open
     assert [t.read for t in recording_client] == [3.5]
 

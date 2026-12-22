@@ -24,7 +24,7 @@ from typing import Any
 import pytest
 from clickhouse_connect.driver.exceptions import DatabaseError
 
-from server.core import ch_errors, pg, pg_lease, shielded
+from server.core import ch_errors, content_keys, pg, pg_lease, shielded
 from server.core.errors import BackendTimeoutError, BackendUnavailableError, OverloadedError
 from server.core.paths import PG_MIGRATIONS_DIR
 from server.core.pg_profile import durability_verdict
@@ -38,6 +38,7 @@ from server.memory.store import pg_memory
 from server.memory.store.pg_publish import ClaimExpired
 from server.memory.store.rows import MemoryRow, _hydrate, identity_key
 from tests.unit._pg_tables import migrated_sql
+from tests.unit.memory_rows import CONTENT_KEY, sealed
 from tests.unit.memory_store import heads_from
 from tests.unit.test_memory_verify import _row as _memory_head
 
@@ -184,10 +185,9 @@ def test_a_row_that_leaves_out_its_default_fields_reads_as_the_full_row() -> Non
 
 def test_the_fields_read_as_stored_are_never_left_out() -> None:
     """The profile reach matches on `row->>'agent'` and `row->>'memory_type'`
-    (`memory_revisions_profile`, `_profile_built_from`), other statements read the key and
-    session, the value and the creation time as stored, and the erasure export reads the
-    type, value and confidence from the stored JSON: none has a default a row may leave
-    out."""
+    (`_profile_built_from`), other statements read the key and session, the value and the
+    creation time as stored, and the erasure export reads the type, value and confidence
+    from the stored JSON: none has a default a row may leave out."""
     read_as_stored = {
         "agent",
         "memory_type",
@@ -505,7 +505,7 @@ def test_every_foreign_key_has_an_index_led_by_its_referencing_columns() -> None
 
 def test_the_shared_heads_migration_leaves_the_memory_journal_alone() -> None:
     text = (PG_MIGRATIONS_DIR / "099_shared_heads.sql").read_text()
-    for table in ("memory_revisions", "memory_deliveries", "memory_journal"):
+    for table in ("memory_deliveries", "memory_journal"):
         assert table not in text
 
 
@@ -944,7 +944,6 @@ def test_both_deletions_of_memories_share_their_followers_and_content_keys() -> 
     from server.memory.store import decision_purge
 
     assert pg_followers.FOLLOWERS == ("memory_journal", "memory_vector_stage", "memory_redactions")
-    assert steps_pg.HISTORY is pg_followers.HISTORY
     assert steps_pg.delete_deliveries_sql is pg_followers.delete_deliveries_sql
     assert steps_pg.delete_followers_sql is pg_followers.delete_followers_sql
     assert steps_pg.DELETE_CONTENT_KEYS_SQL is pg_followers.DELETE_CONTENT_KEYS_SQL
@@ -952,7 +951,7 @@ def test_both_deletions_of_memories_share_their_followers_and_content_keys() -> 
     assert pg_followers.UNMARKED_CTE in pg_followers.delete_deliveries_sql(
         "true", "$4", lease_left="0", audit_row=1
     )
-    tables = ("memory_revisions", "memory_deliveries", *pg_followers.FOLLOWERS)
+    tables = ("memory_deliveries", *pg_followers.FOLLOWERS)
     for table in (*tables, "content_keys", "memory_unconfirmed"):
         assert f"pg:loom.{table}" in decision_purge.DECISION_PURGE_TABLES
 
@@ -1631,7 +1630,9 @@ async def test_a_version_past_the_journal_serves_clickhouses_row_as_redacted(
         _hydrate({**row, "memory_id": mid_c, "version": 3}),
         _hydrate({**row, "memory_id": mid_d, "version": 4}),
     ]
-    stored = pg_memory.slim_row(pg_memory.encode_row({**row, "value": "the journal's text"}))
+    stored = sealed(
+        pg_memory.slim_row(pg_memory.encode_row({**row, "value": "the journal's text"}))
+    )
     absent = {
         "row": None,
         "redacted_at": None,
@@ -1649,7 +1650,7 @@ async def test_a_version_past_the_journal_serves_clickhouses_row_as_redacted(
             "version": 1,
             "content_sha256": "",
             "row": stored,
-            "content_key": None,
+            "content_key": CONTENT_KEY,
             "redacted_at": None,
             "redaction_reason": None,
             "erased": False,
@@ -2947,7 +2948,7 @@ def test_a_parked_page_keeps_what_its_hits_are_checked_by(monkeypatch: pytest.Mo
     monkeypatch.setattr(settings, "storage_authority", "postgres")
     hit = _hit("long", version=7)
     hit._row_chunk, hit._chunk_typed = ("a", "u", 2, "sha"), True
-    back = search_pages.unparked(json.loads(json.dumps(search_pages._parked(hit))))
+    back = search_pages.unparked(json.loads(json.dumps(search_pages.parked_row(hit))))
     assert back is not None
     assert back.model_dump()["agent"] == "a"
     assert (back._row_identity, back._row_chunk, back._chunk_typed) == (
@@ -3077,11 +3078,11 @@ async def test_a_namespace_named_like_a_policy_scope_is_refused(namespace: str) 
 
 
 def test_a_page_parked_under_clickhouse_carries_revision_without_chunk_identity() -> None:
-    from server.memory.app.search_pages import _parked
+    from server.memory.app.search_pages import parked_row
 
     hit = _hit("k1")
     hit._row_version, hit._row_chunk = 42, ("a", "u", 3, "sha")
-    parked = _parked(hit)
+    parked = parked_row(hit)
     assert "row_chunk" not in parked
     assert parked["row_version"] == 42
     # The row's identity is kept: a later page tells a shared definition by it.
@@ -4698,7 +4699,13 @@ def _gap_row(seq: int | None, memory_id: str = "") -> dict[str, Any]:
     typed |= {"memory_key": "k", "memory_id": memory_id, "version": 1, "content_sha256": ""}
     if seq is None:
         return {"below": True, "seq": None}
-    return {"below": False, "seq": seq, **typed, "row": {"tags": []}, "content_key": None}
+    return {
+        "below": False,
+        "seq": seq,
+        **typed,
+        "row": sealed({"tags": []}),
+        "content_key": CONTENT_KEY,
+    }
 
 
 @pytest.mark.asyncio
@@ -6406,55 +6413,6 @@ async def test_a_postgres_restore_of_a_high_key_is_fenced_once_its_commit_may_ha
 
 
 @pytest.mark.asyncio
-async def test_old_deliveries_are_pointed_a_batch_at_a_time_in_key_order(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Each batch is a transaction of its own after the last key the one before locked, so
-    a backlog of any size stays within the statement timeout; an empty batch ends it. A
-    batch locks its deliveries by one statement and points them by a second, whose
-    snapshot is taken after any wait for those locks."""
-    batches = [
-        [{"org": "o", "namespace": "n", "seq": 1}, {"org": "o", "namespace": "n", "seq": 2}],
-        [{"org": "p", "namespace": "m", "seq": 1}],
-        [],
-    ]
-    seen: list[tuple[str, tuple[Any, ...]]] = []
-
-    class _Conn:
-        async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
-            assert sql == pg_memory._LOCK_OLD_DELIVERIES
-            seen.append(("lock", args))
-            return batches.pop(0)
-
-        async def execute(self, sql: str, *args: Any) -> str:
-            assert sql == pg_memory._POINT_AT_JOURNAL
-            seen.append(("point", args))
-            return "UPDATE 1"
-
-    @contextlib.asynccontextmanager
-    async def _transaction() -> Any:
-        seen.append(("begin", ()))
-        yield _Conn()
-
-    monkeypatch.setattr(pg, "transaction", _transaction)
-    assert await pg_memory.point_old_deliveries(batch=2) == 3
-    assert seen == [
-        ("begin", ()),
-        ("lock", ("", "", -1, 2)),
-        ("point", (["o", "o"], ["n", "n"], [1, 2])),
-        ("begin", ()),
-        ("lock", ("o", "n", 2, 2)),
-        ("point", (["p"], ["m"], [1])),
-        ("begin", ()),
-        ("lock", ("p", "m", 1, 2)),
-    ]
-    assert "AND (d.org, d.namespace, d.seq) > ($1, $2, $3)" in pg_memory._LOCK_OLD_DELIVERIES
-    assert "ORDER BY d.org, d.namespace, d.seq LIMIT $4 FOR UPDATE OF d" in (
-        pg_memory._LOCK_OLD_DELIVERIES
-    )
-
-
-@pytest.mark.asyncio
 async def test_a_boot_without_migrations_lists_the_postgres_files_it_skips(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -6475,7 +6433,6 @@ async def test_a_boot_without_migrations_lists_the_postgres_files_it_skips(
         return None
 
     monkeypatch.setattr(pg_journal, "prepare", _no_partitions)
-    monkeypatch.setattr(pg_memory, "point_old_deliveries", _no_partitions)
     monkeypatch.setattr(pg_journal, "require_commit_times", _no_partitions)
 
     async def _no_leftover(ch: object) -> None:
@@ -8491,11 +8448,22 @@ async def test_a_commit_owes_the_retirement_from_the_head_it_locks(
             return None
 
         async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
+            if sql == content_keys._READ_KEYS:
+                return [
+                    {"org": o, "namespace": n, "key_id": k, "key": bytes(32)}
+                    for o, n, k in zip(*args, strict=True)
+                ]
             if "loom.memory_refusals" in sql:
                 return []
             if sql == pg_memory._JUDGE:
-                stored = pg_memory.encode_row(head)
-                return [{**head, "content_sha256": "", "row": stored, "seq": 5, "generations": [5]}]
+                stored = sealed(pg_memory.encode_row(head))
+                head_read = {
+                    **head,
+                    "content_sha256": "",
+                    "row": stored,
+                    "content_key": CONTENT_KEY,
+                }
+                return [{**head_read, "seq": 5, "generations": [5]}]
             return [{"written": True, "idempotency_held": False, "org": None}]
 
         async def fetchval(self, sql: str, *args: Any) -> bool:
@@ -8552,6 +8520,11 @@ class _JudgedConn:
             return [{"written": next(self.written), "idempotency_held": True, "org": None}]
         if sql == pg_memory._GAP:
             return [_gap_row(args[3], f"m{args[3]}")]
+        if sql == content_keys._READ_KEYS:
+            return [
+                {"org": o, "namespace": n, "key_id": k, "key": bytes(32)}
+                for o, n, k in zip(*args, strict=True)
+            ]
         return []
 
     def writes(self) -> list[pg_memory._WriteArgs]:
@@ -8591,8 +8564,7 @@ async def test_a_commit_takes_its_namespaces_generation_only_in_its_last_stateme
     row lock; the last, its one write statement, locks the generation row and advances it
     beside the heads, the journal, the staged vectors, their deliveries, the idempotency
     key's state and the usage counters, so the COMMIT is the only round trip made holding
-    the row, and no statement writes `memory_revisions`. Fails when the generation is
-    locked or advanced by a statement of its own."""
+    the row. Fails when the generation is locked or advanced by a statement of its own."""
     conn = _JudgedConn([5], [True])
     await _commit_on(monkeypatch, conn, idempotency=("o", "h", 1))
     sent = [sql for sql, _ in conn.sent]
@@ -8608,7 +8580,6 @@ async def test_a_commit_takes_its_namespaces_generation_only_in_its_last_stateme
     writes = re.compile(rf"(INTO|UPDATE) loom\.({tables})\b")
     assert [sql for sql in sent if writes.search(sql)] == [pg_memory._WRITE]
     assert {m[1] for m in writes.findall(pg_memory._WRITE)} == set(tables.split("|"))
-    assert not [sql for sql in sent if "loom.memory_revisions" in sql]
     [args] = conn.writes()
     assert (args.judged, args.seqs) == ([5], [6])
 
@@ -8749,7 +8720,8 @@ async def test_a_judgement_whose_head_is_newer_than_its_generation_reads_it_agai
         async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
             got = await super().fetch(sql, *args)
             if sql == pg_memory._JUDGE:
-                return [{**got[0], **head, "row": pg_memory.encode_row(head)}]
+                stored = sealed(pg_memory.encode_row(head))
+                return [{**got[0], **head, "row": stored, "content_key": CONTENT_KEY}]
             return got
 
         async def fetchval(self, sql: str, *args: Any) -> Any:
@@ -9284,7 +9256,6 @@ def test_the_worker_and_the_cli_wire_the_commits_writer(monkeypatch: pytest.Monk
     assert pg_publish._writer is provenance.writer_actor
 
     monkeypatch.setattr(dispatch, "_dispatch", lambda args: 0)
-    monkeypatch.setattr(app, "_load_dotenv_like_the_container", lambda: None)
     monkeypatch.setattr(pg_publish, "_writer", None)
     assert app.main(["period-digest", "--org", "o", "--namespace", "n"]) == 0
     assert pg_publish._writer is provenance.writer_actor

@@ -58,10 +58,10 @@ from server.erasure.store.census import _count_deadline
 from server.erasure.store.mutations import (
     count_then_mutate,
     current_doc_filter,
+    delete_counted,
     delete_scoped,
     doc_filter_sql,
     ns_list_predicate,
-    run_lightweight_delete,
 )
 from server.erasure.store.predicates import (
     DOCUMENT_PERSON,
@@ -426,14 +426,6 @@ def _keys_where(table: str) -> str:
     return f"org = {{org:String}} AND ({cols}) IN {{keys:Array(Tuple({types}))}}"
 
 
-async def _delete_rows(ch: _CHClient, table: str, where: str, params: dict[str, Any]) -> int:
-    row = await ch.query_one(f"SELECT count() AS n FROM {table} WHERE {where}", params)
-    n = int((row or {}).get("n") or 0)
-    if n:
-        await run_lightweight_delete(table, where=where, params=params, ch=ch)
-    return n
-
-
 async def delete_by_user(
     org: str,
     spellings: Sequence[str],
@@ -475,7 +467,7 @@ async def delete_by_user(
     episodes |= set(await _episodes_of(ch, open_keys, cut(OPEN_MARKS), keyed))
     n += await _delete_all(ch, OPEN_MARKS, open_keys, cut(OPEN_MARKS), keyed)
     n += await _delete_all(ch, MARKS, sorted(episodes), cut(MARKS), keyed)
-    n += await _delete_rows(ch, MARK_EVENTS, user + cut(MARK_EVENTS), params)
+    n += await delete_counted(ch, MARK_EVENTS, user + cut(MARK_EVENTS), params)
     touched |= {_document(OPEN_MARKS, k) for k in open_keys}
     touched |= {_document(MARKS, k) for k in episodes}
     links, declared, scrubbed, targets = await _delete_user_links(
@@ -530,8 +522,8 @@ async def _delete_user_links(
     where = f"org = {{org:String}} AND {_EDGE_KEY_IN}{cut}{kept}"
     for table in LINK_TABLES:
         for part in chunks(keys):
-            n += await _delete_rows(ch, table, where, keyed | {"keys": part})
-        n += await _delete_rows(
+            n += await delete_counted(ch, table, where, keyed | {"keys": part})
+        n += await delete_counted(
             ch, table, f"org = {{org:String}} AND {_TARGET_USER}{cut}{kept}", params
         )
     return n, {_document(LINKS, k) for k in keys}, scrubbed, targets
@@ -665,7 +657,7 @@ async def delete_drafts_by_user(
     n = 0
     for part in chunks(ids):
         where = f"org = {{org:String}} AND draft_id IN {{ids:Array(UUID)}}{cut}"
-        n += await _delete_rows(ch, DRAFTS, where, keyed | {"ids": part})
+        n += await delete_counted(ch, DRAFTS, where, keyed | {"ids": part})
     return n
 
 
@@ -821,7 +813,7 @@ async def _delete_all(
     n = 0
     where = _keys_where(table) + bound
     for part in chunks(keys):
-        n += await _delete_rows(ch, table, where, keyed | {"keys": part})
+        n += await delete_counted(ch, table, where, keyed | {"keys": part})
     return n
 
 

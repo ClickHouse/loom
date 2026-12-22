@@ -582,7 +582,7 @@ _STATES: dict[str, dict[str, Any]] = {
 def _from_main(
     argv: list[str], dotenv: dict[str, str], home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> argparse.Namespace:
-    """The arguments `app.main` hands the command of `loom <argv>`, run in a working
+    """The arguments `server.cli.main` hands the command of `loom <argv>`, run in a working
     directory whose `.env` file holds `dotenv`: the file's keys are in the environment
     by then."""
     (home / ".env").write_text("".join(f"{name}={value}\n" for name, value in dotenv.items()))
@@ -598,7 +598,7 @@ def _from_main(
         return 0
 
     monkeypatch.setattr(app, "run_parsed", run_parsed)
-    assert app.main(argv) == 0
+    assert server.cli.main(argv) == 0
     assert {name: os.environ.get(name) for name in dotenv} == dotenv
     return handed[0]
 

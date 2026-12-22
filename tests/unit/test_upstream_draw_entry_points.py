@@ -35,6 +35,7 @@ _NONE = "none"  # it sends nothing that draws
 _SCOPED: dict[str, tuple[str, str]] = {
     "server.clients.connected_oauth": (_NONE, "imports a constant; sends to token endpoints"),
     "server.clients.linear_feed": (_NONE, "the operator's feed: linear.graphql_undrawn"),
+    "server.knowledge.app.catalog_stats": (_NONE, "a notice's digest: namespace title, controls"),
     "server.knowledge.app.connected_accounts": (_NONE, "account sign-in: connected_oauth"),
     "server.knowledge.app.connected_sources": (_OPENS, "_add; check, rotate, update: sources'"),
     "server.knowledge.app.connection_routes": (_NONE, "account sign-in: connected_oauth"),
@@ -49,9 +50,13 @@ _SCOPED: dict[str, tuple[str, str]] = {
         "member_names: live_scope on the workspace's drawer",
     ),
     "server.knowledge.app.read_item_native": (_UNDER, "a fresh read's verify leg: the broker's"),
+    "server.knowledge.app.recording_discovery": (_UNDER, "source_sync._sync_turn; probe's scope"),
     "server.knowledge.app.slack_sources": (_UNDER, "sources' op scopes, the sync turn's"),
     "server.knowledge.app.source_access": (_NONE, "crawl_authority's scope and approval only"),
-    "server.knowledge.app.source_draw": (_NONE, "imports a constant: slack.METHOD_CLASSES"),
+    "server.knowledge.app.source_draw": (
+        _NONE,
+        "slack.METHOD_CLASSES and recording.credential_key, which send nothing",
+    ),
     "server.knowledge.app.source_gate": (_NONE, "a constant of source_sync_recording"),
     "server.knowledge.app.source_gdrive_items": (_UNDER, "source_sync._sync_turn"),
     "server.knowledge.app.source_probes": (_UNDER, "sources' and connected_sources' op scopes"),

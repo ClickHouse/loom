@@ -14,10 +14,13 @@ it can fetch what this one parked (a working-memory block can name the key).
 from __future__ import annotations
 
 from datetime import datetime
+from typing import Annotated
 
 from pydantic import BaseModel, Field
 
+from server.core.content_tag import CONTENT
 from server.memory.api.models_common import _Identity
+from server.operations.arguments import PerItemInput
 from server.operations.reply_shape import ReplyChars
 
 MAX_CONTENT_CHARS = 8_000_000
@@ -26,7 +29,7 @@ DEFAULT_FETCH_CHARS = 4_000
 DEFAULT_TTL_SECONDS = 7 * 86_400
 
 
-class ContextOffloadInput(_Identity):
+class ContextOffloadInput(_Identity, PerItemInput):
     # The text to park; larger than `LOOM_CONTEXT_OFFLOAD_MAX_BYTES` (UTF-8 bytes) is a 413.
     content: str = Field(min_length=1, max_length=MAX_CONTENT_CHARS)
     # Empty = content-addressed (`blob/<sha256 prefix>`): parking the same
@@ -56,10 +59,10 @@ class ContextOffloadOutput(BaseModel):
     # When the blob stops being fetchable.
     expires_at: datetime
     # Ready to stand in for the content in the transcript.
-    pointer: str
+    pointer: Annotated[str, CONTENT]
 
 
-class ContextFetchInput(_Identity, ReplyChars):
+class ContextFetchInput(_Identity, ReplyChars, PerItemInput):
     # The key `context.offload` returned.
     blob_key: str = Field(min_length=1, max_length=200)
     # Character offset to start the slice at; with `pattern`, how many matches to skip.

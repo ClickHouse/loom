@@ -56,6 +56,10 @@ _PR_ADDRESS: Final = re.compile(PR_ADDRESS_PATTERN)
 # item_time_of answers None outside [ITEM_TIME_MIN, ITEM_TIME_MAX): a writer's error.
 ITEM_TIME_MIN: Final = datetime(1970, 1, 1, tzinfo=UTC)
 ITEM_TIME_MAX: Final = datetime(2100, 1, 1, tzinfo=UTC)
+# The source kinds whose documents date by their creation (a meeting by its start), as the
+# knowledge kinds declare (`kinds.created_date_kinds`, which this layer cannot import). A
+# tuple, as ITEM_TYPES is: membership compares a caller's unhashable value without raising.
+CREATED_DATE_KINDS: Final = ("recording",)
 EDGE_STATES: Final = ("live", "retired", "deleted", "kept", "refused")
 REMOVAL_CAUSES: Final = (
     "deleted",
@@ -72,6 +76,8 @@ REMOVAL_CAUSES: Final = (
     "optout",
     "erasure",
     "credential_revoked",
+    "rolling_expired",
+    "excluded_author",
     "unknown",
 )
 KEPT_BY: Final = ("pinned", "attested", "edited", "outcome", "restored")
@@ -185,8 +191,16 @@ def item_type_of(md: Mapping[str, Any]) -> str:
 
 
 def item_time_of(md: Mapping[str, Any]) -> datetime | None:
-    """`source_modified_at` as a UTC time; None when absent, unreadable or out of range."""
-    raw = md.get("source_modified_at")
+    """A document's item time as a UTC time: a meeting copy's `source_created_at` (its
+    start) when that reads, else `source_modified_at`; None when absent, unreadable or out
+    of range."""
+    if md.get("source_kind") in CREATED_DATE_KINDS and (at := _time_at(md, "source_created_at")):
+        return at
+    return _time_at(md, "source_modified_at")
+
+
+def _time_at(md: Mapping[str, Any], key: str) -> datetime | None:
+    raw = md.get(key)
     if not isinstance(raw, str):
         return None
     try:

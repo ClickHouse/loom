@@ -12,7 +12,9 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field, StringConstraints, model_validator
 
+from server.core.content_tag import CONTENT
 from server.core.naming import NAMESPACE_MAX_LEN
+from server.operations.arguments import PerItemInput
 
 # A suite's name: lower-case letters, digits, `_`, `.` and `-`, at most 64 characters.
 _SuiteName = Annotated[str, StringConstraints(pattern=r"^[a-z0-9][a-z0-9_.-]{0,63}$")]
@@ -50,7 +52,7 @@ class SuitePin(BaseModel):
     # The document's address (`source_uri`) or the memory key; empty for `commit`.
     key: str = Field(default="", max_length=1024)
     # The indexed file's path, for `commit` only.
-    path: str = Field(default="", max_length=1024)
+    path: Annotated[str, CONTENT] = Field(default="", max_length=1024)
     # The revision pinned: a document's revision or a memory version as a decimal
     # number, or the commit the file was indexed at. Empty pins the current one, which
     # the server fills in; another value must be the current one.
@@ -68,12 +70,12 @@ class SuiteCase(BaseModel):
     # `must_not_state`: the answer must not make the statement in `withdrawn`.
     kind: CaseKind
     # What the evaluation job asks the agent.
-    prompt: str = Field(min_length=1, max_length=4000)
+    prompt: Annotated[str, CONTENT] = Field(min_length=1, max_length=4000)
     # The expected behaviour or the rubric a grader follows; required for `expect`.
-    expectation: str = Field(default="", max_length=4000)
+    expectation: Annotated[str, CONTENT] = Field(default="", max_length=4000)
     # The statement the answer must not make; required for `must_not_state`, and empty
     # for the other kinds.
-    withdrawn: str = Field(default="", max_length=2000)
+    withdrawn: Annotated[str, CONTENT] = Field(default="", max_length=2000)
     # The runs and reports the case was written from. The server keeps the entries a
     # case was drafted or first published with, and a read serves only those whose run
     # or report the caller can read.
@@ -209,7 +211,7 @@ class KnowledgeSuitesPublishOutput(BaseModel):
     required: bool = False
 
 
-class KnowledgeSuitesGetInput(BaseModel):
+class KnowledgeSuitesGetInput(PerItemInput):
     org: str
     namespace: str
     # The suite to read, by name.

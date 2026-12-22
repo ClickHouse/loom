@@ -31,17 +31,10 @@ def test_code_plane_never_decides_liveness_with_a_null_skipping_argmax() -> None
 
 
 def test_code_repo_liveness_reads_use_the_null_safe_idiom() -> None:
-    # Every liveness read in the code_repo package uses the idiom, among them
-    # `name_candidates` (over `code_symbol_names`), `live_call_guards_for_path`,
-    # `call_guards_for_hops`, `caller_counts`, the round-wide
-    # `live_edges_for_paths` / `live_call_misses_for_paths` /
-    # `live_call_guards_for_paths`, `has_live_scip_override_edges`, `exact_rerank_by_ids` (the shortlist's live
-    # keys, read beside the vectors without FINAL) and `symbol_names_for_paths`
-    # (the idiom in a keyed subquery, `WHERE is_live = 1` outside),
-    # `live_callers_of_symbols`, `member_edges_at_locations`, `symbols_named`
-    # (the live keys its per-name bound counts), `test_files_calling`,
-    # `call_edges_among` (the review brief's reading order) and `callee_site_counts`
-    # (the definitions a drafted module calls most).
+    # The counted reads, in `server/code/store/index/`, alias the idiom `is_live` and keep
+    # live keys with `HAVING is_live = 1`; `symbol_names_for_paths` alone filters with
+    # `WHERE is_live = 1` outside its keyed subquery, so `HAVING` counts one fewer. A new
+    # read of this form changes both counts.
     src = "".join(p.read_text(encoding="utf-8") for p in _CODE_REPO)
-    assert src.count("argMax(tombstoned_at IS NULL, version) AS is_live") == 25
-    assert src.count("HAVING is_live = 1") == 24
+    assert src.count("argMax(tombstoned_at IS NULL, version) AS is_live") == 27
+    assert src.count("HAVING is_live = 1") == 26

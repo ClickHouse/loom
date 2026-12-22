@@ -10,12 +10,14 @@ from typing import Annotated, Any, Literal
 
 from pydantic import AfterValidator, BaseModel, Field, field_validator
 
+from server.core.content_tag import CONTENT
 from server.knowledge.domain.legal_holds import (
     MAX_REASON,
     MAX_TARGETS,
     hold_label,
     parse_hold_label,
 )
+from server.operations.arguments import PerItemInput
 from server.operations.base import EXAMPLE_HIDDEN
 
 # A request's target list: twice a hold's targets, so a list with repeats still reaches
@@ -110,7 +112,7 @@ class Hold(BaseModel):
     namespace: str
     state: Literal["active", "released"]
     # The matter, shown to namespace admins only.
-    reason: str
+    reason: Annotated[str, CONTENT]
     targets: list[HoldTargetOut]
     placed_by: str
     placed_at: datetime | None
@@ -193,7 +195,7 @@ class HeldDocument(BaseModel):
     waiting_erasure: str | None = None
 
 
-class KnowledgeLegalHoldPlaceInput(BaseModel):
+class KnowledgeLegalHoldPlaceInput(PerItemInput):
     """Preserve a namespace's documents for a legal matter: the documents of each source
     target (now and while it writes, a mirrored source's copies in the namespace's mirror
     included), each document target and each repository's document set stay undeletable
@@ -227,7 +229,7 @@ class KnowledgeLegalHoldPlaceOutput(BaseModel):
     placed: bool
 
 
-class KnowledgeLegalHoldUpdateInput(BaseModel):
+class KnowledgeLegalHoldUpdateInput(PerItemInput):
     """Add or remove a hold's targets, or change its matter. When a removal lets
     deletions or erasures run, preview with `dry_run`, then send `confirm` equal to the
     hold id and the dry run's `preview_sha256`."""
@@ -267,7 +269,7 @@ class KnowledgeLegalHoldUpdateOutput(BaseModel):
     changed: bool
 
 
-class KnowledgeLegalHoldReleaseInput(BaseModel):
+class KnowledgeLegalHoldReleaseInput(PerItemInput):
     """Release a legal hold: its documents can be deleted and moved again. When anything
     would run, preview with `dry_run`, then send `confirm` equal to the hold id and the
     dry run's `preview_sha256`."""
@@ -292,7 +294,7 @@ class KnowledgeLegalHoldReleaseOutput(BaseModel):
     hold: Hold
 
 
-class KnowledgeLegalHoldListInput(BaseModel):
+class KnowledgeLegalHoldListInput(PerItemInput):
     """A namespace's legal holds, newest first, with what each covers."""
 
     org: str
@@ -320,7 +322,7 @@ class KnowledgeLegalHoldListOutput(BaseModel):
     placement: Placement
 
 
-class KnowledgeLegalHoldGetInput(BaseModel):
+class KnowledgeLegalHoldGetInput(PerItemInput):
     """One legal hold, released ones too, and with `documents` a page of the documents it
     covers."""
 

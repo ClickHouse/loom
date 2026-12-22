@@ -217,6 +217,7 @@ records that no active hold covers any more:
    | `slack`, `channel_change`     | cancel when the channel was read again after it stopped (its `read_from` is later than the channel's `stopped_at`) and the head is still live; remove when the channel is still stopped, was removed from the source, or the source is gone; keep when the source's sync state or the heads cannot be read.                                                      |
    | `slack`, `optout`             | remove while the source's opt-out reaction is set, or when the source is gone or no longer active; cancel once the reaction was cleared; keep when the source's controls cannot be read.                                                                                                                                                                         |
    | `slack`, `credential_revoked` | remove while the revoked-token clock that wrote the record still runs (it began no later than the record's `changed_at`), or when the source is gone or no longer active; cancel once that clock stopped, whether a newer one runs or none, since a newer one's purge hands the document again once it is due; keep when the source's sync state cannot be read. |
+   | `slack`, `excluded_author`    | remove while the source's `exclude_authors` still names every entry that left the copy's messages out (the entries the record's `rule_id` holds, a member or bot id as its sha256), or when the source is gone or no longer active; cancel once the list drops one of them; keep when the source's controls cannot be read.                                      |
 
 2. A restorable remove retires only what the sync worker wrote: a head that carries the
    source's tag, was written by the sync and is older than the deferral. A head a person
@@ -362,10 +363,12 @@ has written the row `done`.
 
 **The filter.** A mutation binds no subquery, so the held documents reach a statement as
 bound lists of hashes (`server/erasure/domain/held_scope.py`): a document by
-`cityHash64(namespace, source_uri)`, a chunk version by its `version_id` (chunk-term
-posting rows store no address), an original by `(namespace, sha)`. `DOC_FILTER_KINDS`
+`cityHash64(namespace, source_uri)`, a row an item owns (a link or an alias) by
+`cityHash64(namespace, owner_uri)` over the same hashes, a chunk version by its
+`version_id` (chunk-term posting rows store no address), an original by
+`(namespace, sha)`. `DOC_FILTER_KINDS`
 names the kind of each document table; `DOC_FILTER_EXEMPT` names the census tables with a
-`source_uri` column that the filter leaves alone and why
+`source_uri` or `owner_uri` column that the filter leaves alone and why
 (`tests/unit/test_doc_filter_coverage.py` keeps both complete). Every statement of a
 document step, `count_then_mutate` and the explicit reads and deletes alike, appends the
 filter of its block (`doc_filter_sql`). A filter has three modes:
@@ -419,7 +422,8 @@ type): the document steps again under the `include` filter of exactly those docu
 namespace's removal from a `loom authority migrate` pre-copy under the ClickHouse authority
 ([authority migration](authority-migration.md)), then their residue per address
 (`census.document_residue`). The index is rebuilt once per call when any released document
-had vectors. A page whose documents overflow one filter runs as two halves, down to one
+had vectors. The runners and the rebuild run inside `journalled_by("erasure.request")`: the
+erasure's governance record covers what they delete, as it covers its saga's steps. A page whose documents overflow one filter runs as two halves, down to one
 document. A finished row is written `done`, with one `erasure.hold_wait.finished` audit row
 (an address hash, no user id); a document left, or a runner that fails, stays `waiting` for
 the next pass. A stopped pass writes nothing more, since another replica may hold the worker

@@ -9,10 +9,11 @@ them.
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
 import math
 import time
-from collections.abc import Awaitable, Callable, Iterator
+from collections.abc import Awaitable, Callable, Iterator, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -29,6 +30,7 @@ from server.core.read_envelope import (
     fanout_coverage,
     finish_coverage,
 )
+from server.knowledge.app import catalog_section, knowledge_search
 from server.memory.api.models_loom_search import SearchInput
 from server.memory.app.loom_search import fanout, sections
 from server.memory.app.loom_search.answer_first import HELD_BACK, Lead
@@ -167,6 +169,35 @@ async def test_a_section_reads_what_is_left_of_its_deadline(
     assert cut_deadline.left_s() == math.inf
     results = await run_sections(section_plan("memory"), NO_DEADLINE)
     assert results[0].value == NO_DEADLINE.left()
+
+
+async def test_a_section_s_cut_is_declared_as_one_that_moves(
+    registry: Callable[..., None],
+) -> None:
+    """A section and a section's last step run under a cut that moves out while another
+    call is a provider wait (`BudgetDeadline`), declared as one (`cut_deadline.cut_by`), so
+    it bounds the local reranker's wait for its slot but not the inference it would run
+    after the wait: fails when either declares a fixed cut (`cut_deadline.fixed_at`)."""
+
+    async def fixed() -> float:
+        return cut_deadline.fixed_at()
+
+    registry(_Stub("memory", fixed))
+    results = await run_sections(section_plan("memory"), _At(5.0))
+    assert results[0].value == math.inf
+    seen: list[float] = []
+
+    async def step() -> SectionResult:
+        seen.append(cut_deadline.fixed_at())
+        return SectionResult(
+            "knowledge", {"results": []}, LegCoverage(leg="knowledge", state="searched")
+        )
+
+    first = SectionResult(
+        "knowledge", {"results": []}, LegCoverage(leg="knowledge", state="searched")
+    )
+    await sections.finish_section(first, step, _At(5))
+    assert seen == [math.inf]
 
 
 async def test_a_failed_section_is_unavailable_with_its_code(
@@ -331,6 +362,8 @@ class _Reads:
     # What an `all_mine` conversation search's own fan-out left unread.
     conversations_skipped: list[str] = field(default_factory=lambda: ["team-x", "team-y"])
     asked: list[str] = field(default_factory=list)
+    # The live catalogue lines each namespace holds; one not named holds a line.
+    catalog_lines: dict[str, int] = field(default_factory=dict)
 
 
 @pytest.fixture
@@ -347,6 +380,13 @@ def reads(monkeypatch: pytest.MonkeyPatch) -> _Reads:
     async def namespaces(org: str, namespace: str, scope: str) -> tuple[list[str], list[str]]:
         return [namespace], ["team-x", "team-y"] if scope == "all_mine" else []
 
+    async def knowledge_namespaces(
+        org: str, namespace: str, scope: str, **_kinds: Any
+    ) -> tuple[list[str], list[str]]:
+        """The knowledge fan-out the catalogue section reads: what the knowledge search
+        left unread."""
+        return [namespace], list(got.knowledge_skipped) if scope == "all_mine" else []
+
     async def memory(inp: Any, *, repo_namespace: str) -> MemorySearchOutput:
         got.asked.append("memory")
         if got.memory is not None:
@@ -358,7 +398,9 @@ def reads(monkeypatch: pytest.MonkeyPatch) -> _Reads:
     async def nothing(*_args: Any, **_kwargs: Any) -> None:
         return None
 
-    async def knowledge_scope(input: Any, repo_namespace: str) -> tuple[str, ReadPlan]:
+    async def knowledge_scope(
+        input: Any, repo_namespace: str, _scope: Any = None
+    ) -> tuple[str, ReadPlan]:
         return "knowledge", ReadPlan(input.org)
 
     async def knowledge(*_args: Any) -> str:
@@ -382,7 +424,16 @@ def reads(monkeypatch: pytest.MonkeyPatch) -> _Reads:
     async def tracker(*_args: Any, **_kwargs: Any) -> None:
         got.asked.append("tracker")
 
+    async def catalog(*_args: Any, **_kwargs: Any) -> tuple[list[Any], None]:
+        return [], None
+
+    async def catalog_lines(org: str, namespaces: Sequence[str]) -> dict[str, int]:
+        return {ns: got.catalog_lines.get(ns, 1) for ns in namespaces}
+
     monkeypatch.setattr(auth_fanout, "namespaces_to_search", namespaces)
+    monkeypatch.setattr(catalog_section.catalog_store, "live_lines", catalog_lines)
+    monkeypatch.setattr(knowledge_search, "namespaces_to_search", knowledge_namespaces)
+    monkeypatch.setattr(catalog_section, "search", catalog)
     monkeypatch.setattr(fanout, "memory_with_repo_decisions", memory)
     monkeypatch.setattr(fanout, "drop_off_line_search_hits", nothing)
     monkeypatch.setattr("server.memory.app.loom_search.plan._prepare_knowledge", knowledge_scope)
@@ -425,9 +476,10 @@ class _FirstPass:
             namespace=HOME,
         )
         self.output = KnowledgeSearchOutput(results=[rule], embedding_model="fake")
-        self.request = SimpleNamespace(
-            base=SimpleNamespace(input=SimpleNamespace(top_k=1)), wider=lambda k: k
-        )
+        self.request = SimpleNamespace(base=SimpleNamespace(input=SimpleNamespace(top_k=1)))
+
+    def wider(self, top_k: int) -> int:
+        return top_k
 
     async def blocked(self, step: str) -> Any:
         try:
@@ -597,6 +649,7 @@ async def test_reviewed_only_skips_every_corpus_that_records_no_review(
         "profile": ("skipped", "filtered_out"),
         "conversations": ("skipped", "filtered_out"),
         "tracker": ("skipped", "filtered_out"),
+        "catalog": ("skipped", "filtered_out"),
     }
     assert payload["knowledge"] == fanout.NOT_SEARCHED
     this = await search_plan(
@@ -616,7 +669,8 @@ async def test_a_narrowed_read_and_a_blank_query_skip_what_they_cannot_answer(
     reads: _Reads,
 ) -> None:
     """Fails when a token scoped below the namespace reads conversations or the tracker,
-    which hold no bound it could apply, or a blank question searches conversations."""
+    which hold no bound it could apply, a blank question under a filter searches
+    conversations, or one with no filter is served."""
     narrowed = await search_plan(
         org=ORG,
         namespace=HOME,
@@ -629,9 +683,14 @@ async def test_a_narrowed_read_and_a_blank_query_skip_what_they_cannot_answer(
     assert _legs(cov)["conversations"] == _legs(cov)["tracker"] == ("skipped", "identity")
     assert "conversations" not in reads.asked and "tracker" not in reads.asked
 
-    blank = await search_plan(org=ORG, namespace=HOME, query=" ", namespace_scope="this")
+    blank = await search_plan(
+        org=ORG, namespace=HOME, query=" ", namespace_scope="this", tags=["ops"]
+    )
     _, cov = await fanout.search_sections(blank, NO_DEADLINE)
     assert _legs(cov)["conversations"] == ("skipped", "no_query")
+    with pytest.raises(ValidationError) as refused:
+        await search_plan(org=ORG, namespace=HOME, query=" ", namespace_scope="this")
+    assert refused.value.code == "ORDER_RECENT_NEEDS_A_WORD"
 
 
 async def test_a_failed_leg_leaves_the_answer_incomplete_and_the_others_served(
@@ -648,14 +707,15 @@ async def test_a_failed_leg_leaves_the_answer_incomplete_and_the_others_served(
         "knowledge": ("searched", None),
         "profile": ("searched", None),
         "conversations": ("searched", None),
+        "catalog": ("searched", None),
     }
     assert not finish_coverage(cov, empty=True, view="summary").complete
 
 
 async def test_the_fanout_names_unread_namespaces_on_each_leg(reads: _Reads) -> None:
     """Fails when a namespace the fan-out's limit left unread is not named on the legs
-    that read the fan-out, or the knowledge and conversations legs name other names than
-    their own searches left unread."""
+    that read the fan-out, or the knowledge, catalogue and conversations legs name other
+    names than their own scopes left unread."""
     reads.knowledge_skipped = ["docs-z"]
     reads.conversations_skipped = ["team-y"]
     plan = await search_plan(org=ORG, namespace=HOME, query="deploy day")
@@ -667,8 +727,42 @@ async def test_the_fanout_names_unread_namespaces_on_each_leg(reads: _Reads) -> 
         "knowledge": ("partial", "fanout_limit", ["docs-z"]),
         "profile": fanned,
         "conversations": ("partial", "fanout_limit", ["team-y"]),
+        "catalog": ("partial", "fanout_limit", ["docs-z"]),
     }
     assert not finish_coverage(cov, empty=True, view="summary").complete
+
+
+async def test_the_catalogues_namespace_bound_leaves_the_answer_complete_and_its_gap_recorded(
+    reads: _Reads, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a knowledge fan-out past the catalogue's line bound leaves its leg
+    partial: every search over that many lines would answer incomplete and record no gap
+    when nothing answers it. The leg names the namespaces it left out."""
+    from server.knowledge.app import gaps as gaps_app
+    from server.memory.app.loom_search import handler
+    from server.settings import settings
+
+    fanned = [HOME, *(f"docs-{n:02}" for n in range(39))]
+
+    async def forty(org: str, namespace: str, scope: str, **_kinds: Any) -> Any:
+        return fanned, []
+
+    misses: list[dict[str, Any]] = []
+    full = catalog_section.INDEX_LINES_MAX
+    reads.catalog_lines = dict.fromkeys(fanned, full)
+    monkeypatch.setattr(knowledge_search, "namespaces_to_search", forty)
+    monkeypatch.setattr(gaps_app, "record_miss", lambda **kw: misses.append(kw))
+    monkeypatch.setattr(gaps_app, "reads_whole_namespace", lambda: True)
+    monkeypatch.setattr(settings, "knowledge_gaps_enabled", True)
+    plan = await search_plan(org=ORG, namespace=HOME, query="deploy day", namespace_scope="this")
+    payload, cov = await fanout.search_sections(plan, NO_DEADLINE)
+    [leg] = [leg for leg in cov.legs if leg.leg == "catalog"]
+    assert (leg.state, leg.reason) == ("searched", "namespace_bound")
+    assert leg.namespaces == fanned[catalog_section.SCOPE_LINES_MAX // full :]
+    done = finish_coverage(cov, empty=True, view="summary")
+    assert done.complete
+    handler._record_gap_miss(plan, payload, done)
+    assert [m["op"] for m in misses] == ["search.query"]
 
 
 async def test_the_documents_leg_carries_its_sources_withheld_copies_and_floor_trim(
@@ -702,6 +796,43 @@ async def test_the_documents_leg_carries_its_sources_withheld_copies_and_floor_t
     assert finished.withheld == {"unverified_copy": 1}
     assert finished.trimmed == {"below_floor": 2}
     assert not finished.complete
+
+
+async def test_a_source_filter_judges_the_documents_leg_by_its_selected_sources(
+    reads: _Reads, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A search filtered to `wiki`, current, in a namespace whose `archive` fails to
+    sync. Fails when the answer lists `archive`, which could serve no hit, or reads as
+    incomplete for its state."""
+    from server.knowledge.api.models_knowledge import KnowledgeSearchInput
+    from server.knowledge.app import coverage_sources
+    from server.knowledge.app.knowledge_search import SearchRequest
+    from server.knowledge.app.repo_docs import RepoSearchRequest
+    from server.knowledge.app.source_access import ReadPlan
+    from server.knowledge.app.source_filter import SourceSelection
+    from server.knowledge.domain.sources import KnowledgeSource
+
+    def listed(name: str, state: Any) -> Any:
+        return coverage_sources._Listed(f"id-{name}", True, name, "wiki", state, None, None)
+
+    async def states(org: str, namespaces: list[str]) -> dict[str, tuple[Any, ...]]:
+        found = (listed("archive", "not_syncing"), listed("wiki", "current"))
+        return {ns: found if ns == HOME else () for ns in namespaces}
+
+    monkeypatch.setattr(coverage_sources, "_read", states)
+    asked = KnowledgeSearchInput(org=ORG, namespace=HOME, query="deploy day")
+    prepared = RepoSearchRequest(SearchRequest(asked, (HOME,), ()), None, "", 0.0)
+    plan = await search_plan(org=ORG, namespace=HOME, query="deploy day", namespace_scope="this")
+    plan = dataclasses.replace(plan, knowledge=(prepared, ReadPlan(ORG)))
+    _, cov = await fanout.search_sections(plan, NO_DEADLINE)
+    every = finish_coverage(cov, empty=True, view="full")
+    assert {s.name for s in every.sources} == {"archive", "wiki"} and not every.complete
+    wiki = KnowledgeSource(org=ORG, namespace=HOME, name="wiki", kind="wiki", source_id="id-wiki")
+    selected = dataclasses.replace(plan, selection=SourceSelection.of([wiki]))
+    _, cov = await fanout.search_sections(selected, NO_DEADLINE)
+    finished = finish_coverage(cov, empty=True, view="full")
+    assert [(s.name, s.state) for s in finished.sources] == [("wiki", "current")]
+    assert finished.complete
 
 
 _NOTE_KEYS = ("connect_to_read", "source_withheld", "rechecked", "recheck_unavailable")
@@ -791,6 +922,23 @@ async def test_the_knowledge_section_takes_the_notes_of_the_search_it_serves(
     assert "_coverage_notes" not in section
 
 
+async def test_a_page_in_date_order_leaves_out_a_rule_without_a_wider_read() -> None:
+    """Fails when a search ordered by date widens past a rule it drops, whose wider read
+    serves documents past the first read's cursor that the next page lists again, or
+    when the page loses that cursor."""
+    rule = _hit("rule", "source-kind:assistant_turn", "agent:another-bot")
+    first = _noted_output([_hit("a"), rule, _hit("b")], "first")
+    first.next_cursor = "after-b"
+
+    async def widen(k: int) -> Any:
+        raise AssertionError("a page in date order asked for a wider read")
+
+    plan = dataclasses.replace(knowledge_plan("support-bot"), order="recent")
+    section, *_ = await fanout._filtered_knowledge(first, widen, plan, 3)
+    assert [h["source_uri"] for h in section["results"]] == ["a", "b"]
+    assert section["next_cursor"] == "after-b"
+
+
 @pytest.mark.parametrize(
     ("option", "applied", "archived"),
     [
@@ -836,7 +984,9 @@ async def test_the_knowledge_section_hands_its_lifecycle_to_the_answer(
     searched = KnowledgeSearchOutput(results=[_hit("a")], embedding_model="m", applied=applied)
     searched._archived_trimmed = archived
 
-    async def knowledge_scope(input: Any, repo_namespace: str) -> tuple[str, ReadPlan]:
+    async def knowledge_scope(
+        input: Any, repo_namespace: str, _scope: Any = None
+    ) -> tuple[str, ReadPlan]:
         sent.append(input.lifecycle)
         return "knowledge", ReadPlan(input.org)
 
@@ -916,7 +1066,7 @@ async def test_the_repository_search_applies_the_lifecycle_and_counts_what_it_le
 
     sent: list[tuple[str, str]] = []
 
-    async def resolve(input: KnowledgeSearchInput) -> Any:
+    async def resolve(input: KnowledgeSearchInput, *, scope: Any = None) -> Any:
         sent.append((input.namespace, input.lifecycle))
         return knowledge_search.SearchRequest(input, (input.namespace,), ())
 
@@ -1012,7 +1162,7 @@ async def test_the_answer_carries_coverage_and_no_top_level_lists(
     dumped = out.model_dump(mode="json")
     assert "withheld" not in dumped and "namespaces_skipped" not in dumped
     legs = {leg["leg"]: leg for leg in dumped["coverage"]["legs"]}
-    assert list(legs) == ["memory", "knowledge", "profile", "conversations"]
+    assert list(legs) == ["memory", "knowledge", "profile", "conversations", "catalog"]
     assert legs["memory"]["namespaces"] == ["team-x", "team-y"]
     assert dumped["coverage"]["summary"].startswith("Searched")
 

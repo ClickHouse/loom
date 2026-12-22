@@ -18,13 +18,14 @@ import tokenize
 from collections.abc import Callable, Sequence
 from itertools import islice
 from pathlib import PurePosixPath
-from typing import Any
+from typing import Annotated, Any
 
 from pydantic import BaseModel, Field, SerializerFunctionWrapHandler, model_serializer
 
 from server.code.domain.lesson import CodeLesson
 from server.code.domain.symbol_body import retained_source_lines
 from server.code.domain.symbol_documentation import symbol_description_preview
+from server.core.content_tag import CONTENT
 from server.core.read_envelope import current_budget
 from server.settings import settings
 
@@ -222,29 +223,29 @@ class CodeUnit(BaseModel):
         return data
 
     unit_id: str = ""  # chunk_id or symbol_id
-    path: str
+    path: Annotated[str, CONTENT]
     start_line: int = 0
     end_line: int = 0
-    symbol: str = ""  # qualified name of the unit's scope ('' for file-level)
+    symbol: Annotated[str, CONTENT] = ""  # qualified name of the unit's scope ('' for file-level)
     kind: str = ""  # function | class_skeleton | file_header | other | symbol
-    signature: str = ""
+    signature: Annotated[str, CONTENT] = ""
     body: str = ""  # whole unit, or "" when elided
     elided: bool = False
     # sha256 of the unit's defining retrieval chunk ("" when unknown), even when
     # the body is elided. Large declarations can span several retrieval chunks.
     # Memory-link freshness uses complete normalized declaration fingerprints.
     body_hash: str = ""
-    description: str = ""
+    description: Annotated[str, CONTENT] = ""
     tier: str = ""  # scip | treesitter | '' (chunks carry no tier)
     score: float = 0.0
     # enrichment blocks (code.symbol fills these; empty lists otherwise)
-    recent_prs: list[dict[str, Any]] = Field(default_factory=list)
-    examples: list[dict[str, Any]] = Field(default_factory=list)
+    recent_prs: Annotated[list[dict[str, Any]], CONTENT] = Field(default_factory=list)
+    examples: Annotated[list[dict[str, Any]], CONTENT] = Field(default_factory=list)
     # code.edit_context, for a definition with no test call site to show in `examples`:
     # the first test files `code.test_gate` lists for an edit of it, as {test_path, why,
     # evidence, hop, run} (`why` as in code.test_gate; `hop` and `run` when known). Only
     # a `coverage` or `static_call` row is about the definition itself.
-    tests: list[dict[str, Any]] = Field(default_factory=list)
+    tests: Annotated[list[dict[str, Any]], CONTENT] = Field(default_factory=list)
     # Beside `tests`: what the index knows of the definition's tests. `executed` or
     # `unexecuted` when a verified coverage run measured it; else `linked` when a call
     # chain links a test to it and `unlinked` when none does, which is not proof that no
@@ -264,7 +265,7 @@ class CodeUnit(BaseModel):
     # code.search: {name, path, line} per callee the repository defines, `path` and
     # `line` the call site. code.edit_context, for a name that resolved to one
     # declaration: at most eight, in call order, each with the callee's `signature` too.
-    callees: list[dict[str, Any]] = Field(default_factory=list)
+    callees: Annotated[list[dict[str, Any]], CONTENT] = Field(default_factory=list)
     # code.edit_context: True when the callee read stopped among the definition's own
     # callees, so it may call more of the repository's functions than `callees` lists.
     callees_truncated: bool = False
@@ -272,7 +273,7 @@ class CodeUnit(BaseModel):
     # sites into it, test paths left out, as code.symbol's `uses_brief` block {count,
     # files, top, truncated, epistemic}, or {count_floor, skipped: "hub", epistemic}
     # for a hub, whose callers code.callers lists.
-    callers: dict[str, Any] = Field(default_factory=dict)
+    callers: Annotated[dict[str, Any], CONTENT] = Field(default_factory=dict)
     # how the body was served: "unit" (whole semantic unit), "card"
     # (signature+doc+pointer, body elided), "file" (expanded to the whole
     # indexed file under a generous budget), "skeleton" (a large class or
@@ -283,7 +284,7 @@ class CodeUnit(BaseModel):
     # granularity="skeleton" only: the container's member declarations in
     # source order — {kind, qualified_name, signature, start_line, end_line,
     # tier} — each one code.symbol call away. Empty otherwise (omitted).
-    outline: list[dict[str, Any]] = Field(default_factory=list)
+    outline: Annotated[list[dict[str, Any]], CONTENT] = Field(default_factory=list)
     # How much of the repo depends on this unit: live call sites reaching its symbol
     # with test/example/fuzzer/vendor call sites and symbols outside the repo excluded
     # (loom.code_symbol_stats, recomputed weekly). 0 = none, or the stats are not

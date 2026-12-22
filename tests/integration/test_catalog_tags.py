@@ -14,6 +14,7 @@ as their writers write them."""
 from __future__ import annotations
 
 import contextlib
+import copy
 import dataclasses
 import json
 import os
@@ -123,11 +124,11 @@ async def _carries(ch_client: Any, ns: str, name: str, *, tagged: bool) -> None:
 class _Leg:
     """The catalogue leg run in-process over this test's org alone (another test's
     owners on the same store are its own), with a failure it notes failing the test and
-    the embedder refusing every call while it runs."""
+    the embedder refusing every call for a copy while it runs."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         from server.embedding import get_embedder
-        from server.knowledge.app import catalog_leg
+        from server.knowledge.app import catalog_leg, catalog_section
         from server.knowledge.app.source_governance import PassReads
         from server.settings import settings
 
@@ -153,8 +154,18 @@ class _Leg:
         async def ours_probed(reads: Any, refused: Any) -> list[Any]:
             return [s for s in await every_probed(reads, refused) if s.org == ORG]
 
+        every_indexed = catalog_leg.catalog_store.indexed_namespaces
+
+        async def ours_indexed() -> dict[tuple[str, str], Any]:
+            return {p: at for p, at in (await every_indexed()).items() if p[0] == ORG}
+
         monkeypatch.setattr(catalog_leg, "owners", ours)
         monkeypatch.setattr(catalog_leg, "probe_sources", ours_probed)
+        monkeypatch.setattr(catalog_leg.catalog_store, "indexed_namespaces", ours_indexed)
+        # The index lane embeds the cards' lines, never a copy: it keeps an embedder the
+        # refusal of `unembedded` does not reach.
+        lines = copy.copy(self.embedder)
+        monkeypatch.setattr(catalog_section, "get_embedder", lambda: lines)
         monkeypatch.setattr(catalog_leg.source_store, "get_source", registration)
         # A card edited a moment ago is scanned at once: no other process caches it.
         monkeypatch.setattr(settings, "runtime_overrides_refresh_seconds", 0)

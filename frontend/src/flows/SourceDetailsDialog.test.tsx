@@ -16,6 +16,7 @@ import { axeViolations } from "../test/axe";
 import * as api from "../api/knowledgeSources";
 import { getSuiteAt, readSuiteResults } from "../api/suiteResults";
 import { ConfirmViewport } from "../components/ConfirmDialog";
+import { ListTime } from "../components/ui/ListTime";
 import { ToastViewport } from "../components/Toast";
 import { SourceDetailsDialog } from "./SourceDetailsDialog";
 
@@ -56,6 +57,12 @@ vi.mock("../api/knowledgeSources", async (importOriginal) => ({
 
 // The cases of a held file are read only when its administrator opens them.
 vi.mock("../api/suiteResults", () => ({ readSuiteResults: vi.fn(), getSuiteAt: vi.fn() }));
+// The card's clocks and items (Overview.test.tsx and SourceCardDialog.test.tsx read them).
+vi.mock("../api/catalog", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../api/catalog")>()),
+  readCardClocks: vi.fn(async () => null),
+  readSourceItems: vi.fn(async () => ({ items: [], cut: false })),
+}));
 
 beforeEach(() => vi.mocked(api.inspectKnowledgeSource).mockResolvedValue(DETAIL));
 afterEach(() => cleanup());
@@ -152,11 +159,12 @@ describe("SourceDetailsDialog", () => {
     expect(screen.queryByText("Turn times")).not.toBeInTheDocument();
   });
 
-  // Fails when a reader is not told the archive, when a reader gets the admin's fields, or
-  // when a save leaves the details showing the archive as it was.
-  it("tells every reader the archive and lets an admin change it in its Archive section", async () => {
+  // Fails when a reader is not told the archive or is offered Edit card…, or when a save
+  // from the admin's Edit card dialog leaves the details showing the archive as it was.
+  it("tells every reader the archive and lets an admin change it in the Edit card dialog", async () => {
     const lifecycle = { status: "archived" as const, archived_on: "2026-01-31", preferred: ["code-x/new-docs"] };
-    vi.mocked(api.inspectKnowledgeSource).mockResolvedValue({ ...DETAIL, card: { lifecycle } });
+    let card: KnowledgeSourceDetail["card"] = { lifecycle };
+    vi.mocked(api.inspectKnowledgeSource).mockImplementation(async () => ({ ...DETAIL, card }));
     const { unmount } = render(
       <SourceDetailsDialog
         org="acme"
@@ -169,11 +177,14 @@ describe("SourceDetailsDialog", () => {
       />,
     );
     expect(await screen.findByText("2026-01-31. Use code-x/new-docs.")).toBeInTheDocument();
-    expect(screen.queryByRole("heading", { name: "Archive" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Edit card…" })).not.toBeInTheDocument();
     unmount();
 
     const onChanged = vi.fn();
-    vi.mocked(api.updateKnowledgeSource).mockResolvedValue({ card: { lifecycle: null } } as never);
+    vi.mocked(api.updateKnowledgeSource).mockImplementation(async () => {
+      card = { lifecycle: null };
+      return { name: "design-docs", card } as never;
+    });
     const user = userEvent.setup();
     render(
       <SourceDetailsDialog
@@ -187,16 +198,18 @@ describe("SourceDetailsDialog", () => {
         onClose={() => {}}
       />,
     );
-    expect(await screen.findByRole("heading", { name: "Archive" })).toBeInTheDocument();
-    await user.clear(screen.getByLabelText("Archived on"));
-    await user.clear(screen.getByLabelText("Preferred sources"));
-    await user.click(screen.getByRole("button", { name: "Save archive" }));
+    await user.click(await screen.findByRole("button", { name: "Edit card…" }));
+    const dialog = await screen.findByRole("dialog", { name: "Edit card: design-docs" });
+    await user.clear(await within(dialog).findByLabelText("Archived on"));
+    await user.clear(within(dialog).getByLabelText("Preferred sources"));
+    await user.click(within(dialog).getByRole("button", { name: "Save" }));
     await waitFor(() => expect(onChanged).toHaveBeenCalled());
     expect(vi.mocked(api.updateKnowledgeSource).mock.calls.at(-1)?.[2]).toEqual({
       archived_on: "",
       preferred_sources: [],
     });
-    expect(screen.queryByText("2026-01-31. Use code-x/new-docs.")).not.toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByText("2026-01-31. Use code-x/new-docs.")).not.toBeInTheDocument());
+    expect(screen.queryByRole("dialog", { name: "Edit card: design-docs" })).not.toBeInTheDocument();
   });
 
   it("links an admin to the holds that name the source and counts its preserved documents", async () => {
@@ -489,6 +502,62 @@ describe("SourceDetailsDialog", () => {
     );
     const lastSync = await screen.findByText(/· Synced/);
     expect(lastSync.textContent).toContain("2000");
+  });
+
+  // Fails when the rate reads other words than the Library's Rate column, or shows to a
+  // caller the server answers no rate.
+  it("shows an admin the source's rate, its declared rate and its rate limits once; no line without a rate", async () => {
+    const until = new Date(Date.now() + 20 * 60_000).toISOString();
+    const rate = {
+      state: "paused",
+      declared_rps: 5,
+      learned_rps: null,
+      rate_rps: null,
+      paused_until: until,
+      rate_limited_24h: 3,
+    };
+    vi.mocked(api.inspectKnowledgeSource).mockResolvedValueOnce({ ...DETAIL, rate });
+    const dialog = () => (
+      <SourceDetailsDialog
+        org="acme"
+        namespace="code-x"
+        name="design-docs"
+        noun="repository"
+        caller={ADMIN}
+        onChanged={() => {}}
+        onClose={() => {}}
+      />
+    );
+    const { unmount } = render(dialog());
+    const line = (await screen.findByText("Rate")).nextElementSibling;
+    const { container } = render(<ListTime time={until} quiet />);
+    expect(line?.textContent).toBe(`Paused until ${container.textContent} · declared 5 req/s · 3 rate-limited in 24 h`);
+    unmount();
+    cleanup();
+    // A throttled source's words count its rate limits once.
+    const throttled = { ...rate, state: "throttled", paused_until: "", rate_limited_24h: 7 };
+    vi.mocked(api.inspectKnowledgeSource).mockResolvedValueOnce({ ...DETAIL, rate: throttled });
+    const again = render(dialog());
+    const counted = (await screen.findByText("Rate")).nextElementSibling;
+    expect(counted?.textContent).toBe("Throttled · 7 in 24 h · declared 5 req/s");
+    again.unmount();
+    cleanup();
+    // The declared rate is named once: as the value, until a learned rate replaces it.
+    const ok = { ...rate, state: "ok", paused_until: "", rate_limited_24h: 0 };
+    for (const [learned_rps, words] of [
+      [null, "5 req/s"],
+      [3, "3 req/s · declared 5 req/s"],
+    ] as const) {
+      vi.mocked(api.inspectKnowledgeSource).mockResolvedValueOnce({ ...DETAIL, rate: { ...ok, learned_rps } });
+      const shown = render(dialog());
+      expect((await screen.findByText("Rate")).nextElementSibling?.textContent).toBe(words);
+      shown.unmount();
+      cleanup();
+    }
+    vi.mocked(api.inspectKnowledgeSource).mockResolvedValueOnce({ ...DETAIL, rate: null });
+    render(dialog());
+    await screen.findByText("Runbook");
+    expect(screen.queryByText("Rate")).toBeNull();
   });
 
   it("shows what a source of items reads, which its config form cannot hold", async () => {

@@ -471,20 +471,74 @@ holds it, which `knowledge.source.list` answers as `discover_org_wide: true`: th
 build reads that source's selectors as unavailable, and its crawl stops. A row the older
 build rewrites loses the switch, which hides the copies again.
 
+## Per-item content a read serves unasked
+
+From 1.5.0, a content read's `include_per_item` decides which per-item content it serves:
+the copies of a mirrored source, each read through its own access list, and the rows
+derived from them ([which reads serve per-item
+content](../architecture/access-lists.md#which-reads-serve-per-item-content)). Unasked,
+neither the knowledge section nor the memory stack of `context.pack` serves a mirrored
+passage, where the previous release served each one the caller's list admitted, and its
+answer counts what it left out in an `include_per_item` entry of `applied`. A caller that
+wants them sends `include_per_item: true` (`agent.context.pack(..., include_per_item=True)`
+in the Python SDK). Search, `knowledge.get`, `knowledge.list` and every other question or
+keyed read serve them as before. A client of an earlier release that calls one of these
+reads over HTTP without the field gets the same documents, and from `knowledge.search` an
+`include_per_item` entry.
+
+No migration runs. During the rollout a replica of the previous build serves the pack's
+mirrored passages as before and names `include_per_item` in `ignored_args`. A rollback
+leaves nothing behind.
+
 ## Outbound host enforcement
 
 Migration 274 marks the first release whose every outbound client checks the
 [outbound host allowlist](../architecture/security.md#outbound-hosts). An older replica
-sends to any host, so `loom settings set outbound_hosts_mode enforce` answers 409
-`PRECONDITION_FAILED` with reason `fleet_not_ready` until every live replica runs
-migration 274; `report` saves at any time. `enforce` set in the environment is not
-gated: Health raises `egress_pending` while an older replica serves, and
-`ops.capabilities` reports `egress: pending` until the rollout ends. Until then an older
-replica's `fleet.cost`, deploy delta and analytics export also count the refusal rows the
-newer replicas write under `report` or `enforce`
+sends to any host, so a save of `outbound_hosts_mode=enforce` is refused until every live
+replica runs migration 274: `/v1/admin/settings.set` answers 409 `PRECONDITION_FAILED`
+with reason `fleet_not_ready`, and `loom settings set outbound_hosts_mode enforce` prints
+the refusal's sentence and exits 2. `report` saves at any time. `enforce` set in the
+environment is not gated: Health raises `egress_pending` while an older replica serves,
+and `ops.capabilities` reports `egress: pending` until the rollout ends. Until then an
+older replica's `fleet.cost`, deploy delta and analytics export also count the refusal
+rows the newer replicas write under `report` or `enforce`
 ([rolling upgrades](../architecture/rolling-upgrades.md), rule 491). A rollback below
 migration 274 turns the check off on the rolled-back replicas, which ignore the stored
 setting; any replica of the newer release still running raises `egress_pending`.
+
+Migration 322 marks the first release that reads `outbound_hosts_implicit`, which set to
+false lists [the allowlist alone](../architecture/security.md#the-allowlist-alone). An
+older replica keeps listing the hosts of the endpoint settings, so a save of
+`outbound_hosts_implicit=false` is refused the same way until every live replica runs
+migration 322: the op answers that 409, and
+`loom settings set outbound_hosts_implicit false` prints the sentence and exits 2. While
+the listing is off, stored through any replica or in the startup settings (the
+environment or the settings file) of the process that takes the save, a save of
+`outbound_hosts_mode=enforce` waits for migration 322 too, and not for migration 274. So
+does any save or reset of `outbound_hosts_mode`, `outbound_hosts_allowlist` or
+`outbound_hosts_implicit` that leaves `enforce` with no allowlist entry: emptying the
+allowlist under `enforce` with the listing off is refused the same way while an older
+replica is live. The refusal's sentence ends with the change to repeat once the rollout
+ends, by the setting's name: `Set outbound_hosts_allowlist` for a save,
+`Reset outbound_hosts_allowlist` for a `loom settings reset`. False set in the startup
+settings is not gated: set it there once every replica runs the release, and on every
+replica alike, or Health raises `egress_pending` under `enforce` while an older replica
+serves. An older replica logs `outbound_hosts_implicit` in a settings file as an unknown
+key and ignores it. With an empty allowlist an older replica does not start on `enforce`
+from its own startup settings, and ignores a stored `enforce`: it runs the mode it
+started with, `off` unless its startup settings set one, so a replica rolled back below
+migration 322 beside a stored `enforce` and an empty allowlist checks no host.
+Before such a rollback, either clear the mode with
+`loom settings reset outbound_hosts_mode`, after which no replica enforces, or add an
+entry to `outbound_hosts_allowlist` and then reset a stored value with
+`loom settings reset outbound_hosts_implicit`: the rolled-back replicas then enforce with
+the endpoint hosts listed again. With `LOOM_CODE_GIT_PROXY_URL` set, the newer replicas
+also list the proxy's host and ask the check for it before a git job on a host without
+the sandbox; an older replica does neither. A replica of the newer release that leaves a
+stored `enforce` out, because its own listing and allowlist do not admit it, raises
+`egress_mode_ignored` on Health
+([a stored mode a process leaves out](../architecture/security.md#a-stored-mode-a-process-leaves-out);
+[rolling upgrades](../architecture/rolling-upgrades.md), rule 600).
 
 ## Tracker audiences
 
@@ -566,6 +620,40 @@ mapped source and the tracker feeds derive it so, and an edge end is the id over
    `tracker.contract` returns only once every replica runs this release: an earlier
    replica resolves an edge's far end by row id, and drops it when the row's id follows
    `upstream_id`.
+
+## The reserved subject `public`
+
+From this release `public` is a reserved grant subject, kept for writes. No grant is
+written under it, no Loom token or `X-Loom-On-Behalf-Of` header carries it as its subject,
+and no self-signup, org claim or `namespace.register` gives a new account that login
+handle (422 `VALIDATION_FAILED`, reason `public_reserved`). An account whose login handle
+is already `public` signs in to nothing: a password sign-in answers 403
+`AUTH_INSUFFICIENT`, reason `public_reserved`, an SSO or device sign-in shows a denied
+page, an OAuth token or refresh request answers `invalid_grant`, and its tokens, and the
+tokens delegated from them, are refused as a token for `everyone` is. Its subject stays
+revocable by name (`loom revoke-token --subject public`, `POST /v1/admin/revoke_subject`),
+which ends the tokens a replica of the previous release still serves. A new grant to its
+verified email is refused, since it would be written under the handle, and so is that
+person's `namespace.join` where it would write over a row the handle holds; the grants it
+holds keep serving its email, read through the directory as before. An instance import and
+a snapshot restore leave out a grant they would write under `public` and count it as
+`grants_public_reserved`. No migration is involved.
+
+Before upgrading, list such accounts and their live grant rows, and give each person an
+account under another handle with the grants the rows hold:
+
+```sql
+SELECT org, namespace, owner_email, contact_email
+FROM loom.namespaces FINAL
+WHERE lower(owner_email) = 'public' AND active;
+
+SELECT org, namespace, subject, role
+FROM loom.namespace_grants FINAL
+WHERE lower(subject) = 'public' AND revoked_at IS NULL AND status = 'active';
+```
+
+Under the Postgres memory authority, run the same two statements in Postgres, without
+`FINAL`.
 
 ## The speaker erasure request
 
@@ -1396,6 +1484,30 @@ upgrade to v1.4.2 first with the [upgrade procedure](#upgrade-procedure), which 
    until it has copied the signing keys, so a publish run before that fails. Publish a root
    change with a later upgrade, once the new build serves ([the root
    secret](./deployment.md#identity-and-authentication)).
+
+   Under the Postgres authority, an administrator creates the `pg_repack` extension in the
+   database before the first process starts ([requirements](./postgres.md#requirements)):
+   the first boot seals every stored memory row, knowledge document row and replay answer
+   under its content key and rewrites the six tables that hold them before it serves, which
+   lengthens that boot by the time a `VACUUM FULL` of them takes
+   ([content keys](../architecture/storage-authority.md#content-keys)). Raise the startup
+   probe's budget (`probes.startup.failureThreshold`) to cover it where that may pass 15
+   minutes: a pod stopped mid-seal keeps the pages it sealed, but starts the rewrite over.
+   The volume needs room for it: the seal writes each row again beside the old row it leaves
+   dead, at about the same size (the sealed fields are compressed before they are
+   encrypted), and `VACUUM FULL` then writes each of `loom.memory_current`,
+   `loom.memory_journal`, `loom.shared_current`, `loom.knowledge_heads`,
+   `loom.knowledge_deliveries` and `loom.idempotency` anew, with its indexes, before it
+   drops its old files. Plan free space of a little over twice the largest of the six tables
+   with its indexes, plus the size of the other five; a volume that runs out fails the boot
+   mid-`VACUUM FULL`. Before `VACUUM FULL` the boot waits, with no time limit, for every
+   session of the database and every standby whose snapshot is older than its seal, every
+   replication slot whose xmin is older, and every transaction of any database, prepared
+   ones included, that holds an older xid, and logs each holder every 30 s: end the
+   transaction; for a slot, drop it if its standby is gone, or end the query on the standby
+   that holds the older snapshot; or commit or roll back the prepared transaction the log
+   names (`COMMIT PREPARED` or `ROLLBACK PREPARED` with its id)
+   ([vacuum and wraparound](./postgres.md#vacuum-and-wraparound)).
    - **Helm**: `helm upgrade` with the new `image.tag`, `--wait` and a `--timeout` above the
      startup budget (15 minutes) plus `minReadySeconds` (the grace period, with
      `postgres.connectionBudget` set), and never with `--atomic` or a deploy tool's
@@ -1768,6 +1880,16 @@ audit.
 From the first release after 1.4 back to 1.4, roll back as
 [the full stop](#the-full-stop-from-14) says: restore the backup taken during the stop.
 
+Before rolling back across `333_code_repo_name_stem.sql`, pause `code.repo.add` and
+`code.repo.add_branch` on every deployment sharing the registry. Block new calls on
+both HTTP and MCP and pause any jobs that submit them. Let every admitted call finish,
+including its extra branches, before any older process accepts writes. If you cannot
+isolate these calls, stop the writers with their full shutdown grace period and wait
+for them to exit before starting the previous build. Keep adds paused until only the
+previous build serves. A fleet check can miss an older writer that starts after the
+check. That writer claims only its own namespace and could register the same branch
+twice ([rolling upgrades](../architecture/rolling-upgrades.md), rule 617).
+
 Redeploy the previous image; with the pair, `./redeploy.sh --rollback`. Before rolling
 back to a build without the document vector index, turn the indexes off and wait until
 their tables are empty: an erasure that build runs does not reach the index's rows. Set
@@ -1937,6 +2059,14 @@ them. A namespace erasure the previous build runs leaves the rules stored in tha
 namespace or reading from it: namespace names, conditions and the owner's subject, no
 memory value. Run the erasure again once the newer build serves
 ([copy rules](../architecture/copy-rules.md#rolling-upgrades), rule 92).
+After a rollback to a build without live handles, the pages of cut live results the newer
+build stored in `loom.live_handles` stay until their TTL drops them: up to
+`live_handle_ttl_s` after they were written (at most 86,400 s, 900 s by default), 900 s
+more, then within 75 minutes. Nothing reads them, but a namespace or user erasure the
+previous build completes meanwhile leaves its pages, upstream rows and the calls that made
+them, and reports no residue: that build's erasure has no step for the table. Request each
+such erasure again once the newer build serves alone
+([live broker](../architecture/live-broker.md#rolling-upgrades), rule 591).
 Do not roll back past the build that adds the document bucket while any catalog row
 names an object in it: an older build answers those downloads `410 BLOB_GONE`, its
 erasure deletes the rows and cannot reach their objects, and its sweep never walks the
@@ -2066,8 +2196,46 @@ or the entry itself when the issuer's tokens for other applications must stay re
 previous build refuses to start with the key. Set the conditions again once the newer build
 serves alone.
 
+Before rolling back to a build older than the release that added bot flags, list the
+flagged bots. Under ClickHouse:
+
+```sql
+SELECT org, name FROM loom.machine_identities FINAL
+WHERE active AND (read_only OR grants_only OR acting_for != '' OR require_audience)
+```
+
+Under the Postgres memory authority, the same query without `FINAL`. If it returns a row,
+do not roll back yet: that build serves such a bot without its flags. Disable each one
+(`loom bot disable`) or replace it with `--clear-flags`, wait for the revocation cutoff,
+then roll back. A rollback to the release that added the flags, or a later one, needs no
+check: it refuses these bots' tokens with a 503 or refuses a grants-only bot's calls itself,
+and a newer replica still serving reads every role of a read-only bot's token that build
+issues at viewer ([rolling upgrades](../architecture/rolling-upgrades.md), rules 598 and
+600).
+
 There are no down-migrations. To return to an earlier schema, restore a backup taken
 before the upgrade ([backup and recovery](./backup-and-recovery.md)).
+
+### Rolling back below the keep-out of upstream ids
+
+A person erasure that names an upstream id, such as a code-host login, writes its hash into
+each keep-out entry it leaves (`uid_sha256`). Every build that runs migration 296 applies it
+to later syncs, re-reads, imports and change-history passes; a build before 296 ignores it,
+so its next sync or full re-sync would bring the person's comments and change text back.
+Before rolling back to a build that does not run migration 296, count the entries that hold
+one:
+
+```sql
+SELECT count() FROM loom.speaker_suppressions FINAL
+WHERE state = 'active' AND notEmpty(uid_sha256)
+```
+
+While the count is above 0, roll back only to a build that runs migration 296 or later. A
+rollback from a build that runs migration 327 to one that runs 296 but not 327 keeps those
+entries applied, and a person erasure that build cannot finish fails closed until the newer
+build's `loom erasure-re-verify --resume` finishes it
+([rolling upgrades](../architecture/rolling-upgrades.md), the rule for a person erasure by
+upstream ids and mirrors).
 
 ### Downgrading an installer install
 

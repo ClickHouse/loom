@@ -276,8 +276,11 @@ def test_the_page_a_question_is_asked_from_stays_out_of_its_plan(
         ("loom_memory_search", query),
         ("loom_knowledge_search", query),
     ]
-    # The model still reads the question as it was sent, its page included.
-    assert {"role": "user", "content": sent} in messages
+    # The model still reads the question as it was sent, its page included, after the
+    # caller's line.
+    assert [m for m in messages if m["role"] == "user"] == [
+        {"role": "user", "content": f"Caller context: viewer\n\n{sent}"}
+    ]
 
 
 @pytest.mark.parametrize(
@@ -294,9 +297,7 @@ def test_incomplete_page_context_stays_in_the_question(message: str) -> None:
 
 
 def test_the_model_is_offered_no_input_the_mcp_listing_hides() -> None:
-    offered = tools.Tools("org", "ns", "t", "r").descriptors(
-        context.relevant({"code.symbol", "insights.catalog", "help.search"})
-    )
+    offered = tools.Tools("org", "ns", "t", "r").descriptors(context.ROSTER)
     by_name = {t["function"]["name"]: t["function"]["parameters"]["properties"] for t in offered}
     # `lead` is accepted when a call names it and costs the model no schema text.
     assert set(by_name["loom_code_symbol"]) == {
@@ -322,10 +323,9 @@ def test_every_tool_the_model_may_be_offered_says_what_it_does(
 ) -> None:
     # With a ClickHouse user per statement the SQL tool is offered too.
     monkeypatch.setattr(type(settings), "ch_users_per_statement", lambda _: True)
-    every = context.relevant({"insights.catalog", "help.search"})
-    offered = tools.Tools("org", "ns", "t", "r").descriptors(every)
+    offered = tools.Tools("org", "ns", "t", "r").descriptors(context.ROSTER)
     assert {t["function"]["name"] for t in offered} == {
-        OPERATIONS_BY_NAME[op].mcp_tool_name for op in every
+        OPERATIONS_BY_NAME[op].mcp_tool_name for op in context.ROSTER
     }
     for tool in offered:
         name, text = tool["function"]["name"], tool["function"]["description"]
@@ -353,25 +353,46 @@ def test_the_assistant_connection_accepts_the_planned_symbol_read() -> None:
 
 
 @pytest.mark.parametrize(
-    ("question", "offered"),
-    [("How many memories are still waiting for an embedding?", True), ("What waits here?", False)],
+    "question",
+    [
+        "How many memories are still waiting for an embedding?",
+        "What waits here?",
+        "Who calls `authorize_request`?",
+        "How do I rotate a token?",
+        "hello",
+        "our deployment policy",
+    ],
 )
-def test_a_count_of_what_waits_keeps_the_sql_tools(question: str, offered: bool) -> None:
-    plan = {op for op, _ in context.initial([question])}
-    names = {
-        t["function"]["name"]
-        for t in tools.Tools("org", "ns", "t", "r").descriptors(context.relevant(plan))
+def test_the_roster_is_the_same_whatever_the_question(
+    question: str, offline: list, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # With a ClickHouse user per statement the SQL tools are offered too.
+    monkeypatch.setattr(type(settings), "ch_users_per_statement", lambda _: True)
+    sent: list[list[dict[str, Any]]] = []
+
+    class Replay:
+        async def stream(self, messages: list, descriptors: list, maximum: int, turn: model.Turn):
+            sent.append(descriptors)
+            turn.sent = turn.usage_complete = True
+            turn.usage, turn.stop = model.Usage(100, 10), "stop"
+            turn.text = "Nothing stored in Loom answers this."
+            yield turn.text
+
+    monkeypatch.setattr(model, "model_for", lambda *_: Replay())
+    run(question)
+    # The tools lead the prefix the provider caches: only the host's first reads follow
+    # the question.
+    (descriptors,) = sent
+    assert {t["function"]["name"] for t in descriptors} == {
+        OPERATIONS_BY_NAME[op].mcp_tool_name for op in context.ROSTER
     }
-    # `agent._arguments` refuses a call to a tool the plan did not offer.
-    assert ({"loom_insights_catalog", "loom_insights_query"} <= names) is offered
-    assert "loom_namespace_worklist" in names
+    assert {"loom_insights_catalog", "loom_insights_query", "loom_namespace_worklist"} <= {
+        t["function"]["name"] for t in descriptors
+    }
 
 
-@pytest.mark.parametrize(
-    "plan", [set(_SEARCHES), {"code.symbol"}, {"help.search"}, {"insights.catalog"}, set()]
-)
-def test_the_worklist_is_offered_whatever_the_plan(plan: set[str]) -> None:
-    offered = tools.Tools("org", "ns", "t", "r").descriptors(context.relevant(plan))
+def test_the_roster_offers_the_worklist() -> None:
+    offered = tools.Tools("org", "ns", "t", "r").descriptors(context.ROSTER)
     by_name = {t["function"]["name"]: t["function"] for t in offered}
     # A question the rule missed still has the tool; its limit is the connection's, and
     # its one input names at most one kind, with no null alternative.
@@ -634,6 +655,40 @@ def test_an_assistant_worklist_call_that_names_two_kinds_is_refused(offline: lis
     assert offline == []
 
 
+def test_only_the_sql_tool_offers_and_accepts_document_sets(
+    offline: list, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(type(settings), "ch_users_per_statement", lambda _: True)
+    offered = tools.Tools("org", "ns", "t", "r").descriptors(context.ROSTER)
+    by_name = {t["function"]["name"]: t["function"]["parameters"] for t in offered}
+    query = OPERATIONS_BY_NAME["insights.query"].mcp_tool_name
+    assert set(by_name[query]["properties"]) == {"sql", "limit", "doc_sets"}
+    # A set's filters are offered with it.
+    assert "DocSetSpec" in by_name[query]["$defs"]
+    assert [n for n, p in by_name.items() if "doc_sets" in p["properties"]] == [query]
+    sets = {"a": {"contains": "out of memory"}}
+
+    async def scenario() -> None:
+        tool = tools.Tools("org", "ns", "t", "r")
+        receipt = await tool.call(
+            query, {"sql": "SELECT count() FROM docs_a", "doc_sets": sets}, origin="model_tool"
+        )
+        assert receipt.arguments["doc_sets"] == sets
+        # Run again with other sets, the same SQL is another request, not a repeat.
+        await tool.call(
+            query,
+            {"sql": "SELECT count() FROM docs_a", "doc_sets": {"a": {"contains": "oom"}}},
+            origin="model_tool",
+        )
+        with pytest.raises(AssistantUpstreamError, match="outside its bounded schema"):
+            await tool.call(
+                "loom_knowledge_search", {"query": "oom", "doc_sets": sets}, origin="model_tool"
+            )
+
+    asyncio.run(scenario())
+    assert [name for name, _ in offline] == [query, query]
+
+
 def test_model_followup_is_adaptive_and_bounded(
     offline: list, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -712,6 +767,62 @@ def test_the_model_reads_a_long_document_on_by_its_cut_next(
     state, _ = run()
     assert state.turns == 3 and len(pages) == 2
     assert pages[1] == {**follow, "reply_chars": bound, "org": "org"}
+
+
+def test_the_model_reads_the_rest_of_a_cut_document_search_by_its_cut_next(
+    offline: list, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the page a cut `knowledge.search` reply names in `cut.next`, sent as the
+    result gives it, is refused as an input outside the tool's schema or as a repeat of
+    the search it continues, or when the `reply_chars` it names raises the result bound."""
+    bound = settings.assistant_max_tool_result_chars
+    follow = {
+        "page": "page/0123456789abcdef@3",
+        "org": "org",
+        "namespace": "ns",
+        "query": "deploy runbook",
+        "reply_chars": bound * 10,
+    }
+    first = {
+        "results": [{"source_uri": "doc/runbook", "content": "first"}],
+        "cut": {
+            "reason": "reply_budget",
+            "dropped": 2,
+            "next": {"tool": "loom_knowledge_search", "arguments": follow},
+        },
+    }
+    rest = {"results": [{"source_uri": "doc/deploy", "content": "rest"}]}
+    searches: list[dict[str, Any]] = []
+
+    async def request(self: tools.Tools, name: str, args: dict[str, Any]) -> dict[str, Any]:
+        if name != "loom_knowledge_search" or args["query"] != "deploy runbook":
+            return {"results": []}
+        searches.append(args)
+        return rest if args.get("page") else first
+
+    class Replay:
+        async def stream(self, messages: list, descriptors: list, maximum: int, turn: model.Turn):
+            turn.sent = turn.usage_complete = True
+            turn.usage, turn.stop = model.Usage(100, 10), "tool_calls"
+            # The page is read from `cut.next` alone: the model is never offered it.
+            offered = {t["function"]["name"]: t["function"] for t in descriptors}
+            assert "page" not in offered["loom_knowledge_search"]["parameters"]["properties"]
+            if not searches:
+                call = '{"query":"deploy runbook"}'
+                turn.calls = [model.ToolCall("a", "loom_knowledge_search", call)]
+            elif len(searches) == 1:
+                nxt = json.loads(messages[-1]["content"])["cut"]["next"]
+                turn.calls = [model.ToolCall("b", nxt["tool"], json.dumps(nxt["arguments"]))]
+            else:
+                turn.stop, turn.text = "stop", "The runbook, then the deploy guide."
+                yield turn.text
+
+    monkeypatch.setattr(tools.Tools, "_request", request)
+    monkeypatch.setattr(model, "model_for", lambda *_: Replay())
+    state, _ = run()
+    assert state.turns == 3 and len(searches) == 2
+    assert searches[1] == {**follow, "reply_chars": bound}
+    assert [r.result for r in state.receipts if r.op == "knowledge.search"][-2:] == [first, rest]
 
 
 @pytest.mark.parametrize("name", ["loom_assistant_ask", "loom_memory_set", "loom_token_mint"])
@@ -1399,12 +1510,14 @@ def test_an_unverified_citation_is_marked_and_the_answer_keeps_its_text(offline,
     ]
     assert answer.support == "unsupported"
     assert received[-1] == b"data: [DONE]\n\n"
-    checked = json.loads(received[-2].removeprefix(b"data: "))
+    checked, done = (json.loads(frame.removeprefix(b"data: ")) for frame in received[-3:-1])
     assert checked["object"] == "loom.citations"
     assert [(c["text"], c["verified"]) for c in checked["citations"]] == [
         ("[memory:unread@v1]", False)
     ]
     assert checked["support"] == "unsupported"
+    # The answer stands, with an outcome that says nothing it read backs it.
+    assert (done["object"], done["completion"]["outcome"]) == ("loom.done", "ok_unsupported")
 
 
 def test_an_unknown_name_is_listed_and_makes_the_answer_unsupported(offline, monkeypatch):
@@ -1735,10 +1848,9 @@ def test_tool_failure_records_no_receipt_and_withholds_done(offline, monkeypatch
         assert answer.state is not None
         expected = [] if origin == "host_context" else ["memory.search", "knowledge.search"]
         assert [receipt.op for receipt in answer.state.receipts] == expected
-        labels = ["Searched memories", "Searched documents"][: len(expected)]
-        assert runtime._steps(answer) == [
-            {"op": op, "text": label, "ok": True}
-            for op, label in zip(expected, labels, strict=True)
+        labels = ["Searching memories", "Searching documents"][: len(expected)]
+        assert [(s["op"], s["ok"], s["label"]) for s in runtime._steps(answer)] == [
+            (op, True, label) for op, label in zip(expected, labels, strict=True)
         ]
 
     asyncio.run(scenario())
@@ -2283,6 +2395,6 @@ def test_a_worklist_answer_completes_when_it_names_its_rows_in_plain_words(
     rows = "deploy/rule-0 (version 1, 3 reads); deploy/rule-1 (version 2, 2 reads)"
     assert "".join(answer.text) == f"2 conflicts wait for an admin: {rows}."
     assert (checked[0]["support"], checked[0]["citations"]) == ("unchecked", [])
-    assert checked[0]["steps"] == [
-        {"op": "namespace.worklist", "text": "Read the worklist", "ok": True}
+    assert [(s["op"], s["origin"], s["phase"], s["label"]) for s in checked[0]["steps"]] == [
+        ("namespace.worklist", "host_context", "reading", "Reading the worklist")
     ]

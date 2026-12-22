@@ -12,7 +12,7 @@ import { ApiError } from "./errors";
 import { wieldedRoles } from "./role";
 import type { AppState } from "./state";
 import type { CascadeCounts } from "../api/assistant";
-import type { SourceLifecycle } from "./sourceArchive";
+import type { ContractView, SourceCardSummary } from "../api/catalog";
 
 /** A file whose write a required regression suite holds, as a source's status lists it. */
 export interface HeldDocument {
@@ -89,6 +89,11 @@ export interface KnowledgeSourceSync {
   /** Only on an assigned source: what its reader counted in the last turn that reported it,
    *  by name. Absent from an older server. */
   reader_stats?: Record<string, number>;
+  /** Only on an assigned source: true when its worker's field profile changed after copies
+   *  were made, so some may hold what the earlier one let leave, until a full listing sends
+   *  every document again or finds it current and runs its absence check. Absent from an
+   *  older server. */
+  profile_changed?: boolean;
   /** Slack only: every change Slack's history shows made before this time is reflected in
    *  Loom; moves about once a day. "" until every channel was read again once; absent from
    *  an older server. */
@@ -104,6 +109,20 @@ export interface KnowledgeSourceSync {
   /** With `revoked_since`: when the source's copies are deleted for good unless the token
    *  is rotated first; "" otherwise. Absent from an older server. */
   revoked_purge_at?: string;
+  /** Drive only: when the source's rolling window began to apply; "" for a source that is
+   *  not rolling and before every server keeps the window. Absent from an older server. */
+  rolling_since?: string;
+  /** Drive only: the copies derived again before their window ended, since the source
+   *  began rolling. Absent from an older server. */
+  rederived_total?: number;
+  /** A shared Drive source in its namespace only: the age in seconds of the oldest copy
+   *  within its window, as the governance pass last read it; 0 with none and for every
+   *  other source. Absent from an older server. */
+  max_derived_age_s?: number;
+  /** A shared Drive source in its namespace only, 0 for every other: the copies removed
+   *  at their window's end, a day before it, with none derived again, since the source
+   *  began rolling. Absent from an older server. */
+  purged_unrederived?: number;
   documents_seen: number;
   changed: number;
   removed: number;
@@ -133,6 +152,37 @@ export interface KnowledgeSourceSync {
   /** Documents the last turn did not write because the source's secret policy refuses
    *  a document that holds a credential-shaped value. */
   documents_refused?: number;
+  /** Links the last turn stored, tombstoned, refused for an attribute, address or validity
+   *  not of its type, and cut at the per-item cap. Absent from an older server; 0 for a
+   *  source the server shows no counts of (one that does not take controls). */
+  links_written?: number;
+  links_retracted?: number;
+  links_invalid?: number;
+  links_capped?: number;
+  /** Links the relation registry refused in the last turn, by reason. */
+  links_refused?: Record<string, number>;
+}
+
+/** The link counts of a source's last turn as Coverage lists them, the registry's
+ *  refusals by reason in name order. Null for an answer without them, and for a source
+ *  that does not take controls (mirrored, worker or connected): the server shows it no
+ *  counts, so its zeros are defaults, not a pass that wrote nothing. */
+export function linkCounts(
+  s: Pick<KnowledgeSource, "kind" | "credential_mode" | "access" | "sync">,
+): { counts: [label: string, n: number][]; refused: [reason: string, n: number][] } | null {
+  const sync = s.sync;
+  if (sync.links_written === undefined || !takesControls(s)) return null;
+  return {
+    counts: [
+      ["Written", sync.links_written ?? 0],
+      ["Retracted", sync.links_retracted ?? 0],
+      ["Invalid", sync.links_invalid ?? 0],
+      ["Capped", sync.links_capped ?? 0],
+    ],
+    refused: Object.entries(sync.links_refused ?? {})
+      .filter(([, n]) => n > 0)
+      .sort(([a], [b]) => a.localeCompare(b)),
+  };
 }
 
 /** Who reads the copies a source stores, as the server states it in codes. A later server
@@ -449,6 +499,10 @@ export interface KnowledgeSource {
   secret_policy?: string;
   /** How many allow patterns the source keeps; the patterns are not answered. */
   secret_allow_pattern_count?: number;
+  /** A chat source, to a namespace admin: the authors left out of its copies, member and
+   *  bot ids and `answer_app` for posts whose metadata event type is `loom_answer`; null or
+   *  absent otherwise. */
+  exclude_authors?: string[] | null;
   created_by: string;
   created_at: string;
   sync: KnowledgeSourceSync;
@@ -469,8 +523,8 @@ export interface KnowledgeSource {
   /** How many documents the source's exclusion list keeps out of it; 0 for a source with
    *  no list and for a list the server cannot read. Absent from an older server. */
   excluded?: number;
-  /** Whether decisions are mined from the source's documents; false on a mirrored or
-   *  assigned source, which is never mined. Absent from an older server. */
+  /** Whether decisions are mined from the source's documents; false on a mirrored,
+   *  assigned or rolling Drive source, which is never mined. Absent from an older server. */
   mine_decisions?: boolean;
   /** A shared source of a native kind's options, to a caller shown its items; null for a
    *  source that takes none, absent from an older server. */
@@ -478,9 +532,9 @@ export interface KnowledgeSource {
   /** The document item types the stored author-tag choice covers; null when
    *  `kind_options` is. */
   author_tag_types?: string[] | null;
-  /** How the source is read: indexed, a rolling window, a cache or live; a server without
-   *  the field sends none. */
-  mode?: string;
+  /** The source's contract: its words, bounds, terms and each data set's mode; null when
+   *  the server could not read it, absent from an older server. */
+  contract?: ContractView | null;
   /** How far the source's import has come, in the server's words; a server without the
    *  field sends none. */
   progress?: { summary: string } | null;
@@ -531,7 +585,20 @@ export interface KnowledgeSourceKindOptions {
   author_tags?: boolean | null;
   /** gdrive: whether each file's copy ends with its comments; absent from an older server. */
   include_comments?: boolean | null;
+  /** gdrive: the rolling window in days; absent from an older server. */
+  rolling_days?: number | null;
+  /** gdrive: whether a copy is derived again before its window ends; absent from an older
+   *  server. */
+  rolling_rederive?: boolean | null;
+  /** slack: who reads the copies of the private channels it reads; absent for public channels. */
+  private_channels?: { access: PrivateAccess } | null;
+  /** slack: a person stated that the namespace's readers are its private channels' audience. */
+  audience_attested?: boolean | null;
 }
+
+/** Who reads a private slack source's copies: each channel's current members, or every
+ *  reader of the namespace. Set when the source is added. */
+export type PrivateAccess = "members" | "namespace";
 
 /** The author-tag choice on the add form and the item editor: `default` sends nothing and
  *  the kind's default applies. */
@@ -573,9 +640,99 @@ export function commentsChoice(s: Pick<KnowledgeSource, "kind" | "kind_options">
 }
 
 /** Whether a source has a mining switch: a shared source its namespace reads, on a server
- *  that states the value. A mirrored or assigned source is never mined. */
-export function hasMiningSwitch(s: Pick<KnowledgeSource, "credential_mode" | "access" | "mine_decisions">): boolean {
-  return s.credential_mode === "shared" && s.access === "namespace" && s.mine_decisions !== undefined;
+ *  that states the value. A mirrored, assigned or rolling source is never mined. */
+export function hasMiningSwitch(
+  s: Pick<KnowledgeSource, "kind" | "credential_mode" | "access" | "mine_decisions" | "worker_subject">,
+): boolean {
+  return s.credential_mode === "shared" && s.access === "namespace" && s.mine_decisions !== undefined && !isRolling(s);
+}
+
+/** The least and most days of a rolling Drive source's window, and the window of one that
+ *  sets none. */
+export const ROLLING_DAYS_MIN = 2;
+export const ROLLING_DAYS_MAX = 30;
+export const ROLLING_DEFAULT_DAYS = 28;
+export const ROLLING_DAYS_LABEL = "Rolling window (days)";
+export const ROLLING_DAYS_HELP = `${ROLLING_DAYS_MIN} to ${ROLLING_DAYS_MAX} days. Each copy is derived again before it is this old.`;
+export const ROLLING_DAYS_PROBLEM = `Rolling window: ${ROLLING_DAYS_MIN} to ${ROLLING_DAYS_MAX} days.`;
+export const ROLLING_REDERIVE_LABEL = "Re-derive copies within the window";
+export const ROLLING_REDERIVE_HELP =
+  "On: each copy is fetched and derived again before its window ends. Off: no copy is derived again; one changes only when its file does.";
+/** Why a rolling source has no mining switch. */
+export const ROLLING_NOT_MINED = "Off: rolling sources are not mined";
+/** A connected or crawl Drive source's window: the defaults, which it cannot change. */
+export const ROLLING_DEFAULT_LINE = `Copies re-derived before they are ${ROLLING_DEFAULT_DAYS} days old: the default for this source type`;
+
+/** The kinds whose sources are rolling, as the server's `rolling.rolling_kind` reads each
+ *  kind's spec (tests/unit/test_rolling_domain.py keeps the two equal). */
+export const ROLLING_KINDS: readonly string[] = ["gdrive"];
+
+/** Whether a source derives each copy again within a rolling window: every source of a
+ *  rolling kind the sync writes, not one assigned to a worker subject. */
+export function isRolling(s: Pick<KnowledgeSource, "kind" | "worker_subject">): boolean {
+  return ROLLING_KINDS.includes(s.kind) && !s.worker_subject;
+}
+
+/** A shared Drive source's window as stored; null for any other source, and from a server
+ *  that does not answer it. */
+export function rollingChoice(
+  s: Pick<KnowledgeSource, "kind" | "worker_subject" | "kind_options">,
+): { days: number; rederive: boolean } | null {
+  const days = isRolling(s) ? s.kind_options?.rolling_days : undefined;
+  if (typeof days !== "number") return null;
+  return { days, rederive: s.kind_options?.rolling_rederive !== false };
+}
+
+/** Whether the days field holds a window a source may set. */
+export function rollingDaysValid(text: string): boolean {
+  const t = text.trim();
+  if (!/^\d+$/.test(t)) return false;
+  const n = Number(t);
+  return n >= ROLLING_DAYS_MIN && n <= ROLLING_DAYS_MAX;
+}
+
+/** A rolling source's window, for its details: whether copies are derived again within it,
+ *  and how many were; a connected or crawl source's defaults. "" for any other. */
+export function rollingLine(
+  s: Pick<KnowledgeSource, "kind" | "worker_subject" | "kind_options" | "credential_mode"> & {
+    sync?: { rederived_total?: number } | null;
+  },
+): string {
+  if (!isRolling(s)) return "";
+  const choice = rollingChoice(s);
+  const count = s.sync?.rederived_total ? `; ${fmtInt(s.sync.rederived_total)} re-derived` : "";
+  if (choice === null) return s.credential_mode === "shared" ? "" : `${ROLLING_DEFAULT_LINE}${count}`;
+  if (!choice.rederive) return `${fmtInt(choice.days)}-day window; copies are not re-derived`;
+  return `Copies re-derived before they are ${fmtInt(choice.days)} days old${count}`;
+}
+
+/** How long ago a copy `seconds` old was derived: whole days, hours under a day. */
+function derivedAgo(seconds: number): string {
+  const days = Math.floor(seconds / 86_400);
+  if (days > 0) return `${fmtInt(days)} ${days === 1 ? "day" : "days"} ago`;
+  const hours = Math.floor(seconds / 3_600);
+  if (hours > 0) return `${hours} ${hours === 1 ? "hour" : "hours"} ago`;
+  return "under an hour ago";
+}
+
+/** A rolling source's copies as the governance pass last read them: how old the oldest
+ *  is, and how many were removed at their window's end with none derived again; "" before
+ *  it read any. A strict source derives none again, so its removed copies are only said
+ *  to have reached their window's end. */
+export function rollingAgeLine(
+  s: Pick<KnowledgeSource, "kind" | "worker_subject" | "kind_options"> & {
+    sync?: Pick<KnowledgeSourceSync, "max_derived_age_s" | "purged_unrederived"> | null;
+  },
+): string {
+  const age = s.sync?.max_derived_age_s ?? 0;
+  const purged = s.sync?.purged_unrederived ?? 0;
+  const strict = rollingChoice(s)?.rederive === false;
+  const parts: string[] = [];
+  if (age > 0) parts.push(`Oldest copy derived ${derivedAgo(age)}`);
+  if (purged > 0) {
+    parts.push(`${fmtInt(purged)} removed ${strict ? "at their window's end" : "before they were re-derived"}`);
+  }
+  return parts.join("; ");
 }
 
 /** A document a source wrote, as knowledge.source.inspect lists it. */
@@ -648,9 +805,10 @@ export function digestPrefix(digest: string): string {
 /** knowledge.source.inspect: the source and the documents it wrote. */
 export interface KnowledgeSourceDetail extends KnowledgeSource {
   documents: KnowledgeSourceDocument[];
-  /** The source's card: here only its archive, null when no archive date is set. Absent from
-   *  an older server, and null when the cards could not be read. */
-  card?: { lifecycle?: SourceLifecycle | null } | null;
+  /** The source's card: its description, tags, authority grade and archive, and to a
+   *  namespace admin its item descriptions and tags. Absent from an older server, and null
+   *  when the cards could not be read. */
+  card?: Partial<SourceCardSummary> | null;
   /** What the subject that assigned a source wrote for it, answered to that subject alone:
    *  the host's connection and its generation, the approved profile, how the items are
    *  read and whether a pass asks only for changes. Null or absent to anyone else. */
@@ -702,6 +860,10 @@ export interface KnowledgeSourceList {
   accepts_sources?: boolean;
   /** False where the operator turned add and rotate off; absent from an older server. */
   self_service?: boolean;
+  /** Whether a slack source may read private channels here, for a caller who may add
+   *  sources; whether the namespace is restricted is `namespace.get`'s. Absent from an
+   *  older server. */
+  slack_private_channels?: boolean;
   /** How many of the namespace's assigned sources lost their copies to the age bound
    *  within seven days, how many are silent and how many have withheld copies; absent
    *  from an older server. */
@@ -784,6 +946,9 @@ export interface KnowledgeSourceProbe {
   channels?: KnowledgeSourceChannel[];
   participants?: "" | "available" | "unavailable";
   missing_scope?: string;
+  /** A recording source read by scope: the people whose meetings it reads; `documents`
+   *  then counts the newest month of the first of them. Null otherwise. */
+  users?: number | null;
 }
 
 export interface KnowledgeSourceAddResult {
@@ -1409,7 +1574,15 @@ export const STORE_WORDS = {
   required: "Loom needs a finished Zoom check first.",
   stale: "The Zoom check is older than 7 days.",
   notApplied: "This server can't apply follow-the-store yet. Turn it on in Privacy and retention… after the upgrade.",
+  scoped: "A source that reads people's meetings does not follow Zoom's deletions.",
 } as const;
+
+/** Whether a recording source's config reads people's meetings rather than the meeting
+ *  ids it lists: the Zoom check asks about meetings by id, so the server refuses such a
+ *  source the check and following Zoom's deletions. */
+export function readsPeople(config: Record<string, unknown> | null | undefined): boolean {
+  return (config?.scope ?? "ids") !== "ids";
+}
 
 /** The words of the follow-the-store fields, for a write an older server did not apply. */
 export const STORE_FIELD_LABELS: Readonly<Record<string, string>> = {
@@ -1884,6 +2057,10 @@ function documentsWord(n: number): string {
  *  turn may retire, and the label of that state in the source's details. */
 export const RETIREMENT_HELD = "Retirement held";
 
+/** The badge of an assigned source whose field profile changed after its copies were made
+ *  (`sync.profile_changed`). */
+export const PROFILE_CHANGED = "Field profile changed: rewriting at next full pass";
+
 /** What an assigned source's row says while a retirement is held: how many copies its
  *  last full listing no longer named, of how many, that they stay searchable, and what
  *  releases them. "" when none is held, and for a server that sends no count. */
@@ -2100,6 +2277,7 @@ const REASON_LABEL: Record<string, string> = {
   too_large: "over the size limit",
   extractor_unavailable: "file reading unavailable",
   "write_refused:CHECKS_REQUIRED": "held by a required suite",
+  profile_refused: "refused by the field profile",
 };
 
 /** Why documents were not converted, most first: "file type not readable: 2; http_404: 1".
@@ -2160,6 +2338,28 @@ export const KIND_FORM: Record<SourceKind, { about: string; reads: string; noCre
   },
 };
 
+/** A private slack source's description, in place of `KIND_FORM.slack.about`. */
+export const SLACK_PRIVATE_ABOUT =
+  "The threads of private Slack channels, read with the bot token of an internal app you created in your workspace, with channels:history, channels:read, groups:history, groups:read, users:read and users:read.email. Add reactions:read for an opt-out reaction. Loom refuses a token that can read direct messages, or that can write. Invite the app to each channel.";
+
+/** What the Private channels section of a slack add says. */
+export const SLACK_PRIVATE_WORDS = {
+  legend: "Private channels",
+  read: "Read private channels instead of public ones",
+  readHelp:
+    "A namespace reads either the public or the private channels of one workspace. Who reads the copies is set now and cannot be changed later.",
+  access: "Who can find the copies",
+  members: "Members of each channel",
+  membersHint: "Each copy is readable by the channel's current members only; people who leave lose it.",
+  namespace: (title: string) => `Everyone with access to ${title}`,
+  namespaceHint: "Includes people who are not members of the channel.",
+  attest: (title: string) => `The readers of ${title} are the intended audience of these channels`,
+  restrict:
+    "Private channels need a restricted namespace. A person with a direct admin grant here restricts it with this command, which cannot be undone:",
+  command: (namespace: string) => `loom namespace set ${namespace} classification=restricted --apply`,
+  guide: "Restricted namespaces",
+};
+
 /** Add choices name the active stores; stored recordings keep their generic kind label. */
 export const KIND_OPTIONS = SOURCE_KINDS.map((k) => ({
   value: k,
@@ -2212,6 +2412,10 @@ export interface SourceForm {
   backfillDays: string;
   /** slack: the person said each channel's members were told; cleared by `slackFormChange`. */
   membersNotified: boolean;
+  /** slack: who reads the copies of the private channels it reads; "" reads public channels. */
+  privateChannels: "" | PrivateAccess;
+  /** slack, namespace access: the person said the namespace's readers are the audience. */
+  audienceAttested: boolean;
   /** slack: a contact for removal requests, added to the notice shown; never sent. */
   contact: string;
   /** slack: Follow channels, and its include and exclude patterns as typed, one a line. */
@@ -2263,6 +2467,8 @@ export function emptySourceForm(): SourceForm {
     channels: "",
     backfillDays: "30",
     membersNotified: false,
+    privateChannels: "",
+    audienceAttested: false,
     contact: "",
     follow: false,
     followInclude: "",
@@ -2383,6 +2589,8 @@ function zoomProblems(ids: string[]): string[] {
 
 // A slack channel's id, and the links that name one (server/knowledge/domain/slack.py).
 const CHANNEL_ID_RE = /^C[A-Z0-9]{6,20}$/;
+// A private source's channel id also starts with G (PRIVATE_CHANNEL_ID_RE there).
+const PRIVATE_CHANNEL_ID_RE = /^[CG][A-Z0-9]{6,20}$/;
 const ARCHIVES_RE = /^https:\/\/[a-z0-9][a-z0-9-]*(?:\.[a-z0-9-]+)*\.slack\.com\/archives\/(C[A-Za-z0-9]{6,20})\/?$/i;
 const CLIENT_RE = /^https:\/\/app\.slack\.com\/client\/T[A-Za-z0-9]{6,20}\/(C[A-Za-z0-9]{6,20})\/?$/i;
 // A message's link: its `p` and 16 digits, or a reply's `thread_ts`.
@@ -2505,12 +2713,13 @@ export function backfillDaysValid(days: string): boolean {
 /** The channel ids in what was typed, one per non-empty line: an id upper-cased, or the
  *  channel of an `…slack.com/archives/C…` or `app.slack.com/client/T…/C…` link. A message
  *  link, or anything else, is kept as typed so `configProblems` names it. Duplicates are
- *  dropped, the order kept. */
-export function slackChannelIds(text: string): string[] {
+ *  dropped, the order kept. A private source (`priv`) also takes a `G` id. */
+export function slackChannelIds(text: string, priv = false): string[] {
+  const id = priv ? PRIVATE_CHANNEL_ID_RE : CHANNEL_ID_RE;
   return pieces(text, /[\r\n]+/, (line) => {
     const p = line.trim();
     if (!p || MESSAGE_LINK_RE.test(p)) return p;
-    if (CHANNEL_ID_RE.test(p.toUpperCase()) && !p.includes("/")) return p.toUpperCase();
+    if (id.test(p.toUpperCase()) && !p.includes("/")) return p.toUpperCase();
     const linked = ARCHIVES_RE.exec(p)?.[1] ?? CLIENT_RE.exec(p)?.[1];
     return linked ? linked.toUpperCase() : p;
   });
@@ -2520,18 +2729,19 @@ export function slackChannelIds(text: string): string[] {
  *  source with Follow channels on may name no channel, and its follow item takes one of
  *  the MAX_SLACK_CHANNELS items, as the server counts it. */
 function slackProblems(f: SourceForm): string[] {
-  const ids = slackChannelIds(f.channels);
+  const priv = f.privateChannels !== "";
+  const ids = slackChannelIds(f.channels, priv);
   const problems = ids.length === 0 && !f.follow ? ["Add at least one channel."] : [];
   if (f.follow) problems.push(...followPatternProblems(f.followInclude, f.followExclude));
   const cap = slackChannelCap(f.follow);
   if (ids.length > cap) {
     problems.push(f.follow ? `At most ${cap} channels beside the follow item.` : `At most ${cap} channels.`);
   }
-  for (const line of ids.filter((id) => !CHANNEL_ID_RE.test(id))) {
+  for (const line of ids.filter((id) => !(priv ? PRIVATE_CHANNEL_ID_RE : CHANNEL_ID_RE).test(id))) {
     problems.push(
       MESSAGE_LINK_RE.test(line)
         ? `${line}: a message link; link the channel (…/archives/C…), or exclude the thread with an exclusion rule`
-        : `Not a public channel link or id: ${line}`,
+        : `Not a ${priv ? "" : "public "}channel link or id: ${line}`,
     );
   }
   if (!backfillDaysValid(f.backfillDays)) problems.push(BACKFILL_PROBLEM);
@@ -2703,6 +2913,18 @@ function addKindOptions(f: SourceForm): { kind_options?: KnowledgeSourceKindOpti
   return Object.keys(options).length ? { kind_options: options } : {};
 }
 
+/** A slack add's `kind_options`: the author tags chosen and the private channels' access,
+ *  with the audience statement for namespace access; none for public channels and the
+ *  kind's default tags. */
+function slackKindOptions(f: SourceForm): { kind_options?: KnowledgeSourceKindOptions } {
+  const options: KnowledgeSourceKindOptions = {
+    ...authorTagsBody(f.authorTags).kind_options,
+    ...(f.privateChannels ? { private_channels: { access: f.privateChannels } } : {}),
+    ...(f.privateChannels === "namespace" && f.audienceAttested ? { audience_attested: true } : {}),
+  };
+  return Object.keys(options).length ? { kind_options: options } : {};
+}
+
 export function sourceAddBody(org: string, namespace: string, f: SourceForm, dryRun: boolean) {
   const retention = addRetention(f);
   // A slack source: its channels as items, the bare token, the window and the person's
@@ -2714,7 +2936,7 @@ export function sourceAddBody(org: string, namespace: string, f: SourceForm, dry
       name: normalisedName(f.name),
       kind: f.kind,
       items: [
-        ...slackChannelIds(f.channels).map((id) => ({ type: "channel", id })),
+        ...slackChannelIds(f.channels, f.privateChannels !== "").map((id) => ({ type: "channel", id })),
         ...(f.follow ? [followItem(f.followInclude, f.followExclude)] : []),
       ],
       credential: f.credential.trim(),
@@ -2722,7 +2944,7 @@ export function sourceAddBody(org: string, namespace: string, f: SourceForm, dry
       members_notified: f.membersNotified,
       ...(f.mineDecisions ? {} : { mine_decisions: false }),
       ...(f.repo ? { repo: f.repo } : {}),
-      ...authorTagsBody(f.authorTags),
+      ...slackKindOptions(f),
       dry_run: dryRun,
     };
   return {
@@ -2752,14 +2974,15 @@ export function sourceAddBody(org: string, namespace: string, f: SourceForm, dry
  *  send is the one that passed. */
 export function sourceFormFingerprint(f: SourceForm): string {
   // Neither the statement, the links switch nor the source's options are what was checked:
-  // changing them keeps the check.
+  // changing them keeps the check. A slack source's private access is: the check reads
+  // other scopes and channels for it, and its notice names who finds the copies.
   const {
     members_notified: _,
     recording_links: __,
     kind_options: ___,
     ...checked
   } = sourceAddBody("", "", f, true) as Record<string, unknown>;
-  return JSON.stringify(checked);
+  return JSON.stringify(f.kind === "slack" ? { ...checked, private_channels: f.privateChannels } : checked);
 }
 
 /** `next` with the members' statement cleared when what it was given for changed: the
@@ -3082,11 +3305,21 @@ export const SOURCE_FIELD_LABELS: Readonly<Record<string, string>> = {
   backfill_days: "the days of earlier threads to read",
   include: "the file kinds to pull",
   kind_options: "the source's options",
-  archived_on: "the archive date",
-  preferred_sources: "the preferred sources",
   secret_policy: "the secret policy",
   secret_allow_patterns: "the allow patterns",
+  exclude_authors: "the authors to leave out",
 };
+
+/** The `exclude_authors` entry that leaves posts whose metadata event type is `loom_answer`
+ *  out of a chat source. */
+export const ANSWER_APP_AUTHOR = "answer_app";
+
+/** The `exclude_authors` a chat source's form sends: the `loom_answer` entry when `app` is
+ *  on, then each member or bot id typed one per line, blank lines and repeats dropped. */
+export function excludedAuthors(app: boolean, ids: string): string[] {
+  const typed = nonBlankLines(ids).filter((id) => id !== ANSWER_APP_AUTHOR);
+  return [...new Set([...(app ? [ANSWER_APP_AUTHOR] : []), ...typed])];
+}
 
 /** The secret policies a namespace admin picks from, in the order the dialog lists them. */
 export const SECRET_POLICY_OPTIONS = [
@@ -3100,8 +3333,8 @@ export const SECRET_POLICY_OPTIONS = [
   { value: "refuse", label: "Refuse the document", hint: "A document that holds one is not stored." },
 ] as const;
 
-/** The allow patterns a textarea holds: one per line, blank lines dropped. */
-export function allowPatterns(text: string): string[] {
+/** A textarea's lines, each trimmed, blank lines dropped. */
+export function nonBlankLines(text: string): string[] {
   return text
     .split("\n")
     .map((line) => line.trim())
@@ -3228,6 +3461,15 @@ export function retiredMessage(
 /** "40 documents" / "1000+ documents". */
 export function probeCount(p: KnowledgeSourceProbe): string {
   return `${p.documents}${p.more ? "+" : ""} ${p.documents === 1 && !p.more ? "document" : "documents"}`;
+}
+
+/** What a probe reaches, after `subject` ("Reachable: it"): what it lists, or for a source
+ *  read by scope the people it reads, then what the newest month of the first of them
+ *  lists, so one person's month never reads as the whole source. */
+export function probeReach(p: KnowledgeSourceProbe, subject: string): string[] {
+  if (p.users == null) return [`${subject} lists ${probeCount(p)}.`];
+  const people = p.users === 1 ? "1 person" : `${p.users} people`;
+  return [`${subject} reads the meetings of ${people}.`, `In the newest month of the first of them: ${probeCount(p)}.`];
 }
 
 /** The signed-in caller as one comparable string: a source view or dialog keyed by it
@@ -3735,8 +3977,16 @@ export function ruleLabel(rule: { kind: string; value: Record<string, string>; n
   return UNREADABLE_RULE;
 }
 
+/** The days a recording source lists back when its config names none. */
+export const BACKFILL_DAYS = 30;
+
+/** The days a source lists back: its config's `backfill_days`, else `BACKFILL_DAYS`. */
+export function backfillDaysOf(config: Record<string, unknown> | null | undefined): number {
+  const days = config?.backfill_days;
+  return typeof days === "number" && Number.isInteger(days) ? days : BACKFILL_DAYS;
+}
+
 const STORE_STILL: Record<string, { it: string; that: string }> = {
-  recording: { it: "Zoom still lists it (last 30 days)", that: "that Zoom still lists (last 30 days)" },
   gdrive: { it: "Drive still has it", that: "that Drive still has" },
   notion: { it: "Notion still has it", that: "that Notion still has" },
   linear: { it: "Linear still has it", that: "that Linear still has" },
@@ -3744,18 +3994,23 @@ const STORE_STILL: Record<string, { it: string; that: string }> = {
 };
 
 /** The store in a let-back-in or rule-removal sentence, as the SDK's CLI words it
- *  (`cli_source_rules.STORE_STILL`): "if Zoom still lists it (last 30 days)", "2 that Drive
- *  still has". */
-export function storeStill(kind: string): { it: string; that: string } {
+ *  (`cli_source_rules.STORE_STILL`): "if Zoom still lists it (last 30 days)", with the days
+ *  a recording source lists back, "2 that Drive still has". */
+export function storeStill(kind: string, backfillDays = BACKFILL_DAYS): { it: string; that: string } {
+  if (kind === "recording")
+    return {
+      it: `Zoom still lists it (last ${backfillDays} days)`,
+      that: `that Zoom still lists (last ${backfillDays} days)`,
+    };
   return STORE_STILL[kind] ?? { it: "the store still has it", that: "that the store still has" };
 }
 
 /** The confirm before a document rule is removed: the document it deleted for good is read
  *  again if the store still has it. */
-export function letBackInRuleConfirm(title: string, source: string, kind: string) {
+export function letBackInRuleConfirm(title: string, source: string, kind: string, backfillDays = BACKFILL_DAYS) {
   return {
     title: `Let '${title}' back in?`,
-    message: `It was deleted for good. ${source} reads it again at its next sync if ${storeStill(kind).it}, and mines its decisions again if mining is on.`,
+    message: `It was deleted for good. ${source} reads it again at its next sync if ${storeStill(kind, backfillDays).it}, and mines its decisions again if mining is on.`,
     confirmLabel: LET_BACK_IN,
   };
 }

@@ -29,6 +29,14 @@ import {
   folderIds,
   formFollowStore,
   hasExclusionList,
+  hasMiningSwitch,
+  isRolling,
+  rollingChoice,
+  rollingDaysValid,
+  rollingAgeLine,
+  rollingLine,
+  ROLLING_DAYS_MAX,
+  ROLLING_DEFAULT_LINE,
   INCLUDE_OPTIONS,
   kindLabel,
   databaseIds,
@@ -39,6 +47,7 @@ import {
   turnTimesLine,
   RECORDING_LINKS_HELP,
   probeCount,
+  probeReach,
   projectIds,
   removedForGoodMessage,
   retiredMessage,
@@ -561,6 +570,12 @@ describe("syncCounts", () => {
       "held by a required suite: 2; write_refused:LOCKED: 1",
     );
   });
+
+  it("a field profile's refusal has words in the not-converted detail", () => {
+    expect(unconvertedDetail({ profile_refused: 2, too_large: 1 })).toBe(
+      "refused by the field profile: 2; over the size limit: 1",
+    );
+  });
 });
 
 describe("the add form", () => {
@@ -608,6 +623,21 @@ describe("the add form", () => {
   it("counts a probe, a lower bound when there are more", () => {
     expect(probeCount({ documents: 1, more: false, sample: [] })).toBe("1 document");
     expect(probeCount({ documents: 1000, more: true, sample: [] })).toBe("1000+ documents");
+  });
+
+  // Fails when a source read by scope is worded as what one person's month lists, or an
+  // id list loses its count.
+  it("words what a probe reaches: a count, or the people read and one person's month", () => {
+    const probe = { documents: 4, more: false, sample: [] };
+    expect(probeReach(probe, "Reachable: it")).toEqual(["Reachable: it lists 4 documents."]);
+    expect(probeReach({ ...probe, users: null }, "Reachable: it")).toEqual(["Reachable: it lists 4 documents."]);
+    expect(probeReach({ ...probe, users: 3 }, "Reachable: it")).toEqual([
+      "Reachable: it reads the meetings of 3 people.",
+      "In the newest month of the first of them: 4 documents.",
+    ]);
+    expect(probeReach({ ...probe, users: 1 }, "Reachable: it")[0]).toBe(
+      "Reachable: it reads the meetings of 1 person.",
+    );
   });
 });
 
@@ -829,6 +859,81 @@ describe("the comments choice", () => {
     expect(commentsChoice({ kind: "gdrive", kind_options: { author_tags: null } })).toBeNull();
     expect(commentsChoice({ kind: "gdrive", kind_options: null })).toBeNull();
     expect(commentsChoice({ kind: "slack", kind_options: { include_comments: null } })).toBeNull();
+  });
+});
+
+describe("a rolling Drive source", () => {
+  const shared = { kind: "gdrive", credential_mode: "shared", access: "namespace", mine_decisions: true } as const;
+
+  it("is every Drive source but one assigned to a worker subject, and has no mining switch", () => {
+    expect(isRolling({ kind: "gdrive" })).toBe(true);
+    expect(isRolling({ kind: "gdrive", worker_subject: "sa:reader" })).toBe(false);
+    expect(isRolling({ kind: "notion" })).toBe(false);
+    expect(hasMiningSwitch(shared)).toBe(false);
+    expect(hasMiningSwitch({ ...shared, kind: "notion" })).toBe(true);
+  });
+
+  it("answers its window only where the server states it", () => {
+    expect(rollingChoice({ kind: "gdrive", kind_options: { rolling_days: 14, rolling_rederive: false } })).toEqual({
+      days: 14,
+      rederive: false,
+    });
+    expect(rollingChoice({ kind: "gdrive", kind_options: { rolling_days: 28, rolling_rederive: null } })).toEqual({
+      days: 28,
+      rederive: true,
+    });
+    // A connected or crawl source takes no options, and an older server answers none.
+    expect(rollingChoice({ kind: "gdrive", kind_options: null })).toBeNull();
+    expect(rollingChoice({ kind: "gdrive", kind_options: { include_comments: true } })).toBeNull();
+    expect(rollingChoice({ kind: "slack", kind_options: { rolling_days: 14 } })).toBeNull();
+  });
+
+  it("keeps a window of 2 to 30 days", () => {
+    expect(ROLLING_DAYS_MAX).toBe(30);
+    expect(["2", " 30 ", "28"].map(rollingDaysValid)).toEqual([true, true, true]);
+    expect(["1", "31", "", "ten", "2.5", "-3"].map(rollingDaysValid)).toEqual([
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+    ]);
+  });
+
+  it("says in its details whether copies are derived again, and a connected source's defaults", () => {
+    const options = { rolling_days: 14, rolling_rederive: true };
+    expect(rollingLine({ ...shared, kind_options: options, sync: { rederived_total: 3 } })).toBe(
+      "Copies re-derived before they are 14 days old; 3 re-derived",
+    );
+    expect(rollingLine({ ...shared, kind_options: { ...options, rolling_rederive: false } })).toBe(
+      "14-day window; copies are not re-derived",
+    );
+    for (const mode of ["connected", "crawl"] as const)
+      expect(rollingLine({ kind: "gdrive", credential_mode: mode, kind_options: null })).toBe(ROLLING_DEFAULT_LINE);
+    expect(rollingLine({ kind: "notion", credential_mode: "connected", kind_options: null })).toBe("");
+  });
+
+  it("says how old a rolling source's oldest copy is and how many went unrederived", () => {
+    const drive = { kind: "gdrive", kind_options: null };
+    const age = (max_derived_age_s: number) => rollingAgeLine({ ...drive, sync: { max_derived_age_s } });
+    expect(rollingAgeLine({ ...drive, sync: { max_derived_age_s: 25 * 86_400 + 3_600, purged_unrederived: 3 } })).toBe(
+      "Oldest copy derived 25 days ago; 3 removed before they were re-derived",
+    );
+    expect(rollingAgeLine({ ...drive, sync: { max_derived_age_s: 0, purged_unrederived: 1_200 } })).toBe(
+      "1,200 removed before they were re-derived",
+    );
+    // Under a day the age is in hours.
+    expect(age(86_400)).toBe("Oldest copy derived 1 day ago");
+    expect(age(5 * 3_600 + 60)).toBe("Oldest copy derived 5 hours ago");
+    expect(age(3_600)).toBe("Oldest copy derived 1 hour ago");
+    expect(age(59 * 60)).toBe("Oldest copy derived under an hour ago");
+    // A strict source derives none again: its copies reached their window's end.
+    const strict = { kind: "gdrive", kind_options: { rolling_days: 14, rolling_rederive: false } };
+    expect(rollingAgeLine({ ...strict, sync: { purged_unrederived: 2 } })).toBe("2 removed at their window's end");
+    // Before the governance pass read the copies, and from an older server: no line.
+    expect(rollingAgeLine({ ...drive, sync: {} })).toBe("");
+    expect(rollingAgeLine({ ...drive, sync: null })).toBe("");
   });
 });
 

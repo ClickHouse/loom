@@ -11,7 +11,9 @@ that each fit, measured as the driver renders them. A list one statement must ca
 needs, one term each (`none_of`, `one_of`, `has_one_of`), and so is a string longer than one
 field (`text`).
 
-A parameter is sent only when UTF-8 can encode every string it holds (`encodes`).
+A parameter is sent only when UTF-8 can encode every string it holds (`encodes`), and
+measuring one never raises on a string it cannot (`_utf8_len`), so the client is the one
+that refuses it, with 422.
 """
 
 from __future__ import annotations
@@ -28,11 +30,19 @@ from server.core.hashing import valid_unicode
 FIELD_BYTES = 64 * 1024  # not a setting: follows ClickHouse's default field limit
 
 
+def _utf8_len(text: str) -> int:
+    """The bytes of `text` in UTF-8, a lone surrogate counted as the three bytes a code
+    point of its range takes. A parameter holding one is never sent: `ch.driver_params`
+    refuses it with a ValidationError (422), which a UnicodeEncodeError raised while
+    measuring would turn into an internal error."""
+    return len(text.encode("utf-8", "surrogatepass"))
+
+
 def rendered_width(value: object) -> int:
     """The bytes `value` adds to a bound list parameter: its rendering, and the `, `
     that separates it from its neighbour. Bytes, as the field is measured: a CJK
     character is three of them."""
-    return len(format_bind_value(value, top_level=False).encode()) + 2
+    return _utf8_len(format_bind_value(value, top_level=False)) + 2
 
 
 def chunks_multi[T](
@@ -100,7 +110,7 @@ def fitting[T](values: Sequence[T], *, limit: int = FIELD_BYTES) -> list[T]:
 
 def fits[T](values: Sequence[T], *, limit: int = FIELD_BYTES) -> bool:
     """Whether one parameter of at most `limit` bytes carries all of `values`."""
-    return len(format_bind_value(list(values)).encode()) <= limit
+    return _utf8_len(format_bind_value(list(values))) <= limit
 
 
 def _terms[T](
@@ -161,13 +171,13 @@ def text(value: str, name: str, *, limit: int = FIELD_BYTES) -> tuple[str, dict[
     form field, else `concat({name_0:String}, {name_1:String}, ...)` over parts that each
     render within `limit` bytes. A part ends between two characters, and concat joins the
     parts back byte for byte."""
-    if len(format_bind_value(value).encode()) <= limit:
+    if _utf8_len(format_bind_value(value)) <= limit:
         return f"{{{name}:String}}", {name: value}
     parts: list[str] = []
     start = 0
     while start < len(value):
         end = min(len(value), start + limit)
-        while end > start + 1 and len(format_bind_value(value[start:end]).encode()) > limit:
+        while end > start + 1 and _utf8_len(format_bind_value(value[start:end])) > limit:
             end = start + (end - start) // 2
         parts.append(value[start:end])
         start = end

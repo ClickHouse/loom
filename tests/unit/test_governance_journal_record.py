@@ -109,6 +109,20 @@ def test_canonical_body():
     assert len(governance_journal.canonical({"i": "x" * 16_376}).encode()) == 16_384
 
 
+def test_a_lone_surrogate_is_stored_as_its_json_escape():
+    """Half a UTF-16 pair has no UTF-8 form: a body holds it escaped, as it holds a control
+    character, and it reads back as the same text."""
+    body = {"key": {"jti": "\x00cutoff:ada\ud800"}}
+    text = governance_journal.canonical(body)
+    assert text == '{"key":{"jti":"\\u0000cutoff:ada\\ud800"}}'
+    assert json.loads(text.encode()) == body
+    assert governance_journal.text_field("pattern", "ada\udc00") == {"pattern": "ada\udc00"}
+    assert governance_journal.text_field("pattern", "\udc00" * 4096) == {
+        "pattern_sha256": hashlib.sha256(b"\xed\xb0\x80" * 4096).hexdigest(),
+        "pattern_length": 4096,
+    }
+
+
 def test_paged_bodies_fit():
     digests = [uuid.uuid4().hex * 2 for _ in range(500)]  # 64 hex characters each
     bodies = governance_journal.paged("addresses", digests, doc="d")

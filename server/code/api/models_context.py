@@ -4,12 +4,14 @@ per-PR packs code.context_packs lists.
 
 from __future__ import annotations
 
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, Field, PrivateAttr, field_validator
 
 from server.code.api.models_common import _CodeIdentity, _LessonsOut, _ResultLessons
 from server.code.api.models_search import QUERY_MAX_CHARS
+from server.core.content_tag import CONTENT
+from server.operations.arguments import PerItemInput
 from server.operations.reply_shape import ReplyChars
 
 # ============================================================
@@ -17,7 +19,7 @@ from server.operations.reply_shape import ReplyChars
 # ============================================================
 
 
-class CodeContextPackInput(_CodeIdentity, _ResultLessons, ReplyChars):
+class CodeContextPackInput(_CodeIdentity, _ResultLessons, ReplyChars, PerItemInput):
     # Indexed merged PR -> precomputed pack; 0 -> orientation map; unknown PR
     # -> explicit abstention. ge=0 because a negative number would reach
     # ClickHouse as a UInt32 bind and surface as a 500.
@@ -46,7 +48,7 @@ class CodeContextPackInput(_CodeIdentity, _ResultLessons, ReplyChars):
 
 class CodeContextPackOutput(_LessonsOut):
     # The pack as Markdown text; for `unavailable`, a short note saying the PR has no pack yet.
-    context: str
+    context: Annotated[str, CONTENT]
     # Estimated tokens of `context`.
     tokens_used: int
     # precomputed (the PR's stored pack) | task (a briefing for `task`) | orientation (the
@@ -62,7 +64,7 @@ class CodeContextPackOutput(_LessonsOut):
     _paths: list[str] = PrivateAttr(default_factory=list)
 
 
-class CodeMapInput(_CodeIdentity, ReplyChars):
+class CodeMapInput(_CodeIdentity, ReplyChars, PerItemInput):
     # Estimated-token cap on map entries; 0 (default) is unlimited.
     token_budget: int = Field(default=0, ge=0)
     # Only modules and hubs under this repo-relative prefix; '' = the whole repository.
@@ -72,7 +74,7 @@ class CodeMapInput(_CodeIdentity, ReplyChars):
 class CodeMapOutput(BaseModel):
     # The repository map as Markdown: module cards and call-graph hubs, then the most-called
     # symbols when the fan-in stats exist. Only the header line means nothing matched.
-    map: str
+    map: Annotated[str, CONTENT]
     # Estimated tokens of `map`.
     tokens_used: int
     # The fast-tier watermark (`git_head`) the map reflects; '' before the first pass.
@@ -86,7 +88,7 @@ class CodeMapOutput(BaseModel):
 # ============================================================
 
 
-class CodeContextPacksInput(_CodeIdentity, ReplyChars):
+class CodeContextPacksInput(_CodeIdentity, ReplyChars, PerItemInput):
     # At most this many packs per page, newest first (1..200).
     limit: int = Field(default=50, ge=1, le=200)
     # Packs to skip before the page starts.

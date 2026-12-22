@@ -13,8 +13,13 @@ import {
   optoutLine,
   participantsUnavailableLine,
   rateLimitLine,
+  rateWords,
   RECORDING_LINKS_LABEL,
   RETIREMENT_HELD,
+  rollingAgeLine,
+  rollingLine,
+  ROLLING_NOT_MINED,
+  rpsWords,
   SHOW_ITS_DOCUMENTS,
   sourceConfigText,
   sourceItemText,
@@ -25,7 +30,9 @@ import {
 import { fmtInt } from "../../lib/format";
 import { ARCHIVED_ON_LABEL, archivedText } from "../../lib/sourceArchive";
 import { NameBadge } from "../../components/AgentBadge";
+import { ColumnValue } from "../../components/ColumnValue";
 import { ListTime, MetaList, MetaRow, SectionHeading } from "../../components/ui";
+import { CardBlock } from "./CardBlock";
 import { CutList } from "./CutList";
 import { UNVERIFIED, type DetailView } from "./view";
 
@@ -41,23 +48,28 @@ function retentionShortens(detail: KnowledgeSourceDetail): string {
 }
 
 /**
- * What a source is, for every reader of its place: its kind and what it reads, who
- * connected or added it, its last sync, its archive, how to leave one's messages out of a
- * Slack source, and the documents it wrote. Where the place's administrator excludes a
- * listed document, `excludeButton` draws its control on the row; `archive` is the
- * administrator's Archive section.
+ * What a source is, for every reader of its place: its card (description, tags, authority
+ * grade, clocks and tier), its kind and what it reads, who connected or added it, its last
+ * sync, its archive, how to leave one's messages out of a Slack source, and the documents
+ * it wrote. Where the place's administrator excludes a listed document, `excludeButton`
+ * draws its control on the row; `onEditCard` (the administrator) opens the Edit card
+ * dialog.
  */
 export function Overview({
+  org,
+  namespace,
   detail,
   view,
   excludeButton,
-  archive,
+  onEditCard,
   onShowDocuments,
 }: {
+  org: string;
+  namespace: string;
   detail: KnowledgeSourceDetail;
   view: DetailView;
   excludeButton?: (uri: string, title: string) => ReactNode;
-  archive?: ReactNode;
+  onEditCard?: () => void;
   /** Lists an assigned source's documents where the dialog was opened; absent where no
    *  list of them is on the page. */
   onShowDocuments?: () => void;
@@ -78,8 +90,13 @@ export function Overview({
   // The notice posted in each channel names the reaction: every reader is told it.
   const optout = detail.kind === "slack" ? (detail.optout_reaction ?? "") : "";
   const archived = detail.card?.lifecycle?.status === "archived" ? detail.card.lifecycle : null;
+  // A Drive source derives each copy again within its window, and is never mined.
+  const rolling = hidden ? "" : rollingLine(detail);
+  // What the governance pass removes of it at each window's end.
+  const copyAge = rolling ? rollingAgeLine(detail) : "";
   return (
     <div className="space-y-4">
+      <CardBlock org={org} namespace={namespace} name={detail.name} card={detail.card} onEdit={onEditCard} />
       {detail.kind === "recording" && detail.participants === "unavailable" && (
         <p className="text-sm">{participantsUnavailableLine(detail.missing_scope ?? "")}</p>
       )}
@@ -172,6 +189,11 @@ export function Overview({
           ))
         )}
         {!!detail.include?.length && <MetaRow label="File kinds">{detail.include.join(", ")}</MetaRow>}
+        {!!rolling && <MetaRow label="Derived copies">{rolling}</MetaRow>}
+        {!!copyAge && <MetaRow label="Copy age">{copyAge}</MetaRow>}
+        {!!rolling && detail.credential_mode === "shared" && detail.access === "namespace" && (
+          <MetaRow label="Decision mining">{ROLLING_NOT_MINED}</MetaRow>
+        )}
         {/* The person whose account reads the source, and who alone reconnects it:
             answered to them and to the place's administrators. */}
         {!!detail.owner_subject && (
@@ -191,6 +213,22 @@ export function Overview({
           {!hidden && syncBadge(detail.sync, detail.credential_mode, detail.max_documents, withheld).text}
           {limit && <div>{limit}</div>}
         </MetaRow>
+        {/* The upstream budget, answered to a namespace admin alone. The declared rate
+            follows where the words show another figure, and a throttled source's words
+            already count its rate-limited calls. */}
+        {detail.rate && (
+          <MetaRow label="Rate">
+            <ColumnValue value={rateWords(detail.rate)} />
+            {detail.rate.declared_rps !== null &&
+              (detail.rate.learned_rps !== null ||
+                detail.rate.state === "paused" ||
+                detail.rate.state === "throttled") &&
+              ` · declared ${rpsWords(detail.rate.declared_rps)}`}
+            {detail.rate.state !== "throttled" &&
+              detail.rate.rate_limited_24h > 0 &&
+              ` · ${fmtInt(detail.rate.rate_limited_24h)} rate-limited in 24 h`}
+          </MetaRow>
+        )}
         {/* An assigned source's sync block is answered to every reader of the namespace,
             so the row does not follow `hidden`. */}
         {(detail.sync.absent_held ?? 0) > 0 && (
@@ -211,12 +249,6 @@ export function Overview({
         )}
       </MetaList>
       {optout && <p className="text-sm">{optoutLine(optout)}</p>}
-      {archive && (
-        <section>
-          <SectionHeading label="Archive" level={4} />
-          {archive}
-        </section>
-      )}
       <section>
         <SectionHeading label="Documents" level={4} count={hidden || assigned ? undefined : detail.documents.length} />
         {assigned && onShowDocuments ? (

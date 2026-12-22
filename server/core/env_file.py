@@ -12,7 +12,8 @@ import os
 
 def env_file_path() -> str | None:
     """LOOM_ENV_FILE, else `.env` in the working directory; empty reads none."""
-    return os.environ.get("LOOM_ENV_FILE", ".env") or None
+    path = os.environ.get("LOOM_ENV_FILE", ".env")
+    return os.path.expanduser(path) if path else None
 
 
 def settings_file_path(from_dotenv: str | None) -> str | None:

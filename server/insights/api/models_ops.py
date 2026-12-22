@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, Field
 
+from server.core.content_tag import CONTENT
 from server.insights.domain.objectives import BurnState, ObjectiveName
+from server.operations.arguments import PerItemInput
 from server.operations.reply_shape import ReplyChars
 
 
@@ -39,7 +41,7 @@ class OpsHealthOutput(BaseModel):
     overall: Literal["ok", "warn", "fail"]
 
 
-class ProjectionFailureListInput(BaseModel):
+class ProjectionFailureListInput(PerItemInput):
     org: str
     namespace: str | None = None
     # Only failures of this projection (the derived table, such as `memory_chunks` or
@@ -66,7 +68,7 @@ class ProjectionFailureRow(BaseModel):
     # A Loom-written reason whole; for an exception, `abandoned: <reason>` once a retry
     # gave up on the row, `""` otherwise (its text stays in the table for an operator).
     error_message: str = ""
-    payload: dict[str, Any] = Field(default_factory=dict)
+    payload: Annotated[dict[str, Any], CONTENT] = Field(default_factory=dict)
     status: str = "active"
     created_at: str | None = None
     resolved_at: str | None = None
@@ -132,6 +134,9 @@ class OpsCapabilitiesInput(ReplyChars):
 
     org: str = ""
     consumer: str = Field(default="", max_length=64)
+    # The `next_cursor` of the reply before: the ops after it, by name. Unset lists from
+    # the first.
+    cursor: str | None = Field(default=None, max_length=128)
 
 
 class OpCapability(BaseModel):
@@ -191,8 +196,12 @@ class OpsCapabilitiesOutput(BaseModel):
     build_commit: str = ""
     # The wire schema version, as the `X-Schema-Version` header names it.
     schema_version: str = ""
-    # Every registered operation, sorted by name, hidden ones included.
+    # The registered operations after `cursor`, sorted by name, hidden ones included; a
+    # reply cut to its budget ends early and names the rest in `next_cursor`.
     ops: list[OpCapability] = Field(default_factory=list)
+    # Pass as `cursor` to list the ops a reply cut to its budget left out; None when it
+    # left none out.
+    next_cursor: str | None = None
     # Every field of every request model that names the consumer — the
     # tag stored on every ledger row.
     consumer_field: str = "consumer"
@@ -202,13 +211,17 @@ class OpsCapabilitiesOutput(BaseModel):
     # Additive: the checked formats whose extractor does not detect hidden text: their
     # documents are not checked, and text hidden in them reaches agents.
     hidden_text_unchecked: list[str] = Field(default_factory=list)
-    # Additive: whether outbound hosts are checked: `off`, `report` (a call to an unlisted
-    # host is logged and sent), `pending` (enforce is set but a live process runs a release
-    # without the check) or `enforced` (such a call is refused, EGRESS_REFUSED).
+    # Additive: how outbound hosts are checked: `off`, `report` (an unlisted host is logged
+    # and called), `enforced` (it is refused, EGRESS_REFUSED) or `pending` (enforce is set,
+    # but a live process runs no check or still lists endpoint hosts). A process still
+    # lists them when `outbound_hosts_implicit` is false and its release does not read it.
     egress: Literal["off", "report", "pending", "enforced"] = "off"
     # Additive: `enforced` once every live process stores and checks a document's access
     # list (a worker's put on a mirrored source); `pending` before, or when that is unread.
     access_lists: Literal["pending", "enforced"] = "pending"
+    # Additive: whether every replica enforces bot flags; `pending` while one does not,
+    # and no input sets a flag before then.
+    bot_flags: Literal["pending", "enforced"] = "pending"
 
 
 # ============================================================
@@ -240,9 +253,10 @@ class OpsIncident(BaseModel):
     # (the org holds 80% or more of a limit that holds on this deployment) or
     # `source_contract` (a document source that breaks its contract: `deletion_lag`, one
     # shown to every reader of its namespace with no complete listing within twice its
-    # deletion bound, or `card_probe_failing`, one whose card's examples last found
-    # nothing or rely on a field its last complete listing lacked; listed to a caller that
-    # reads the org whole).
+    # deletion bound, `card_probe_failing`, one whose card's examples last found
+    # nothing or rely on a field its last complete listing lacked, or `requalify_failed`,
+    # a worker source whose qualification run no longer proves a word an earlier run
+    # proved; listed to a caller that reads the org whole).
     kind: Literal["readiness", "provider", "worker", "requests", "quota", "source_contract"]
     # Which one: the readiness check, the provider, the worker, the SLO class (`code`,
     # `search`, `read`, `write`, `admin`), the limit's unit (`memories`, `documents`,

@@ -21,8 +21,7 @@ monotonic deadline and the caller's reach:
    registration (`skipped: identity`); the registration serves
    (`unavailable: registration_refused` otherwise, [below](#checks-and-their-age)). A
    registration of another org reads `not_found`.
-2. **Start together.** The admitted legs are started in one event-loop turn, so their
-   starts differ by less than 50 ms.
+2. **Start together.** The admitted legs are started in one event-loop turn.
 3. **Read the cache.** A leg whose operation has a cache time answers from this
    process's cache when the same call, by the same principal set, was read within the
    leg's serve bound ([cache](#cache)). Identical legs that miss share one upstream call
@@ -181,7 +180,87 @@ handler returns; the reply the transport then serializes from them is not counte
 it ends, and each leg that answers with its rows then counts their bytes under its own
 lease, past the bound, since the rows exist. A call that finds the bound held reads
 `skipped: budget` when it kept no row, and `cut_off: bytes` with the rows it kept
-otherwise.
+otherwise. A page read of a [handle](#reply-shares-and-handles) lists the window's
+pages without their rows, reserves each page's bytes under its request's lease, and then
+reads the rows of only the pages granted: a window the bound cuts short answers the rows
+granted with `cut.reason: cap` and the next offset, and one it grants no page of answers
+`skipped: budget`.
+
+## Reply shares and handles
+
+`live.query` fits its calls to the reply budget once every call has answered
+(`server/live/app/query.py`). The builder measures each row as it decodes it, so a
+call's need is a prefix sum over its rows in its format. The reply with no rows is
+measured once, with each call that can store its rows answered as a cut whose handle and
+`next` are at least as long as any it is given, so the cuts never take the budget past
+its end; a call that answers whole leaves that room unused. `fairshare.allocate` shares
+what the measure leaves by water-filling: from the smallest need up, each call takes the
+lower of its need and an equal part of what is left. A call over its share keeps the
+whole rows its share covers, found by bisection on the prefix sums. The filled reply is
+then measured with `units.reply_chars`, which equals MCP's measure and bounds HTTP's,
+with the clamp entry and `degraded` notes the transport adds; what it is over is taken
+from the largest previews, a whole row at a time, at most three times before every
+preview is emptied. A routed call arrives fitted to its own share and is never cut.
+
+A cut call's rows go to `loom.live_handles` (`server/live/app/handles.py`), all of them,
+the preview's too, so a handle pages the whole result in order. The rows are split into
+pages of at most 1 MiB, one ClickHouse row per page, numbered across the handle, with
+the call that made it on page 0 only. Every row carries the identity tuple, the writer's
+`actor`, `source_class` and the caller's principal; a read answers only for the same
+principal, and re-checks on every read that the caller still reads the namespace and,
+for an operation with an audience, still holds it, so a caller who lost a grant stops
+paging before the handle expires. An unknown id and another caller's answer alike. A
+reach check that cannot be made answers `OVERLOADED` with a 5 s wait.
+
+The id is `lh_<expiry in base 36>_<32 random hex>`, so an expired id is recognised
+without a read and answers alike whether or not its rows exist; only the caller that made
+it, still admitted, gets the call that makes the result again, from page 0, read up to
+900 s past the expiry, the margin the table's TTL keeps. Every page read filters
+`expires_at > now64(3)`, lists page 0 for its header beside the window's pages, and reads
+rows only of the window's pages, with sequential consistency: a `next` often reaches
+another replica than the one that took the insert of its pages. TTL drops a part whole
+once every row in it is 900 s past its expiry; a partition holds one hour of expiries and
+takes such a drop at most every 900 s (the table's `merge_with_ttl_timeout`, 4 hours by
+default), so a row is gone within 75 minutes of that.
+
+A read the byte bound stopped stores a handle with `rows_total_at_least`, and the last
+page of it answers `truncated` with no `cut`. The rows of each organization's unexpired
+handles are bounded by `live_handle_max_bytes_per_org`. The cut calls of a request are
+stored in one insert, after one read of the org's bytes that then counts each call stored
+before the next, and a call that a later trim cuts is stored in one more; a call past
+the bound, and every call before every replica runs the table's migration, is not
+stored and answers no `next`. A failed store drops the `next` and records a
+degradation, never the reply.
+
+A reduction runs in Loom's store, never upstream (`server/live/domain/reduce.py`,
+`handles.reduce`). Its plan is checked against the result's columns before anything
+runs; a call that sends one is stored whole as a handle, cut or not, and the handle is
+reduced. Every name resolves to a column's 1-based position in the stored row, bound as
+a parameter, so no name reaches the statement's text. The statement reads the handle's
+pages across the namespaces they were stored in, one copy of each page however many an
+insert retry wrote (`LIMIT 1 BY page`), groups by each key's raw JSON text, which one
+encoder writes one way per type, times at one width so that their text sorts as they do,
+and reads each aggregated value as its column's kind: integers widened to 128 bits for a
+sum, `Decimal` at its scale. It sorts by the plan's order, then by each key's typed
+value, and reads one group past the plan's limit to know it cut. It runs with sequential
+consistency, at most the request's whole seconds left (at least 1) within the source's
+`max_execution_s`, and at most `live_result_max_bytes` of result, its bounds answering
+`cut_off`. A reduction of a stored handle first reads its pages' namespaces and
+audiences without their rows, and answers as a page read does for a handle the caller
+cannot read. The statement also counts the rows it read across every group; fewer than
+the pages hold, a page expired or erased since they were listed, answers as a page read
+of that handle does. The groups of a stored handle count against the process's bound on
+live rows once read, and a refusal drops them as `skipped: budget`; a call's groups
+stand for the rows its read holds already, which may have filled that bound, so they
+count past it. A call to a reserved source name, which a router answers, refuses
+`reduce` as `param_invalid`. Groups cut to the reply are stored as their own handle,
+under the input's namespace, its total a lower bound when more groups exist past the
+plan's limit; an input stored across namespaces names no `next`. That handle lives as
+long as a call's input, and expires no later than a stored handle it reduced. Its first
+page keeps the call that read the input, with the plan in place of the call's own, so its
+expiry names the call that makes the groups again. A stored handle whose call sends
+`reduce` holds either that call's rows or its groups, so the groups of a reduction of it
+keep no call.
 
 ## Shared calls
 
@@ -231,16 +310,24 @@ What counts:
 | `cut_off: deadline`; `unavailable: upstream_error` of no class, `timeout` or `other`                                                                                                                                                                   | failure                     |
 | an `upstream_error` the upstream gave this one request (`unknown_identifier`, `access_denied`, `limit`, `columns_mismatch`), a refusal, a skip, `not_found`, `rate_limited`, a cancellation, an answer that sent nothing upstream (`upstream_calls` 0) | no verdict: frees the probe |
 
+What the target answered for an ad hoc statement is the statement's own and frees the
+probe: an error with a code, an end at the target's own time limit, and a run statement's
+kill at the deadline that the target confirmed. What the target answered for a reader's
+statement thus never opens the breaker that the source's named operations share. A plan or
+estimate statement cut at the deadline, a kill the target did not confirm, a dropped
+connection and a client timeout still count: they are how a hung target answers.
+
 Outside [private work](#private-work), each transition is written as a `live.breaker`
 audit row with its `from` and `to` states, under the registration's name and namespace as
 its latest leg gave them, logged, and counted in `loom.live.breaker_transitions`.
 
 ## Spans and audit rows
 
-A leg runs inside a span named after it, `live <operation>` or `live search <source>`,
-with `loom.live.engine`, `loom.live.registration` and `loom.live.outcome`. When the span
-is recorded, the runner gets its W3C `traceparent` to send upstream; under private work
-there is no span and no `traceparent`.
+A leg runs inside a span named after it, `live <operation>`, `live search <source>` or
+`live adhoc <source>` for an ad hoc statement, with `loom.live.engine`,
+`loom.live.registration` and `loom.live.outcome`. When the span is recorded, the runner
+gets its W3C `traceparent` to send upstream; under private work there is no span and no
+`traceparent`.
 
 Each leg leaves one `live.leg` audit row (`live.service_run` for Loom's own legs). Its
 actor is the caller's writer actor, and `system:live` for Loom's own legs and for a run
@@ -261,6 +348,13 @@ are named by its receipts instead.
 A leg run under [private work](#private-work) leaves the same row with only the fields
 that name its registration and operation (`source_id`, `source_name`, `engine`,
 `credential_mode`, `operation_id`, `digest`) and `private: true`.
+
+Each reduction leaves one `live.reduce` row per namespace its input was stored in, with
+the caller's writer actor, in fail-open inserts awaited through a shield, so a late
+cancel never drops one: `handle_id`, `op_address`, `plan_digest`, `receipt_digest`,
+`rows_in`, `groups` and `truncated`. Under private work it keeps the first three and
+`private: true`; an input stored across namespaces keeps the first three alone, since its
+counts mix rows a reader of one namespace may not read.
 
 A leg's row goes to the caller's org; Loom's own legs and a run without a token write to
 the registration's. The row of a leg on another org's registration, which read
@@ -488,6 +582,72 @@ registration counts in the in-use check of a namespace name
 (`server/identity/store/namespace_census.py`), so a new owner of a deleted name never
 inherits its host and credential.
 
+A registration's `ad_hoc_sql` holds the role of the act that turned its ad hoc SQL on: 0
+off, 30 a namespace admin, 40 an org admin. A statement runs only while `live_sql_enabled`
+is on and the stored role reaches `live_sql_approval_role`, so raising the setting turns
+off every switch a lower role turned on, with no write; only an act of the higher role
+turns one on again. A re-add that leaves the field out keeps the stored value and who set
+it. A re-add or a rotate that moves the target (another host, port, TLS, login or replica
+hosts) keeps the switch only for a caller who holds `live_sql_approval_role`, and
+otherwise stores 0, as the move sends the spec back to approval. The audit row of an add
+or a rotate records the stored role the change left (`ad_hoc_sql`), whether the call sent
+the switch or not: the answer shows only whether it serves, so the handler keeps the role
+on the request, off the wire, for the row.
+
+The call reads the statement's text once, off the event loop, and the leg carries what the
+text rules passed (`Leg.lexed`). An ad hoc leg (`kind` `sql`) runs `run_sql_leg`: the
+target's `EXPLAIN QUERY TREE` of a query as its `guard` statement, judged by
+`server/live/domain/guard.py`, then a `SELECT` or `WITH` query's estimate against the live
+source's `estimate_max_rows`, then the statement, killed at the leg's deadline as an
+operation's is. With `estimate_only`, a query answers its estimate once its plan passed,
+and a `DESCRIBE`, `SHOW` or `EXPLAIN ESTIMATE` form, which has none, answers before
+anything is sent. A refusal ranks the spec's operations by the tables they read, which are
+read from their statements once per spec digest, off the event loop
+(`query._operation_tables`).
+
+The text rules read a bare word in ASCII only, as ClickHouse does, and refuse any other
+character outside a string, quoted name, heredoc or comment: ClickHouse skips a Unicode
+space between tokens, which the rules would otherwise read as punctuation and so miss the
+`(SELECT` or `name (` it splits. A number that a word character follows is one name
+(`1where`), a `.` after a name, a number or a closing bracket is a dot (`t .5where` is the
+name `t.5where`), and after a dot only digits make a number: the rules read each as
+ClickHouse does, so a keyword spelled inside a name never ends a `FROM` list. The plan
+prints a quoted name raw, so the text rules refuse a name that holds a line break or an
+escape, and the plan reader refuses (`unparsed`) a line that is neither a node nor a
+section header ClickHouse prints, and a second line at the root's indent.
+
+ClickHouse runs a scalar subquery, an `EXISTS`, an `ANY` or `ALL` comparison and an
+`EXPLAIN` in brackets while it plans `EXPLAIN QUERY TREE`. The text rules therefore refuse
+every `EXPLAIN` in brackets, and every subquery but one right after the `FROM` or a `JOIN`
+of a query, the whole set of an `IN`, a set operation's operand or a common table
+expression's body in the `WITH` list that opens a query: a subquery there reads no table
+before the plan is judged. ClickHouse reads each of those keywords as a name after `AS`,
+in a dotted name and where a value starts (`SELECT from, (SELECT …)`, `in((SELECT …))`,
+`substring(1 + select FROM (SELECT …))`), and parses no call `name (SELECT …`, so the
+rules take a subquery only right after the keyword, and a `FROM` or `JOIN` only at the
+statement's top or in a query's brackets: never after a comma, whose `FROM` list may open
+at such a name, and never filling brackets of its own unless it is a set operation's first
+operand. The table function rule errs the other way: a word after `AS` may start a `FROM`
+list and ends none, and each `FROM` of a query starts one, so a name spelled `FROM` never
+hides the query's own (`SELECT DISTINCT as FROM numbers(1)` reads a column named `as`). A
+`PARALLEL WITH` joins a second statement and is refused as one.
+
+A function that answers the source's login, host or port (`currentUser`, `hostName`,
+`FQDN`, `tcpPort` and their other names, `guard.CONNECTION_FUNCTIONS`), which
+`live.source.list` shows to admins only, is refused by the text rules and in the plan. A
+named operation's statement is read by the same lexer with `strict=False`: the operation
+is the admin's, the target runs it when the spec is checked and no plan of it is judged,
+so it meets only the refusals of text the target cannot read, never the ASCII, `$` and
+quoted-name rules above.
+
+`guard.PlanReader` judges the plan line by line as it arrives and keeps only the open path
+from the root, with each open query's reads that need a filter and the filters on their
+columns, so a table read is held to its filter when its query ends; the first refusal
+stops the read. The plan's text counts against the process's live results
+(`broker.reserve_result_bytes`) as rows do, more than the reader holds. A failed leg
+counts the statements it sent before the one that failed (`LegFailure.sent_before`), an
+estimate's included. The broker caches no ad hoc leg.
+
 A namespace admin adds a ClickHouse target with `live.source.add`
 ([guide](../guides/live-clickhouse-registration.md)). The add runs its engine's checklist
 on what it would store before it takes the claim, so a slow target never holds the claim,
@@ -572,7 +732,8 @@ fails the item of its cause instead: the host (1) for a refused pin, the login (
 stored credential that cannot be opened or a failed login. A pass activates the spec's
 rows, retires the prior active spec's, clears `pending_spec`, raises `generation`,
 merges the golden item into the stored items and lists the source's hosts for the org's
-live calls, so the outbound host check admits them without `outbound_hosts_allowlist`
+live calls, so while `outbound_hosts_implicit` is true the outbound host check admits
+them without `outbound_hosts_allowlist`
 ([approved live hosts](security.md#approved-live-hosts)); `live.source.set_spec` answers
 those it would add in `hosts_added`. It keeps `checked_at` and `check_ok_at`: approval
 stores no item but the golden one, so it never extends serving past the check age.
@@ -632,6 +793,9 @@ and sets the gauge `loom.live.registrations_unsafe` on the workers-lease holder,
 `LoomRemoteRegistrationUnsafe` reads
 ([alerts](../operations/alerts.md#loomremoteregistrationunsafe)); a process that loses the
 lease sets it to 0, since a gauge keeps exporting its last value.
+`loom.live.handle_refusals` {`reason`: `org_bytes`, `fleet`} counts the results not
+stored as a handle: a cut call's rows, and a reduce call's, which then answer
+`unavailable`.
 
 ## Rolling upgrades
 
@@ -662,4 +826,24 @@ no unknown key, so an estimate alone is never answered as a full read. An earlie
 runs a ClickHouse statement with no estimate, no kill at its deadline and no refusal of a
 range that leaves out its start, and answers a too-wide range's `rewrite` with `param`,
 `schema` and `value` where this build sends `text` and `params`. A leg's `estimate` is one
-more audit subject field.
+more audit subject field. Ad hoc SQL adds no column: an earlier build refuses a call with
+`source` and `sql` with 422, names `live.source.add`'s `ad_hoc_sql` in `ignored_args` and
+keeps the stored switch on its re-add, so turn a source's switch on once every replica
+runs this build.
+
+`loom.live_handles` is written only once every replica runs its migration
+(`machines.fleet_at_cached`), so until then a cut call answers its preview and `cut`
+with no `next`, and an earlier build's namespace or user erasure, which does not know
+the table, meets no row during a roll forward. A build before the request fields serves a
+request's `handle_ttl_s` as an unknown field, named in `ignored_args`, and refuses a page
+read for the `calls` it does not send; a call's `max_rows` or `format` it refuses as an
+unknown key. After a rollback the pages this build stored stay until their TTL drops
+them, within 75 minutes of `live_handle_ttl_s` and the 900 s margin passing, and an
+erasure the earlier build completes meanwhile leaves them: request it again once this
+build serves alone ([rolling upgrades](rolling-upgrades.md#the-rules), rule 591, and the
+[rollback note](../operations/upgrades.md#rollback)).
+
+A reduction adds no table or column: its rows are the handles', and its audit rows are of
+an event type an earlier build does not write. A build before it refuses a call's
+`reduce` as an unknown key, and serves `reduce` beside `handle` as an unknown field, named
+in `ignored_args`, answering a page of the handle's rows (rule 597).

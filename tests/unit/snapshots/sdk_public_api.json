@@ -163,12 +163,14 @@
           "question",
           "history",
           "namespace",
+          "answer_chars",
           "read_timeout_s"
         ],
         "stream": [
           "question",
           "history",
           "namespace",
+          "answer_chars",
           "read_timeout_s"
         ]
       }
@@ -223,7 +225,8 @@
           "project",
           "revision",
           "include_sections",
-          "full"
+          "full",
+          "include_per_item"
         ],
         "list": [
           "project",
@@ -478,6 +481,14 @@
               "options"
             ],
             "path_guards": [
+              "body",
+              "options"
+            ],
+            "paths_ingest": [
+              "body",
+              "options"
+            ],
+            "paths_status": [
               "body",
               "options"
             ],
@@ -1346,6 +1357,10 @@
               "body",
               "options"
             ],
+            "source_list_org": [
+              "body",
+              "options"
+            ],
             "source_live": [
               "body",
               "options"
@@ -2121,6 +2136,10 @@
               "options"
             ],
             "taxonomy": [
+              "body",
+              "options"
+            ],
+            "try_ontology": [
               "body",
               "options"
             ],
@@ -3180,6 +3199,8 @@
           "include_decisions",
           "namespace_scope",
           "reviewed_only",
+          "include_vocabulary",
+          "include_per_item",
           "user_id",
           "session_id",
           "run_id",
@@ -3580,7 +3601,8 @@
           "include_naming_decisions",
           "retitle_later",
           "reference",
-          "report_id"
+          "report_id",
+          "leave_mirrors"
         ],
         "request_user_id": [
           "user_id",
@@ -3751,7 +3773,8 @@
           "include_turns",
           "turns_cursor",
           "draft",
-          "draft_id"
+          "draft_id",
+          "machine_authored"
         ],
         "get_pages": [
           "source_uri",
@@ -3858,6 +3881,7 @@
           "include_hidden",
           "include_turns",
           "coverage",
+          "machine_authored",
           "extra"
         ],
         "search_page": [
@@ -3878,6 +3902,7 @@
           "include_hidden",
           "include_turns",
           "coverage",
+          "machine_authored",
           "extra"
         ],
         "synthesize": [
@@ -4017,7 +4042,8 @@
           "fields",
           "known_as_of",
           "as_of",
-          "stated_dates_only"
+          "stated_dates_only",
+          "include_per_item"
         ],
         "bulk_set": [
           "entries",
@@ -4146,7 +4172,8 @@
           "fields",
           "known_as_of",
           "stated_dates_only",
-          "cursor"
+          "cursor",
+          "include_per_item"
         ],
         "lock": [
           "memory_key",
@@ -5254,8 +5281,10 @@
     "AgentTools",
     "AssistantAnswer",
     "AssistantCitation",
+    "AssistantCompletion",
     "AssistantStep",
     "AssistantText",
+    "AssistantUsage",
     "AuthInsufficient",
     "AuthInvalid",
     "BackendUnavailable",

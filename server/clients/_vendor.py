@@ -27,6 +27,7 @@ import httpx
 
 from server.clients import upstream_draw
 from server.clients._checked_access import CheckedAccess, Credential
+from server.clients._http import SPAN_URL
 from server.core.capped_body import read_capped
 from server.core.upstream_budget import Declared
 from server.settings import settings
@@ -222,12 +223,21 @@ async def bearer_get(
     what: str,
     *,
     params: dict[str, Any] | None = None,
+    span_url: str | None = None,
 ) -> dict[str, Any]:
-    """A GET with `token` as the bearer credential, and its JSON object answer."""
+    """A GET with `token` as the bearer credential, and its JSON object answer. Its trace
+    span records `span_url` in place of the URL sent when one is given (`SPAN_URL`)."""
     checked = token if isinstance(token, CheckedAccess) else None
     headers = {} if checked is not None else {"Authorization": f"Bearer {token}"}
     return await request_json(
-        client, "GET", url, what, headers=headers, params=params, checked=checked
+        client,
+        "GET",
+        url,
+        what,
+        headers=headers,
+        params=params,
+        checked=checked,
+        extensions={SPAN_URL: span_url} if span_url else None,
     )
 
 

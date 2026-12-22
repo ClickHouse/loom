@@ -76,6 +76,7 @@ Load a brief: by `brief_key`, else the newest brief a given session wrote (`from
 | `snapshot_id` | `str` | `''` | The stored snapshot identifier. |
 | `include_sections` | `bool` | `False` | Also return the structured `sections`; False returns only `rendered`. |
 | `full` | `bool` | `False` | Append the client's own summary from its last compaction, verbatim, below the brief (up to ~15k chars more). |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -129,6 +130,7 @@ List the session briefs in this namespace, newest first: key, revision, age, age
 | `repo` | `str` | `''` | Only briefs saved from this repository: the newest save's, or with `branch` the repository of that branch's revision. |
 | `branch` | `str` | `''` | Only briefs with a revision saved from this branch (and `repo`, when given) since the brief was created; a revision that stores no branch never matches, though `branches` adds the head's, and `HEAD` matches but is never in `branches`. |
 | `saved_within_days` | `int` | `0` | Only briefs saved within this many days: with `branch`, a revision from it; else the newest save. 0 = any age. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -161,6 +163,7 @@ Revise (or start) one brief.
 | `event_cursor` | `str` | `''` | Opaque client position the events end at (a transcript line index). |
 | `if_revision` | `int \| None` | `None` | Refuse (409) unless the stored revision is this one, read again under the brief's claim just before the insert. |
 | `use_llm` | `bool \| None` | `None` | Force the deterministic builder (False) or the model (True); None = the deployment setting. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |

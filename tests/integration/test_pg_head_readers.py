@@ -20,6 +20,7 @@ from server.memory.domain.head_row import TYPED_HEAD_FIELDS
 from server.memory.store import pg_memory, restore_backlog
 from server.memory.store.reads import _GUIDANCE_COLUMNS
 from tests.integration._pg_database import own_database
+from tests.integration._stored_memory import seal_as_boot
 
 pytestmark = pytest.mark.asyncio
 
@@ -52,6 +53,7 @@ async def conn(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Any]:
             monkeypatch.setattr(pg, "durable_transaction", transaction)
             await _head(c, KEY, MEMORY_ID, seq=1)
             await _head(c, OTHER, OTHER_ID, seq=2, tags=["t"])
+            await seal_as_boot(c)
             yield c
         finally:
             await c.close()
@@ -60,7 +62,8 @@ async def conn(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Any]:
 async def _head(
     conn: Any, key: tuple[str, ...], memory_id: uuid.UUID, *, seq: int, **over: Any
 ) -> None:
-    """A head as a commit stores it: the whole row, sparse, at ClickHouse's precision."""
+    """A head as a commit stores it, before its seal: the whole row, sparse, at
+    ClickHouse's precision."""
     org, namespace, agent, user_id, session_id, memory_key = key
     row = {
         **dict(zip(("org", "namespace", "agent", "user_id", "session_id"), key, strict=False)),
@@ -208,33 +211,6 @@ async def test_a_redaction_finds_the_live_head_it_checked(conn: Any) -> None:
     scrubbed = await pg_memory.head_by_key(KEY, scope=WHOLE_NAMESPACE)
     assert scrubbed is not None and scrubbed["redacted_at"] == UPDATED
     assert scrubbed["memory_id"] == str(MEMORY_ID) and scrubbed["org"] == "o"
-
-
-async def test_an_older_builds_delivery_of_a_cleared_revision_sends_its_whole_head(
-    conn: Any,
-) -> None:
-    """A delivery an older build wrote, whose revision's payload was cleared, is pointed at
-    a journal copy of the head of that version at the boot, which its claim sends whole."""
-
-    async def claim() -> list[Any]:
-        await conn.execute("DELETE FROM loom.memory_deliveries")
-        await conn.execute(
-            "INSERT INTO loom.memory_deliveries (org, namespace, seq, targets, lease_until) "
-            "VALUES ('o', 'n', 1, $1, now() - interval '1 second')",
-            pg_memory.MEMORY_ROW,
-        )
-        await pg_memory.point_old_deliveries()
-        return [c.row for c in await pg_memory.claim_due(10, refused=[])]
-
-    await conn.execute(
-        "INSERT INTO loom.memory_revisions (org, namespace, seq, user_id, memory_id, version, "
-        "content_sha256, actor, source_class, audit) "
-        "VALUES ('o', 'n', 1, 'u1', $1, 3, $2, 'a', 'user', '{}'::jsonb)",
-        MEMORY_ID,
-        "c" * 64,
-    )
-    (row,) = await _same_for_slim_heads(conn, claim)
-    assert row["memory_key"] == "k" and row["session_id"] == "s1"
 
 
 async def test_an_erasure_captures_a_head_under_its_identity(

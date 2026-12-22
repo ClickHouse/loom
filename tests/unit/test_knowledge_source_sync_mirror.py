@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import dataclasses
+import json
 from collections.abc import AsyncIterator
 from typing import Any
 
@@ -33,13 +34,18 @@ from server.settings import settings
 from tests.unit.source_claims_fake import FakeLeases
 from tests.unit.source_claims_fake import claims as claims  # the fixture
 from tests.unit.test_knowledge_source_sync import (
+    DOC1,
     DOCS,
     FOLDER,
     KEY,
     MEET_EXPORT,
     PDF,
+    REV1,
+    REV2,
+    T0,
     _detail,
     _file,
+    _Rolling,
     _source,
 )
 from tests.unit.test_knowledge_source_sync import world as world  # the fixture
@@ -206,6 +212,53 @@ def test_a_mirrored_source_is_never_mined(world: Any, mirror: Any) -> None:
     result = _turn(world, _mirrored())
     # Left out before its stored copies are read, not failed while reading them.
     assert world.mined == [] and result.errors == [] and result.failed == 0
+
+
+def test_a_mirrored_rolling_copy_is_derived_again_when_it_is_due(
+    world: Any, mirror: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a mirrored rolling source keeps a copy past its window: its every-file
+    listing finds the copy at the same revision, which is derived again once due, and the
+    versions below the new head are purged in the mirror, judged by its `source-id` tag."""
+    src = _mirrored(kind_options={})
+    r = _Rolling(world, monkeypatch, source=src)
+    r.own_tag = f"source-id:{src.source_id}"
+    world.files = [_file("doc1", DOCS, REV1, permissions=READERS)]
+    _turn(world, src)
+    uri = mirror_uri(DOC1, src.source_id)
+    assert world.docs[uri]["metadata"]["derived_at"] == T0.isoformat()
+    assert _own(world)["rolling_since"] == T0.isoformat()
+    r.at(25)
+    _turn(world, src)
+    assert r.revisions == {uri: 1}
+    r.at(26)
+    _turn(world, src)
+    assert r.revisions == {uri: 2} and r.reuse == [False, False]
+    assert r.purges == [{"uris": [uri], "below": {uri: 2}, "vectors": "window"}]
+    assert _own(world)["rederived_total"] == 1
+
+
+def test_a_mirrored_strict_copy_removed_at_its_windows_end_is_not_fetched_again(
+    world: Any, mirror: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a mirrored strict source fetches again the revision whose copy the
+    governance pass removed at its window's end, keeps the record of a file its complete
+    listing no longer lists, or never fetches the file once it changes."""
+    src = _mirrored(kind_options={"rolling_rederive": False})
+    r = _Rolling(world, monkeypatch, source=src)
+    r.own_tag = f"source-id:{src.source_id}"
+    world.files = [_file("doc1", DOCS, REV1, permissions=READERS)]
+    _turn(world, src)
+    uri = mirror_uri(DOC1, src.source_id)
+    del world.docs[uri]  # the governance pass removed it, and recorded its revision
+    removed = {"doc1": REV1, "gone": REV1}
+    world.states[src.source_id]["detail"] = json.dumps(_own(world) | {"rolling_expired": removed})
+    _turn(world, src)
+    assert r.revisions == {uri: 1} and uri not in world.docs
+    assert _own(world)["skipped"] == 1 and _own(world)["rolling_expired"] == {"doc1": REV1}
+    world.files = [_file("doc1", DOCS, REV2, permissions=READERS)]
+    _turn(world, src)
+    assert r.revisions == {uri: 2} and _own(world)["rolling_expired"] == {}
 
 
 def test_a_mirror_never_takes_a_name_already_in_use(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -674,7 +727,7 @@ def test_a_cut_in_a_later_batch_keeps_the_earlier_batches_writes(
         out["reads"] += 1
         return []
 
-    monkeypatch.setattr(source_sync_mirror, "_REWRITE_BATCH", 1)
+    monkeypatch.setattr(source_sync_mirror, "REWRITE_BATCH", 1)
     monkeypatch.setattr(gdrive, "file_permissions", _permissions)
     monkeypatch.setattr(PassBudget, "exhausted", lambda self: out["reads"] >= 2)
     for f in world.files:
@@ -803,7 +856,7 @@ def test_a_deadline_with_every_list_already_listed_still_records_the_listing(
         out["read"] = True  # the deadline passes once the stored copies are read
         return copies
 
-    monkeypatch.setattr(source_sync_mirror, "_REWRITE_BATCH", 1)
+    monkeypatch.setattr(source_sync_mirror, "REWRITE_BATCH", 1)
     monkeypatch.setattr(source_sync_mirror.store, "every_copy", _then_out_of_time)
     monkeypatch.setattr(PassBudget, "exhausted", lambda self: out["read"])
     for f in world.files:
@@ -938,7 +991,7 @@ def test_a_copy_another_writer_holds_does_not_stop_later_narrowings(
             for d in docs
         ]
 
-    monkeypatch.setattr(source_sync_mirror, "_REWRITE_BATCH", 1)
+    monkeypatch.setattr(source_sync_mirror, "REWRITE_BATCH", 1)
     monkeypatch.setattr(documents, "get_many_by_uris", _first_taken)
     for f in world.files:
         f["permissions"] = []

@@ -15,15 +15,17 @@ raises nor settles an upstream note.
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any
+from typing import Annotated, Any
 
 from pydantic import BaseModel, Field
 
+from server.core.content_tag import CONTENT
 from server.memory.api.models_common import _Identity
 from server.memory.api.models_upstream import Relation
+from server.operations.arguments import PerItemInput
 
 
-class MemoryMoveInput(_Identity):
+class MemoryMoveInput(_Identity, PerItemInput):
     """Rename `from_key` to `to_key`, leaving the old key answering.
 
     The destination row takes the source's value, type, tags, entities,
@@ -123,7 +125,7 @@ class MemoryMoveOutput(BaseModel):
     memory_type: str = ""
     # Dry run only: the first 200 chars of the destination value; "" for a high source,
     # whose value is read by key (memory.get).
-    value_preview: str = ""
+    value_preview: Annotated[str, CONTENT] = ""
     # Dry run only: the source's sensitivity tier ('' | low | medium | high).
     sensitivity: str = ""
     # The `depends_on` and `derived_from` edges out of the old key, each copied to the new

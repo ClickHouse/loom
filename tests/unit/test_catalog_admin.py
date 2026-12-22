@@ -68,6 +68,34 @@ def test_the_card_fields_are_every_entrys_fields_and_fields_of_the_update() -> N
     assert set(catalog_admin.REPO_CARD_FIELDS) <= set(union)
 
 
+@pytest.mark.parametrize(
+    ("changed", "refreshes"),
+    [
+        ({"description": "Holds the chat"}, 1),
+        ({"item_descriptions": {"channel:a": "Escalations."}}, 1),
+        ({"tags": ["team:support"]}, 0),  # no line holds a tag
+        ({"authority": "primary"}, 0),
+        ({"mode_choices": '{"documents":{"days":28,"name":"rolling","ttl_s":null}}'}, 1),
+        ({"lag_bounds": '{"content":600}'}, 1),
+        ({"description": "Holds the chat", "terms_override": '{"copies":"forbidden"}'}, 1),
+        ({"archived_on": date(2026, 1, 1)}, 0),
+    ],
+)
+def test_a_change_of_what_a_line_holds_refreshes_the_index_once(
+    changed: dict[str, Any], refreshes: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a mode choice leaves the card's index line on its old mode and tier
+    until the index lane's revisit, when a write that changes the card's text and its
+    contract starts two refreshes of the namespace, or when a change no line holds, a
+    tag's or the authority's, starts one."""
+    from server.knowledge.app import catalog_section
+
+    started: list[tuple[str, str]] = []
+    monkeypatch.setattr(catalog_section, "start_refresh", lambda *place: started.append(place))
+    catalog_admin._after(src(), CARD_DEFAULTS, CARD_DEFAULTS | changed)
+    assert started == [(ORG, NS)] * refreshes
+
+
 def test_the_fields_sent_leave_out_none() -> None:
     sent = catalog_admin.card_fields_sent(update(description="", tags=None, authority="primary"))
     assert sent == {"description": "", "authority": "primary"}
@@ -325,12 +353,14 @@ async def test_the_cards_of_sources_answer_a_blank_card_for_another_ids_row(
     world.store(NS, "team-chat", "s_old", description="An earlier source's card")
     world.store(NS, "help", "s_2", item_descriptions={"channel:C1": "Handoffs"})
     asked = _Asked(admin=True)
-    cards = await catalog_admin.cards_of(
-        [src(), src(name="help", source_id="s_2")],
-        op="knowledge.source.inspect",
-        admin=asked,
-        items=True,
-    )
+    cards = (
+        await catalog_admin.cards_of(
+            [src(), src(name="help", source_id="s_2")],
+            op="knowledge.source.inspect",
+            admin=asked,
+            items=True,
+        )
+    ).summaries
     assert cards["team-chat"].description is None
     assert cards["team-chat"].card_lint is None and cards["team-chat"].item_descriptions is None
     assert cards["help"].item_descriptions == {"channel:C1": "Handoffs"}
@@ -357,9 +387,9 @@ async def test_the_item_maps_are_read_only_where_an_admin_is_shown_them(
 ) -> None:
     world.store(NS, "team-chat", "s_old", description="An earlier source's card")
     asked = _Asked(admin=admin)
-    cards = await catalog_admin.cards_of(
-        [src()], op="knowledge.source.list", admin=asked, items=items
-    )
+    cards = (
+        await catalog_admin.cards_of([src()], op="knowledge.source.list", admin=asked, items=items)
+    ).summaries
     assert cards["team-chat"].description is None and cards["team-chat"].tags == []
     assert asked.calls == 1
     columns = _read_columns(world)
@@ -369,9 +399,11 @@ async def test_the_item_maps_are_read_only_where_an_admin_is_shown_them(
 
 async def test_a_reader_is_shown_no_item_or_finding(world: CardWorld) -> None:
     world.store(NS, "team-chat", "s_1", item_descriptions={"channel:C1": "Handoffs"})
-    cards = await catalog_admin.cards_of(
-        [src()], op="knowledge.source.inspect", admin=_Asked(admin=False), items=True
-    )
+    cards = (
+        await catalog_admin.cards_of(
+            [src()], op="knowledge.source.inspect", admin=_Asked(admin=False), items=True
+        )
+    ).summaries
     assert cards["team-chat"].item_descriptions is None
     assert cards["team-chat"].card_lint is None
 
@@ -380,13 +412,15 @@ async def test_item_maps_for_all_show_a_reader_the_items_and_no_finding(
     world: CardWorld,
 ) -> None:
     world.store(NS, "team-chat", "s_1", item_descriptions={"channel:C1": "Handoffs"})
-    cards = await catalog_admin.cards_of(
-        [src()],
-        op="knowledge.catalog",
-        admin=_Asked(admin=False),
-        items=True,
-        item_maps_for_all=True,
-    )
+    cards = (
+        await catalog_admin.cards_of(
+            [src()],
+            op="knowledge.catalog",
+            admin=_Asked(admin=False),
+            items=True,
+            item_maps_for_all=True,
+        )
+    ).summaries
     assert cards["team-chat"].item_descriptions == {"channel:C1": "Handoffs"}
     assert cards["team-chat"].card_lint is None
     assert [c for c in _read_columns(world) if c in catalog_store.ITEM_MAPS] == [
@@ -405,7 +439,7 @@ async def test_the_cards_degrade_when_they_cannot_be_read(monkeypatch: pytest.Mo
         catalog_admin.degradations, "partial", lambda op, effect, e: noted.append((op, effect))
     )
     shown = await catalog_admin.cards_of([src()], op="knowledge.source.list", admin=_Asked(True))
-    assert shown == {}
+    assert shown == catalog_admin.Cards()
     assert noted == [("knowledge.source.list", "cards_unread")]
 
 
@@ -435,9 +469,11 @@ async def test_tags_pending_reads_the_state_beside_the_copies(
 
     monkeypatch.setattr(catalog_store, "read_owner_states", states)
     mirrored = src(name="help", source_id="s_2", access=domain.MIRRORED_ACCESS, mirror="vault")
-    cards = await catalog_admin.cards_of(
-        [src(), mirrored], op="knowledge.source.list", admin=_Asked(True)
-    )
+    cards = (
+        await catalog_admin.cards_of(
+            [src(), mirrored], op="knowledge.source.list", admin=_Asked(True)
+        )
+    ).summaries
     assert cards["team-chat"].tags_pending is pending
     assert cards["help"].tags_pending is None
     assert asked == [[(ORG, NS, "catalog_tags:s_1")]]
@@ -455,7 +491,9 @@ async def test_an_unread_tags_state_answers_none_and_is_noted(
         catalog_admin.degradations, "partial", lambda op, effect, e: noted.append((op, effect))
     )
     world.store(NS, "team-chat", "s_1", description="Handoffs")
-    cards = await catalog_admin.cards_of([src()], op="knowledge.source.list", admin=_Asked(True))
+    cards = (
+        await catalog_admin.cards_of([src()], op="knowledge.source.list", admin=_Asked(True))
+    ).summaries
     assert cards["team-chat"].description == "Handoffs"
     assert cards["team-chat"].tags_pending is None
     assert noted == [("knowledge.source.list", "tags_pending_unread")]
@@ -854,7 +892,9 @@ async def test_a_list_serves_each_archive_with_the_replacements_reached(world: C
     async def admin() -> bool:
         return False
 
-    cards = await catalog_admin.cards_of([src()], op="knowledge.source.list", admin=admin)
+    cards = (
+        await catalog_admin.cards_of([src()], op="knowledge.source.list", admin=admin)
+    ).summaries
     lifecycle = cards["team-chat"].lifecycle
     assert lifecycle is not None
     assert (lifecycle.archived_on, lifecycle.preferred) == (date(2026, 1, 31), [f"{NS}/new-wiki"])

@@ -1422,9 +1422,10 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     "knowledge.catalog": (
         "Each active document source of the namespace, and of up to 20 more `namespaces` "
         "you read, as one card: what it holds and how far to rely on it, its items, how it "
-        "is read and how current it is. Read it to choose which source to search; a "
-        "namespace you cannot read is left out. `fields` fills only the card parts it "
-        "names, and `include_items: false` lists no items."
+        "is read and how current it is, then the repository and pushed document sets. Read "
+        "it to choose which source to search; a namespace you cannot read is left out. "
+        "`fields` fills only the card parts it names, and `include_items: false` lists no "
+        "items. When the answer has `next`, call it to read on."
     ),
     "knowledge.covering": (
         "Which document sections describe a file or a symbol of a repository, nearest first "
@@ -2618,8 +2619,12 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "window, grouped by model or another dimension."
     ),
     "namespace.register_ontology": (
-        "Register an entity type or relation verb for a namespace's graph, with usage notes, "
-        "code refs (<repo>:<path>#<Symbol>), aliases and transitive (admin)."
+        "Register an entity type or relation verb for a namespace's graph, with usage notes "
+        "agents are told, code refs (<repo>:<path>#<Symbol>), aliases and transitive (admin)."
+    ),
+    "namespace.try_ontology": (
+        "Show which team vocabulary terms a prompt, or a read of a file, would give an agent, "
+        "with the exact text; reads no memory."
     ),
     "namespace.confirm_ontology": (
         "Confirm that a possibly stale team vocabulary term still matches its code, at the "
@@ -2966,15 +2971,16 @@ def every_tag_to_document_search(text: str) -> str:
 # tools the assistant listing has, and says what a citation takes from the result.
 ASSISTANT_TOOL_DESCRIPTIONS: dict[str, str] = {
     # The answer's citation check matches the statement itself, not a digest the answer
-    # writes (server/assistant/app/citations.py).
+    # writes (`_sql_match` in server/assistant/app/evidence.py).
     "insights.query": (
         "Run one read-only SQL SELECT (or WITH) over the tables insights.catalog lists, "
         "for questions no other read answers: counts, rankings and trends over memories, "
         "conflicts, usage, documents and the request ledger. It reads only this namespace's "
         "rows, deleted and replaced versions excluded (FINAL is applied for you), and "
         "returns at most `limit` rows: aggregate rather than page. A statement over a cap "
-        "fails with the cap it hit; add a time or key filter. Show the statement in the "
-        "answer exactly as sent, in a fenced sql block: that block is its citation."
+        "fails with the cap it hit; add a time or key filter. Show the statement its "
+        "result returns, comment lines included, else the SQL as sent, in a fenced sql "
+        "block: that block is its citation."
     ),
     "namespace.audit": (
         "How a namespace is used, read-only: exact-key reads against searches, hash keys, "
@@ -3149,12 +3155,17 @@ TOOL_DESCRIPTIONS["live.query"] = (
     "Run approved live operations and get current rows from a namespace's live "
     "sources. Each call names one operation as `<namespace>/<live source>/<operation>`, "
     "exactly as a catalogue hit shows it, with `params` matching its typed parameters "
-    "(relative times such as `now-1h` are accepted). Calls in one request run in "
-    "parallel and answer in request order, each with its own `status`. A refused call "
-    "says why in `reason` and how to fix it in `rewrite`: `unknown_operation` lists "
-    "close matches you can read, and `param_invalid` names the parameter, its schema "
-    "and the value sent. Rows are live upstream data, read at `as_of`: cite the "
-    "operation and `as_of` with any figure you report."
+    "(relative times such as `now-1h` are accepted), or `source` "
+    "`<namespace>/<live source>` with one `sql` statement where ad hoc SQL is on. "
+    "Calls in one request run in parallel and answer in request order, each with its "
+    "own `status`. A refused call says why in `reason` and how to fix it in `rewrite`: "
+    "`unknown_operation` lists close matches you can read, `param_invalid` names the "
+    "parameter, its schema and the value sent, and a refused `sql` names the rule, "
+    "operations to use instead and the tables' columns. Rows are live upstream data, "
+    "read at `as_of`: cite the operation and `as_of` with any figure you report. A large "
+    "result returns a preview of whole rows, a `handle` and a `next` that pages it. Call "
+    "`next` as given. `format: table` returns one header with constant columns in "
+    "`constants`. `receipt.digest` identifies the full result for a chart."
 )
 TOOL_DESCRIPTIONS["insights.sql_access"] = (
     "List the SQL users whose `loom sql-access` grant covers this namespace: "
@@ -3170,5 +3181,9 @@ TOOL_DESCRIPTIONS["insights.query"] = (
     "reads only this namespace's rows, deleted and replaced versions excluded "
     "(FINAL is applied for you), and returns at most `limit` rows: aggregate "
     "rather than page. A statement over a cap fails with the cap it hit; add "
-    "a time or key filter. Cite the answer's `sql_digest` with the statement."
+    "a time or key filter. Cite the answer's `sql_digest` with the statement. "
+    "Name document sets in `doc_sets` and read each as `docs_<name>` (source_uri, "
+    "title, tags, source_link, dated_at, created_at); join with `source_uri IN "
+    "(SELECT source_uri FROM docs_<name>)`, and count mirrored documents from the "
+    "set's own columns, since `documents` holds only this namespace's."
 )

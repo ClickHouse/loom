@@ -32,9 +32,12 @@ import time
 from collections.abc import Iterable, Iterator, Mapping, MutableMapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from server.core.diagnostics import codes_only
+
+if TYPE_CHECKING:
+    from server.core.read_envelope import Applied
 
 _MAX_SKIPPED = 16
 _MAX_MARKED = 10  # not a setting: marked sections one ledger row names
@@ -124,6 +127,9 @@ class RequestWork:
     # or names the connection's (`note_connection_agent`): the agent its ledger row is
     # filed under, whatever the op. None over HTTP and for a call that names another.
     connection_agent: str | None = None
+    # The arguments the transport clamped before validation, each as the `applied` entry
+    # the reply names it with (`note_argument_clamp`).
+    argument_clamps: list[Applied] = field(default_factory=list)
     # The agent the transports' gate counts this call under for a `breadth_within` leaf
     # keyed by agent (`note_exposed_agent`): the agent the call's exposure rows are filed
     # under, whatever agent its handler hands the read it makes. None where no gate
@@ -162,6 +168,9 @@ class RequestWork:
     # The live legs the request ran, in the order the broker answered them
     # (`note_live_legs`). A leg holds parameters and items: kept out of the repr.
     live_legs: list[Any] = field(default_factory=list, repr=False)
+    # An assistant answer's ledger facts (`server.assistant.app.ledger_facts`): counts,
+    # states and codes, never text, each flattened onto the row as `out_<key>`.
+    answer_facts: dict[str, str] = field(default_factory=dict)
 
     def mark(self, name: str) -> float:
         now = time.perf_counter()
@@ -446,6 +455,20 @@ def connection_agent() -> str | None:
     the bag; None over HTTP, for a call that names another agent, or outside a request."""
     bag = _current.get()
     return bag.connection_agent if bag is not None else None
+
+
+def note_argument_clamp(entry: Applied) -> None:
+    """Note an argument the transport served otherwise than sent, as the `applied` entry
+    the reply names it with; nothing outside a request."""
+    bag = _current.get()
+    if bag is not None:
+        bag.argument_clamps.append(entry)
+
+
+def argument_clamps() -> list[Applied]:
+    """What `note_argument_clamp` kept for this request, in order; empty outside one."""
+    bag = _current.get()
+    return list(bag.argument_clamps) if bag is not None else []
 
 
 def note_exposed_agent(agent: str) -> None:
@@ -734,6 +757,7 @@ def _int(v: Any) -> int | None:
 __all__ = [
     "RequestWork",
     "admitted_scope",
+    "argument_clamps",
     "begin",
     "connection_agent",
     "count_once",
@@ -744,6 +768,7 @@ __all__ = [
     "keep_policy_call",
     "mark_stage",
     "next_query_seq",
+    "note_argument_clamp",
     "note_ch_refused",
     "note_ch_summary",
     "note_connection_agent",

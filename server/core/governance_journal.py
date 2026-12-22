@@ -134,7 +134,6 @@ _MEMORY = frozenset(
         "loom.memory_embeddings",
         "loom.memory_vectors",
         "pg:loom.memory_current",
-        "pg:loom.memory_revisions",
     }
 )
 # A memory's delete retires what it derived too: a procedure's run ledger.
@@ -183,17 +182,23 @@ _AUTHORITY_COPY = frozenset(
     }
 )
 
-# Every row and original of a document's versions: what a purge of them deletes.
+# What a purge below a floor deletes: every row and original of a document's versions
+# below it, their extractor audit samples, and the link, alias and facet keys the owner no
+# longer asserts.
 _DOCUMENT_PURGE = _DOCUMENT_REMOVAL | {
     "loom.document_blobs",
     "loom.blob_uploads",
     "loom.discussion_turns",
     "loom.document_anchors",
     "loom.document_parses",
-    "loom.document_links",
-    "loom.document_link_targets",
-    "loom.document_open_marks",
     "loom.knowledge_held_items",
+    "loom.item_links",
+    "loom.item_link_ends",
+    "loom.address_aliases",
+    "loom.address_alias_owners",
+    "loom.document_facets",
+    "loom.document_facet_items",
+    "loom.link_audit_labels",
     "pg:loom.document_catalog",
     "pg:loom.document_uploaders",
     "pg:loom.knowledge_deliveries",
@@ -333,6 +338,18 @@ _PATHS: dict[str, PathRule] = {
             "a restore keeps the version the recovery point held"
         ),
     ),
+    # The versions below a chat document's rewrite: run by the source governance worker's
+    # thread leg, which cuts the messages past the source's retention, and by the chat
+    # sync once a write dropped messages the stored version held.
+    "knowledge.rewrite_purge": PathRule(
+        "replace",
+        _DOCUMENT_PURGE,
+        "worker",
+        reason=(
+            "the rewrite serves in place of the versions below it; a restore keeps the "
+            "versions the recovery point held, and the purges owed there run again"
+        ),
+    ),
     "knowledge.restore_undo": PathRule(
         "replace",
         frozenset({"loom.documents", "pg:loom.knowledge_heads"}),
@@ -344,7 +361,7 @@ _PATHS: dict[str, PathRule] = {
     ),
     "code.reindex": PathRule(
         "replace",
-        frozenset({"loom.code_index_state", "loom.code_files", "loom.code_chunks"}),
+        frozenset({"loom.code_files", "loom.code_chunks"}),
         "worker",
         reason="re-derived from the repository at its indexed commit; a restore re-indexes",
     ),
@@ -513,8 +530,21 @@ _PATHS: dict[str, PathRule] = {
     ),
     "knowledge.document_purge": PathRule(
         "housekeeping",
-        # A whole purge also takes the decision proposals that quote the document.
-        _DOCUMENT_PURGE | {"loom.decision_proposals"},
+        # A whole purge also takes the rest of `document_purge.WHOLE_ONLY`: the address's
+        # ingestions, drafts, marks, links and derivation records, and the decision
+        # proposals that quote it.
+        _DOCUMENT_PURGE
+        | {
+            "loom.knowledge_ingestions",
+            "loom.document_drafts",
+            "loom.document_open_marks",
+            "loom.document_marks",
+            "loom.document_mark_events",
+            "loom.document_links",
+            "loom.document_link_targets",
+            "loom.item_derivations",
+            "loom.decision_proposals",
+        },
         "worker",
         reason="purges rows and originals a recorded removal already took out of service",
     ),
@@ -573,6 +603,8 @@ _PATHS: dict[str, PathRule] = {
             "loom.entity_edge_memories",
             "loom.entity_triple_rows",
             "loom.entity_triple_memories",
+            "loom.entity_edges",
+            "loom.entity_triples",
             "pg:loom.records",
             "pg:loom.memory_journal",
             "pg:loom.memory_redactions",
@@ -641,9 +673,11 @@ _PATHS: dict[str, PathRule] = {
                 "loom.memory_extraction_queue",
                 "loom.memory_projection_failures",
                 "loom.code_coverage_watches",
+                "loom.code_index_state",
                 "loom.knowledge_uploads",
                 "loom.learnings_queue",
                 "loom.instance_transfer_parts",
+                "loom.code_paths_parts",
                 "loom.agent_run_claims",
                 "loom.idempotency",
                 "loom.instance_transfers",
@@ -663,8 +697,23 @@ _PATHS: dict[str, PathRule] = {
         "worker",
         reason=(
             "drops queue, outbox, delivery, staging, claim and challenge rows once their work "
-            "is done, and an account link nothing activated, or a row the authority holds a "
-            "copy of; no reader is served them"
+            "is done, a worker's cursors and owed items, and an account link nothing "
+            "activated, or a row the authority holds a copy of; no reader is served them"
+        ),
+    ),
+    "knowledge.catalog_index_purge": PathRule(
+        "housekeeping",
+        frozenset({"loom.knowledge_catalog_index"}),
+        "worker",
+        reason=(
+            "purges catalogue index tombstones past their keep, with the line versions under "
+            "them, and the refresh marker of a namespace whose index holds no other row, at "
+            "each index refresh: a tombstone hides its card from every reader, a marker holds "
+            "a time and whether its refresh finished, and a line a restore brings back for a "
+            "card that is gone gets a new tombstone at the next refresh; also run beside "
+            "`knowledge.source.add`, `knowledge.source.remove` and a `knowledge.source.update` "
+            "that changes a card's `description`, `item_descriptions`, `modes`, `lag_bounds` "
+            "or `terms`, in the index refresh each starts"
         ),
     ),
     "knowledge.gaps_off": PathRule(
@@ -727,8 +776,15 @@ def outbox_store() -> Literal["clickhouse", "postgres"] | None:
     return pg.authority()
 
 
+# A lone surrogate (half a UTF-16 pair, as in a token subject) has no UTF-8 form.
+_LONE_SURROGATE: Final = re.compile("[\ud800-\udfff]")
+
+
 def _dumps(value: Any) -> str:
-    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    """`value` as JSON text: sorted keys, no spaces, UTF-8. A lone surrogate is written as
+    its JSON escape, as a control character is, and reads back as itself."""
+    text = json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return _LONE_SURROGATE.sub(lambda m: f"\\u{ord(m[0]):04x}", text)
 
 
 def canonical(body: Mapping[str, Any]) -> str:
@@ -783,9 +839,9 @@ def text_field(key: str, value: str) -> dict[str, Any]:
     """A free-text value of a body (an erasure's scope, a blacklist pattern): `{key: value}`,
     or for one over TEXT_RECORD_MAX bytes as JSON, its SHA-256 and length in characters
     under `<key>_sha256` and `<key>_length`. JSON, since a control character takes six."""
-    if len(json.dumps(value, ensure_ascii=False).encode()) <= TEXT_RECORD_MAX:
+    if len(_dumps(value).encode()) <= TEXT_RECORD_MAX:
         return {key: value}
-    digest = hashlib.sha256(value.encode()).hexdigest()
+    digest = hashlib.sha256(value.encode("utf-8", "surrogatepass")).hexdigest()
     return {f"{key}_sha256": digest, f"{key}_length": len(value)}
 
 
@@ -1274,7 +1330,7 @@ async def governed_write[T](
     (which records nothing), is counted with the guard's bypasses; under STRICT it raises
     KeyError."""
     for name in fields:
-        if unclassified_fields(table, None, {name: None}) or (table, name) in GOVERNED_FIELDS:
+        if unclassified_fields(table, {name: None}) or (table, name) in GOVERNED_FIELDS:
             _unclassified(table, name)
     restrictive: list[Change] = []
     widening: list[Change] = []
@@ -1287,7 +1343,7 @@ async def governed_write[T](
         restrictive, widening = _changes(table, pairs, actor=_actor(), default=default)
     else:
         for r in rows if sets is None else [sets]:
-            for name in unclassified_fields(table, None, r):
+            for name in unclassified_fields(table, r):
                 _unclassified(table, name)
     with _governing(frozenset({table})):
         if restrictive:

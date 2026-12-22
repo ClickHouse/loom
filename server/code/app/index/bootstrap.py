@@ -130,6 +130,70 @@ def bootstrap_embedder() -> Any | None:
     return embedder
 
 
+async def _tree_in_scope(cfg: Any, sha: str) -> dict[str, str]:
+    """path -> blob of the files of `cfg`'s entry at `sha` that its rules take."""
+    from server.code.app.index import gitrepo
+    from server.code.app.index.ingest_pass import _scope_of
+
+    scope = await _scope_of(cfg, sha)
+    return {p: b for p, b in (await gitrepo.ls_tree_blobs(cfg.git_dir, sha)).items() if scope(p)}
+
+
+# not a setting: the share of a pass's remaining time the choice of a vector source may take
+_REUSE_SOURCE_SHARE = 0.25
+
+
+async def reuse_source(
+    cfg: Any, repo: Any, head: str, *, embedder: Any, stop_after: float | None = None
+) -> str:
+    """The namespace a first index takes vectors from: the indexed sibling (same repository,
+    its mirror and commit on this worker, no stricter than the branch) whose tree differs from
+    `head` in the fewest files, else `cfg.embed_reuse_from`: on a tie, with no sibling, on any
+    error, or without an `embedder`, when `ingest_file` reuses no vector. A vector is reused
+    only for the same text under the same model, so the source changes the cost of the index
+    and never its rows. With `stop_after` (a monotonic instant) the choice takes at most
+    `_REUSE_SOURCE_SHARE` of the time left, then gives up: every pass keeps time for its
+    files."""
+    from server.code.app.index import gitrepo
+    from server.code.domain.index.repos import repo_members
+
+    if embedder is None:
+        return str(cfg.embed_reuse_from)
+    now = time.monotonic()
+    share = None if stop_after is None else max(0.0, stop_after - now) * _REUSE_SOURCE_SHARE
+    try:
+        async with asyncio.timeout(share):
+            wanted = await _tree_in_scope(cfg, head)
+            found: list[tuple[int, str]] = []
+            for c in repo_members(cfg.org, cfg.repo):
+                if share is not None and time.monotonic() >= now + share:
+                    raise TimeoutError("the comparison of the siblings took its share of the pass")
+                if (
+                    c.namespace == cfg.namespace
+                    or externally_indexed(c)
+                    or (c.classification == "restricted" and cfg.classification != "restricted")
+                ):
+                    continue
+                at = str(await repo.get_state(c.org, c.namespace, "git_head") or "")
+                if not at or not await asyncio.to_thread(os.path.isdir, c.git_dir):
+                    continue
+                if not await gitrepo.has_commit(c.git_dir, at):
+                    continue
+                held = await _tree_in_scope(c, at)
+                differ = sum(1 for p in wanted.keys() | held.keys() if wanted.get(p) != held.get(p))
+                found.append((differ, c.namespace))
+    except Exception as e:  # noqa: BLE001 — a choice of the source never stops the index
+        logger.warning("bootstrap: %s: no nearest sibling: %s", cfg.label, e)
+        return str(cfg.embed_reuse_from)
+    found.sort()
+    if not found or (len(found) > 1 and found[0][0] == found[1][0]):
+        return str(cfg.embed_reuse_from)
+    logger.info(
+        "bootstrap: %s takes vectors from %s, %d files differ", cfg.label, found[0][1], found[0][0]
+    )
+    return found[0][1]
+
+
 async def set_stage(repo: Any, org: str, ns: str, stage: str, **detail: Any) -> None:
     await repo.set_state(org, ns, STAGE_KEY, stage, detail=json.dumps(detail) if detail else "")
 
@@ -658,6 +722,7 @@ async def index_slice(
     total = len(paths)
     model_name = get_embedder().model_name
     embedder = bootstrap_embedder()
+    reuse_from = await reuse_source(cfg, repo, head, embedder=embedder, stop_after=stop_after)
     denylist = await load_denylist(cfg, head, gitrepo.show_file)
     sem = asyncio.Semaphore(4)
     counters = {"files": 0, "errors": 0, "embedded": 0, "embed_stubs": 0}
@@ -692,7 +757,7 @@ async def index_slice(
                     commit_sha=head,
                     embedding_model=model_name,
                     embedder=embedder,
-                    embed_reuse_from=cfg.embed_reuse_from,
+                    embed_reuse_from=reuse_from,
                     max_chunk_chars=settings.code_chunk_max_chars,
                     denylist=denylist,
                     parsed=reads.parsed.get(path),

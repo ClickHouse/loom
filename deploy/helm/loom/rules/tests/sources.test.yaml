@@ -111,3 +111,31 @@ tests:
       - eval_time: 45m
         alertname: LoomCatalogCardProbeFailing
         exp_alerts: []
+  - name: a source loses a proven word, then qualifies again
+    interval: 1m
+    input_series:
+      - series: loom_source_requalify_sources{job="loom/loom.loom",instance="workers-1"}
+        values: 1x20 0x20
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: LoomSourceRequalifyFailed
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: loom/loom.loom
+            exp_annotations:
+              summary: "1 sources lost a proven capability word on a qualification run"
+              description: "ops.incidents names each as a source_contract incident with the reason requalify_failed and the words it lost; the source's computed rung dropped with them. Qualify it again with knowledge.source.sync_now qualify=true once the upstream or the spec is fixed."
+              runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomsourcerequalifyfailed
+      - eval_time: 30m
+        alertname: LoomSourceRequalifyFailed
+        exp_alerts: []
+  - name: another release's lost word
+    interval: 1m
+    input_series:
+      - series: loom_source_requalify_sources{job="loom/other",instance="workers-1"}
+        values: 2x30
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: LoomSourceRequalifyFailed
+        exp_alerts: []

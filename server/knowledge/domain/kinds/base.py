@@ -100,6 +100,13 @@ class KindSpec:
     # person preview cannot find the person's items of the kind by email or upstream id,
     # and answers each such source as `no_author_ids`.
     authors_unkeyed: bool = False
+    # A rule over a source's options as stored after a change, for one that bounds an
+    # option by another: what it refuses, else None. None for a kind without one.
+    check: Callable[[Mapping[str, Any]], str | None] | None = None
+    # The date a search's `since` and `until` compare for the kind's documents when the
+    # request names none: `modified`, the last change, or `created`, when the item began
+    # at its source (a meeting's start).
+    default_date: Literal["modified", "created"] = "modified"
 
 
 @dataclass(frozen=True, slots=True)
@@ -149,6 +156,12 @@ def last_complete(detail: Mapping[str, Any], source_uri: str) -> datetime | None
     return parse_iso_aware(detail.get("last_complete_at"))
 
 
+def answer_attested(stored: Any) -> bool | None:
+    """An attestation's answer: true once one (`{at, sha256}`) is stored, else None. The
+    time and the hash stay in the registry and the audit row."""
+    return True if isinstance(stored, Mapping) and stored.get("at") else None
+
+
 def parse_bool(value: Any) -> bool:
     """An option's boolean as sent; ValueError for any other value."""
     if type(value) is not bool:
@@ -172,6 +185,7 @@ __all__ = [
     "Stage",
     "Status",
     "Support",
+    "answer_attested",
     "by_item_id",
     "capabilities",
     "last_complete",

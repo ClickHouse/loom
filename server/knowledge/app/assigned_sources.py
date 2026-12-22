@@ -27,6 +27,21 @@ that changes nothing writes nothing. `knowledge.source.update` pauses and resume
 assignment through `set_paused`, and sets its `discover_org_wide` through
 `set_discovery`, under the rule a re-sent assignment has.
 
+The contract fields (`contract_admin.CONTRACT_FIELDS`) are checked as
+knowledge.source.update checks them, against the source as the assignment leaves it.
+They are written to the source's card under the same lease, after the registry row
+(`catalog_admin.write_changes`).
+
+A new profile digest on an assigned source approves a revision of its spec: it is
+refused until the revision qualified under its own digest on a worker that holds both
+(`conformance.revision_refusal`) and its record proves each rung an admin chose on the
+card for a data set the revision declares, and each rung sent (`contract_admin.changes`
+with `kept_rungs`). A rung no admin chose is computed from the proven words, so it
+follows the revision's. After the registry row, the assignment writes the revision's
+report, declared contract and link pattern as the assigned spec's into the sync state,
+read again there so it keeps the full turn an access switch asked for
+(`conformance.approved`).
+
 knowledge.source.worker_assign_preview takes the assignment's input, makes the same
 checks through the same two functions (`_request`, `_planned`) and answers what the
 assignment would do and who would read the copies. It takes no lease and writes nothing.
@@ -38,6 +53,7 @@ import contextlib
 import dataclasses
 import hmac
 import uuid
+from collections.abc import Mapping
 from datetime import timedelta
 from typing import Any
 
@@ -52,7 +68,6 @@ from server.core.diagnostics import private_work
 from server.core.errors import (
     AuthInsufficientError,
     BadConfigError,
-    OverloadedError,
     PreconditionFailedError,
     SourceReplacedError,
     SourceRetiringError,
@@ -68,9 +83,19 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceWorkerAssignOutput,
     KnowledgeSourceWorkerAssignPreviewInput,
     KnowledgeSourceWorkerAssignPreviewOutput,
+    WorkerAssignFields,
 )
-from server.knowledge.app import copy_freshness, mirrors
+from server.knowledge.app import (
+    catalog_admin,
+    conformance,
+    contract_admin,
+    contract_view,
+    copy_freshness,
+    mirrors,
+)
 from server.knowledge.app import sources as source_ops
+from server.knowledge.app.catalog_admin import CardContext
+from server.knowledge.domain import contract_choice
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.access_list import DISCOVERABILITY_MIGRATION
 from server.knowledge.domain.assigned_source import (
@@ -88,6 +113,7 @@ from server.knowledge.domain.assigned_source import (
 )
 from server.knowledge.domain.sources import MIRRORED_ACCESS, NAMESPACE_ACCESS, KnowledgeSource
 from server.knowledge.store import sources as store
+from server.knowledge.store.catalog import CardRow
 from server.knowledge.store.source_retirements import ACCESS_CHANGED
 from server.settings import PERMISSION_LAG_CAP_SETTING, settings
 
@@ -105,7 +131,7 @@ async def access_lists_stored() -> bool:
 
 
 def _registration(
-    input: KnowledgeSourceWorkerAssignInput,
+    input: WorkerAssignFields,
 ) -> tuple[AssignedSourceConfig, tuple[AssignedItem, ...]]:
     """The assignment as sent, checked; BAD_CONFIG names the fields refused, never
     their values."""
@@ -221,14 +247,12 @@ async def _require_place(org: str, namespace: str, worker_subject: str, trust: s
 
 
 async def _require_fleet() -> None:
-    """Refuse while a live process of any deployment may run a build without the
-    `worker_subject` column: its rewrite would drop the subject
-    (docs/architecture/rolling-upgrades.md). An unread fleet refuses too."""
-    if not await machines.fleet_at(ch.get_client(), domain.ASSIGNED_SOURCE_MIGRATION):
-        raise OverloadedError(
-            "not every Loom process reads an assigned source yet; retry once the rollout is done",
-            retry_after_s=30,
-        )
+    """Refuse, 503 `rollout_incomplete`, while a live process of any deployment may run a
+    build without the `worker_subject` column: its rewrite would drop the subject
+    (docs/architecture/rolling-upgrades.md). An unread fleet refuses too. This gate
+    answers before the access lists one, so a mirrored assignment names the same reason
+    beside any older build."""
+    await machines.require_fleet(ch.get_client(), domain.ASSIGNED_SOURCE_MIGRATION)
 
 
 def _kept(request: _Request, held: KnowledgeSource) -> KnowledgeSource:
@@ -305,6 +329,7 @@ class _Request:
     row: KnowledgeSource
     access_sent: bool
     discovery_sent: bool
+    contract: Mapping[str, Any]  # the contract fields sent, by name
 
 
 @dataclasses.dataclass(frozen=True)
@@ -328,9 +353,17 @@ class _Plan:
     changed: bool
     # The switch of the held source's access the assignment makes; None for none.
     switch: _Switch | None = None
+    # The card columns the contract fields change, over `card`, the card the source holds,
+    # and `detail`, its sync state; {} when they change none.
+    card_changes: Mapping[str, Any] = dataclasses.field(default_factory=dict)
+    card: CardRow | None = None
+    detail: Mapping[str, Any] = dataclasses.field(default_factory=dict)
+    # The digest of the revision of the source's spec the assignment approves; '' for
+    # none. `detail` is then the sync detail the approval leaves.
+    approves: str = ""
 
 
-def _request(input: KnowledgeSourceWorkerAssignInput) -> _Request:
+def _request(input: WorkerAssignFields) -> _Request:
     """The checks an assignment and its preview make before any read, in one order."""
     registrant, _org = current_caller()
     if not registrant:
@@ -374,6 +407,7 @@ def _request(input: KnowledgeSourceWorkerAssignInput) -> _Request:
         row=row,
         access_sent=input.access is not None,
         discovery_sent=input.discover_org_wide is not None,
+        contract=catalog_admin.card_fields_sent(input, contract_admin.CONTRACT_FIELDS),
     )
 
 
@@ -390,8 +424,9 @@ async def _planned(request: _Request) -> _Plan:
         row = _kept(request, assigned)
     if assigned is not None and not request.discovery_sent:
         row = with_discovery(row, assigned.discover_org_wide)
-    # Before the fleet gate: a change the held source refuses is refused for good, never
-    # answered with a retry once the rollout is done.
+    # Before the fleet gates on what the assignment asks for (access lists, discovery, an
+    # access switch): a change the held source refuses is refused for good, never answered
+    # with one of their retries. The gate above answers first, before the held row is read.
     changed = _change(assigned, row, row.registrant_subject) if assigned is not None else None
     if row.access == MIRRORED_ACCESS:
         if request.config.changed_since:
@@ -407,7 +442,7 @@ async def _planned(request: _Request) -> _Plan:
             await source_ops._require_no_erasure(row.org, row.namespace)
         # A native or sealed source of the name refuses here, as for an add.
         await source_ops._require_free(row.org, row.namespace, request.name)
-        return _Plan(request.name, row, created=True, changed=True)
+        return await _with_contract(request, _Plan(request.name, row, created=True, changed=True))
     switch: _Switch | None = None
     if assigned.access != row.access:
         await machines.require_fleet(ch.get_client(), domain.ACCESS_SWITCH_MIGRATION)
@@ -418,9 +453,69 @@ async def _planned(request: _Request) -> _Plan:
                     "retirement finishes"
                 )
         switch = _Switch(assigned, "narrow" if row.access == MIRRORED_ACCESS else "widen")
-    return _Plan(
+    plan = _Plan(
         request.name, changed or assigned, created=False, changed=changed is not None, switch=switch
     )
+    # `_change` refused a held row this build does not decode.
+    if decode_assigned_source(assigned)[0].profile_digest != request.config.profile_digest:
+        return await _approval(request, plan, assigned)
+    return await _with_contract(request, plan, held=assigned)
+
+
+async def _with_contract(
+    request: _Request, plan: _Plan, *, held: KnowledgeSource | None = None
+) -> _Plan:
+    """`plan` with the card columns the call's contract fields change, checked against the
+    source as the plan leaves it, the card it holds and its sync state (none for a new
+    source)."""
+    if not request.contract:
+        return plan
+    await catalog_admin.require_cards_fleet()
+    card = await catalog_admin.stored_card(held) if held is not None else None
+    detail = await source_ops.sync_detail(held) if held is not None else {}
+    changes = contract_admin.changes(CardContext(plan.row, card, detail=detail), request.contract)
+    return dataclasses.replace(plan, card_changes=changes, card=card, detail=detail)
+
+
+async def _approval(request: _Request, plan: _Plan, held: KnowledgeSource) -> _Plan:
+    """`plan` approving the revision of `held`'s spec the call's digest names: refused
+    with the revision's own reason (`conformance.revision_refusal`), then for the first
+    rung the revision's record does not prove of those an admin chose on the card for a
+    data set it declares and those the call sends (`contract_admin.changes`); otherwise
+    with the card columns the call's contract fields change and the sync detail the
+    approval leaves."""
+    digest = request.config.profile_digest
+    if request.contract:
+        await catalog_admin.require_cards_fleet()
+    detail = await source_ops.sync_detail(held)
+    if (refused := conformance.revision_refusal(detail, digest)) is not None:
+        raise BadConfigError(str(refused), reason=refused.reason, **refused.extra)
+    carried = conformance.approved(detail, digest)
+    card = await catalog_admin.stored_card(held)
+    changes = contract_admin.changes(
+        CardContext(plan.row, card, detail=carried), request.contract, kept_rungs=True
+    )
+    return dataclasses.replace(
+        plan, card_changes=changes, card=card, detail=carried, approves=digest
+    )
+
+
+async def _approve(row: KnowledgeSource, digest: str) -> dict[str, Any]:
+    """Write the approval of the revision `digest` of `row`'s spec into its sync state,
+    read again under the sources lease the caller holds, so it keeps what the call wrote
+    before it, the full turn an access switch asks for among them
+    (`conformance.approved`); the detail written."""
+    state = await source_ops._read_state(row)
+    detail = conformance.approved(domain.json_object(state.get("detail", "")), digest)
+    await store.write_state(
+        row.org,
+        row.namespace,
+        row.name,
+        source_id=row.source_id,
+        state_value=state.get("state_value", ""),
+        detail=detail,
+    )
+    return detail
 
 
 def _hash_of(held: KnowledgeSource, row: KnowledgeSource, grants: list[tuple[str, str]]) -> str:
@@ -492,16 +587,33 @@ async def handle_knowledge_source_worker_assign(
             await _switch_from(plan.switch.held, plan.row)
         if plan.changed:
             await store.insert_assigned_source(plan.row)
+        detail = plan.detail
+        if plan.approves:
+            # After the row: a write that fails leaves the new digest with no report,
+            # which proves nothing, never the revision's report on the replaced spec.
+            detail = await _approve(plan.row, plan.approves)
+        written = await catalog_admin.write_changes(plan.row, plan.card, plan.card_changes)
         if plan.switch is not None:
             # This replica withholds the copies a narrowing left at once; every other
             # within `copy_freshness.STAMP_CACHE_SECONDS`.
             copy_freshness.forget(plan.row.org, plan.row.namespace)
+    contract = (
+        contract_view.view(
+            plan.row,
+            detail,
+            contract_choice.card_contract(written or plan.card),
+            admin=True,
+        )
+        if request.contract or plan.approves
+        else None
+    )
     return KnowledgeSourceWorkerAssignOutput(
         name=plan.name,
         source_id=plan.row.source_id,
         created=plan.created,
         changed=plan.changed,
         switch=plan.switch.way if plan.switch is not None else "",
+        contract=contract,
     )
 
 
@@ -700,6 +812,10 @@ def worker_assign_audit_subject(
         for field in ("access", "permission_lag_bound_s", "discover_org_wide")
         if (value := getattr(input, field)) is not None
     }
+    # The contract values an admin set; of the terms' note, only whether one was sent.
+    sent |= contract_admin.audited(
+        catalog_admin.card_fields_sent(input, contract_admin.CONTRACT_FIELDS)
+    )
     switch = response.get("switch") or ""
     return {
         "org": input.org,

@@ -80,6 +80,9 @@ _UNVERIFIABLE = (
     "(owner_subject = '' OR connection_id = '00000000-0000-0000-0000-000000000000' "
     "OR connection_id !~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$')"
 )
+# A row's kind as `sources._source` reads it (`sources._KIND_SQL`): an older row holds it
+# in the legacy column alone.
+_KIND = "(CASE WHEN source_kind = '' THEN kind ELSE source_kind END)"
 # The version a write stamps, above the row's own: the Postgres clock in nanoseconds, as
 # ClickHouse's column DEFAULT stamps the servers' clocks.
 _NOW_NS = "(extract(epoch FROM clock_timestamp()) * 1000000000)::bigint"
@@ -120,6 +123,12 @@ async def rows(
     return [_row(r) for r in found]
 
 
+async def removed_of_kinds(kinds: Sequence[str]) -> list[dict[str, Any]]:
+    """Every inactive row of a kind in `kinds` (`_KIND`), by org, namespace and name: a
+    name holds one row, its latest."""
+    return await rows(f"NOT active AND {_KIND} = ANY($1::text[])", _names(kinds))
+
+
 async def by_key(org: str, namespace: str, name: str, *, active: bool) -> dict[str, Any] | None:
     """The row of a name, or with `active` only while it is active."""
     if not _held(org, namespace, name):
@@ -156,6 +165,64 @@ async def coverage_rows(org: str, namespaces: Sequence[str], *, limit: int) -> l
         limit,
     )
     return [dict(r) for r in found]
+
+
+async def selection_rows(
+    org: str, namespaces: Sequence[str], *, names: Sequence[str], kinds: Sequence[str]
+) -> list[dict[str, Any]]:
+    """The active rows of `namespaces` named in `names` and of a kind in `kinds`, an empty
+    list not filtering, by namespace and name, with the columns
+    `sources.selectable_sources_in` reads: no config, secret, item or option."""
+    spaces = _names(namespaces)
+    if not spaces or not _held(org):
+        return []
+    where, args = "org = $1 AND namespace = ANY($2::text[]) AND active", [org, spaces]
+    for column, values in (("name", names), (_KIND, kinds)):
+        if values:
+            args.append(_names(values))
+            where += f" AND {column} = ANY(${len(args)}::text[])"
+    found = await pg.fetch(
+        "SELECT org, namespace, name, source_id::text AS source_id, kind, source_kind, access, "
+        f"credential_mode, owner_subject FROM {TABLE} WHERE {where} ORDER BY namespace, name",
+        *args,
+    )
+    return [dict(r) for r in found]
+
+
+async def active_names_in(org: str, namespaces: Sequence[str]) -> list[str]:
+    """The names of the active rows of `namespaces`, sorted, each once."""
+    spaces = _names(namespaces)
+    if not spaces or not _held(org):
+        return []
+    found = await pg.fetch(
+        f"SELECT DISTINCT name FROM {TABLE} WHERE org = $1 AND namespace = ANY($2::text[]) "
+        "AND active ORDER BY name",
+        org,
+        spaces,
+    )
+    return [str(r["name"]) for r in found]
+
+
+async def org_page(
+    org: str, scope: pg.Scope, after: tuple[str, str], *, limit: int
+) -> list[dict[str, Any]]:
+    """The org's active rows past `after` by (namespace, name), `limit` at most, in the
+    namespaces `scope` admits, but for a mirror's or an inactive namespace's
+    (`sources.org_sources_page`)."""
+    if not _held(org, *after):
+        return []
+    args = pg.Args(org, *after)
+    scoped = "".join(f" AND {term}" for term in scope.pg_terms(args))
+    limited = args(limit)
+    found = await pg.fetch(
+        f"SELECT {_SELECT} FROM {TABLE} k WHERE org = $1 AND active AND {NOT_RESERVED_PG}"
+        " AND NOT EXISTS (SELECT 1 FROM loom.namespaces n"
+        " WHERE n.org = k.org AND n.namespace = k.namespace AND NOT n.active)"
+        f" AND (namespace, name) > ($2, $3){scoped}"
+        f" ORDER BY namespace, name LIMIT {limited}",
+        *args.values,
+    )
+    return [_row(r) for r in found]
 
 
 async def configs(org: str, namespace: str) -> list[str]:
@@ -622,14 +689,19 @@ async def mirrored_registrations(org: str, namespaces: Sequence[str]) -> list[di
     return [dict(r) for r in found]
 
 
-def _served(scope: str) -> str:
+def _served(scope: str, *, mirrored_slack: bool = False) -> str:
     """The org's sources every reader of their namespace sees, each with its sync head
-    (`sources._SERVED_STATES`): the registry's filters, `scope` and the namespace
-    heads, inside."""
+    (`sources._SERVED_STATES`, `_WAITING_STATES`): the registry's filters, `scope` and
+    the namespace heads, inside. `mirrored_slack` also admits a shared mirrored Slack
+    source."""
+    slack = (
+        f" OR (access = '{MIRRORED_ACCESS}' AND source_kind = 'slack')" if mirrored_slack else ""
+    )
     return f"""
 FROM (
     SELECT org, namespace, name, source_id::text AS source_id FROM {TABLE} k
-    WHERE org = $1 AND active AND access = '{NAMESPACE_ACCESS}' AND credential_mode = 'shared'
+    WHERE org = $1 AND active AND (access = '{NAMESPACE_ACCESS}'{slack})
+      AND credential_mode = 'shared'
       AND NOT {WORKER_HISTORY} AND {NOT_RESERVED_PG}
       AND NOT EXISTS (
           SELECT 1 FROM loom.namespaces n
@@ -654,7 +726,7 @@ LIMIT $4
 # The served sources whose oldest followed channel waits for its notice since $3 or earlier
 # (`sources._notice_waiting_sql`). `detail` is JSON text that jsonb may refuse whole (an
 # upstream string's NUL or lone surrogate escape), so only the small object
-# `follow_pending_oldest` ({id, name, since}, a time and a channel's id and name) is cast:
+# `follow_pending_oldest` ({id, name, since}; {since} alone for private channels) is cast:
 # the writer's `json.dumps` spells the key once, as `"follow_pending_oldest": {`.
 def _notice_waiting(scope: str) -> str:
     return f"""
@@ -662,7 +734,7 @@ SELECT s.namespace, s.name,
        coalesce(o.oldest ->> 'id', '') AS channel_id,
        coalesce(o.oldest ->> 'name', '') AS channel_name,
        o.oldest ->> 'since' AS waiting_since,
-       count(*) OVER () AS waiting{_served(scope)}
+       count(*) OVER () AS waiting{_served(scope, mirrored_slack=True)}
 CROSS JOIN LATERAL (
     SELECT substring(c.detail FROM '"follow_pending_oldest": ([{{][^{{}}]*[}}])')::jsonb AS oldest
 ) o

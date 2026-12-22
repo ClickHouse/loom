@@ -476,7 +476,16 @@ async def test_a_knowledge_search_keeps_its_request_on_every_counted_read(
     monkeypatch.setattr(knowledge_search, "resolve_search", _scope)
     monkeypatch.setattr(knowledge_search, "_run_search", _search)
     search = _with_org(
-        "acme", include_hidden=False, page="", known_as_of=None, glossary=False, live_sources=[]
+        "acme",
+        include_hidden=False,
+        page="",
+        known_as_of=None,
+        glossary=False,
+        live_sources=[],
+        top_k=5,
+        sources=[],
+        kinds=[],
+        exclude=[],
     )
     with request_work.bind(request_work.RequestWork()), ch_mod.query_tag("knowledge.search r1"):
         with pytest.raises(LookupError):
@@ -635,7 +644,9 @@ async def _knowledge_search() -> None:
 
     with pytest.raises(LookupError):
         await knowledge_search.handle_knowledge_search(
-            _with_org("acme", include_hidden=False, page="")
+            _with_org(
+                "acme", include_hidden=False, page="", top_k=5, sources=[], kinds=[], exclude=[]
+            )
         )
 
 
@@ -648,11 +659,11 @@ async def _conversation_search() -> None:
 
 async def _document_search() -> None:
     """memory.ask and the source passages search documents through run_checked_search."""
-    from server.knowledge.app import knowledge_search
+    from server.knowledge.app import knowledge_search, source_access
 
     request = type("Request", (), {"input": _with_org("acme")})()
     with pytest.raises(LookupError):
-        await knowledge_search.run_checked_search(request, _with_org("acme", marked=False))
+        await knowledge_search.run_checked_search(request, source_access.ReadPlan("acme"))
 
 
 async def _loom_search() -> None:

@@ -10,6 +10,7 @@ import {
   getErasureStatus,
   listErasures,
   requestErasure,
+  type CopyReached,
   type ErasureExport,
   type ErasureListRow,
   type ErasureScope,
@@ -27,7 +28,7 @@ import { NO_NAMESPACE_PICKED, needsRole, useNamespaceRoleRead } from "../../lib/
 import { ACCESS_LOADING, roleGap, rolesUnseen } from "../../lib/callReason";
 import { useAbortableEffect } from "../../lib/hooks";
 import { ApiError } from "../../lib/errors";
-import { listTime } from "../../lib/format";
+import { listTime, listTimeTitle } from "../../lib/format";
 import { humanizeError } from "../../lib/errorWords";
 import { NameBadge } from "../../components/AgentBadge";
 import { ListState } from "../../components/ui/ListState";
@@ -43,6 +44,7 @@ import {
   MetaList,
   MetaRow,
   SectionHeading,
+  Summary,
   TipTarget,
   Unavailable,
   fieldError,
@@ -669,7 +671,10 @@ function ErasureDetails({
     },
     [erasureId],
   );
-  const residue = Object.entries(status?.residue ?? {}).filter(([, n]) => n > 0);
+  // Stores with what they left, by label; a receipt written without them, by census key.
+  const residue: [string, number][] = status?.copies_reached
+    ? status.copies_reached.filter((c) => (c.residue ?? 0) > 0).map((c) => [c.label || c.store, c.residue ?? 0])
+    : Object.entries(status?.residue ?? {}).filter(([, n]) => n > 0);
   return (
     <Modal open onOpenChange={(v) => !v && onClose()} title="Erasure details" className="w-full max-w-[560px]">
       {!!error && <Alert role="alert" state="danger" text={humanizeError(error, { read: true })} />}
@@ -733,13 +738,18 @@ function ErasureDetails({
                 onClose={onClose}
               />
             ) : (
-              residue.map(([table, n]) => (
-                <div key={table} className="font-mono text-xs">
-                  {table}: {n}
+              residue.map(([store, n]) => (
+                <div key={store} className={status.copies_reached ? "text-xs" : "font-mono text-xs"}>
+                  {store}: {n}
                 </div>
               ))
             )}
           </MetaRow>
+          {status.copies_reached && status.copies_reached.length > 0 && (
+            <MetaRow label="Stores reached">
+              <StoresReached copies={status.copies_reached} />
+            </MetaRow>
+          )}
           <WrittenLeft status={status} />
         </MetaList>
       )}
@@ -755,6 +765,59 @@ function ErasureDetails({
         </Button>
       </ModalFooter>
     </Modal>
+  );
+}
+
+/** A store's note in words: why it is counted as it is. */
+function reachNote(copy: CopyReached): string {
+  const note = copy.note ?? "";
+  if (note.startsWith("noncurrent_days:")) {
+    const days = Number(note.slice("noncurrent_days:".length));
+    return `expire after ${days} day${days === 1 ? "" : "s"}`;
+  }
+  return REACH_NOTES[note] ?? "";
+}
+
+const REACH_NOTES: Record<string, string> = {
+  no_noncurrent_expiry: "no noncurrent expiry",
+  not_versioned: "not versioned: a delete is final",
+  lifecycle_unreadable: "bucket rules unreadable",
+  keys_not_listed: "keys not listed",
+  ttl: "expire by time",
+  codes_only: "mirrors: codes only",
+};
+
+/** One line per store an erasure reached, by label: what it left, when a copy that
+ *  expires by itself is gone, and why it is counted as it is. The stores that hold
+ *  nothing and say nothing more are folded under a count. */
+function StoresReached({ copies }: { copies: CopyReached[] }) {
+  const line = (c: CopyReached) =>
+    [
+      `${c.label || c.store}: ${c.residue ?? "not counted"}`,
+      c.gone_by ? `gone by ${listTimeTitle(c.gone_by)}` : "",
+      reachNote(c),
+    ]
+      .filter(Boolean)
+      .join(" · ");
+  const plain = (c: CopyReached) => c.residue === 0 && !c.gone_by && !c.note;
+  const shown = copies.filter((c) => !plain(c));
+  const folded = copies.filter(plain);
+  return (
+    <div className="space-y-1 text-xs">
+      {shown.map((c) => (
+        <div key={c.store}>{line(c)}</div>
+      ))}
+      {folded.length > 0 && (
+        <details>
+          <Summary>
+            {folded.length.toLocaleString()} more {folded.length === 1 ? "store" : "stores"} with nothing left
+          </Summary>
+          {folded.map((c) => (
+            <div key={c.store}>{line(c)}</div>
+          ))}
+        </details>
+      )}
+    </div>
   );
 }
 
@@ -822,6 +885,65 @@ function SpeakerCounts({ status, onSpeaker }: { status: ErasureStatus; onSpeaker
           {outside === 1 ? "it" : "them"}
         </MetaRow>
       )}
+      <SpeakerReceipt status={status} />
+    </>
+  );
+}
+
+// The copies of a person's words a speaker erasure's receipt names as held outside Loom.
+const HELD_OUTSIDE: Record<string, string> = {
+  owner_raw_copy: "a table source owner's raw copy",
+  chat_app_answers: "answers the chat app posted",
+  ask_ai_browser_conversations: "Ask AI conversations a browser keeps",
+  caller_kept_results: "results callers kept",
+};
+
+/** A speaker erasure's receipt past its counts: the listed documents already gone, the
+ *  change history stripped, the accounts and mirrors it reached, the copies it cannot
+ *  reach, and the fixed words for what it leaves and covers. Each field is absent from a
+ *  server a release behind, and then shows nothing. */
+function SpeakerReceipt({ status }: { status: ErasureStatus }) {
+  const n = (v: number | null | undefined) => v ?? 0;
+  const listed = [
+    n(status.copies_purged) > 0 ? `${n(status.copies_purged).toLocaleString()} erased from older versions` : "",
+    n(status.already_removed) > 0 ? `${n(status.already_removed).toLocaleString()} already removed everywhere` : "",
+    n(status.left_out) > 0 ? `${n(status.left_out).toLocaleString()} left out` : "",
+  ].filter(Boolean);
+  const ids = status.matched_ids ?? [];
+  const holders = status.upstream_holders ?? [];
+  const outside = status.held_outside ?? [];
+  return (
+    <>
+      {listed.length > 0 && <MetaRow label="Listed documents">{listed.join(" · ")}</MetaRow>}
+      {n(status.code_rows_stripped) > 0 && (
+        <MetaRow label="Change history">
+          {n(status.code_rows_stripped).toLocaleString()} rows without their text, each keeping its number, files and
+          merge commit
+        </MetaRow>
+      )}
+      {ids.length > 0 && (
+        <MetaRow label="Accounts matched">
+          {ids.length.toLocaleString()} ({[...new Set(ids.map((i) => kindLabel(i.kind)))].sort().join(", ")})
+        </MetaRow>
+      )}
+      {(status.mirror_lines ?? []).map((m) => (
+        <MetaRow key={m.code} label={`Mirror ${m.code}`}>
+          {m.choice === "include" ? "included" : "left"}
+          {m.count == null ? "" : ` · ${m.count.toLocaleString()} ${m.count === 1 ? "document" : "documents"}`}
+        </MetaRow>
+      ))}
+      {holders.length > 0 && (
+        <MetaRow label="Kept upstream">
+          The upstream system keeps its original: {holders.map(kindLabel).join(", ")}
+        </MetaRow>
+      )}
+      {outside.length > 0 && (
+        <MetaRow label="Not reached">
+          Loom holds no record of these: {outside.map((k) => HELD_OUTSIDE[k] ?? k).join(", ")}
+        </MetaRow>
+      )}
+      {status.unattributed && <MetaRow label="Left in others' units">{status.unattributed}</MetaRow>}
+      {status.scope_sentence && <MetaRow label="Covers">{status.scope_sentence}</MetaRow>}
     </>
   );
 }

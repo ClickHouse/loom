@@ -954,6 +954,26 @@ describe("SourcesList", () => {
     expect(within(row("wiki")).getByText("Sync state is not shown for worker sources")).toBeInTheDocument();
   });
 
+  // Fails when a source whose field profile changed reads as one whose copies all passed
+  // the field profile it reads through now, or another source shows the badge.
+  it("every reader sees that an assigned source's field profile changed", async () => {
+    useStore.setState({ whoami: { authenticated: true, subject: "rae", org: "acme", roles: ["viewer"] } });
+    sources.listKnowledgeSources.mockResolvedValue({
+      enabled: true,
+      sources: [
+        { ...ASSIGNED_NOTES, sync: { ...ASSIGNED_NOTES.sync, profile_changed: true } },
+        { ...ASSIGNED_HANDBOOK, sync: { ...ASSIGNED_HANDBOOK.sync, profile_changed: false } },
+        LISTED.sources[0]!,
+      ],
+    });
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable={false} />);
+    const row = (name: string) => screen.getByRole("button", { name }).closest("li")!;
+    await screen.findByRole("button", { name: "notes" });
+    expect(within(row("notes")).getByText("Field profile changed: rewriting at next full pass")).toBeInTheDocument();
+    expect(row("handbook")).not.toHaveTextContent("profile changed");
+    expect(row("design-docs")).not.toHaveTextContent("profile changed");
+  });
+
   it("a worker source shows its mode and interval", async () => {
     useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "acme", roles: ["viewer"] } });
     const registered = {
@@ -3468,6 +3488,28 @@ describe("a source's retention", () => {
       "board-calls",
       { start_store_check: true },
     );
+  });
+
+  // Fails when a source that reads people's meetings, which the server refuses a check, is
+  // offered one from a check it ran while it listed meeting ids.
+  it("offers a source that reads people's meetings no Zoom check", async () => {
+    admin();
+    const stopped = {
+      state: "failed" as const,
+      checked: 0,
+      total: 1030,
+      missing_at_store: 0,
+      started_at: "2026-12-12T10:00:00Z",
+      finished_at: null,
+      usable_until: null,
+      error: "Zoom refused the token.",
+    };
+    const scoped = { provider: "zoom", scope: "users", users: ["ada@example.com"] };
+    sources.listKnowledgeSources.mockResolvedValue(listed({ store_check: stopped, config: scoped }));
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable />);
+    const r = await row();
+    expect(r).not.toHaveTextContent("Zoom check stopped");
+    expect(within(r).queryByRole("button", { name: "Check again" })).toBeNull();
   });
 
   // Fails when Save the retention settings again writes anything by itself (no build with

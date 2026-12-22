@@ -74,9 +74,15 @@ authentication (`LOOM_AUTH_REQUIRED`) and mirrored sources
 answers `denied`. Version 1 of the JSON file contains a `workers` list. Each entry names
 a `worker_id`, HTTPS `origin`, grant `issuer`, and a `profiles` map from exact
 organization names to lists of profile entries. Each entry lists a `digest`, approved
-`modes` (any of `live`, `snapshot` and `selected_refresh`), and optional `team_access`
-and `person_authorization`. `person_authorization` is the operator's statement that the
-worker's profile carries an authorization block, so a person connects their own account
+`modes` (any of `live`, `snapshot` and `selected_refresh`), and optional `team_access`,
+`person_authorization` and `fields`. `fields` is the operator's statement of the
+profile's [field profile](mcp-source-worker.md#field-profiles), `keep` paths and
+`redact` lines as the worker's `profile_fields` prints them, at most 500 of each: Loom
+shows it to the administrator who approves the profile and enforces nothing with it,
+since the worker applies its own. A server one release behind refuses a routes file
+that holds the key, so it is added once every server replica runs a build that reads
+it. `person_authorization` is the operator's statement that the worker's profile
+carries an authorization block, so a person connects their own account
 on it from a browser ([a person's own authorization](#a-persons-own-authorization)); the
 file is refused when a worker entry holds such a profile and no
 `enrollment_verifier_file`, since the account is linked through an enrollment.
@@ -114,8 +120,9 @@ pages through the profiles the routes file provisions for the organization, up t
 a time, ordered by worker and digest. Each entry gives the provisioned modes and team
 access, the modes and team access the collection approves within that provision, whether
 the worker has an enrollment key, whether the stored approval is active even when the
-provision no longer allows any of its modes, and the approval generation as exact
-decimal text, `0` when the collection has none. It returns opaque identifiers only,
+provision no longer allows any of its modes, the field profile the routes file states
+(`fields`, null for none), and the approval generation as exact decimal text, `0` when
+the collection has none. It returns opaque identifiers only,
 never origins, certificates, keys or upstream credentials. The pages also hold the
 collection's active approvals of profiles the routes file no longer provisions, in the
 same order, with no provisioned or approved modes and their stored generation, so the
@@ -389,6 +396,37 @@ profile, or nothing from a server of the release before, which names the field i
 `harness_error` and costs the turn nothing, and a worker that sees no `contract_v2`
 sends no report. How the server reads a stored report is in
 [qualification](source-contract.md#qualification).
+
+Every claim lists `qualify_canary` among its `features`, so a qualification turn of a
+mirrored source whose spec sends reports names a `canary`: a document id, a member's
+email and a group. The worker puts that document after the harness and before the
+listing, its access list naming the member and the group, keeps its id out of the
+absence check, and its last commit says whether the put was stored (`canary_put`). The
+server reads it as three readers and retires it
+([the leak probe](source-contract.md#the-leak-probe)). A qualification turn names
+`request` once a namespace admin asked for one, and `nightly` a day after the last run
+of a live report; either is an ordinary turn.
+
+A profile may also declare a `link_pattern`, a key beside `reader` that its reader's
+configuration never sees and its digest covers. The harness checks it on the fixtures,
+and a server that lists `link_patterns` is sent the pattern on every done commit and, with
+a report, the check as `link_pattern_check`
+([the link pattern](source-contract.md#the-link-pattern)).
+
+**A revision.** A new profile for an assigned source takes effect only once it qualified
+and a namespace admin approved its digest. The operator mounts it in `profiles_dir`
+beside the assigned profile, so the worker holds both digests, and every claim lists
+`qualify_revision` among its `features`. Once a namespace admin asks for the revision's
+qualification, a claim may answer a turn bound to it: its `profile_digest` is the
+revision's and its `qualify` names `revision`. The worker binds that profile, runs the
+harness and the access probe as on any qualification turn, lists nothing and puts
+nothing else (the server refuses any other put of that turn, `revision_turn`), and its
+last commit carries the report, the profile's declared contract as `revision_contract`
+and its link pattern. Neither the reader's options and counts nor
+the field profile's digest are sent: the revision's reader is not the source's. The
+source's turns go on under the assigned profile until `worker_assign` approves the new
+digest ([revisions](source-contract.md#revisions)); the old profile can be unmounted after
+that.
 
 **Stopping.** The worker runs one turn at a time. `SIGTERM` ends it: a request to Loom
 in flight is awaited to its answer and no further op is sent, a wait a rate limit asked

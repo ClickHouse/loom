@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { Checkbox } from "@clickhouse/click-ui/Checkbox";
 import { NumberField } from "@clickhouse/click-ui/NumberField";
 import { PasswordField } from "@clickhouse/click-ui/PasswordField";
@@ -15,6 +16,7 @@ import {
   ASSIGN_WORDS,
   credentialLabel,
   INCLUDE_OPTIONS,
+  isRolling,
   keptWithoutRetention,
   KIND_OPTIONS,
   MAX_BACKFILL_DAYS,
@@ -25,6 +27,7 @@ import {
   RECORDING_LINKS_HELP,
   RECORDING_LINKS_LABEL,
   retentionNotReady,
+  ROLLING_NOT_MINED,
   sharedOnlyKind,
   slackChannelCap,
   STORE_WORDS,
@@ -311,6 +314,7 @@ export function SourceRegistrationFields({
   allowShared,
   destination,
   repos,
+  slackPrivate,
 }: {
   form: SourceForm;
   set: SetField;
@@ -324,10 +328,14 @@ export function SourceRegistrationFields({
   destination?: SourceDestination;
   /** The repositories the person reads, which a shared source's documents may describe. */
   repos: readonly CodeRepoSummary[];
+  /** A shared slack source's Private channels section, under its channels. */
+  slackPrivate?: ReactNode;
 }) {
   const whoami = useStore((s) => s.whoami);
   const connected = form.credentialMode === "connected";
   const worker = form.credentialMode === "worker";
+  // A new shared source is no worker's: rolling whenever its kind is.
+  const rolling = isRolling({ kind: form.kind });
   // Where the place is picked, a shared credential, a recording and a slack source, which its admins alone
   // add, stay listed, unavailable, with the role they need on the pick. With no pick there
   // is no place to name, so no reason is given.
@@ -459,17 +467,20 @@ export function SourceRegistrationFields({
             ) : (
               <SourceFields form={form} set={set} />
             )}
-            {/* A connected account's copies are mirrored, which are never mined: no switch. */}
+            {form.kind === "slack" && form.credentialMode === "shared" && slackPrivate}
+            {/* A connected account's copies are mirrored, which are never mined: no switch.
+                A rolling source is never mined either: the switch stays off. */}
             {form.credentialMode === "shared" && (
               <div>
                 <Switch
                   label={MINE_DECISIONS_LABEL}
-                  checked={form.mineDecisions}
+                  checked={!rolling && form.mineDecisions}
+                  disabled={rolling}
                   onCheckedChange={(on) => set("mineDecisions", on === true)}
                   aria-describedby="ksrc-mining-help"
                 />
                 <p id="ksrc-mining-help" className="mt-1 text-xs text-text-muted">
-                  {MINE_DECISIONS_HELP}
+                  {rolling ? ROLLING_NOT_MINED : MINE_DECISIONS_HELP}
                 </p>
               </div>
             )}

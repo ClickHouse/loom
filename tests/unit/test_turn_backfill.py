@@ -366,7 +366,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
 
 def _listing(uuid: str) -> Any:
     return source_sync_recording.listing_meta(
-        {"id": uuid, "uri": _uri(uuid), "modifiedTime": STARTED, "name": "", "meeting_id": ""}
+        {"id": uuid, "uri": _uri(uuid), "start": STARTED, "name": "", "meeting_id": ""}
     )
 
 
@@ -401,8 +401,8 @@ def _two_files() -> dict[str, Any]:
 
 
 def _run(deadline_s: float = 600.0, *, resume: str = "") -> tuple[bf.BackfillResult, Any]:
-    """One pass inside a fresh pass context, which `asyncio.run` copies into its task."""
-    pass_context.clear()
+    """One pass in a fresh pass context, which `asyncio.run` copies into its task: no
+    caller holds a pass, so `ensure_pass` opens one."""
     with pass_context.ensure_pass(bf.WORKER) as ctx:
         ctx.resume_cursor = resume
         result = asyncio.run(bf.run_backfill(deadline_s=deadline_s))
@@ -414,6 +414,25 @@ def _state(world: _World, src: KnowledgeSource) -> dict[str, Any]:
 
 
 # -- Zoom: one read of the store
+
+
+def test_a_transcript_dated_by_its_completion_is_mapped_at_its_meeting_start(
+    world: _World,
+) -> None:
+    """A transcript a build wrote created at its meeting's start and dated by the time its
+    transcript completed renders again at that start, and its map's item time is the
+    start."""
+    src = _zoom_src()
+    world.sources = [src]
+    doc = world.zoom_doc("r000")
+    doc.metadata |= {
+        "source_created_at": "2026-11-03T14:00:00+00:00",
+        "source_modified_at": "2026-11-03T15:00:00+00:00",
+    }
+    _run()
+    assert world.inserts == [[(NS, doc.source_uri, 1, "turn")]]
+    tm = world.maps[(NS, doc.source_uri, 1)]
+    assert tm.item_time is not None and tm.item_time.isoformat() == "2026-11-03T14:00:00+00:00"
 
 
 def test_a_transcript_rendered_again_to_its_stored_text_gets_its_turn_map(world: _World) -> None:
@@ -845,7 +864,6 @@ def test_served_and_mirrored_sources_count_the_served_ones_alone(world: _World) 
     for n in range(3):
         world.drive_doc(n)
         world.drive_doc(n, src=mirrored.name, namespace=MIRROR)
-    pass_context.clear()
     with pass_context.ensure_pass(bf.WORKER) as ctx:
         result = asyncio.run(worker.run_pass())
     assert len(world.maps) == 6
@@ -866,7 +884,6 @@ def test_a_failed_mirrored_source_is_one_code_and_no_log(
     assert result.failed == 1 and result.errors == [f"{_key(src)}: SYNC_FAILED"]
     assert [r for r in caplog.records if r.name.startswith("loom")] == []
     with caplog.at_level(logging.DEBUG):
-        pass_context.clear()
         with pass_context.ensure_pass(bf.WORKER) as ctx:
             asyncio.run(worker.run_pass())
     assert [r.getMessage() for r in caplog.records if r.name.startswith("loom")] == [
@@ -957,7 +974,6 @@ def test_an_unanswered_lease_fails_the_source_and_the_next_is_mapped(world: _Wor
 def test_a_stopped_pass_writes_nothing_more_and_declares_its_counts(world: _World) -> None:
     world.sources = [_drive_src()]
     world.drive_doc(0)
-    pass_context.clear()
     with pass_context.ensure_pass(bf.WORKER) as ctx:
         ctx.stopped.set()
         with pytest.raises(pass_context.PassStopped):
@@ -1022,7 +1038,6 @@ def test_a_served_pass_records_its_figures_as_its_outcome(world: _World) -> None
     world.sources = [_drive_src(), _drive_src("held")]
     world.drive_doc(0)
     world.lease_error["held"] = leases.LeaseBusy("held")
-    pass_context.clear()
     with pass_context.ensure_pass(bf.WORKER) as ctx:
         asyncio.run(worker.run_pass())
     assert ctx.outcome == {

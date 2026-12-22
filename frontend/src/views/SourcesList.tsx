@@ -68,7 +68,9 @@ import {
   outsideBound,
   NO_CONTROLS_REASON,
   PRIVACY_AND_RETENTION,
+  PROFILE_CHANGED,
   rateLimitLine,
+  readsPeople,
   retentionLine,
   retentionSummary,
   takesControls,
@@ -100,6 +102,7 @@ import { hasPlatformAdminClaim } from "../lib/role";
 import { workerAccountWords, workerStatusWords } from "../lib/workerStatusWords";
 import { PHONE_QUERY, useMedia } from "../lib/useMedia";
 import { NameBadge } from "../components/AgentBadge";
+import { ColumnValue } from "../components/ColumnValue";
 import { LegalHoldBadge, orderedHolds } from "../components/LegalHoldBadge";
 import type { LegalHold } from "../api/legalHolds";
 import {
@@ -207,6 +210,8 @@ type State =
       enabled: boolean;
       accepts: boolean;
       selfService: boolean;
+      /** A slack source may read private channels of a restricted place here. */
+      slackPrivateChannels: boolean;
       /** How many sources are silent or lost their copies this week, in words; "" for none. */
       copyCounts: string;
       /** How many sources have withheld copies, in words; "" for none. */
@@ -340,7 +345,12 @@ function SourceRow({
   // Answered to a namespace admin alone: the deletions of its documents that wait on holds,
   // and a recording source's Zoom check, with what to do next.
   const deferred = waitingDeletions(s.deferred_deletions, s.kind);
-  const storeLine = admin && s.kind === "recording" ? storeCheckRowLine(s.store_check, s.follow_store === true) : null;
+  // A source that reads people's meetings takes no check: one left from its meeting ids
+  // offers nothing.
+  const storeLine =
+    admin && s.kind === "recording" && !readsPeople(s.config)
+      ? storeCheckRowLine(s.store_check, s.follow_store === true)
+      : null;
   // Answered to a namespace admin alone, for an assigned source: copies withheld for a
   // stale access list, documents not stored without one, and those the worker kept back.
   const access = assigned ? accessCountsLine(s) : "";
@@ -358,6 +368,8 @@ function SourceRow({
           {waiting && <Badge text={waiting} state="warning" size="sm" />}
           {/* Every reader of the place is answered whether a worker source is paused. */}
           {s.paused === true && <Badge text="Paused" state="neutral" size="sm" />}
+          {/* Some copies may hold what the earlier field profile let leave until a full pass. */}
+          {assigned && s.sync.profile_changed === true && <Badge text={PROFILE_CHANGED} state="info" size="sm" />}
           {/* Answered to a namespace admin alone: a link to the hold that names it, opened
               by keyboard from the row menu. */}
           {s.on_hold && s.hold_ids?.length ? (
@@ -441,30 +453,14 @@ function SourceRow({
         <dl className="flex flex-wrap gap-x-3 gap-y-0.5 text-xs">
           {sourceColumns(s, admin)
             .filter((c) => c.key !== "name" && c.key !== "state")
-            .map((c) => {
-              const value = c.time ? (
-                <>
-                  {c.lead && `${c.lead} `}
-                  <ListTime time={c.time} quiet />
-                </>
-              ) : (
-                c.text
-              );
-              return (
-                <div key={c.key} className="flex min-w-0 gap-1">
-                  <dt className="text-text-muted">{c.label}</dt>
-                  <dd className="min-w-0 break-words">
-                    {c.tip ? (
-                      <TipTarget tip={c.tip} underline>
-                        {value}
-                      </TipTarget>
-                    ) : (
-                      value
-                    )}
-                  </dd>
-                </div>
-              );
-            })}
+            .map((c) => (
+              <div key={c.key} className="flex min-w-0 gap-1">
+                <dt className="text-text-muted">{c.label}</dt>
+                <dd className="min-w-0 break-words">
+                  <ColumnValue value={c} />
+                </dd>
+              </div>
+            ))}
         </dl>
         {counts && (
           <div className="text-xs text-text-muted tabular-nums">
@@ -747,6 +743,7 @@ function ScopedSourcesList({
           enabled: r.enabled,
           accepts: r.accepts_sources !== false,
           selfService: r.self_service !== false,
+          slackPrivateChannels: r.slack_private_channels === true,
           copyCounts: copyCountsLine(r.copy_counts),
           withheld: withheldSourcesWords(r.copy_counts),
           held: absentHeldSourcesWords(r.sources),
@@ -1196,6 +1193,7 @@ function ScopedSourcesList({
             label={place.label}
             noun={place.noun}
             allowShared={manageable}
+            slackPrivateChannels={state.kind === "ready" && state.slackPrivateChannels}
             onOpenChange={(v) => {
               if (!v) setAdding(false);
             }}
@@ -1458,7 +1456,7 @@ function ScopedSourcesList({
             <h2 id={headingId} className="mb-2 text-sm font-semibold text-text">
               {section}
             </h2>
-            <SourcesTabs list={list} />
+            <SourcesTabs list={list} org={org} namespace={namespace} admin={manageable} />
           </section>,
           panel,
         )}

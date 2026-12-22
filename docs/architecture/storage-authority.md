@@ -210,7 +210,6 @@ that moves it.
 | `loom.authority_mover_copy`             | one row                                                    | the id of the pre-copy this Postgres holds, which ClickHouse's `loom.authority_copy` marker names ([authority migration](authority-migration.md))                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | `loom.scope_generations`                | `(org, scope)`                                             | the last revision number of a namespace, or a policy generation (`scope = '*'`, org `''` for the global one)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | `loom.memory_current`                   | `(org, namespace, agent, user_id, session_id, memory_key)` | the head of each key: its `loom.memory` row as JSON, without its default fields and its typed columns' fields, with its identity, `memory_id`, `version`, `seq`, `content_sha256` in typed columns                                                                                                                                                                                                                                                                                                                                                                                            |
-| `loom.memory_revisions`                 | `(org, namespace, seq)`                                    | the committed rows an older build wrote, append-only (a redaction scrubs one in place), with its hash-only audit row and its metadata in typed columns ([revision metadata](#revision-metadata)); no commit writes it and no reader reads a revision from it                                                                                                                                                                                                                                                                                                                                  |
 | `loom.memory_deliveries`                | `(org, namespace, seq)`                                    | the targets a revision still owes ClickHouse (bits: 1 memory row, 2 search document, 4 audit row, 8 a deleted decision's record, 16 the old vectors), its lease and fencing token, and the commit time naming its journal row; deleted when the last target lands                                                                                                                                                                                                                                                                                                                             |
 | `loom.memory_unconfirmed`               | `(org, namespace, id)`                                     | on a replicated ClickHouse, the rows ClickHouse acknowledged that no confirm has seen on every replica: a table, a witness row's key and version, and the revision (`seq`, `committed_at`) of a delivery's marker; keys and versions, no values ([confirmed publication](#confirmed-publication))                                                                                                                                                                                                                                                                                             |
 | `loom.content_deliveries`               | `(org, namespace, token)`                                  | a ClickHouse send of evidence, chunks, a user correction or a search document no delivery owes that may still land: a random token and its lease end, no content ([content deliveries](#content-deliveries))                                                                                                                                                                                                                                                                                                                                                                                  |
@@ -218,7 +217,10 @@ that moves it.
 | `loom.memory_journal_floor`             | `(org, namespace)`                                         | the highest seq of the namespace the journal may lack (its generation when migration 067 ran) and the latest time it may lack a commit or a late delivery of (`through_at`, migration 077's time), raised to a dropped partition's highest seq and the later of its hour end and the horizon's start before it is dropped, with the newest commit time a drop took (`through_committed_at`, migration 081); an authority migration's copy writes it at the namespace's copied heads' count and its newest version's time ([authority migration](authority-migration.md#table-classification)) |
 | `loom.memory_vector_stage`              | `(org, namespace, memory_id, version)`                     | UNLOGGED: the vectors and conflict resolver mark of a writer's search document for one version, written by its commit, until a send publishes them or, when its clear left a marker, the marker goes                                                                                                                                                                                                                                                                                                                                                                                          |
 | `loom.memory_redactions`                | `(org, memory_id, version)`                                | each redaction applied to ClickHouse history, with the redacted version's identity: a row for each version a redaction scrubs in Postgres, and for the redacted version and its later copies, which only ClickHouse's history may hold                                                                                                                                                                                                                                                                                                                                                        |
-| `loom.content_keys`                     | `(org, namespace, key_id)`                                 | the random 32-byte key a memory's sealed rows in its namespace are encrypted under, hash-partitioned by `org` into 64 ([content keys](#content-keys)); written by no build yet                                                                                                                                                                                                                                                                                                                                                                                                                |
+| `loom.content_keys`                     | `(org, namespace, key_id)`                                 | the random 32-byte key the sealed rows of a memory or a knowledge source in its namespace are encrypted under, made by Postgres in the transaction that first writes them, hash-partitioned by `org` into 64 ([content keys](#content-keys))                                                                                                                                                                                                                                                                                                                                                  |
+| `loom.content_key_rewrites`             | `relation`                                                 | the count of transactions that deleted a key in each key partition and in `loom.answer_keys`, and that count as the last finished rewrite of the table read it before its copy, so callers waiting on one table share one ([content keys](#content-keys))                                                                                                                                                                                                                                                                                                                                     |
+| `loom.content_seal`                     | singleton                                                  | set once a boot sealed every row stored plain ([content keys](#content-keys))                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| `loom.answer_keys`                      | `(org, day)`                                               | the random 32-byte key the org's replay answers claimed on that UTC day are sealed under, made by Postgres in the transaction that first stores one, deleted by the expiry sweep once they have all expired and by an erasure's fence ([content keys](#content-keys))                                                                                                                                                                                                                                                                                                                         |
 | `loom.memory_usage_counters`            | `(org, namespace, memory_id)`                              | the usage fold's `evidence_count`, `recall_count` and `last_recalled_at` of a memory, each only raised ([usage counters](#usage-counters))                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | `loom.idempotency`                      | `(org, key_hash)`                                          | an op's request digest, its state (`running`, `committed`, `done`), the revisions it committed, its answer, the roles the answer records its handler was admitted at on a namespace, the namespace the answer of a call by a row's id records, a lease and its token                                                                                                                                                                                                                                                                                                                          |
 | `loom.erased_memories`                  | `(org, namespace, memory_id)`                              | deletion evidence: the namespace and id of each memory an erasure removed, when, and when its publishers are quiet; no content, kept `LOOM_PG_ERASURE_EVIDENCE_HOURS`                                                                                                                                                                                                                                                                                                                                                                                                                         |
@@ -303,6 +305,16 @@ version, which only one row holds, and acts on that row's key.
 Mutable delivery progress lives in `loom.memory_deliveries`, apart from the revision
 payloads, so clearing a target never rewrites a revision's content.
 
+Fourteen maintenance indexes do not lead with `org`: `memory_deliveries (lease_until)` and
+`knowledge_deliveries (lease_until)` `WHERE NOT settled` (the lanes' and the knowledge
+delivery worker's queues across tenants), the same two `WHERE settled`,
+`jobs (kind, org, lease_until)` (the claim's scan of a kind's orgs),
+`audit_outbox (due_at)`, `idempotency (expires_at)`, `erased_memories (erased_at)`,
+`erased_documents (erased_at)`, `knowledge_jobs (updated_at)`,
+`knowledge_uploads (expires_at)`, `jobs (kind, finished_at)`, `jobs (kind, created_at)`
+and `erasure_ledger (requested_at)` (the sweeps). All fourteen are local to a Postgres
+database, and a tenant's rows are still found by their primary keys.
+
 ### Usage counters
 
 The usage fold raises a memory's `evidence_count`, `recall_count` and `last_recalled_at` in
@@ -354,18 +366,17 @@ removed, locking them in key order as the fold does. A fold that raced the erasu
 one back after it; the sweep of the id's deletion evidence deletes that row
 (`pg_memory.sweep_erasure_evidence`).
 
-### Revision metadata
+### Older versions
 
-`loom.memory_revisions` holds the revisions older builds committed: no commit writes it
-(`tests/unit/test_journal_readers.py`), a redaction scrubs it and an erasure deletes from
-it. A revision there keeps its key (`agent`, `session_id`, `memory_key`), `status`, and its
-redaction's time and reason in typed columns beside its payload (`row`). A trigger sets them
-from `row` whenever a writer sets it, each falling back to the `loom.memory` column's
-default for a field `row` leaves out, and keeps them when `row` is NULL, so a redaction and
-the erasure's deletes match on them. No reader reads a revision from it: the journal holds
-every revision of its horizon with its identity in typed columns and a payload only a
-redaction rewrites ([the journal](#the-journal-and-the-vector-stage)). A version past the
-journal's horizon is ClickHouse's `memory_versions` row of the same key:
+Postgres keeps no table of the revisions older builds committed. Migration 137 takes what
+the journal and the audit trail still need from `loom.memory_revisions`: it points each
+delivery an older build wrote at a journal copy of its revision
+([the journal](#the-journal-and-the-vector-stage)), hands the audit row a delivery that
+points at no row still owes to the audit outbox, and raises each namespace's floor to the
+highest seq and newest commit time of those revisions, so the journal counts each of them as
+one it may lack. Migration 138 then drops the table with its metadata trigger and function,
+and nothing names it (`tests/unit/test_journal_readers.py`). A version past the journal's
+horizon, those revisions included, is ClickHouse's `memory_versions` row of the same key:
 
 - an old version (`namespace.rollback`'s reinstated rows, `revisions_at`) is served from
   ClickHouse, scrubbed when `memory_redactions` holds its redaction, so a redaction
@@ -375,16 +386,6 @@ journal's horizon is ClickHouse's `memory_versions` row of the same key:
   journal: the write reaches its verdict again on peers read anew;
 - a redaction reaches the versions of the key ClickHouse's history holds beside the
   journal's, and the profiles folded from the memory in either.
-
-Fourteen maintenance indexes do not lead with `org`: `memory_deliveries (lease_until)` and
-`knowledge_deliveries (lease_until)` `WHERE NOT settled` (the lanes' and the knowledge
-delivery worker's queues across tenants), the same two `WHERE settled`,
-`jobs (kind, org, lease_until)` (the claim's scan of a kind's orgs),
-`audit_outbox (due_at)`, `idempotency (expires_at)`, `erased_memories (erased_at)`,
-`erased_documents (erased_at)`, `knowledge_jobs (updated_at)`,
-`knowledge_uploads (expires_at)`, `jobs (kind, finished_at)`, `jobs (kind, created_at)`
-and `erasure_ledger (requested_at)` (the sweeps). All fourteen are local to a Postgres
-database, and a tenant's rows are still found by their primary keys.
 
 ### The journal and the vector stage
 
@@ -400,9 +401,8 @@ republication after a ClickHouse restore reads on the partial index `memory_jour
 ([republication](../operations/backup-and-recovery.md#republication)). A journal row stores
 the row without the fields its typed columns hold (`pg_memory.slim_row`), as a head does.
 
-Every reader of a revision reads the journal. No commit writes `memory_revisions` and no
-reader reads it (`tests/unit/test_journal_readers.py`): a redaction scrubs and an erasure
-deletes the rows it holds ([revision metadata](#revision-metadata)). A delivery points at
+Every reader of a revision reads the journal, and no statement names `memory_revisions`,
+which migration 138 drops ([older versions](#older-versions)). A delivery points at
 its journal row by `(org, namespace, seq, committed_at)` (`pg_memory._POINTED`): a lane's
 claim, a parked head and a republish join on it. A read by range (an admission's gap,
 `memory.history`, a redaction's reach) takes the newest copy of each seq, since a drop's
@@ -420,23 +420,24 @@ one version a key, over that version's memory alone: a lost version of a key wri
 deleted memory, with no earlier revision of its own memory above the floor, is served as one
 a drop took. Migration 067 starts each namespace's floor at its generation, so every
 revision committed before the journal counts as one the journal may lack, and copies the
-redaction of every revision into `memory_redactions`. A server's boot and `loom migrate`
-then point each delivery that has no `committed_at`, one written before the journal, at a
-journal copy of its revision taken then (`pg_memory.point_old_deliveries`), after adding the
-current hour's partition the copy needs, a batch at a time so a large backlog stays within
-the statement timeout (`pg_journal.start`). Each batch locks its deliveries before a second
-statement copies the revisions, so a redaction holding one is waited out and the copy holds
-the scrubbed row. A process that migrates, `loom migrate` or a boot with `LOOM_BOOT_MIGRATE`
-on, then makes `committed_at` NOT NULL (`pg_journal.require_commit_times`): a CHECK added
-`NOT VALID`, validated, which blocks no write, then `SET NOT NULL`, which the validated
-CHECK spares its scan, then the CHECK dropped. Each step waits `lock_timeout = '100ms'` at
-most for its lock, so a commit queued behind it waits no longer, and is tried five times; a
-step still refused is left to the next process that migrates, since every writer sets the
-column. Migration 081 drops the deliveries' foreign key to `memory_revisions`.
+redaction of every revision into `memory_redactions`. Migration 137, which runs at the
+[full stop from 1.4](../operations/upgrades.md#the-full-stop-from-14) while no process
+serves, points each delivery that has no `committed_at`, one written before the journal, at
+a journal copy of its revision taken then, in the current hour's partition, which it adds. A
+revision whose payload an older build cleared copies its key's head when the head is that
+revision; one cleared and since superseded has nothing to send, so its delivery points at no
+row, and a claim parks it if it still owes a target. A process that migrates, `loom migrate`
+or a boot with `LOOM_BOOT_MIGRATE` on, then makes `committed_at` NOT NULL
+(`pg_journal.require_commit_times`): a CHECK added `NOT VALID`, validated, which blocks no
+write, then `SET NOT NULL`, which the validated CHECK spares its scan, then the CHECK
+dropped. Each step waits `lock_timeout = '100ms'` at most for its lock, so a commit queued
+behind it waits no longer, and is tried five times; a step still refused is left to the next
+process that migrates, since every writer sets the column.
 
-The journal holds each commit's payload, which only a redaction rewrites, partitioned by
-the hour of `committed_at` (`memory_journal_YYYYMMDDHH`, UTC) with no default partition,
-so a commit whose hour has no partition fails. A server's boot adds the missing ones
+The journal holds each commit's payload, which only a redaction or a user erasure's
+verifier rewrite (`pg_verified_by.scrub`) changes, partitioned by the hour of
+`committed_at` (`memory_journal_YYYYMMDDHH`, UTC) with no default partition, so a commit
+whose hour has no partition fails. A server's boot adds the missing ones
 (`pg_journal.prepare`), and refuses to start when its current hour's partition cannot be
 added. The `pg_journal_partitions` worker, which runs under the Postgres authority only,
 keeps the partitions of the current hour and the 48 after it, on the Postgres clock, each with insert-triggered autovacuum off
@@ -503,7 +504,7 @@ long ago, oldest first (`pg_journal.drop_past`):
    finds needed again is attached again.
 
 Every statement that points a delivery at a commit time writes that journal row in its
-own transaction (a commit, the carry-forward, the boot's pointing;
+own transaction (a commit, the carry-forward, migration 137's pointing;
 `tests/unit/test_journal_readers.py`), and a marker names the revision of the row its
 delivery points at (`pg_memory._mark_sql`), so nothing new points into a partition past the
 horizon. A detach whose wait timed out is finished by `DETACH PARTITION ... FINALIZE` at
@@ -542,53 +543,231 @@ records the redacted version and its identity.
 
 An erasure page and a decision purge delete the journal, stage and redaction rows of their
 memories in their transaction, and the deliveries of their revisions, found by seq in the
-journal and in the rows older builds left in `memory_revisions`, moving the audit rows
-ClickHouse lacks to the outbox ([erasure](#erasure)). The residue census counts each table
-by `user_id` or namespace. The in-use check reads the journal, a statement that locks every
-partition, and the stage: a namespace whose memories all left their heads holds its
-revisions in the journal alone. It leaves out the redactions, so a redaction does not hold
-its namespace in use. A redaction scrubs the same versions in the journal's payloads as in
-the revisions older builds wrote, and deletes the staged vectors of every version it scrubs,
-in its transaction ([redaction](#redaction)). An org's deletion walks each table, and a
-cell's org triggers guard the journal through its parent ([cells](cells.md)).
+journal, moving the audit rows ClickHouse lacks to the outbox ([erasure](#erasure)). The
+residue census counts each table by `user_id` or namespace. The in-use check reads the
+journal, a statement that locks every partition, and the stage: a namespace whose memories
+all left their heads holds its revisions in the journal alone. It leaves out the redactions,
+so a redaction does not hold its namespace in use. A redaction scrubs the versions in the
+journal's payloads, and deletes the staged vectors of every version it scrubs, in its
+transaction ([redaction](#redaction)). An org's deletion walks each table, and a cell's org
+triggers guard the journal through its parent ([cells](cells.md)).
 
 ### Content keys
 
-A stored memory row, a head's, a revision's or a journal payload's, holds its content
-either plain or sealed. A sealed row keeps its metadata plain and replaces the fields a
-redaction clears (`value`, `value_json`, `evidence`, `rejection_reason`, `entities`,
-`concepts`) with `enc`, their JSON as AES-256-GCM ciphertext, and `value_len`, the
-longer of `value` and `value_json` in characters, for the head filter on
-`max_value_chars`, which runs in SQL. The key is one random 32-byte row of
-`loom.content_keys` per memory in its namespace (`key_id` is the `memory_id`): a
-namespace restored from another's snapshot keeps the memory ids, and its rows are sealed
-under its own keys. The table is hash-partitioned by `org` into 64, so an org's keys
-share one partition.
+A stored memory row, a head's, a journal payload's or a shared head's, holds its content
+sealed. A sealed row keeps its metadata plain and replaces the fields a redaction clears
+(`value`, `value_json`, `evidence`, `rejection_reason`, `entities`, `concepts`) with `enc`,
+their JSON as AES-256-GCM ciphertext, and `value_len`, the longer of `value` and
+`value_json` in characters, for the head filter on `max_value_chars`, which runs in SQL. The
+JSON is compressed (zlib) before it is encrypted (`server/core/seal.py`): Postgres
+compresses a large plain value, but ciphertext does not compress, so a sealed row stores
+about as much as the plain one did. The key is one random 32-byte row of `loom.content_keys`
+per memory in its namespace (`key_id` is the `memory_id`): a namespace restored from
+another's snapshot keeps the memory ids, and its rows are sealed under its own keys. The
+table is hash-partitioned by `org` into 64, so an org's keys share one partition.
+
+Postgres alone makes a key (`server/core/content_keys.py`). A commit, once it holds its
+heads' locks, inserts the key of each memory it writes with `gen_random_bytes(32)`
+(pgcrypto, which the migrations create) and `ON CONFLICT DO NOTHING`, then reads the keys
+back in a second statement, which also sees a key a concurrent commit inserted, and stores
+every head and journal row it writes sealed; a shared head's commit seals its row the same
+way, under its memory id's key. No process supplies a key's bytes or keeps them past its
+transaction, so no stale copy can bring back a key an erasure deleted. A redaction replaces
+the content of each row it clears with the cleared values sealed under the memory's key,
+read in a statement after its row locks, and a shared head it clears takes the cleared value
+sealed under the head's own key.
 
 Every reader of a stored row selects the row's key beside it, in the same statement, and
-opens the row in Python (`server/memory/domain/content_keys.py`); a sealed row read
-without its key fails the read. A row lock that waited on a commit returns the row that
-commit wrote, while the key subquery still reads the statement's snapshot, taken before
-the commit inserted the key: a read that locks heads selects again, under the lock, the
-key of each sealed head that came back without one (`pg_memory._with_keys`). A statement
-that reads content in SQL reads it from a plain row only and takes a sealed row whole to
-open it: the length filter reads `value_len`, a guidance read takes a sealed procedure's
-whole body, and a redaction removes the ciphertext as it clears the fields. The delivery
-claim opens a row before its ClickHouse insert, so ClickHouse rows stay plain.
+opens the row in Python (`server/memory/domain/sealed_memory.py`); a row read without its
+key fails the read. Readers know one form: every writer stores rows sealed, and the boot
+seals what an earlier build or the authority copy stored plain before anything serves
+(below). A row lock that waited on a commit returns the row that commit wrote, while the key
+subquery still reads the statement's snapshot, taken before the commit inserted the key: a
+read that locks heads selects again, under the lock, the key of each head that came back
+without one (`pg_memory._with_keys`). No statement reads content in SQL: the length filter
+reads `value_len`, and a guidance read takes a procedure's whole body to open it, and of
+another head its row without the ciphertext (`row - 'enc'`) and without its key. The
+delivery claim opens a row before its ClickHouse insert, so ClickHouse rows stay plain.
 
 An erasure page deletes, in its transaction and after its rows, the key of each of its
-memories that no head or revision still holds ([erasure](#erasure)): a user's page leaves
-the rows of a memory's other identities, and their key with them. The decision purge
-(`pg_memory.delete_pg_memory_keys`, [decision lineage](decision-lineage.md#purge)) does
-the same in the transaction that deletes its memories' rows, with the same statement
-(`pg_followers.DELETE_CONTENT_KEYS_SQL`). The deleted key stays in its partition's dead
-row until the partition is rewritten, and in the base backups and WAL archived before
-then: the ciphertext left in freed pages, the WAL and base backups is unreadable once
-that rewrite has run and those backups and WAL have expired. An org's deletion deletes
-its keys after every table a sealed row lives in.
+memories no head, shared head or journal row still holds ([erasure](#erasure)): a user's
+page leaves the rows of a memory's other identities, and their key with them. The decision
+purge (`pg_memory.delete_pg_memory_keys`, [decision lineage](decision-lineage.md#purge))
+does the same in the transaction that deletes its memories' rows, with the same statement
+(`pg_followers.DELETE_CONTENT_KEYS_SQL`). The deleted key stays in its partition's dead row
+until the partition is rewritten, so the saga's `content_keys.rewrite` step, after the step
+that deletes keys, rewrites the org's partition with `pg_repack`
+(`server/core/key_rewrite.py`), and a decision purge call rewrites it once, after every
+group's deletes and before it writes a purged key's lineage edges `deleted`, so a rewrite
+that fails leaves the keys unconfirmed for its caller's next call. A page that deleted a key
+marks the saga's ledger row in its transaction (`keys_deleted`), and a saga that deleted
+none, such as a repository's removal or a user with no Postgres row, rewrites nothing; one
+whose ledger row is missing rewrites. Every erasure or purge transaction that deletes a key,
+an erasure page's, a purge's, a document erasure's or a batch of an org's deletion, adds one
+to its partition's `deletes` in `loom.content_key_rewrites`, last, holding the partition's
+row to its commit, so the increments commit in count order. Each finished rewrite records
+the count it read before its copy began (`covered`): every delete counted up to it committed
+before that read, and the copy leaves it out. A caller asks for a rewrite after its delete
+committed and owes the count it reads then, and the rewrite runs nothing when `covered` has
+reached that count, checked at the ask and again after the caller takes the partition's
+advisory lock. So the callers waiting on one partition share a rewrite, a caller whose ask
+finds the partition's whole count covered rewrites nothing, and a key an erasure page
+deleted before the purge reached it, in a saga whose own rewrite has not run yet, is
+rewritten out of the file before its edges read `deleted`. Replay answers keep their keys in
+a table of their own (below), counted and rewritten the same way. `pg_repack` copies the
+live rows to a new file while writes go on and takes the partition's exclusive lock three
+times: at its start to put its trigger on the partition, at the end to swap the files in and
+drop the trigger, and after the swap commits to drop its log table and the old file. A key
+read selects from every partition (the key's org comes from the row it is read beside, so
+the planner prunes none), so while any of these lock requests waits, memory reads in every
+org of the cell wait behind it. `pg_repack` never cancels a session that holds the partition
+(`--no-kill-backend`) and asks for each lock for 1 to 2 s (`--wait-timeout=1`, which it
+counts in whole seconds), in requests that grow from 100 ms. A lock it gives up at its start
+ends the run with exit 0 and nothing changed. One it gives up at the swap or the drop is
+asked for twice more, by its cleanup and at its exit, so reads wait through three such asks,
+and the run exits 1 with what it made left on the partition: its trigger and tables at the
+swap, its tables at the drop, where its copy table holds the old file. The step compares the
+partition's file before and after each run, whatever its exit code. A changed file means the
+rewrite ran: the swap dropped the trigger, so nothing on the partition writes to what the
+run left, and the step drops it without the partition's lock (three tries of a second each),
+failing if it cannot, as the old file still holds the erased keys. Unchanged, the step drops
+what the run left, its trigger under the partition's exclusive lock, and runs `pg_repack`
+again, up to three runs one to four seconds apart, before it fails and the saga runs it
+again. What it could not drop waits for the partition's next rewrite. The callers waiting on
+one partition take turns under a session advisory lock on it, which each tries again every
+half second rather than waits for, since a session waiting for it would hold a transaction
+open that the holder's `pg_repack` waits on before its swap. A rewrite cut off is
+interrupted and waited for, as only an interrupt makes `pg_repack` drop its trigger and
+tables; a run killed outright leaves them, copying every key a commit inserts, and the next
+rewrite drops them before it starts (a trigger under the partition's lock), or fails while
+that run still holds `pg_repack`'s own lock on the partition. The step marks itself in the
+ledger row (`PG_ONLY_STEPS`), so a restore to a point before it runs it again, and a census
+that reopens a step that deletes keys reopens it too. An org's deletion deletes its keys
+after every table a sealed row lives in, then rewrites the partition. The ciphertext left in
+freed pages, the WAL and base backups is unreadable once the rewrite has run and the base
+backups and WAL archived before it have expired.
 
-No build writes a key or a sealed row, or rewrites a key partition, yet: the readers and
-the erasure come first. Knowledge payloads and replay answers are not sealed yet.
+A rewrite costs more than its lock requests. `pg_repack` writes about the partition's size,
+its heap and indexes, to the WAL, and under synchronous replication every commit in the cell
+waits for the standbys while that WAL streams (the wait events `IPC:SyncRep` and
+`LWLock:WALWrite`), whichever org it writes. Measured on Postgres 18 with synchronous quorum
+replication to two standbys, under 16 key readers (about 2,100 reads a second), 8 committers
+(about 120 commits a second) and an eraser, with the flags above: a 2.1 GB partition, 12
+million keys of one org, rewrote in 38 to 50 s, while commits took 0.45 to 1.9 s at the 99th
+percentile and up to 11 s at most, and a few reads took up to 0.53 s; a 0.4 GB partition, 2
+million keys, rewrote in 5.6 s with no commit over 50 ms in the server. The lock waits
+stayed short: at most 59 ms under that load, and at most 197 ms with a transaction that held
+the partition for 400 ms every 2 s.
+
+A knowledge document's head and delivery rows hold its text sealed the same way
+(`server/knowledge/domain/sealed_documents.py`): `content` and `description` go in `enc`,
+and every other field stays plain. The title stays plain, as a memory's key does: listings
+read it before they admit a caller to the text. One key covers every version of a source in
+its namespace; its `key_id` is the first 16 bytes of the SHA-256 of the source's address. A
+commit makes its sources' keys once it holds their heads' locks, under the namespace's
+document lock, which it takes shared. Readers open the row as memory readers do. Each row
+also seals the list's preview (the text's first 220 bytes) and the description under the
+same key apart from the text (`enc_listed`), so a listing's statement returns them, not the
+whole text, and a head read that asks for the description without the text opens only
+`enc_listed`. The head revision read measures a head's text by its `content_bytes`, the
+measure kept plain beside its ciphertext. A delivery claimed for publication is opened in
+its own publish, so one that cannot be opened fails alone. Whatever deletes a source's last
+head and owed delivery deletes the source's key in its transaction, holding the namespace's
+document lock alone, so no commit is between making a key and committing the rows sealed
+under it: the erasure step, a document's purge, a writer taking a commit back
+(`pg_documents.drop_version`) and the drop of a head ClickHouse no longer backs. The erasure
+step and a purge count the delete on the org's key partition, and a purge rewrites the
+partition after its deletes, before it reports a document done or audits it `purged`
+(`document_purge.purge_documents`), as a decision purge does before its edges. The
+`knowledge_document_purge` worker purges an org's batches of a pass first and rewrites once
+for all of them, so a pass rewrites a partition once an org, not once a batch; a take-back
+and the drop are no erasure's and rewrite nothing. That drop runs from a read, so it waits
+for the lock only as long as a commit waits for a lock (`pg_commit_lock_timeout_ms`), the
+namespace's next commits waiting behind it meanwhile; past that it leaves the head for a
+later read to drop, and the read leaves the head out either way. A commit holds the lock
+while it seals and writes its documents, which for a document of many megabytes can outlast
+that wait: a writer whose read then left the head out has its commit refused as a conflict
+(`HeadMoved`). The head's row lock alone would not keep a commit out: a first commit of the
+source, which found no head to lock, may hold the key of a head another first commit wrote
+since, and once the drop deletes that head and its key, the first commit's insert of its
+head no longer conflicts and commits rows sealed under a deleted key. A settled delivery,
+which no reader opens without its head, keeps no key. A head taken back while an older
+delivery is owed leaves the key to that delivery, and once it is published ClickHouse alone
+holds the source: the erasure step also deletes the keys of the sources ClickHouse holds in
+its scope that Postgres holds no row of. A user's scope locks only the namespaces it holds
+Postgres rows in, so it reads which of those sources have such a key first and locks each
+namespace that holds one before it deletes the key.
+
+The key is the source's, whoever wrote each version, so a user's erasure leaves it while
+another user's head or owed delivery of the source holds it, as a memory's leaves the rows
+of the memory's other identities and their key: the versions the erased user wrote stay
+readable in freed pages, the WAL and base backups until the source's last row and its key
+go. An ingestion job (`loom.knowledge_jobs`) keeps the title and description its writer gave
+plain until it expires, 30 days after its last update; an erasure deletes the job, and those
+bytes stay in freed pages, the WAL and base backups as a plain row's do, outside the bound
+above.
+
+A replay answer (`loom.idempotency`) is stored sealed in `response_body` under an answer key
+of its org, one random 32-byte row of `loom.answer_keys` per org and UTC day of the answers'
+claims (`server/core/idempotency.py`). The store makes the key of its claim's day when the
+org has none, as a commit makes a content key, and stores the answer only on a claim made
+after the org's last erasure fence. A key seals one day of an org's answers, so AES-GCM
+under random nonces stays within its bound of 2^32 messages a key while an org stores fewer
+than about 50,000 answers a second, and it lives about two days: an answer expires a day
+after its claim, and the expiry sweep deletes a day's key once every answer claimed that day
+has expired. An erasure's step deletes the org's keys in its fence's transaction, under the
+org's claim lock, which every store holds shared: every answer stored before the fence is
+sealed under one of them, and the first store after it makes a new one. The transaction
+counts the delete on the table's row of `loom.content_key_rewrites`, and the step then
+deletes the answers claimed before the fence and rewrites `loom.answer_keys` with
+`pg_repack` while that count is above the one its last rewrite covered, as a key partition
+is rewritten. The table holds a row per org and day of live answers, so the copy is short
+and writes little WAL. `VACUUM FULL` would hold its lock for less, but it copies a deleted
+row that a snapshot taken before the delete can still see. An org's deletion deletes its
+keys with its other rows, counted the same way, and rewrites the table too. The expiry sweep
+rewrites nothing, and the next rewrite leaves the keys it deleted out too. A replay reads
+its claim's key in a statement after the row's, as its row lock may have waited on the store
+that made it, and an answer that key does not open was claimed before a fence whose step
+deletes it: the replay deletes it and claims the idempotency key afresh, as for an expired
+one.
+
+A build before content keys stored every row plain, and so do the copy of a ClickHouse
+deployment into Postgres (`loom authority migrate`), migration 137's journal copy of each
+revision an older build left undelivered and the boot's copy of the shared heads from
+ClickHouse. A boot under the Postgres authority that finds no mark in `loom.content_seal`
+seals them before it serves, after those copies (`content_keys.seal_at_boot`): under a
+session advisory lock, so processes booting together seal once, it walks each table whose
+writer seals (the memory heads, journal and shared heads, the knowledge heads and
+deliveries, and the replay answers; `server/boot.py` names them) in key order, a page of
+rows a transaction, seals each plain row under its key, rewrites the six tables with
+`VACUUM FULL`, so no plain copy an update left in a freed page stays, and sets the mark.
+`VACUUM FULL` keeps a dead row version that an older snapshot can still see, and its own
+snapshot counts every transaction of the server that holds an xid as running, so before it
+the boot waits until no snapshot of a session of the database or a standby (through its
+feedback) and no replication slot older than its last seal remains, nor a transaction of any
+database, prepared ones included, that holds an xid older than that seal, naming each every
+30 s; a lazy `VACUUM`, which holds back no row version, is not waited for. Readers open
+sealed rows only, so nothing serves before the walk ends. A memory row that an earlier build
+redacted and left its rejection reason in is sealed with the reason cleared, as a redaction
+now clears it: SQL cannot read a sealed reason, so a repeated redaction could no longer find
+the row to scrub it again. A page is up to 1,000 rows, and past the first only while the
+rows before it store under 32 MiB, as a document's text can be megabytes. Its keys are read
+with each row's stored size alone, which reads no document; only the rows of the page are
+then read whole, to lock and seal those stored plain. A boot cut short walks again and skips
+the sealed rows. A boot whose six tables (the journal through its partitions) and their
+TOAST tables hold no page, as in a new deployment, has no row to seal or rewrite: it sets
+the mark with no walk, wait or rewrite. A boot that finds no mark follows the
+[full stop](rolling-upgrades.md#the-first-release-after-14-needs-a-full-stop) or the
+[authority switch](authority-migration.md), and every booting process that finds no mark
+takes the lock and reads the mark again before it serves, so no request waits on the walk or
+the rewrite. A process tries the lock every second rather than waiting in it: a statement
+waiting for a lock holds a snapshot, which the walk's wait before the rewrite would then
+wait for.
+
+A job's payload ([jobs](#jobs)) is stored plain. The memory and user content a job's kind
+carries in it is deleted or scrubbed with its job by an erasure or a redaction, but its
+bytes stay in freed pages, the WAL and base backups as a plain row's do: the bound above,
+which counts from a key partition's rewrite, does not cover them.
 
 ### Rejected layouts
 
@@ -1054,22 +1233,23 @@ sections from ClickHouse with no barrier.
 
 A lane claims each delivery under a new token and a lease of
 `LOOM_PG_PUBLISH_LEASE_SECONDS` (5), renewed before each send, so a send starts no insert
-past its lease, an erasure waits out those leases, a redaction's fence ends them, and a
-target is cleared only under the claim's token. A commit's delivery has no sender before
-the first claim, so that claim's completion deletes it at once; one a claim took over from
-another sender stays settled until the retention sweep has waited that sender out. A
-writer that writes ClickHouse rows of its own under its commit's lease (a copy's
-follow-ups, `lifecycle.insert_versions_over_heads`) is its deliveries' first holder, for
-`LOOM_PG_PUBLISH_LEASE_SECONDS`, and hands them over to the lanes when it is done. It sends
-none of their memory or audit rows: once every follow-up returned, none of its inserts can
-still land, so its lease ends the insert bound ago and the lane sends their audit rows at
-once. The lane's claim takes a token past the writer's (`pg_memory.FIRST_TOKEN`), and a
-completion cannot tell a hand-over from a takeover by that token, so the delivery stays
-settled for the insert bound after the send even when nothing of the writer's is left to
-wait for. A send ClickHouse refuses goes again in halves by namespace, then claim by claim,
-so a row it keeps refusing holds back only its own commit. A commit's stub
-(`embedding_dim = 0`) goes only once the commit's rows have landed, since the embedding
-worker fills a stub by the head ClickHouse holds.
+past its lease, an erasure waits out those leases, the fence of a redaction or of a user
+erasure's verifier rewrite (`pg_verified_by.scrub`), which both rewrite rows in place,
+ends them, and a target is cleared only under the claim's token. A commit's delivery has
+no sender before the first claim, so that claim's completion deletes it at once; one a
+claim took over from another sender stays settled until the retention sweep has waited
+that sender out. A writer that writes ClickHouse rows of its own under its commit's lease
+(a copy's follow-ups, `lifecycle.insert_versions_over_heads`) is its deliveries' first
+holder, for `LOOM_PG_PUBLISH_LEASE_SECONDS`, and hands them over to the lanes when it is
+done. It sends none of their memory or audit rows: once every follow-up returned, none of
+its inserts can still land, so its lease ends the insert bound ago and the lane sends
+their audit rows at once. The lane's claim takes a token past the writer's
+(`pg_memory.FIRST_TOKEN`), and a completion cannot tell a hand-over from a takeover by
+that token, so the delivery stays settled for the insert bound after the send even when
+nothing of the writer's is left to wait for. A send ClickHouse refuses goes again in
+halves by namespace, then claim by claim, so a row it keeps refusing holds back only its
+own commit. A commit's stub (`embedding_dim = 0`) goes only once the commit's rows have
+landed, since the embedding worker fills a stub by the head ClickHouse holds.
 
 Read-your-writes: `memory.get` and the other point reads answer from Postgres, current
 at the commit. A `memory.search` scores the revisions the lanes have not sent yet from
@@ -1590,7 +1770,8 @@ watermark, and counted by `GET /v1/health?include=postgres` (`postgres.parked_de
 operations](../operations/postgres.md#what-the-boot-checks)). A claim sends the journal row
 its delivery points at. A delivery an older build wrote, whose revision's payload that build
 cleared once ClickHouse's history held it, and which was no longer its key's head at the
-upgrade, points at no journal row: it has nothing to send and is parked at its claim, with
+upgrade, points at no journal row: migration 137 hands the audit row it still owes to the
+audit outbox and settles one that owed nothing else; a claim parks one owing more, with
 `last_error` "payload cleared, nothing to send". A publish that ends its process counts too:
 a claim is marked started just before its own publish and the mark cleared with its
 outcome, so the next claim counts one still marked as an attempt, publishes it alone, and
@@ -1944,8 +2125,9 @@ pass during a handover are harmless: each skips the rows the other holds.
 finished ones by when they finished and all of them by when they were enqueued, and one per
 publish kind, its done and cancelled jobs by when they finished. Their gauges read as one
 table's: the largest backlog and the oldest rescan among them. `code_pg_retention_sweep`'s
-sweep of the `code_scip` jobs is the exception: its gauges carry `table="jobs:code_scip"`,
-apart from the memory worker's `jobs`, which would overwrite them.
+sweeps of the `code_scip` and `code_paths` jobs are the exception: their gauges carry
+`table="jobs:code_scip"` and `table="jobs:code_paths"`, apart from the memory worker's
+`jobs` and from each other, since either would overwrite the other's.
 
 Rows can arrive below a cursor (one a concurrent sweep skipped, a job imported with an
 older update time, a delivery settled after its lease), so once every
@@ -2025,8 +2207,8 @@ except a user page's read of its dependents, which scans the consolidated heads 
 namespaces (no index on the tags bounds it).
 Each page is cut from what the scope still holds, with no cursor or list carried
 between pages, so a rerun after a crash resumes where the last committed page left off.
-A memory whose head is gone is found by its journal rows, by the revisions older builds
-wrote, and by its redaction rows, which can outlive its journal rows by up to the horizon.
+A memory whose head is gone is found by its journal rows and its redaction rows, which can
+outlive its journal rows by up to the horizon.
 Each page takes the scope's refusal locks exclusively (`refusals.lock_erasure`,
 `refusals.lock_namespaces`). A namespace page takes its namespaces' locks. A user page
 takes the user's `user_erasure` lock, which every commit of the user's rows tries, reads
@@ -2059,11 +2241,11 @@ from, after locking the page's heads, in a commit's lock order, so an admission 
 captured the old one checks the gap again, a commit that judged it judges again, and a
 redaction waits on it. It moves the audit rows ClickHouse does not have yet to
 `loom.audit_outbox`, deletes the page's [usage counters](#usage-counters), journal rows,
-staged vectors, redaction rows, their deliveries, the revisions older builds left and heads,
-then the [content key](#content-keys) of each of its memories that no head or revision
-holds any more, and reads the latest lease among the deliveries it removed. A user's last
-page marks the saga's step, so a restore to a point between pages runs the step again; a
-namespace's step marks it after the wait below, in the transaction that deletes the
+staged vectors, redaction rows, their deliveries and heads, then the
+[content key](#content-keys) of each of its memories that no head, shared head or journal
+row holds any more, and reads the latest lease among the deliveries it removed. A user's
+last page marks the saga's step, so a restore to a point between pages runs the step again;
+a namespace's step marks it after the wait below, in the transaction that deletes the
 namespaces' [unconfirmed markers](#confirmed-publication).
 Between pages, a head read can find part of the scope removed and part still served.
 After the last page the step waits until every publisher of a delivery any page removed
@@ -2121,6 +2303,19 @@ lock for those two statements only; a request that meets the lock answers
 time, which the census also counts; a retry that takes over a fenced claim restarts its
 `created_at`, so its answer is not residue.
 
+Two steps of a user erasure rewrite rows of any writer in place rather than remove the
+user's own: `pg_verified_by.scrub` writes `<erased>` where a memory head or journal row
+names the user as its verifier, and `documents.tombstone` (`scrub_pg_document_people`)
+where a document head or owed row names the user in a people column. Neither is paged.
+Each is one transaction that locks, by key, every head of the organization naming the
+user, then those rows' deliveries, and holds the locks until it commits: the verifier step
+scans the journal before it locks, and under the locks reads and rewrites only by key and
+by seq. A commit of one of those heads, such as another writer's update of a memory the
+user checked or of a document that names the user, waits for that transaction; a commit
+of any other head does not. The hold grows with the number of heads naming the user, not
+with the scope, so a user who checked or is named in many rows holds those writers'
+commits for the length of the rewrite.
+
 The audit trail outlives the memory, and the erasure does not wait for ClickHouse to
 take it: the delivery pass publishes the outbox once no publisher of those rows can
 still land them, one namespace at a time, skipping a row already in `loom.audit_log`,
@@ -2160,7 +2355,7 @@ and the retry writes every memory again, without those. A memory the erasure did
 remove (one deleted before it ran) that a restore writes while the erasure is still
 running is residue of the scope's own rows that fails the saga, which is run again.
 
-The residue census counts `pg:loom.memory_current`, `pg:loom.memory_revisions` and
+The residue census counts `pg:loom.memory_current`, `pg:loom.memory_journal` and
 `pg:loom.idempotency` beside the ClickHouse tables, over the scope's own rows: an erased
 id cannot come back while its evidence is kept, since its commit is refused. A user's
 consolidated dependents (the summaries a `src:` tag pairs with a key the user wrote in
@@ -2389,25 +2584,24 @@ that head's retirement.
 
 ## Redaction
 
-`memory.redact` scrubs the version's text in the heads, the journal's payloads and the
-revisions older builds wrote, and deletes the staged vectors of every version it scrubs, in
-one transaction (`pg_memory.redact`). It records the named version and each later copy it
-reaches in `memory_redactions`, whether Postgres or only ClickHouse's history holds it, so a
-read of that history serves it scrubbed ([revision metadata](#revision-metadata)); a copy
-recorded before keeps its first time and reason. The same transaction locks the deliveries
-of the scrubbed revisions, reads how long their leases have left, and fences them: a new
-token and an ended lease, so a publisher still holding one can neither renew nor complete
-it, and the next claim publishes the scrubbed revision. The ended lease is kept
-(`fenced_until`): its holder may still be sending the old text until then. A retry,
-which also reads the deliveries of the copies the first call scrubbed, waits it out, as
-does an erasure of the scope. The sweep keeps a settled delivery until its
-`fenced_until` and the insert bound have passed. A parked delivery stays parked; its
-`fenced_until`, the last moment its last holder may send, is what the wait covers, and
-the ClickHouse scrub covers what ClickHouse already has. That scrub runs once every
-holder is waited out, as an erasure waits (`pg.wait_out`): `memory.redact` answers after
-that wait, which with the default settings reaches about 80 s past the lease of a
-publisher that held a delivery of the key, the 30 s delivery lease included when the
-publication lanes held it.
+`memory.redact` scrubs the version's text in the heads and the journal's payloads, and
+deletes the staged vectors of every version it scrubs, in one transaction
+(`pg_memory.redact`). It records the named version and each later copy it reaches in
+`memory_redactions`, whether Postgres or only ClickHouse's history holds it, so a read of
+that history serves it scrubbed ([older versions](#older-versions)); a copy recorded
+before keeps its first time and reason. The same transaction locks the deliveries of the
+scrubbed revisions, reads how long their leases have left, and fences them: a new token and
+an ended lease, so a publisher still holding one can neither renew nor complete it, and the
+next claim publishes the scrubbed revision. The ended lease is kept (`fenced_until`): its
+holder may still be sending the old text until then. A retry, which also reads the
+deliveries of the copies the first call scrubbed, waits it out, as does an erasure of the
+scope. The sweep keeps a settled delivery until its `fenced_until` and the insert bound have
+passed. A parked delivery stays parked; its `fenced_until`, the last moment its last holder
+may send, is what the wait covers, and the ClickHouse scrub covers what ClickHouse already
+has. That scrub runs once every holder is waited out, as an erasure waits (`pg.wait_out`):
+`memory.redact` answers after that wait, which with the default settings reaches about 80 s
+past the lease of a publisher that held a delivery of the key, the 30 s delivery lease
+included when the publication lanes held it.
 
 A redaction (it takes no refusal lock) acts on the key of the version it names (a namespace
 restored from another, or into itself under another agent, keeps the memory's id under other
@@ -2426,21 +2620,22 @@ the key right after the redacted one carry its text until the key holds other te
 restatement of the same value is a copy too) or its live head is reached: they are
 scrubbed with it (`redaction_lineage`), and a restore of a key so deleted answers
 `redacted: true` and writes nothing. Text written anew later is reached by redacting
-that later version. The named version takes the latest redaction's time and reason; a
-copy keeps its first, unless it is redacted and still stores a rejection reason: that
-copy is scrubbed again and takes the latest
-([rolling upgrades](rolling-upgrades.md#the-rules)). A retry names every copy again, so
-it reaches a store a failed call left, and `memory.redacted` is announced again for
-each. The copy writers (a lock,
-a touch, an unpin, a verify, a move, an expiry, a delete's tombstone, a status mark, a
-supersession, a cascade tombstone, a label or demote by `memory.apply`, a proposal's
-decision, an entity or crystallize tag, a restore) are built from the head the authority
-holds (`lifecycle.current_heads` where the read was ClickHouse's, leaving out a row
-whose head moved on since unless the newer head still qualifies) and commit only over
-that very version: a value, a delete, a pin, a lock, a status or a redaction since
-answers 503 `ADMISSION_CONTENDED`, for the whole call, and the retry reads the newer
-head. A row of a `memory.apply` call whose head moved answers `refused` in the call's
-answer, not a 503.
+that later version. The named version takes the latest redaction's time and reason; a copy
+keeps its first. A copy that an earlier build redacted and left its rejection reason in is
+scrubbed again in ClickHouse, which clears the rejection reason
+([rolling upgrades](rolling-upgrades.md#the-rules)), and keeps its first redaction time and
+reason there, as in its Postgres rows, which store no rejection reason: the boot cleared it
+when it sealed them ([content keys](#content-keys)), so the authority does not rewrite them
+again. A retry names every copy again, so it reaches a store a failed call left, and
+`memory.redacted` is announced again for each. The copy writers (a lock, a touch, an unpin,
+a verify, a move, an expiry, a delete's tombstone, a status mark, a supersession, a cascade
+tombstone, a label or demote by `memory.apply`, a proposal's decision, an entity or
+crystallize tag, a restore) are built from the head the authority holds
+(`lifecycle.current_heads` where the read was ClickHouse's, leaving out a row whose head
+moved on since unless the newer head still qualifies) and commit only over that very
+version: a value, a delete, a pin, a lock, a status or a redaction since answers 503
+`ADMISSION_CONTENDED`, for the whole call, and the retry reads the newer head. A row of a
+`memory.apply` call whose head moved answers `refused` in the call's answer, not a 503.
 `namespace.rollback` commits a batch at a time over the heads read just before it,
 so a head that moved answers 503 with the earlier batches written, which its audit row
 counts. A retry plans again from the heads as they are: a key an earlier batch already
@@ -3140,7 +3335,8 @@ The Postgres connection is one DSN (`LOOM_PG_DSN`; a deployment of several
 (`LOOM_PG_DEDICATED_MAX_SESSIONS`, `LOOM_PG_DEDICATED_LONG_MAX_SESSIONS`).
 `max_connections` must cover what every Loom process can open
 ([connection budget](../operations/postgres.md#connection-budget)). Postgres 16 or
-newer, core features only; no extension is required. Every connection sets
+newer, with the pgcrypto extension, which the migrations create, and `pg_repack` 1.5.3,
+which an administrator installs ([content keys](#content-keys)). Every connection sets
 `synchronous_commit = on`. At boot Loom reads `synchronous_standby_names` and
 `pg_stat_replication`:
 

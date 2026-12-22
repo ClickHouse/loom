@@ -72,11 +72,13 @@ def legs(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 
         return leg
 
-    async def resolve(inp: Any) -> knowledge_search.SearchRequest:
+    async def resolve(inp: Any, *, scope: Any = None) -> knowledge_search.SearchRequest:
         legs["knowledge"].append(inp)
         return knowledge_search.SearchRequest(inp.model_copy(deep=True), (inp.namespace,), ())
 
-    async def prepare(org: str, _ns: Any, *, keeps_stale: bool = False) -> Any:
+    async def prepare(
+        org: str, _ns: Any, *, keeps_stale: bool = False, counts_left_out: bool = False
+    ) -> Any:
         return source_access.ReadPlan(org, keeps_stale=keeps_stale)
 
     async def knowledge(_request: Any, _plan: Any) -> knowledge_search.CheckedSearch:
@@ -163,7 +165,7 @@ async def test_the_repository_documents_take_every_literal_field(
     knowledge section."""
     asked: list[KnowledgeSearchInput] = []
 
-    async def resolve_search(inp: KnowledgeSearchInput) -> Any:
+    async def resolve_search(inp: KnowledgeSearchInput, *, scope: Any = None) -> Any:
         asked.append(inp)
         return SimpleNamespace(namespaces=(inp.namespace,))
 
@@ -179,7 +181,7 @@ async def test_the_repository_documents_take_every_literal_field(
         literal="auto",
     )
     await repo_docs.resolve_repo_search(
-        loom_plan._knowledge_input(request, "this"), repo_namespace="code-kj"
+        loom_plan.knowledge_input(request, "this", order="relevance"), repo_namespace="code-kj"
     )
 
     def literal_fields(inp: KnowledgeSearchInput) -> tuple[Any, ...]:

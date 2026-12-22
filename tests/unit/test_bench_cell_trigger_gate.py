@@ -17,6 +17,7 @@ import httpx
 import pytest
 
 from bench import cell_trigger_gate as gate
+from tests.unit.memory_rows import CONTENT_KEY, sealed
 
 
 @pytest.mark.parametrize("fault", ["", "query", "overflow"])
@@ -61,7 +62,7 @@ async def test_physical_cost_diagnostics_are_bounded_and_exclude_query_text(monk
     assert result.get("clickhouse_query_costs") == expected
     assert result["clickhouse_parts"] == [{"rows": 1, "parts": 1}]
     assert result["postgres_rows"] == dict.fromkeys(
-        ("memory_current", "memory_revisions", "memory_deliveries", "audit_outbox"), 1
+        ("memory_current", "memory_journal", "memory_deliveries", "audit_outbox"), 1
     )
     assert "secret" not in json.dumps(result)
     sql = ch.query_all.await_args_list[0].args[0]
@@ -720,13 +721,14 @@ def test_stored_payload_vector_version_and_audit_mismatch_refuse(field, expected
 
 def head_record(encoded, stored=None):
     """A head as the verify statement reads it (`pg_memory.HEAD_COLUMNS`): the typed
-    columns beside the stored row, as JSON text on a connection with no codecs."""
+    columns beside the stored row, sealed and as JSON text on a connection with no codecs,
+    and its content key."""
     from server.memory.domain.head_row import TYPED_HEAD_FIELDS
 
     return {
         **{col: encoded[col] for col in TYPED_HEAD_FIELDS},
-        "row": json.dumps(encoded if stored is None else stored),
-        "content_key": None,
+        "row": json.dumps(sealed(encoded if stored is None else stored)),
+        "content_key": CONTENT_KEY,
     }
 
 
@@ -1192,7 +1194,7 @@ async def test_composed_stored_verification_compares_authority_projection_vector
     records = [
         {
             **head_record(encoded[i], stored[i]),
-            "revision": json.dumps(stored[i]),
+            "revision": json.dumps(sealed(stored[i])),
             "audit": json.dumps(pg_memory.encode_audit(audit)),
             "seq": i + 1,
             "targets": 1 if fault == "targets" else 0,
@@ -1291,13 +1293,12 @@ async def test_api_authority_failure_names_only_the_failed_field(
         }[fault]
     encoded = pg_memory.encode_row(head)
     sparse = pg_memory.sparse_row(encoded) if sparse_storage else encoded
-    stored = json.dumps(sparse)
     conn = SimpleNamespace(
         fetch=AsyncMock(
             return_value=[
                 {
                     **head_record(encoded, sparse),
-                    "revision": stored,
+                    "revision": json.dumps(sealed(sparse)),
                     "audit": json.dumps(pg_memory.encode_audit(audit)),
                     "seq": 1,
                     "targets": 0,

@@ -28,7 +28,9 @@ A search over a namespace that does not hold exactly this corpus, embedded with
 the server's current model, fails the run, and so does one that finds nothing.
 `--param KEY=VALUE` sets one ranking knob of `knowledge.search`, as
 `knowledge_retrieval.py` does, except `collapse_sections`, which the harness
-fixes; filters, scope, depth and order are refused. An arm that names no reranker
+fixes; filters, scope, depth and order are refused. `--setting NAME` records the value
+in force of a runtime setting in the report, as `knowledge_retrieval.py` does, for an
+arm set through `loom settings set`. An arm that names no reranker
 runs with `rerank="none"`, whatever the deployment default. A run records the
 server's embedding model and build and the corpus, queries and judgements it
 scored, and refuses a fake embedder; a hybrid or lexical arm whose lexical leg
@@ -74,13 +76,13 @@ from bench.knowledge_retrieval import (
     digest,
     listed_documents,
     parse_params,
+    read_settings,
     require_real_embedder,
     run_namespace,
 )
 from bench.quality import run_metadata
 from server.knowledge.api.models_knowledge import KnowledgeSearchInput
 from server.knowledge.domain.discussion import discussion_kind
-from server.knowledge.domain.documents import MAX_SEARCH_TOP_K
 
 RELEASE = "https://public.ukp.informatik.tu-darmstadt.de/thakur/BEIR/datasets/{name}.zip"
 # The small datasets and the MD5 the BEIR release publishes for each archive.
@@ -96,7 +98,7 @@ KEPT = ("corpus.jsonl", "queries.jsonl", "qrels/test.tsv")
 DATA_DIR = Path(__file__).parent / "datasets" / "beir"  # git-ignored
 PREFIX = "beir-"
 URI_PREFIX = "beir:"
-DEPTH = MAX_SEARCH_TOP_K  # hits a search asks for: the wire bound
+DEPTH = 100  # hits a search asks for: the default of `search_top_k_max`
 # Documents per knowledge.bulk_add (the op takes 500): each is embedded by its own call,
 # so a batch must finish inside the client timeout on a slow embedder.
 BATCH = 50
@@ -303,6 +305,14 @@ def main() -> int:
     )
     ap.add_argument("--phase", choices=("ingest", "search", "both"), default="both")
     ap.add_argument("--param", action="append", default=[], help="ranking knob KEY=VALUE")
+    ap.add_argument(
+        "--setting",
+        action="append",
+        default=[],
+        metavar="NAME",
+        help="record the value in force of runtime setting NAME in the report (needs an "
+        "admin token), the arm `retrieval_gate.py --arm-setting` compares",
+    )
     ap.add_argument("--out", type=Path, help="write the full report (per query) as JSON")
     args = ap.parse_args()
     if args.fetch:
@@ -341,8 +351,9 @@ def main() -> int:
             if args.phase == "ingest":
                 return 0
             instrument["chunks"] = check_corpus(post, args.org, namespace, docs, tag)
+            recorded = read_settings(post, args.setting)
             report = search(post, args.org, namespace, queries, qrels, params)
-    report = {"instrument": instrument, **report}
+    report = {"instrument": instrument, "settings": recorded, **report}
     if args.out:
         args.out.write_text(json.dumps(report, indent=1) + "\n")
     print(json.dumps({k: v for k, v in report.items() if k != "queries"}, indent=1))

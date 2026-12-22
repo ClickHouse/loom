@@ -262,6 +262,19 @@ async def test_a_value_a_body_cannot_hold_is_recorded_by_its_digest(
     }
 
 
+async def test_a_key_holding_a_lone_surrogate_is_recorded(journal: Journal) -> None:
+    """A cutoff of a subject holding half a UTF-16 pair records its row before the write,
+    the key escaped in the stored body (`canonical`)."""
+    row = {"jti": "\x00cutoff:ada\ud800", "issued_before": NOW, "revoked_by": "cli"}
+    await governance_journal.governed_write(
+        "loom.revoked_tokens", [row], journal.write(), stored=[]
+    )
+    assert journal.effects() == ["restrictive", "write"]
+    (change,) = journal.changes("restrictive")
+    assert _entry(change)["key"] == {"jti": row["jti"]}
+    assert '"\\u0000cutoff:ada\\ud800"' in governance_journal.canonical(change.body)
+
+
 async def test_with_no_journal_store_nothing_is_read_or_recorded(
     journal: Journal, monkeypatch: pytest.MonkeyPatch
 ) -> None:

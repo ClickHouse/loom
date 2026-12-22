@@ -331,7 +331,8 @@ async def test_tracker_source_remove_is_recorded_by_each_namespace(
                     password="example-password",
                     namespaces={ns: {"repos": [], "restricted": False, "join_policy": ""}},
                     created_by="member",
-                )
+                ),
+                password="example-password",
             )
             out = await handle_tracker_source_remove(
                 TrackerSourceRemoveInput(org=org, name="widgets", confirm="widgets")

@@ -41,6 +41,7 @@ import { useSourceAccount } from "./SourceAccountField";
 import { SourceRegistrationFields, type SetField } from "./SourceRegistrationFields";
 import { SourceLinkPreview, validateSourceLinkPreview } from "./SourceLinkPreview";
 import { SlackAttestation, SlackRefusal } from "./SlackNotice";
+import { SlackPrivateChannels, useClassification } from "./SlackPrivateChannels";
 import { FIRST_ASK, RemovalAskFields } from "./RemovalAskFields";
 import {
   ACCEPT_ABSENT_IGNORED,
@@ -67,7 +68,7 @@ import {
   normalisedName,
   NOTHING_CHANGED,
   notRemovedForGoodMessage,
-  probeCount,
+  probeReach,
   REMOVAL_WORDS,
   removedForGoodMessage,
   retiredMessage,
@@ -79,6 +80,7 @@ import {
   SOURCE_FIELD_THEN,
   STORE_WORDS,
   slackRefusalLines,
+  SLACK_PRIVATE_ABOUT,
   sourceAddSent,
   sourceFormFingerprint,
   sourceFormProblems,
@@ -116,18 +118,20 @@ interface DialogProps {
   namespace: string;
 }
 
-/** What a probe found: the count and up to five titles, then what the caller adds to
+/** What a probe found: the count, or the people a source read by scope reads and the
+ *  newest month of the first of them, and up to five titles, then what the caller adds to
  *  the same announcement. */
 function ProbeResult({
   probe,
-  lead,
+  subject,
   connected = false,
   slack = false,
   before,
   children,
 }: {
   probe: KnowledgeSourceProbe;
-  lead: string;
+  /** Who reaches the documents, without the verb ("Reachable: it"); a slack probe's lead. */
+  subject: string;
   connected?: boolean;
   /** A slack source's probe: its channels, never documents. */
   slack?: boolean;
@@ -139,21 +143,23 @@ function ProbeResult({
     return (
       <div className="text-sm space-y-1" role="status">
         {before}
-        <SlackChannels probe={probe} lead={lead} />
+        <SlackChannels probe={probe} lead={subject} />
         {children}
       </div>
     );
   return (
     <div className="text-sm space-y-1" role="status">
       {before}
-      <p>
-        {!connected
-          ? `${lead} ${probeCount(probe)}.`
-          : probe.checked
+      {!connected ? (
+        probeReach(probe, subject).map((line) => <p key={line}>{line}</p>)
+      ) : (
+        <p>
+          {probe.checked
             ? `Access checked for ${probe.checked}${probe.sampled ? " sampled" : ""} ${probe.checked === 1 ? "item" : "items"}. This check does not import documents.`
             : // Another person's source: the server checks the connection, never its owner's items.
               "The owner's connection was accepted. Only the owner's own check reads their items."}
-      </p>
+        </p>
+      )}
       {!connected && probe.sample.length > 0 && (
         <ul className="list-disc pl-5 text-xs text-text-muted" aria-label="Sample documents">
           {probe.sample.map((t, i) => (
@@ -277,6 +283,9 @@ type AddSourceProps = DialogProps & {
   allowShared?: boolean;
   /** The person picks where the copies go; without it the place is fixed to `namespace`. */
   destination?: SourceDestination;
+  /** `knowledge.source.list`'s `slack_private_channels`: a slack source may read private
+   *  channels of a restricted place. */
+  slackPrivateChannels?: boolean;
 };
 
 export function AddSourceDialog(props: AddSourceProps) {
@@ -297,6 +306,7 @@ function SourceRegistration({
   onAssigned,
   allowShared: fixedShared = true,
   destination,
+  slackPrivateChannels = false,
 }: AddSourceProps) {
   const allowShared = destination ? destination.admin : fixedShared;
   const noun = destination?.noun ?? openedNoun;
@@ -457,7 +467,20 @@ function SourceRegistration({
   // confirmed.
   const slack = form.kind === "slack";
   const followOnly = slackFollowOnly(form);
-  const attested = !slack || followOnly || (form.membersNotified && !!checked?.notice);
+  // Private channels: offered on a fixed place the deployment allows them on, once
+  // `namespace.get` answers it restricted; namespace access also needs the audience statement.
+  const classification = useClassification(
+    org,
+    namespace,
+    slackPrivateChannels && !destination && slack && form.credentialMode === "shared",
+  );
+  const privateOffered = classification === "restricted";
+  useEffect(() => {
+    if (!privateOffered && (form.privateChannels !== "" || form.audienceAttested))
+      setForm((f) => slackFormChange(f, { ...f, privateChannels: "", audienceAttested: false }));
+  }, [privateOffered, form.privateChannels, form.audienceAttested]);
+  const audience = form.privateChannels !== "namespace" || form.audienceAttested;
+  const attested = !slack || ((followOnly || (form.membersNotified && !!checked?.notice)) && audience);
 
   // After an add that asked to delete what Zoom deleted: the source read back, and a note
   // when it does not, after the dialog closed. A failed read says nothing.
@@ -622,7 +645,9 @@ function SourceRegistration({
           ? ASSIGN_WORDS.about
           : connected
             ? "Choose your account and the content to keep in this destination."
-            : KIND_FORM[form.kind].about
+            : slack && form.privateChannels
+              ? SLACK_PRIVATE_ABOUT
+              : KIND_FORM[form.kind].about
       }
       footer={
         worker ? (
@@ -667,6 +692,15 @@ function SourceRegistration({
         allowShared={allowShared}
         destination={destination}
         repos={repos}
+        slackPrivate={
+          <SlackPrivateChannels
+            form={form}
+            set={set}
+            namespace={namespace}
+            title={label}
+            classification={classification}
+          />
+        }
       />
       {worker && (
         <Suspense fallback={<Loading layout="inline" label="Loading the form" />}>
@@ -719,7 +753,7 @@ function SourceRegistration({
           connected={connected}
           slack={slack}
           probe={slack ? { ...checked.probe, channels: checked.channels } : checked.probe}
-          lead={slack ? KIND_FORM.slack.reads : `${KIND_FORM[form.kind].reads}: ${normalisedName(form.name)} lists`}
+          subject={slack ? KIND_FORM.slack.reads : `${KIND_FORM[form.kind].reads}: ${normalisedName(form.name)}`}
           before={
             destination && (
               <>
@@ -830,7 +864,7 @@ export function CheckSourceDialog({
         (kind === "slack" ? (
           <SlackCheck result={result} />
         ) : (
-          <ProbeResult connected={connected} probe={result} lead="Reachable: it lists" />
+          <ProbeResult connected={connected} probe={result} subject="Reachable: it" />
         ))}
       {result && !result.reachable && <Alert state="warning" text={result.summary || "The source is unreachable."} />}
       {error && <ErrorNote>{error}</ErrorNote>}

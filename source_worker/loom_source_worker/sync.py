@@ -43,7 +43,32 @@ the upstream, within QUALIFY_BUDGET_S. Each call a live check makes of the reade
 step of the turn's share. What ends the turn at a step (an upstream rate limit, a stop,
 a lost claim) ends it once the report is made, and no live check after it calls the
 upstream. The turn's last commit carries the report as `qualification`. A harness that
-fails costs the turn nothing: the report says so.
+fails costs the turn nothing: the report says so. When a mirrored source's `qualify`
+names a `canary` and the report passes `document_permissions`, the turn puts that access
+probe before the listing, keeps its id out of the absence check, and its last commit says
+whether the put was stored (`canary_put`); the server reads it and retires it.
+
+Every last commit to a server that lists `contract_declared` carries the contract the
+bound spec declares (`conformance.contract`) as `contract`, so a commit an older server
+dropped is repaired by the next one. An older server is never sent it. Likewise every
+last commit to a server that lists `link_patterns` carries the link pattern the spec
+declares as `link_pattern`, and one that carries a report the harness's check of that
+pattern as `link_pattern_check`.
+
+A claim whose `qualify` names `revision` binds a revision of the source's spec the
+worker holds beside the assigned one, for a namespace admin to approve once it
+qualifies. Such a turn qualifies the revision, puts the access probe its `qualify`
+names, lists nothing and puts nothing else; its last commit carries the report, the
+revision's contract as `revision_contract` and its link pattern, and keeps the cursor
+and the counts. A revision with no `conformance` block claims no word, and its report
+says so.
+
+A reader with a field profile (`sync_types.Profiled`) reads each record through it. A
+document it built through another profile, or none, is not uploaded, and neither is one
+whose record the profile could not be applied to: each counts `profile_refused`. Every
+revision is compared and put with the profile folded in (`field_profile.revision`), so a
+changed profile sends each document again at the next pass that lists it. Each commit
+of such a turn carries what the profile dropped and redacted.
 """
 
 from __future__ import annotations
@@ -63,6 +88,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, ClassVar, Literal, NamedTuple
 
+from . import field_profile
 from .budget import Pacer, Step
 from .conformance import harness
 from .loom_client import ClaimLost, LoomError, LoomOps, OpsUnavailable, RateLimited
@@ -71,9 +97,11 @@ from .sync_types import (
     FollowsMoves,
     Listed,
     Page,
+    Profiled,
     ReaderError,
     ReportsOptions,
     SourceReader,
+    SyncAccess,
     SyncDocument,
 )
 
@@ -105,6 +133,12 @@ ACCESS_LISTS = "access_lists"
 CONTRACT_V2 = "contract_v2"
 # The word that says a put takes `created_at` and `source_author` and stores them.
 PUT_DATES = "put_dates"
+# The word that says the server stores the contract a last commit declares.
+CONTRACT_DECLARED = "contract_declared"
+# The word that says the server stores a last commit's link pattern and its check.
+LINK_PATTERNS = "link_patterns"
+# The access probe's three fields, as `qualify.canary` names them.
+_CANARY_FIELDS = ("document_id", "member", "group")
 
 _COUNTS = (
     "listed",
@@ -113,6 +147,10 @@ _COUNTS = (
     "too_large",
     "failed",
     "over_cap",
+    # Those of `over_cap` that moved and hold a copy the limit left as it was made: at
+    # the id listed, when the limit kept out the id they moved to, or at the id they
+    # moved to, when the id listed holds none.
+    "over_cap_moved",
     "over_budget",
     # The copies a full listing that completed no longer names, all of them: the server
     # measures that total against the share of a source one turn may retire.
@@ -126,8 +164,11 @@ _COUNTS = (
 _PUT_COUNTED = frozenset({"unchanged", "too_large", "over_cap", "over_budget", "access_missing"})
 # What a put answers when the source holds the document at its revision afterwards.
 _PUT_HELD = frozenset({"stored", "unchanged"})
+# What a put of the access probe answers when a later turn may store it: the namespace's
+# model budget, or the cap a server of the release before counts the probe toward.
+_PROBE_PUT_AGAIN = frozenset({"over_budget", "over_cap"})
 # A reader's codes that concern one document: it is counted and the turn goes on.
-_ONE_DOCUMENT = frozenset({"protocol", "too_large", "denied"})
+_ONE_DOCUMENT = frozenset({"protocol", "too_large", "denied", "profile_refused"})
 # The codes a commit's `error` may name.
 _TURN_ERRORS = frozenset(
     {
@@ -327,6 +368,31 @@ def _utc_now() -> datetime:
     return datetime.now(UTC)
 
 
+def _canary(source: Mapping[str, Any]) -> dict[str, str] | None:
+    """The access probe a claimed source's `qualify` names; None for none and for one
+    that is not three non-empty texts."""
+    qualify = source.get("qualify")
+    canary = qualify.get("canary") if isinstance(qualify, dict) else None
+    if not isinstance(canary, dict):
+        return None
+    fields = {key: canary.get(key) for key in _CANARY_FIELDS}
+    if not all(isinstance(value, str) and value for value in fields.values()):
+        return None
+    return {key: str(value) for key, value in fields.items()}
+
+
+def _proves_permissions(report: Mapping[str, Any]) -> bool:
+    """Whether a report the harness made passes `document_permissions`, which only the
+    server's read of the access probe confirms."""
+    results = report.get("results")
+    return isinstance(results, list) and any(
+        isinstance(r, dict)
+        and r.get("word") == "document_permissions"
+        and r.get("outcome") == "proven"
+        for r in results
+    )
+
+
 def _epoch(text: str) -> float | None:
     """`text`, an ISO 8601 time with an offset, in seconds since the epoch; None for
     any other text."""
@@ -463,15 +529,27 @@ class _Turn:
         # the last commit says so, and the server reads that listing as no evidence
         # about the copies it did not name.
         self._absence_cut = False
+        # Whether the absence check of a listing that completed ran to its end: the last
+        # commit says so, and only such a listing clears a held retirement or the mark
+        # of a changed field profile. One resumed from a checkpoint runs none.
+        self._absence_checked = False
         # Every copy the source holds, once the turn has read them all.
         self._whole: dict[str, _Copy] | None = None
         # The bound reader, when it reports its options and counts.
         self._reports: ReportsOptions | None = None
+        # The bound reader, when it reads each record through a field profile, and the
+        # documents of the turn that did not pass it.
+        self._profiled: Profiled | None = None
+        self._profile_refused = 0
+        # The digest of the field profile the bound reader reads through, '' for none;
+        # None until a reader is bound, so a turn that bound none names no profile.
+        self._fields_digest: str | None = None
         # The bound reader, when it may fetch a listed document under another id.
         self._mover: FollowsMoves | None = None
         # The listed documents of a mover that hold no copy and got no put, in listing
-        # order: where each lives is asked only when a full listing needs it.
-        self._unlocated: list[str] = []
+        # order, each with the count that stopped its put (`_count_unsent`): where each
+        # lives is asked only when a full listing needs it.
+        self._unlocated: list[tuple[str, str]] = []
         # What the server serves of the turn protocol: the claim answer's one list,
         # which an older server leaves out.
         answered = claimed.get("server_features")
@@ -485,10 +563,23 @@ class _Turn:
         self._dates = PUT_DATES in features
         # Only a server that advertises the contract stores a report: an older one is
         # never sent one.
-        self._qualify = isinstance(source.get("qualify"), dict) and CONTRACT_V2 in features
-        # The report the turn's last commit carries.
+        qualify = source.get("qualify")
+        self._qualify = isinstance(qualify, dict) and CONTRACT_V2 in features
+        # Whether the turn binds a revision of the spec, which it qualifies and never lists.
+        self._revision_turn = isinstance(qualify, dict) and qualify.get("revision") is True
+        # The report the turn's last commit carries, and the check of the spec's link
+        # pattern, sent only to a server that stores it.
         self._qualification: dict[str, Any] | None = None
+        self._links = LINK_PATTERNS in features
+        self._link_check: dict[str, str] | None = None
+        # Whether the server stores a declared contract, and the one the last commit sends.
+        self._declares = CONTRACT_DECLARED in features
+        self._contract: dict[str, Any] | None = None
         self._mirrored = _read(source, "access", str) == "mirrored"
+        # The access probe the turn's qualification names, put only where the server
+        # reads copies by their lists, and whether the put was stored.
+        self._canary = _canary(source) if self._qualify and self._mirrored and self._lists else None
+        self._canary_put = False
         # A mirrored copy's list is read again once it is older than half the bound the
         # server trusts it for; an older server names no bound.
         bound = source.get("permission_lag_bound_s")
@@ -496,6 +587,25 @@ class _Turn:
         # The turn's share of the upstream budget, from a server that answers one.
         self.pacer = pacer
         pacer.take(claimed, features=features)
+
+    def _counted(self) -> dict[str, int]:
+        """The turn's counts, with what a reader's field profile did."""
+        counts = dict(self._counts)
+        if self._profiled is not None:
+            done = self._profiled.field_counts
+            counts.update(
+                fields_dropped=done.fields_dropped,
+                redactions_domain=done.redactions["domain"],
+                redactions_mask=done.redactions["mask"],
+                redactions_drop=done.redactions["drop"],
+                profile_refused=self._profile_refused,
+            )
+        return counts
+
+    def _revision(self, revision: str) -> str:
+        """`revision` as the source holds a document read through the reader's profile."""
+        digest = self._profiled.fields_digest if self._profiled is not None else ""
+        return field_profile.revision(revision, digest)
 
     def _report(
         self, outcome: str, listing: str = "", error: str = "", retry_after_s: int = 0
@@ -505,7 +615,7 @@ class _Turn:
             retry_after_s=retry_after_s,
             listing=listing,
             error=error,
-            counts=dict(self._counts),
+            counts=self._counted(),
             retired=self._retired,
             reader_stats=self._reports.counters() if self._reports is not None else {},
         )
@@ -518,11 +628,17 @@ class _Turn:
                 # An upstream that answers no rate limit is paced to a declared rate alone.
                 self.pacer.off()
             self._reports = reader if isinstance(reader, ReportsOptions) else None
+            if isinstance(reader, Profiled) and reader.fields_digest:
+                self._profiled = reader
+            self._fields_digest = self._profiled.fields_digest if self._profiled else ""
             if isinstance(reader, FollowsMoves) and reader.follows_moves():
                 self._mover = reader
+            if self._declares:
+                self._contract = self._backend.declared_contract(self._binding)
             if self._qualify:
                 await self._qualify_spec()
-            listing = await self._sync(reader)
+            if not self._revision_turn:
+                listing = await self._sync(reader)
         except ClaimLost:
             return self._report("lost")
         except OpsUnavailable:
@@ -554,13 +670,19 @@ class _Turn:
         QUALIFY_BUDGET_S, for the turn's last commit to carry the report; a spec that
         claims no word gets none. A harness that cannot run fails every claimed word
         `harness_error`. What ended the turn at a live check's step, an upstream rate
-        limit included, is raised once the report is made, and ends the turn as at any
-        step."""
+        limit included, is raised once the report is made, in place of any failure of
+        the access probe's put but a lost claim, and ends the turn as at any step."""
         live = _Live(self._step)
         subject = None
         try:
             subject = self._backend.qualification_plan(self._binding)
             if subject is None:
+                if self._revision_turn:
+                    # The revision binds, and claims no word: an admin approves it on that.
+                    report = harness.unclaimed(
+                        self._binding.profile_digest, stage="live", now=_utc_now
+                    )
+                    self._qualification = report.wire()
                 return
             deadline = min(self._deadline, self._now() + harness.QUALIFY_BUDGET_S)
             result = await harness.qualify(
@@ -572,8 +694,57 @@ class _Turn:
                 return
             result = harness.failed(subject, "harness_error", stage="live", now=_utc_now)
         self._qualification = result.wire()
+        if self._links:
+            self._link_check = result.link_pattern_check()
+        if self._canary is not None and _proves_permissions(self._qualification):
+            if not isinstance(live.ended, ClaimLost):  # no last commit follows a lost claim
+                try:
+                    await self._put_canary(self._canary)
+                except LoomError as e:
+                    # What ended the turn at a live check still ends it, for the last
+                    # commit to report an upstream rate limit, unless no commit follows.
+                    if live.ended is None or isinstance(e, ClaimLost):
+                        raise
         if live.ended is not None:
             raise live.ended
+
+    async def _put_canary(self, canary: Mapping[str, str]) -> None:
+        """Put the access probe `canary`, a document whose list names its member and
+        its group alone, for the server to read once the turn's last commit lands. A
+        refusal of this one put is logged and the last commit says it was not stored;
+        what ends a turn at any put ends it here, and the last commit then carries no
+        report, so the next turn qualifies again rather than fail the word on a put
+        that may pass when asked again. So do `over_budget`, the model gateway's refusal
+        to embed it, and `over_cap`, which only a server of the release before answers
+        for the probe, counting it toward the source's room."""
+        document = SyncDocument(
+            id=canary["document_id"],
+            title="Loom access probe",
+            text=f"Loom access probe {canary['document_id']}",
+            link="",
+            revision="1",
+            modified_at="",
+            access=SyncAccess(
+                emails=(canary["member"],),
+                groups=(canary["group"],),
+                checked_at=_utc_now().isoformat(),
+            ),
+        )
+        arguments = {**self._scope(), **upload(document, with_access=True, with_dates=False)}
+        try:
+            answer = await self._exchange(self._loom.put, arguments)
+        except LoomError as e:
+            if e.code not in _ONE_PUT and e.code != _PUT_TOO_LARGE:
+                self._qualification = None
+                raise
+            log.warning("source access probe not stored: source=%r code=%s", self.source, e.code)
+            return
+        status = answer.get("status")
+        self._canary_put = status == "stored"
+        if not self._canary_put:
+            log.warning("source access probe not stored: source=%r status=%s", self.source, status)
+        if status in _PROBE_PUT_AGAIN:
+            self._qualification = None
 
     def _scope(self) -> dict[str, Any]:
         binding = self._binding
@@ -646,8 +817,10 @@ class _Turn:
         """Send one commit. `checkpoint` is the cursor it moves to; None keeps the
         cursor. The turn takes the cursor only when the commit landed, so a later commit
         never carries one that a failed commit asked for. The last commit carries the
-        reader's options and counts, from a reader that reports them, and `absence_cut`
-        when the deadline cut the absence check: a server that does not read them names
+        reader's options and counts, from a reader that reports them, `absence_cut` when
+        the deadline cut the absence check, and `absence_checked` when that check ran to
+        its end. Each commit once the reader is bound names the digest of its field
+        profile, '' for none (`fields_digest`). A server that does not read these names
         them ignored and records the rest."""
         if checkpoint is None:
             checkpoint = self._checkpoint
@@ -656,7 +829,7 @@ class _Turn:
             **self._scope(),
             "seq": self._seq,
             "checkpoint": checkpoint,
-            "counts": dict(self._counts),
+            "counts": self._counted(),
             "done": done,
             "listing": listing,
             "error": error,
@@ -665,13 +838,27 @@ class _Turn:
                 for document_id, kind in observations or []
             ],
         }
-        if done and self._reports is not None:
+        # A revision's reader is not the source's: nothing it reports of itself is sent.
+        if done and self._reports is not None and not self._revision_turn:
             arguments["reader_options"] = self._reports.options()
             arguments["reader_stats"] = self._reports.counters()
         if done and self._absence_cut:
             arguments["absence_cut"] = True
+        if done and self._absence_checked:
+            arguments["absence_checked"] = True
         if done and self._qualification is not None:
             arguments["qualification"] = self._qualification
+            if self._link_check is not None:
+                arguments["link_pattern_check"] = self._link_check
+        if done and self._canary is not None:
+            arguments["canary_put"] = self._canary_put
+        if done and self._contract is not None:
+            # A revision's contract is the source's only once an admin approves it.
+            arguments["revision_contract" if self._revision_turn else "contract"] = self._contract
+        if done and self._links:
+            arguments["link_pattern"] = self._backend.link_pattern(self._binding)
+        if self._fields_digest is not None and not self._revision_turn:
+            arguments["fields_digest"] = self._fields_digest
         # The last commit releases the share: it asks for none.
         answer = await self._exchange(self._loom.commit, arguments, renewal=not done, answers=True)
         if answer.get("status") != "ok":
@@ -828,8 +1015,12 @@ class _Turn:
                 copies = await self._stored()
                 # An excluded document was dropped from the listing, so the listing is
                 # no evidence about it.
+                # Nor is the access probe, which the server retires itself.
+                probe = self._canary["document_id"] if self._canary is not None else None
                 unnamed = {
-                    held for held in copies if held not in seen and held not in self._excluded
+                    held
+                    for held in copies
+                    if held not in seen and held not in self._excluded and held != probe
                 }
                 await self._locate(unnamed)
                 if unnamed and self._now() >= self._deadline:
@@ -851,17 +1042,21 @@ class _Turn:
                 await self._commit(
                     listing="complete", observations=absent[start : start + OBSERVATIONS_PER_COMMIT]
                 )
+            # Each copy the listing did not name is reported, or its retirement held.
+            self._absence_checked = True
         return "complete"
 
     async def _locate(self, unnamed: set[str]) -> None:
         """Drop from `unnamed` each id that a listed document without a put lives at,
-        asking the mover about one document at a time until no id is left. Raises
-        `_Spent` at the turn's deadline: each question is a request to the upstream, and
-        their number follows the listing, not what the turn stores."""
+        asking the mover about one document at a time until no id is left. A document
+        the limit kept out that lives at such an id counts `over_cap_moved`: the copy
+        there stays as it was made. Raises `_Spent` at the turn's deadline: each question
+        is a request to the upstream, and their number follows the listing, not what the
+        turn stores."""
         mover = self._mover
         if mover is None:
             return
-        for listed in self._unlocated:
+        for listed, unsent in self._unlocated:
             if not unnamed:
                 return
             if self._now() >= self._deadline:
@@ -874,8 +1069,10 @@ class _Turn:
                     if e.code not in _ONE_DOCUMENT:
                         raise
                     moved = mover.moved_to(listed)
-            if moved:
+            if moved in unnamed:
                 unnamed.discard(moved)
+                if unsent == "over_cap":
+                    self._counts["over_cap_moved"] += 1
 
     @contextlib.contextmanager
     def _bound(self) -> Iterator[None]:
@@ -912,17 +1109,19 @@ class _Turn:
         at = _epoch(held.access_checked_at)
         return at is None or self._wall() - at >= self._refresh_after_s
 
-    def _count_unsent(self, held: _Copy | None) -> bool:
+    def _count_unsent(self, held: _Copy | None) -> str:
         """Count a document whose stored copy is `held` when the turn sends it no put:
         none after `over_budget`, and none to a new address after `over_cap`. It is
-        counted under the answer that stopped it, and the answer says whether it was."""
+        counted under the answer that stopped it, which is the answer; '' when the turn
+        sends the put."""
         if self._over_budget:
-            self._counts["over_budget"] += 1
-            return True
-        if held is None and self._at_cap:
-            self._counts["over_cap"] += 1
-            return True
-        return False
+            unsent = "over_budget"
+        elif held is None and self._at_cap:
+            unsent = "over_cap"
+        else:
+            return ""
+        self._counts[unsent] += 1
+        return unsent
 
     async def _document(
         self, reader: SourceReader, item: Listed, held: _Copy | None
@@ -931,15 +1130,15 @@ class _Turn:
         observation the copy earned (`gone`, `denied` or '' for none) and the id the
         reader found the document moved to, else ''."""
         counts = self._counts
-        if self._current(held, item.revision):
+        if self._current(held, self._revision(item.revision)):
             counts["unchanged"] += 1
             return "", ""
-        if held is None and self._count_unsent(None):
+        if held is None and (unsent := self._count_unsent(None)):
             # Nothing to compare or retire, and its put would not be sent. A mover's
             # document may live at another id, which a full listing asks for if a copy
             # there is unnamed.
             if self._mover is not None:
-                self._unlocated.append(item.id)
+                self._unlocated.append((item.id, unsent))
             return "", ""
         if self._puts >= self._limits.documents_per_turn or self._now() >= self._deadline:
             raise _Spent
@@ -955,6 +1154,10 @@ class _Turn:
             if e.code == "too_large":
                 counts["too_large"] += 1
                 return "", moved
+            if e.code == "profile_refused":
+                # Nothing of the record leaves: the copy it holds stays as it is.
+                self._profile_refused += 1
+                return "", moved
             if held and e.code == "protocol":
                 # A fetch that found nothing fails as any unreadable answer does; only
                 # the reader's own removal check says the document is gone.
@@ -963,6 +1166,11 @@ class _Turn:
                     return "gone", moved
             counts["failed"] += 1
             return ("denied" if held and e.code == "denied" else ""), moved
+        if self._profiled is not None:
+            if document.fields_digest != self._profiled.fields_digest:
+                self._profile_refused += 1
+                return "", ""
+            document = dataclasses.replace(document, revision=self._revision(document.revision))
         if document.id == item.id:
             await self._put(document, held)
             return "", ""
@@ -977,7 +1185,11 @@ class _Turn:
         at_moved = None
         if 0 < len(document.id) <= _ID_CHARS:
             at_moved = (await self._stored([document.id])).get(document.id)
+        capped = counts["over_cap"]
         stored = await self._put(document, at_moved)
+        if held and counts["over_cap"] > capped:
+            # The limit kept the move out: the copy at the listed id stays as it was made.
+            counts["over_cap_moved"] += 1
         return ("gone" if held and stored else ""), document.id
 
     async def _put(self, document: SyncDocument, held: _Copy | None) -> bool:
@@ -996,7 +1208,7 @@ class _Turn:
         try:
             arguments = {
                 **self._scope(),
-                **_upload(
+                **upload(
                     document, with_access=self._mirrored and self._lists, with_dates=self._dates
                 ),
             }
@@ -1038,7 +1250,7 @@ class _Turn:
         return status in _PUT_HELD
 
 
-def _upload(document: SyncDocument, *, with_access: bool, with_dates: bool) -> dict[str, Any]:
+def upload(document: SyncDocument, *, with_access: bool, with_dates: bool) -> dict[str, Any]:
     """The put op's arguments for `document`, less the turn's own; with `with_access`,
     its access list when it has one, and with `with_dates` its creation time and author
     when it has them."""

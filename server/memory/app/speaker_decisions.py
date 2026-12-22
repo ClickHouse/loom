@@ -260,8 +260,8 @@ async def residue(org: str, keys: Sequence[MemoryKey]) -> dict[str, int]:
     (every version), `loom.memory_versions` and `loom.decision_reviews`
     (`decisions:<table>`), edges not yet written deleted (`decisions:loom.decision_sources`)
     and, under the Postgres authority, its heads and revisions
-    (`decisions:pg:memory_current`, `decisions:pg:memory_journal`,
-    `decisions:pg:memory_revisions`). A key with nothing left counts nothing."""
+    (`decisions:pg:memory_current`, `decisions:pg:memory_journal`). A key with nothing left
+    counts nothing."""
     wanted = sorted(set(keys))
     by_ns: dict[str, list[str]] = defaultdict(list)
     for k in wanted:
@@ -283,6 +283,16 @@ async def residue(org: str, keys: Sequence[MemoryKey]) -> dict[str, int]:
             for table, n in (await pg_memory.key_rows_left(identities)).items():
                 out[f"decisions:pg:{table}"] += n
     return {t: n for t, n in out.items() if n}
+
+
+async def read_back(org: str, doc_namespace: str, uris: Sequence[str]) -> list[MemoryKey]:
+    """The decisions read back from the change descriptions `uris` cite (`pr_citation`) in
+    `doc_namespace`, in any namespace, while an edge serves them: a person erasure purges
+    those of the changes the person authored."""
+    if not uris:
+        return []
+    edges = await store.edges_of_documents(org, doc_namespace, uris)
+    return sorted({e.key for e in edges if e.state in _SERVED_EDGES})
 
 
 async def edge_clock() -> datetime:

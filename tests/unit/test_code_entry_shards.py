@@ -201,10 +201,12 @@ async def test_an_operator_tier_run_in_a_workers_pod_runs_every_entry(
     assert rows.sent == []
 
 
-def test_the_code_workers_that_read_an_entrys_mirror_are_sharded() -> None:
+def test_the_sharded_workers_read_an_entrys_mirror_or_claim_a_shard_groups_jobs() -> None:
     from server.workers.registry import _WORKERS
 
     assert {w.name for w in _WORKERS if w.sharded} == {
+        "code_paths_apply",  # claims the `code_paths` jobs of its shard group's namespaces
+        "ontology_code_refs",
         "code_ingest",
         "code_scip_delta",
         "code_scip_ts_delta",

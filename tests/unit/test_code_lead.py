@@ -1042,6 +1042,7 @@ def _recorder(seen: list[dict[str, Any]]) -> Any:
         shape=lead.LEAD_SHAPE,
         reserve=lead.RESERVE_S,
         pin=None,
+        across=None,
     ):
         seen.append(
             {
@@ -1922,6 +1923,7 @@ def _grep(monkeypatch, **fields: Any) -> tuple[Any, list[dict[str, Any]], str]:
         with (
             patch.object(grep, "CodeRepo", return_value=CodeRepo(_CH())),
             patch.object(grep, "index_as_of", new=_empty),
+            patch("server.code.app.common.index_as_of", new=_empty),
             patch.object(grep, "definitions_for", new=bodies),
         ):
             out = await grep.handle_code_grep(

@@ -15,10 +15,13 @@ import asyncio
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from typing import Any, Literal
 
 from server.clients import upstream_draw
 from server.clients._checked_access import CheckedAccess, Credential
+from server.core.errors import BadConfigError
+from server.knowledge.domain import recording_scope
 from server.knowledge.domain import slack as slack_domain
 from server.knowledge.domain.sources import (
     SAMPLE_ITEMS,
@@ -31,8 +34,13 @@ from server.settings import settings
 
 # Titles a probe returns, at most.
 SAMPLE_TITLES = 5
-# Concurrent conversations.info calls of one slack probe.
+# Concurrent conversations.info calls of one slack probe, and user lookups of a recording
+# probe.
 _PROBE_AT_ONCE = 8  # not a setting: a bound on one probe's requests at once
+# The users a recording probe looks up, the first named.
+PROBE_USERS = 20  # not a setting: three rounds of lookups within the probe's time bound
+# The documents a probe counts, at most.
+PROBE_DOCUMENTS = 1000  # not a setting: the probe's listing bound
 # The optional scopes a slack token needs to name members and match them by email.
 _PARTICIPANT_SCOPES = ("users:read", "users:read.email")
 
@@ -69,6 +77,12 @@ class Probe:
     # the token reads past meetings' participants, else `unavailable` with the scope.
     participants: Literal["", "available", "unavailable"] = ""
     missing_scope: str = ""
+    # Recording read by scope: the people whose meetings it reads, exclusions removed;
+    # None otherwise.
+    users: int | None = None
+    # Recording read by scope: the index in `config.users` of the first person looked up
+    # whom the store does not know; None when it knows each (`unknown_user_refusal`).
+    unknown_user: int | None = None
 
 
 class SourceUnreachable(Exception):
@@ -318,8 +332,16 @@ async def _probe_recording(
     if not isinstance(credential, str):
         raise CredentialRefused("a recording source requires its shared credential")
     try:
-        session = await source_sync_recording.open_session(config["provider"], credential)
-        found, lost = await source_sync_recording.list_recordings(session, config["ids"])
+        # A stored provider this build no longer reads is refused by name before any request.
+        session = await source_sync_recording.open_session(str(config.get("provider")), credential)
+        rs = recording_scope.parse(config)[0]
+        read = recording_scope.first_named(config, rs)
+        unknown = None
+        if rs.scope == "ids":
+            found, lost = await source_sync_recording.list_recordings(session, list(rs.ids))
+        else:
+            unknown = await _look_up(session.token, read[:PROBE_USERS])
+            found, lost = await _probe_users(session.token, read, rs.backfill_days), []
     except recording.CredentialRefused as e:
         raise CredentialRefused(str(e)) from None
     except recording.VendorError as e:
@@ -331,11 +353,71 @@ async def _probe_recording(
     # From the token's scopes: no request reads a participant.
     people = source_sync_recording.participants_state(session)
     return Probe(
-        documents=min(len(found), 1000),
+        documents=min(len(found), PROBE_DOCUMENTS),
         sample=titles,
-        more=len(found) > 1000,
+        more=len(found) > PROBE_DOCUMENTS,
         participants=people.state,
         missing_scope=people.missing_scope,
+        users=len(read) if rs.scope != "ids" else None,
+        unknown_user=unknown,
+    )
+
+
+async def _look_up(token: str, looked: list[tuple[int, str]]) -> int | None:
+    """The index in `config.users` of the first of `looked` whom the store does not know,
+    None when it knows each: every one looked up, _PROBE_AT_ONCE at a time."""
+    from server.clients import recording
+
+    gate = asyncio.Semaphore(_PROBE_AT_ONCE)
+
+    async def known(user: str) -> bool:
+        async with gate:
+            return await recording.get_user(token, user) is not None
+
+    try:
+        with upstream_draw.step(batch=len(looked)):
+            async with asyncio.TaskGroup() as group:
+                lookups = [group.create_task(known(u)) for _, u in looked]
+    except ExceptionGroup as failed:
+        raise failed.exceptions[0] from None
+    return next((n for (n, _), t in zip(looked, lookups, strict=True) if not t.result()), None)
+
+
+async def _probe_users(
+    token: str, read: list[tuple[int, str]], backfill_days: int
+) -> list[dict[str, Any]]:
+    """The listing items of the newest window of the first of the users a scope reads
+    (`recording_scope.first_named`)."""
+    from server.clients import recording
+    from server.knowledge.app.recording_discovery import listing_entry
+
+    if not read:
+        return []
+    window = recording_scope.plan_windows(datetime.now(UTC), backfill_days)[0]
+    pages = -(-PROBE_DOCUMENTS // recording.RECORDINGS_PAGE) + 1
+    try:
+        listing = await recording.user_recordings(
+            token, read[0][1], start=window[0], end=window[1], max_pages=pages
+        )
+    except recording.UserGone:
+        return []  # unknown to the store: each sync pass counts the user
+    except recording.PageTokenExpired:
+        raise SourceUnreachable("the store refused a page token; retry") from None
+    return [f for e in listing.meetings if (f := listing_entry(e, user_key="")) is not None]
+
+
+def unknown_user_refusal(found: Probe) -> BadConfigError | None:
+    """The refusal of a probe that found a person the store does not know, naming their
+    index in `config.users`, never their value; None when it found none. An add and an
+    update refuse with it, and a check answers it as unreachable. A rotation goes on: the
+    walk counts such a person (`users_gone`), who must not hold back the credential that
+    replaces a revoked one."""
+    if found.unknown_user is None:
+        return None
+    return BadConfigError(
+        f"config.users[{found.unknown_user}] is not a user of this account",
+        reason="unknown_user",
+        index=found.unknown_user,
     )
 
 
@@ -357,17 +439,19 @@ def _slack_refusal(e: Exception) -> Exception:
     return e
 
 
-async def _slack_status(token: str, channel: str) -> tuple[str, str]:
+async def _slack_status(token: str, channel: str, *, private: bool) -> tuple[str, str]:
     """One channel's name and status; a channel Slack does not show the app, or shows
-    only as a private one, is a status, never a refusal."""
+    only as a private one, is a status, never a refusal. `private`: the source reads
+    private channels, whose token holds their scopes; Slack answers a private channel the
+    app is not in as one that does not exist, so there that answer asks for the app."""
     from server.clients import slack
 
     try:
         info = await slack.channel_info(token, channel)
     except slack.ChannelNotFound:
-        return "", "channel_not_found"
+        return "", "not_in_channel" if private else "channel_not_found"
     except slack.MissingScope as e:
-        if not e.needed.startswith("groups:"):
+        if private or not e.needed.startswith("groups:"):
             raise
         return "", "channel_private"
     status = slack_domain.channel_status(
@@ -375,13 +459,21 @@ async def _slack_status(token: str, channel: str) -> tuple[str, str]:
         external=info.is_external,
         archived=info.is_archived,
         member=info.is_member,
+        private_source=private,
+        mpim=info.is_mpim,
     )
     return info.name, status
 
 
 async def _probe_slack(
-    items: list[dict[str, Any]], config: dict[str, Any], credential: Credential
+    items: list[dict[str, Any]],
+    config: dict[str, Any],
+    credential: Credential,
+    *,
+    private: bool = False,
 ) -> Probe:
+    """A slack source's probe; `private`: a source of private channels, whose token's
+    private scopes are checked, and its channels as private ones."""
     from server.clients import slack
 
     if not isinstance(credential, str):
@@ -390,11 +482,11 @@ async def _probe_slack(
 
     async def status_of(channel: str) -> tuple[str, str]:
         async with gate:
-            return await _slack_status(token, channel)
+            return await _slack_status(token, channel, private=private)
 
     try:
         token = slack.parse_credential(credential)
-        auth = await slack.auth_test(token)
+        auth = await slack.auth_test(token, private=private)
         team = str(config.get("team_id") or "")
         if team and team != auth.team_id:
             raise CredentialRefused(
@@ -443,14 +535,20 @@ async def probe(
     credential: Credential,
     *,
     items: list[dict[str, Any]],
+    private: bool = False,
 ) -> Probe:
     """The kind's probe of `items`, with the options `config` holds (`include`, a
     recording's provider and ids), bounded by LOOM_KNOWLEDGE_SOURCE_PROBE_TIMEOUT_S as a
-    whole, its waits for the upstream budget included."""
+    whole, its waits for the upstream budget included. `private`: a slack source of
+    private channels (`_probe_slack`); no other kind takes it."""
+    if private and kind != "slack":
+        raise ValueError(f"a {kind} source has no private channels to probe")
     limit = float(settings.knowledge_source_probe_timeout_s)
     try:
         async with asyncio.timeout(limit):
             with upstream_draw.step(deadline=time.monotonic() + limit):
+                if private:
+                    return await _probe_slack(items, config, credential, private=True)
                 return await PROBES[kind](items, config, credential)
     except TimeoutError:
         raise SourceUnreachable(f"the source did not answer within {limit:g} s") from None
@@ -494,4 +592,5 @@ __all__ = [
     "probe",
     "resolve",
     "sample",
+    "unknown_user_refusal",
 ]
