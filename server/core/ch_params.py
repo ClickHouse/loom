@@ -166,18 +166,12 @@ def has_one_of[T](
     return _joined(terms, "OR"), params
 
 
-def fits_field(value: str, *, limit: int = FIELD_BYTES) -> bool:
-    """Whether one parameter of at most `limit` bytes carries the string `value`, as the
-    driver renders it."""
-    return _utf8_len(format_bind_value(value)) <= limit
-
-
 def text(value: str, name: str, *, limit: int = FIELD_BYTES) -> tuple[str, dict[str, str]]:
     """SQL for the string `value`, and its parameters: `{name:String}` when it fits one
     form field, else `concat({name_0:String}, {name_1:String}, ...)` over parts that each
     render within `limit` bytes. A part ends between two characters, and concat joins the
     parts back byte for byte."""
-    if fits_field(value, limit=limit):
+    if _utf8_len(format_bind_value(value)) <= limit:
         return f"{{{name}:String}}", {name: value}
     parts: list[str] = []
     start = 0

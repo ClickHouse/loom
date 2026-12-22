@@ -24,7 +24,7 @@ from typing import Any, Final
 
 from server.auth import authz, consent, machines, org_view
 from server.auth.context import caller_org, current_auth
-from server.core import admission
+from server.core import admission, pg
 from server.core.datetimes import as_aware_utc, utc_now
 from server.core.errors import AuthInsufficientError, ValidationError
 from server.core.sealed_columns import (
@@ -581,8 +581,8 @@ def _cursor(
 ) -> tuple[int, rules.Cursor] | None:
     """The cursor sent, with the position of its row source in `sources`; 422 for text no
     cursor is, for a cursor of another list or of a row source this build does not read,
-    and for a key of another length than its row source's or one its statement cannot
-    bind. Its JSON's parsed size is reserved before it is parsed."""
+    and for a key of another length than its row source's or one Postgres cannot hold.
+    Its JSON's parsed size is reserved before it is parsed."""
     if input.cursor is None:
         return None
     try:
@@ -597,9 +597,9 @@ def _cursor(
     source = sources[at]
     if len(cursor.key) != source.key_len:
         raise ValidationError(_NOT_A_CURSOR)
-    # A key element one ClickHouse parameter cannot carry fails the statement that reads
-    # past it, so no page resumes there: 422, not that statement's error.
-    if source.registry is not None and not store.after_fits(source.registry, cursor.key):
+    # Postgres refuses an argument holding a NUL or a lone surrogate, which no stored key
+    # holds: 422, not the statement's refusal.
+    if source.registry is not None and source.registry.on_pg and pg.unstorable(cursor.key):
         raise ValidationError(_NOT_A_CURSOR)
     return at, cursor
 

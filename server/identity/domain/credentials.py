@@ -13,7 +13,6 @@ that cannot be told holds no namespace (docs/features/credentials.md).
 from __future__ import annotations
 
 import base64
-import binascii
 import hashlib
 import json
 from collections.abc import Callable, Mapping, Sequence
@@ -250,7 +249,7 @@ def cursor_json(text: str) -> bytes:
     `decode_cursor` parses it; ValueError for text that is not base64."""
     try:
         return base64.urlsafe_b64decode(text + "=" * (-len(text) % 4))
-    except (binascii.Error, ValueError) as e:
+    except ValueError as e:  # binascii.Error, or a character past ASCII
         raise ValueError("not a cursor") from e
 
 
