@@ -4521,6 +4521,11 @@ fn knowledge_search() {
         "knowledge.search:applied"
     );
     assert_eq!(
+        encoded["dedupe_collapsed"],
+        serde_json::from_str::<serde_json::Value>("{}").unwrap(),
+        "knowledge.search:dedupe_collapsed"
+    );
+    assert_eq!(
         encoded["abstain_code"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.search:abstain_code"
@@ -10031,6 +10036,16 @@ fn assistant_ask() {
         encoded["unknown_names"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "assistant.ask:unknown_names"
+    );
+    assert_eq!(
+        encoded["searched"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "assistant.ask:searched"
+    );
+    assert_eq!(
+        encoded["coverage"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "assistant.ask:coverage"
     );
 }
 #[test]

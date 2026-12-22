@@ -1,0 +1,58 @@
+"""An answer's facts on its ledger row: counts, states and codes, never text.
+
+The facts ride the answer's request work bag (`RequestWork.answer_facts`), which the
+ledger flattens onto the row as `out_<key>` (`event_args.request_work_columns`): the op
+transport's row and the chat route's row each write with that bag current, so both carry
+them, whatever the request body held. A mirrored answer's row is marked and keeps none of
+them (`event_args.marked_request_args`).
+"""
+
+from __future__ import annotations
+
+import logging
+from collections.abc import Sequence
+from typing import TYPE_CHECKING, TypedDict, Unpack
+
+from server.core.read_envelope import Coverage
+from server.core.request_work import RequestWork
+from server.observability.event_args import RESULT_PREFIX, coverage_columns
+
+if TYPE_CHECKING:
+    from server.assistant.app.agent import State
+
+log = logging.getLogger(__name__)
+
+
+class AnswerFacts(TypedDict, total=False):
+    """What an answer reports that its facts count: what its searches covered."""
+
+    searched: Sequence[str]
+    coverage: Coverage | None
+
+
+def facts(state: State | None, **answer: Unpack[AnswerFacts]) -> dict[str, str]:
+    """The ledger facts of an answer whose agent state is `state` (None for a request
+    that ran none) and which reported `answer`: with `searched`, `searched_count`, how many
+    distinct sets of search filters it used, and with a coverage block, `coverage_complete`
+    and `coverage_legs` as a search's own row has them (`event_args.coverage_columns`):
+    leg states and reasons, never a source's name."""
+    out: dict[str, str] = {}
+    if (searched := answer.get("searched")) is not None:
+        out["searched_count"] = str(len(searched))
+    if (coverage := answer.get("coverage")) is not None:
+        columns = coverage_columns({"coverage": coverage.model_dump(mode="json")})
+        out |= {key.removeprefix(RESULT_PREFIX): value for key, value in columns.items()}
+    return out
+
+
+def record(work: RequestWork | None, state: State | None, **answer: Unpack[AnswerFacts]) -> None:
+    """Add the answer's `facts` to `work`, its request work bag; nothing without one."""
+    if work is None:
+        return
+    try:
+        work.answer_facts.update(facts(state, **answer))
+    except Exception as e:  # noqa: BLE001 — a ledger fact must not fail an answer
+        log.debug("assistant ledger facts not recorded: %s", type(e).__name__)
+
+
+__all__ = ["AnswerFacts", "facts", "record"]

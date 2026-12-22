@@ -76,6 +76,7 @@ from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import READ_SCOPE_KEY, stored_read_scope
 from server.knowledge.api.models_conversations import _ConversationHit
 from server.knowledge.api.models_knowledge import KnowledgeSearchInput, KnowledgeSearchOutput
+from server.knowledge.app import hit_copies
 from server.knowledge.app.conversations import read_turns_around
 from server.knowledge.app.session_search import excerpt_needles
 from server.knowledge.domain.search_order import Order
@@ -150,6 +151,8 @@ class ParkedRef(TypedDict, total=False):
     ranked_by: str  # knowledge: what ordered the hit in a ranked answer
     siblings_folded: int  # knowledge: the chunks of its section folded into the hit
     glossary_name: str  # knowledge: the definition's name that brought the hit in
+    alternates: list[ParkedRef]  # knowledge: the refs of the copies folded into the hit
+    why: str  # knowledge: why an alternate folded into its hit
     item: str  # conversations: the turn's ref; tracker: the record's number
     msg: str  # conversations: the turn's msg_id ('' for evidence)
     kind: str  # tracker: issue or pr
@@ -329,7 +332,21 @@ def _ref_of(section: str, hit: Any, input: BaseModel, book: RefBook | None) -> P
     ref = ParkedRef(**noted)
     if section == "knowledge":
         ref.update(_shown(hit))
+        if alternates := _parked_alternates(hit, book):
+            ref["alternates"] = alternates
     return ref
+
+
+def _parked_alternates(hit: Any, book: RefBook | None) -> list[ParkedRef]:
+    """The refs of a document hit's `alternates`, each with why it folded, which a page
+    reads again with the hit under the caller's access then; one the book holds no ref of
+    is left out."""
+    out: list[ParkedRef] = []
+    for alt in _field(hit, "alternates") or ():
+        noted = book.notes.get(("knowledge", _field(alt, "ref"))) if book is not None else None
+        if noted is not None:
+            out.append(ParkedRef(**noted, why=str(_field(alt, "why"))))
+    return out
 
 
 def _shown(hit: Any) -> ParkedRef:
@@ -670,12 +687,12 @@ def _unread_leg(op: str, section: str, error: Exception) -> LegCoverage:
 
 def _namespaces(asked: Asked, refs: Sequence[ParkedRef]) -> dict[str, list[str]]:
     """The namespaces a page of `refs` reads, by org: the one the search addressed and
-    each a ref was served in, in the request's org; a tracker record's in the org it was
-    read in."""
+    each a ref or a document hit's alternate was served in, in the request's org; a
+    tracker record's in the org it was read in."""
     named: dict[str, set[str]] = {asked.org: {asked.namespace}}
-    for ref in refs:
-        namespace = ref.get("ns") or (ref.get("row") or {}).get("namespace") or ""
-        named.setdefault(str(ref.get("org") or asked.org), set()).add(str(namespace))
+    for one in (each for ref in refs for each in (ref, *(ref.get("alternates") or ()))):
+        namespace = one.get("ns") or (one.get("row") or {}).get("namespace") or ""
+        named.setdefault(str(one.get("org") or asked.org), set()).add(str(namespace))
     return {at: sorted(namespaces - {""}) for at, namespaces in named.items()}
 
 
@@ -838,14 +855,18 @@ def _page_sections(input: SearchInput, answer: PageAnswer) -> dict[str, Any]:
     from server.knowledge.app import parked_reads
 
     memory, documents = answer.hits("memory"), answer.hits("knowledge")
+    results = [hit.model_dump() for hit in documents]
+    knowledge: dict[str, Any] = {
+        "results": results,
+        "code_note": parked_reads.served_note(documents),
+    }
+    if folded := hit_copies.dumped_folds(results):
+        knowledge["dedupe_collapsed"] = folded
     sections: dict[str, Any] = {
         "memory": memory_section(
             parked_rows_output(memory).model_dump(), input.query, input.namespace
         ),
-        "knowledge": {
-            "results": [hit.model_dump() for hit in documents],
-            "code_note": parked_reads.served_note(documents),
-        },
+        "knowledge": knowledge,
         "profile": {},
         "conversations": {"results": answer.hits("conversations")},
     }
@@ -978,10 +999,15 @@ async def _listed_on(asked: SearchInput, answer: PageAnswer, note: RecentNote) -
 
 def _joined(served: dict[str, Any], listed: dict[str, Any]) -> dict[str, Any]:
     """The knowledge section of a listing's page: the hits its refs served (`served`),
-    then those the section `listed` past the cursor, with the section's other fields."""
+    then those the section `listed` past the cursor, with the section's other fields and
+    the copies folded into them all."""
     joined = {**listed, "results": [*served["results"], *(listed.get("results") or [])]}
     if served["results"] and not listed.get("code_note"):
         joined["code_note"] = served.get("code_note", "")
+    if folded := hit_copies.dumped_folds(joined["results"]):
+        joined["dedupe_collapsed"] = folded
+    else:
+        joined.pop("dedupe_collapsed", None)
     return joined
 
 
