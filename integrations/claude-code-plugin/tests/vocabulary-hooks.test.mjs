@@ -369,7 +369,7 @@ test("a complete manifest never asks namespace.try_ontology, a cut one does", as
 for (const [name, answer] of [
   ["an answer of no entries", { matched: [], text: "", entries: 0 }],
   ["a server without the op", reply(404, { error: "not found" })],
-  ["a refused token", REVOKED],
+  ["a revoked token", REVOKED],
   ["a token without the role", FORBIDDEN],
 ]) {
   test(`${name} removes the stub`, async (t) => {
