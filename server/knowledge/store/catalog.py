@@ -1402,7 +1402,7 @@ async def search_index(
     least `floor` to `query_vector`; with `sources`, only the lines of those source ids.
     Each with `similarity` (0 for a line of another model or width), `lexical` (how many
     of `terms` it holds) and `exact`. FINAL and `NOT removed` together, so a tombstone
-    hides its card. The floor and the exact test filter in an outer query, so no filter
+    hides its card. The `floor` and `exact` filters sit in an outer query, so no filter
     reads an alias its own SELECT defines (`tests/unit/test_sql_alias_shadow.py`)."""
     dim = len(query_vector)
     return await (ch or _default_client()).query_all(
