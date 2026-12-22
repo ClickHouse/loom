@@ -1488,6 +1488,9 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         # A vocabulary term's refs are listed either way; this picks whether a ref whose
         # code could not be found reads unresolved, which only an admin is told.
         ("server/identity/app/namespace_ontology.py", "handle_namespace_list_ontology", never),
+        # The vocabulary a pack or a try delivers is served either way; this picks whether
+        # a pack reports its count of possibly stale entries, which only an admin is told.
+        ("server/identity/app/vocabulary.py", "reader_view", never),
         # The restricted namespaces a platform admin's diagnostic leaves out of a listing
         # the caller did not scope; an unread restricted set answers a 503.
         ("server/insights/app/admin_routes.py", "hidden_namespaces", never),

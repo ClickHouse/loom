@@ -133,7 +133,7 @@ The Claude Code and Codex plugins tell each agent context a term once, with a se
 - A subagent's task is matched by the server: in its recall's pack, or by `namespace.try_ontology` when `prompt_recall` is off.
 - A read or an edit of a file a term's code ref points at tells the agent that term, at most three a file, with no request.
 
-A compaction forgets what was told. The `vocabulary` install option and `prompt_context` turn delivery off (`LOOM_VOCABULARY=off` for one session; under Codex, `"vocabulary": false` in `~/.loom/config.json`). An admin's session start also lists, under "needs attention", the terms that may no longer match the code, with a link to Structure's possibly stale filter.
+A compaction forgets what was told. A session whose token Loom refuses for the namespace gets no term until its next start, even if access is granted during the session. The `vocabulary` install option and `prompt_context` turn delivery off (`LOOM_VOCABULARY=off` for one session; under Codex, `"vocabulary": false` in `~/.loom/config.json`). An admin's session start also lists, under "needs attention", the terms that may no longer match the code, with a link to Structure's possibly stale filter.
 
 A term the plugin matched on the machine, with no request, is not reported to Loom: the dashboard's Runs and Recall do not list it, so a prompt they show nothing for may still have been told terms. [Try a prompt](#try-a-prompt) (`loom ontology try`) shows what a prompt delivers.
 

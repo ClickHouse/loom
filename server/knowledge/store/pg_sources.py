@@ -685,8 +685,9 @@ async def mirrored_registrations(org: str, namespaces: Sequence[str]) -> list[di
 
 def _served(scope: str, *, mirrored_slack: bool = False) -> str:
     """The org's sources every reader of their namespace sees, each with its sync head
-    (`sources._served_states`): the registry's filters, `scope` and the namespace
-    heads, inside. `mirrored_slack` also admits a shared mirrored Slack source."""
+    (`sources._SERVED_STATES`, `_WAITING_STATES`): the registry's filters, `scope` and
+    the namespace heads, inside. `mirrored_slack` also admits a shared mirrored Slack
+    source."""
     slack = (
         f" OR (access = '{MIRRORED_ACCESS}' AND source_kind = 'slack')" if mirrored_slack else ""
     )
