@@ -10,13 +10,14 @@ private channels, and past INDEX_LINES_MAX lines a namespace's items get none ei
 every card keeping its own. A refresh writes what changed: a line stored
 with the same text, model and width is not embedded again, a text another card of the
 namespace already embedded reuses that vector, and a card no longer listed gets a
-tombstone, purged TOMBSTONE_KEEP_DAYS later. It runs under the namespace's
-index lease, after a card's text changes and a source is added or removed, and in the
-governance passes, which take the namespace refreshed longest ago first by the marker row
-each refresh writes (`catalog_store.index_marker`) and turn every line of an inactive
-namespace into a tombstone; one that fails or runs out of time keeps the lines it has, and
-the next goes on. Nothing is written until every live replica runs the index table's migration, so
-every build that erases a namespace deletes its lines.
+tombstone, purged TOMBSTONE_KEEP_DAYS later. It runs under the namespace's index lease,
+after a card's text or contract changes and a source is added or removed, and in the
+governance passes, which take each due namespace (`catalog_leg.index_due`) refreshed
+longest ago first by the marker row each refresh writes with the second it started
+(`catalog_store.index_marker`), and turn every line of an inactive namespace into a
+tombstone. One that fails or runs out of time keeps the lines it has and marks itself
+incomplete, and the next pass goes on. Nothing is written until every live replica runs
+the index table's migration, so every build that erases a namespace deletes its lines.
 
 The section admits a line whose card the query names exactly (its name or key is the
 whole query, or a source card's is one of its words) or whose cosine similarity to the
@@ -39,7 +40,7 @@ from collections import defaultdict
 from collections.abc import AsyncIterator, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any
 
 from server.auth import machines
@@ -433,11 +434,16 @@ async def _refresh(org: str, namespace: str, stop_at: float, *, retired: bool) -
     """Tombstones first, then the purge of old ones, then each changed line (`_embed`),
     then the namespace's marker (`_mark`): written again whether the lines changed, the
     embedding ran out of time or a read or an embed failed, so the next pass takes the
-    namespaces refreshed longest ago first and one that keeps failing waits its turn."""
+    namespaces refreshed longest ago first. A refresh that raised, stopped embedding at
+    `stop_at` or left tombstones past their keep marks itself incomplete, and the next
+    pass takes the namespace again (`catalog_leg.index_due`)."""
     have, marked = await catalog_store.read_index(org, namespace)
+    # The marker's time: when the refresh started, to the second, so a registry write while
+    # it reads the cards is no older than the marker and the lane takes the namespace again.
+    started = utc_now().replace(microsecond=0)
     # Whether the index keeps a row of the namespace besides its marker. A failed attempt
     # writes the marker, which records it, so it holds until the refresh knows.
-    held = True
+    held, complete = True, False
     try:
         lines = [] if retired else (await catalog.index_lines(org, namespace))[:INDEX_LINES_MAX]
         want = {(line.card_type, line.card_key): line for line in lines}
@@ -456,18 +462,22 @@ async def _refresh(org: str, namespace: str, stop_at: float, *, retired: bool) -
         with governance_journal.not_journalled("knowledge.catalog_index_purge"):
             await catalog_store.purge_index_tombstones(org, namespace, purged, cutoff=cutoff)
         held = bool(want) or bool(have.keys() - set(purged))
-        await _embed(org, namespace, want, have, stop_at)
+        embedded = await _embed(org, namespace, want, have, stop_at)
+        complete = embedded and len(old) <= PURGE_KEYS_MAX
     finally:
-        await _mark(org, namespace, held=held, marked=marked)
+        await _mark(org, namespace, held=held, marked=marked, at=started, complete=complete)
 
 
-async def _mark(org: str, namespace: str, *, held: bool, marked: bool) -> None:
-    """The namespace's marker written with the refresh's time while its index `held` a
+async def _mark(
+    org: str, namespace: str, *, held: bool, marked: bool, at: datetime, complete: bool
+) -> None:
+    """The namespace's marker written at `at`, `complete` or not, while its index `held` a
     line or a tombstone, or the refresh failed, else purged when it is `marked`: a
     namespace whose index holds no row leaves the lane, unless an active source of it
     lists it there."""
     if held:
-        await catalog_store.write_index([catalog_store.index_marker(org, namespace)])
+        marker = catalog_store.index_marker(org, namespace, at=at, complete=complete)
+        await catalog_store.write_index([marker])
         return
     if not marked:
         return
@@ -483,12 +493,12 @@ async def _embed(
     want: Mapping[tuple[IndexCardType, str], catalog.IndexLine],
     have: Mapping[tuple[str, str], IndexEntry],
     stop_at: float,
-) -> None:
+) -> bool:
     """Each changed line of `want`: those whose text has a stored vector, then the rest,
     one embed call and one write per INDEX_EMBED_BATCH texts, none started past
-    `stop_at`."""
+    `stop_at`. False when it stopped there with lines left."""
     if not want:
-        return
+        return True
     embedder = get_embedder()
     # The width the model emits, probed once in a process that did not at boot: the
     # configured one may be stale, and a line stored at another width is embedded again.
@@ -498,7 +508,7 @@ async def _embed(
         if not _stored(have.get(key), line, model, dim):
             by_text[line.line].append(line)
     if not by_text:
-        return
+        return True
     shas = {text: sha256_text(text) for text in by_text}
     stored = await catalog_store.vectors_by_line(
         org, namespace, model=model, dim=dim, shas=list(shas.values())
@@ -507,9 +517,10 @@ async def _embed(
     await _write(org, namespace, by_text, reused, model)
     for batch in itertools.batched([t for t in by_text if t not in reused], INDEX_EMBED_BATCH):
         if time.monotonic() >= stop_at:
-            return
+            return False
         vectors = await embedder.embed_many(list(batch))
         await _write(org, namespace, by_text, dict(zip(batch, vectors, strict=True)), model)
+    return True
 
 
 async def _write(

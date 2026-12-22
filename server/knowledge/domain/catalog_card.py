@@ -627,10 +627,14 @@ CARD_URI_SCHEME = "catalog://"
 IndexCardType = Literal["source", "item"]
 INDEX_CARD_TYPES: tuple[IndexCardType, ...] = get_args(IndexCardType)
 # The card type of a namespace's marker row in the index, one a namespace under the key
-# '': each refresh writes it again with its time, so the governance pass refreshes the
-# namespace refreshed longest ago first. Written removed, with no line, so no search reads
-# it, and no read takes it as a card; a namespace erasure deletes it with the lines.
+# '': each refresh writes it again with the time it started, which orders the governance
+# pass's index lane and decides when the namespace is next due. Written removed, with no
+# line, so no search reads it, and no read takes it as a card; a namespace erasure deletes
+# it with the lines.
 INDEX_MARKER_TYPE = "refresh"
+# The marker's name when its refresh left work for the next one: it raised, or stopped
+# embedding at its bound, or left tombstones past their keep. The next pass takes it again.
+INDEX_INCOMPLETE = "incomplete"
 # A sentence ends at '.', '!' or '?' before white space, or at a line break.
 _SENTENCE_END_RE = re.compile(r"[.!?](?=\s)|\n")
 

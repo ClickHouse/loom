@@ -10,7 +10,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
@@ -23,10 +23,11 @@ from server.embedding import embedder as embedder_mod
 from server.knowledge.app import catalog, catalog_leg, catalog_section
 from server.knowledge.app.catalog import IndexLine
 from server.knowledge.app.source_governance import PassReads
-from server.knowledge.domain.catalog_card import INDEX_MARKER_TYPE
+from server.knowledge.domain.catalog_card import INDEX_INCOMPLETE, INDEX_MARKER_TYPE
 from server.knowledge.domain.sources import KnowledgeSource
 from server.knowledge.store import catalog as catalog_store
 from server.knowledge.store import sources as source_store
+from server.knowledge.store.catalog import IndexMarker
 from server.settings import settings
 from tests.unit.ch_fake import RecordingCH
 from tests.unit.schema_ddl import column_names
@@ -84,12 +85,11 @@ class _IndexCH(RecordingCH):
             ]
 
     def _namespaces(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        """The newest version of each marker row: the one inserted last."""
         out: dict[tuple[str, str], dict[str, Any]] = {}
         for r in self.stored:
-            got = out.setdefault((r["org"], r["namespace"]), {"marked": False, "refreshed": None})
             if r["card_type"] == params["marker"]:
-                got["marked"] = True
-                got["refreshed"] = max(filter(None, (got["refreshed"], r["written_at"])))
+                out[(r["org"], r["namespace"])] = {"at": r["written_at"], "state": r["name"]}
         return [{"org": o, "namespace": n} | got for (o, n), got in out.items()]
 
     def rows(self) -> list[dict[str, Any]]:
@@ -443,8 +443,9 @@ async def test_a_namespace_whose_cards_cannot_be_read_waits_its_turn(
 ) -> None:
     """Fails when a namespace never indexed whose cards' read fails writes no marker, or
     sends a delete for a marker it does not have: it would come first in every pass's lane,
-    ahead of the namespaces behind it. Once its cards read as none, its marker goes, and a
-    namespace with no row and no line sends nothing but its read."""
+    ahead of the namespaces behind it. Its marker is incomplete, so the next pass takes it
+    again behind those. Once its cards read as none, its marker goes, and a namespace with
+    no row and no line sends nothing but its read."""
     readable = catalog.index_lines
 
     async def unreadable(org: str, namespace: str) -> list[IndexLine]:
@@ -455,7 +456,10 @@ async def test_a_namespace_whose_cards_cannot_be_read_waits_its_turn(
         await _refresh()
     [marker] = world.ch.markers()
     assert world.ch.statements("DELETE FROM") == [] and world.ch.rows() == []
-    assert await catalog_store.indexed_namespaces() == {(ORG, NS): marker["written_at"]}
+    assert marker["name"] == INDEX_INCOMPLETE
+    assert await catalog_store.indexed_namespaces() == {
+        (ORG, NS): IndexMarker(marker["written_at"], complete=False)
+    }
     monkeypatch.setattr(catalog, "index_lines", readable)
     world.lines = []
     world.ch.calls.clear()
@@ -546,6 +550,7 @@ async def test_every_namespace_is_refreshed_within_its_share_of_passes(
     ticked = lambda: NOW + timedelta(seconds=clock[0])  # noqa: E731
     monkeypatch.setattr(catalog_store, "utc_now", ticked)
     monkeypatch.setattr(catalog_leg, "utc_now", ticked)
+    monkeypatch.setattr(catalog_section, "utc_now", ticked)
     monkeypatch.setattr(catalog_leg, "INDEX_REVISIT_S", 0)  # every namespace due each pass
     read_index, visits = catalog_store.read_index, []
 
@@ -566,7 +571,11 @@ async def test_every_namespace_is_refreshed_within_its_share_of_passes(
     monkeypatch.setattr(catalog_store, "read_index", a_second_each)
     monkeypatch.setattr(source_store, "all_active_sources", all_active_sources)
     monkeypatch.setattr(source_store, "inactive_namespaces", inactive_namespaces)
-    world.ch.stored = [_tombstone("chat", 1) | {"namespace": "retired"}]
+    # A namespace erased by a build without the index: its tombstone and its marker stay.
+    world.ch.stored = [
+        _tombstone("chat", 1) | {"namespace": "retired"},
+        dict(catalog_store.index_marker(ORG, "retired", at=NOW - timedelta(days=1), complete=True)),
+    ]
 
     async def one_pass() -> set[str]:
         visits.clear()
@@ -580,3 +589,104 @@ async def test_every_namespace_is_refreshed_within_its_share_of_passes(
     passes = [await one_pass() for _ in range(3 * share)]
     for i in range(len(passes) - share + 1):
         assert set().union(*passes[i : i + share]) == places
+
+
+@dataclass
+class _Lane:
+    """The real index lane over the world's one namespace, on a clock of its own: each
+    pass a minute after the last, with the real INDEX_REVISIT_S."""
+
+    world: _World
+    clock: list[float]
+    source: KnowledgeSource
+
+    async def run(self, seconds: float = 100.0) -> int:
+        """How many times one pass read the namespace's cards."""
+        before = self.world.reads
+        self.clock[0] += 60
+        tally = catalog_leg.Tally()
+        await catalog_leg.index_lane(PassReads(), [], stop_at=self.clock[0] + seconds, tally=tally)
+        return self.world.reads - before
+
+
+@pytest.fixture
+def lane(world: _World, monkeypatch: pytest.MonkeyPatch) -> _Lane:
+    clock = [0.0]
+    ticking = SimpleNamespace(monotonic=lambda: clock[0])
+    monkeypatch.setattr(catalog_leg, "time", ticking)
+    monkeypatch.setattr(catalog_section, "time", ticking)
+    for module in (catalog_store, catalog_leg, catalog_section):
+        monkeypatch.setattr(module, "utc_now", lambda: NOW + timedelta(seconds=clock[0]))
+    source = KnowledgeSource(
+        org=ORG,
+        namespace=NS,
+        name="handbook",
+        kind="gdrive",
+        source_id="id-handbook",
+        updated_at=NOW - timedelta(days=1),
+    )
+    out = _Lane(world, clock, source)
+
+    async def all_active_sources() -> list[KnowledgeSource]:
+        return [out.source]
+
+    async def inactive_namespaces(pairs: Any) -> set[tuple[str, str]]:
+        return set()
+
+    monkeypatch.setattr(source_store, "all_active_sources", all_active_sources)
+    monkeypatch.setattr(source_store, "inactive_namespaces", inactive_namespaces)
+    return out
+
+
+async def test_a_refresh_that_failed_or_stopped_at_its_bound_is_taken_again_next_pass(
+    lane: _Lane, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a refresh that raised, or stopped embedding at the pass's stop time,
+    writes a marker the lane reads as a finished refresh: with the real INDEX_REVISIT_S the
+    namespace would wait an hour with its lines missing. Each is refreshed on the next
+    pass, and once a refresh finishes the passes after it leave the namespace alone."""
+    world = lane.world
+    world.embedder.fails = True
+    assert await lane.run() == 1
+    assert world.ch.markers()[-1]["name"] == INDEX_INCOMPLETE and world.ch.rows() == []
+    world.embedder.fails = False
+    readable = catalog.index_lines
+
+    async def slow(org: str, namespace: str) -> list[IndexLine]:
+        lane.clock[0] += 2  # past the pass's stop time: no embed starts
+        return await readable(org, namespace)
+
+    monkeypatch.setattr(catalog, "index_lines", slow)
+    assert await lane.run(seconds=1) == 1
+    assert world.ch.markers()[-1]["name"] == INDEX_INCOMPLETE and world.ch.rows() == []
+    monkeypatch.setattr(catalog, "index_lines", readable)
+    assert await lane.run() == 1
+    assert world.ch.markers()[-1]["name"] == "" and len(world.ch.rows()) == 2
+    assert await lane.run() == 0
+    assert await lane.run() == 0
+
+
+async def test_a_registry_write_while_a_refresh_reads_the_cards_brings_it_back(
+    lane: _Lane, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the marker holds the time the refresh ended, or its start to the
+    millisecond with a strict comparison: a source edited while the refresh read the cards,
+    which that read may have missed, would wait INDEX_REVISIT_S. The marker holds the
+    second the refresh started, so a write in that second or after brings the namespace
+    back on the next pass, and one before it does not."""
+    lane.clock[0] = 0.7  # the refresh starts 0.7 s into a second
+    readable = catalog.index_lines
+
+    async def edited_meanwhile(org: str, namespace: str) -> list[IndexLine]:
+        lane.source = replace(lane.source, updated_at=NOW + timedelta(seconds=lane.clock[0]))
+        lane.clock[0] += 5  # a slow read
+        return await readable(org, namespace)
+
+    monkeypatch.setattr(catalog, "index_lines", edited_meanwhile)
+    assert await lane.run() == 1
+    started = NOW + timedelta(seconds=60)  # the pass's start, to the second
+    assert lane.world.ch.markers()[-1]["written_at"] == started
+    assert lane.source.updated_at is not None and lane.source.updated_at >= started
+    monkeypatch.setattr(catalog, "index_lines", readable)
+    assert await lane.run() == 1  # the write in its second brings it back
+    assert await lane.run() == 0  # nothing written since that refresh started

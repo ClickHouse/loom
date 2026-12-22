@@ -6,20 +6,22 @@
 -- name comes from its mirror, and nothing of a mirror is written or embedded outside it.
 -- Nor does a channel of a Slack source that reads private channels, which list and
 -- inspect show to the namespace's admins alone.
--- Derived from the registry and the cards, and rebuilt by `catalog_section.refresh_index`,
--- which re-embeds only a line whose text, model or vector width changed and writes a
--- removed card as a tombstone (`removed`, no line, no vector) that it deletes 30 days
--- later; no TTL, since a TTL merge could drop a tombstone's part while an older line stays
--- in another. Written only once every live replica runs this migration, so every build
--- that erases a namespace deletes its rows. Configured names and admin text, no memory
--- content.
+-- Derived from the registry, the cards and the sources' item listings, and rebuilt by
+-- `catalog_section.refresh_index`, which re-embeds only a line whose text, model or vector
+-- width changed and writes a removed card as a tombstone (`removed`, no line, no vector)
+-- that it deletes 30 days later; no TTL, since a TTL merge could drop a tombstone's part
+-- while an older line stays in another. Written only once every live replica runs this
+-- migration, so every build that erases a namespace deletes its rows. Configured source
+-- names, item names from the upstream listing and admin text; no memory content.
 CREATE TABLE IF NOT EXISTS loom.knowledge_catalog_index
 (
     `org` LowCardinality(String),
     `namespace` LowCardinality(String),
     -- source | item, or `refresh` for the namespace's marker:
     -- one row a namespace (key ''), written again at each refresh with no line and as
-    -- removed, whose `written_at` orders the governance pass's index lane.
+    -- removed. Its `written_at`, the second the refresh started, orders the governance
+    -- pass's index lane and decides when the namespace is next due; its `name` is
+    -- `incomplete` when that refresh left work for the next one.
     `card_type` LowCardinality(String),
     -- '<card>', or '<card>/<item key>' for an item's line: <card> names the card a hit fetches
     `card_key` String,

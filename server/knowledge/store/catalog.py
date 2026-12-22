@@ -34,6 +34,7 @@ from server.knowledge.domain import card_tags
 from server.knowledge.domain.catalog_card import (
     CHANNEL_ITEM,
     COST_WINDOW_DAYS,
+    INDEX_INCOMPLETE,
     INDEX_MARKER_TYPE,
 )
 from server.knowledge.domain.slack import ADDRESS_PREFIX as CHAT_PREFIX
@@ -1117,11 +1118,28 @@ def index_row(
     }
 
 
-def index_marker(org: str, namespace: str) -> IndexRow:
-    """The namespace's marker row, as a refresh writes it: its time is the refresh's."""
-    return index_row(
-        org, namespace, card_type=INDEX_MARKER_TYPE, card_key="", name="", removed=True
+def index_marker(org: str, namespace: str, *, at: datetime, complete: bool) -> IndexRow:
+    """The namespace's marker row as a refresh writes it: written at `at`, the time the
+    refresh started, and named INDEX_INCOMPLETE unless the refresh is `complete`."""
+    row = index_row(
+        org,
+        namespace,
+        card_type=INDEX_MARKER_TYPE,
+        card_key="",
+        name="" if complete else INDEX_INCOMPLETE,
+        removed=True,
     )
+    row["written_at"] = at
+    return row
+
+
+@dataclass(frozen=True, slots=True)
+class IndexMarker:
+    """A namespace's marker as the index lane reads it: when its last refresh started, and
+    whether that refresh finished."""
+
+    at: datetime
+    complete: bool
 
 
 @dataclass(frozen=True, slots=True)
@@ -1187,22 +1205,21 @@ async def live_lines(
     return {str(r["namespace"]): int(r["lines"]) for r in rows}
 
 
-async def indexed_namespaces(
-    *, ch: _CHClient | None = None
-) -> dict[tuple[str, str], datetime | None]:
-    """{(org, namespace): its last refresh} of every namespace the index holds a row of,
-    tombstones and markers included, at most INDEXED_NAMESPACES_MAX: those a refresh still
-    has to purge once their sources went. The last refresh is its marker row's newest time,
-    None for a namespace with no marker."""
+async def indexed_namespaces(*, ch: _CHClient | None = None) -> dict[tuple[str, str], IndexMarker]:
+    """{(org, namespace): its marker} of every namespace the index holds a marker row of,
+    at most INDEXED_NAMESPACES_MAX: those a refresh still has to purge once their sources
+    went. Each marker is its row's newest version, and only the marker rows are read past
+    their card type. Every refresh that leaves a row writes the marker, so a namespace with
+    rows and no marker is one whose marker write failed, found again through its sources."""
     rows = await (ch or _default_client()).query_all(
-        "SELECT org, namespace, countIf(card_type = {marker:String}) > 0 AS marked,"
-        " maxIf(written_at, card_type = {marker:String}) AS refreshed"
-        f" FROM {TABLE_INDEX} GROUP BY org, namespace LIMIT {{n:UInt32}}",
+        "SELECT org, namespace, argMax(written_at, version) AS at,"
+        f" argMax(name, version) AS state FROM {TABLE_INDEX}"
+        " WHERE card_type = {marker:String} GROUP BY org, namespace LIMIT {n:UInt32}",
         params={"marker": INDEX_MARKER_TYPE, "n": INDEXED_NAMESPACES_MAX},
     )
     return {
-        (str(r["org"]), str(r["namespace"])): (
-            as_aware_utc(r["refreshed"]) if r["marked"] else None
+        (str(r["org"]), str(r["namespace"])): IndexMarker(
+            at=as_aware_utc(r["at"]), complete=str(r["state"]) != INDEX_INCOMPLETE
         )
         for r in rows
     }

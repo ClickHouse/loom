@@ -1003,8 +1003,10 @@ def test_the_catalogue_index_lane_leaves_the_release_legs_cursor_as_it_wrote_it(
 
     refreshed: list[str] = []
 
-    async def indexed_namespaces() -> dict[tuple[str, str], datetime]:
-        return dict.fromkeys([(ORG, "a"), (ORG, "b")], DEFERRED_AT)
+    async def indexed_namespaces() -> dict[tuple[str, str], catalog_store.IndexMarker]:
+        # Due whatever the clock: their last refreshes did not finish.
+        marker = catalog_store.IndexMarker(DEFERRED_AT, complete=False)
+        return dict.fromkeys([(ORG, "a"), (ORG, "b")], marker)
 
     async def all_active_sources() -> list[KnowledgeSource]:
         return []

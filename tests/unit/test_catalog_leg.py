@@ -31,6 +31,7 @@ from server.knowledge.domain.card_tags import Wanted
 from server.knowledge.domain.sources import MIRRORED_ACCESS, KnowledgeSource
 from server.knowledge.store import catalog as catalog_store
 from server.knowledge.store import sources as source_store
+from server.knowledge.store.catalog import IndexMarker
 from server.settings import settings
 from server.workers import pass_context
 
@@ -171,8 +172,8 @@ class _Leg:
         self.tags: list[str] = []
         self.running = 0
         self.most = 0  # owners retagging at once, at most
-        # namespaces holding index rows: the time of each one's marker row, None for none
-        self.indexed: dict[tuple[str, str], datetime | None] = {}
+        # namespaces holding a marker row: its time, for a complete refresh, or the marker
+        self.indexed: dict[tuple[str, str], datetime | IndexMarker] = {}
         self.index_refreshed: list[tuple[str, str]] = []
         self.index_retired: list[tuple[str, str]] = []  # refreshed as an inactive namespace
 
@@ -205,8 +206,11 @@ class _Leg:
             self.card_reads.append([o.card_key for o in owners])
             return [_with_repo(wanted.get(o.card_key, W), o) for o in owners]
 
-        async def indexed_namespaces() -> dict[tuple[str, str], datetime | None]:
-            return dict(self.indexed)
+        async def indexed_namespaces() -> dict[tuple[str, str], IndexMarker]:
+            return {
+                p: m if isinstance(m, IndexMarker) else IndexMarker(m, complete=True)
+                for p, m in self.indexed.items()
+            }
 
         async def refresh_index(org: str, namespace: str, *, stop_at: float, retired: bool) -> bool:
             (self.index_retired if retired else self.index_refreshed).append((org, namespace))
@@ -443,10 +447,9 @@ def test_the_index_lane_takes_the_oldest_refreshed_namespaces_first(
     leg: _Leg, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when a pass that runs out of time leaves the same namespaces behind on every
-    pass: the lane takes a namespace with no marker row first (no index row, or rows and
-    no marker), then the one whose marker is the oldest, by name among equals, and the
-    marker each refresh writes (as `_refresh` does, its only write when no line changed)
-    moves its namespace behind the others."""
+    pass: the lane takes a namespace with no marker row first, then the one whose marker
+    is the oldest, by name among equals, and the marker each refresh writes (as `_refresh`
+    does, its only write when no line changed) moves its namespace behind the others."""
     clock, writes = [0.0], [0]
     monkeypatch.setattr(catalog_leg, "time", SimpleNamespace(monotonic=lambda: clock[0]))
     stub = catalog_section.refresh_index
@@ -463,7 +466,6 @@ def test_the_index_lane_takes_the_oldest_refreshed_namespaces_first(
     hour = timedelta(hours=1)
     leg.indexed = {(ORG, "a"): day, (ORG, "c"): day - hour, (ORG, "b"): day - hour}
     leg.indexed[(ORG, "gone")] = day - 2 * hour  # index rows, no source
-    leg.indexed[(ORG, "bare")] = None  # index rows, no marker
 
     def lane(seconds: float) -> list[str]:
         """The namespaces one pass's lane refreshed with time for `seconds` refreshes."""
@@ -474,12 +476,13 @@ def test_the_index_lane_takes_the_oldest_refreshed_namespaces_first(
         assert tally.behind == (seconds < 7)
         return [ns for _, ns in leg.index_refreshed]
 
-    assert lane(2.5) == ["bare", "d", "e"]
-    assert lane(2.5) == ["gone", "b", "c"]
-    assert lane(10) == ["a", "bare", "d", "e", "gone", "b", "c"]
+    assert lane(2.5) == ["d", "e", "gone"]
+    assert lane(2.5) == ["b", "c", "a"]
+    assert lane(10) == ["d", "e", "gone", "b", "c", "a"]
 
 
 _REVISITED = NOW - timedelta(seconds=catalog_leg.INDEX_REVISIT_S)  # a marker due again
+_REVISITED_MARKER = IndexMarker(_REVISITED - timedelta(seconds=1), complete=True)
 
 
 def test_the_index_lane_skips_a_namespace_unchanged_since_its_marker(leg: _Leg) -> None:
@@ -501,6 +504,27 @@ def test_the_index_lane_skips_a_namespace_unchanged_since_its_marker(leg: _Leg) 
     leg.indexed[(ORG, "rows")] = lately  # index rows, no source, refreshed lately
     leg.run()
     assert sorted(ns for _, ns in leg.index_refreshed) == ["edited", "new", "old"]
+
+
+@pytest.mark.parametrize(
+    ("marker", "changed", "due"),
+    [
+        (None, None, True),  # never refreshed
+        (IndexMarker(NOW, complete=False), None, True),  # its last refresh left work
+        (IndexMarker(NOW, complete=True), None, False),
+        (IndexMarker(NOW, complete=True), NOW - timedelta(seconds=1), False),
+        (IndexMarker(NOW, complete=True), NOW, True),  # written in the refresh's second
+        (IndexMarker(NOW, complete=True), NOW + timedelta(milliseconds=400), True),
+        (_REVISITED_MARKER, None, True),  # INDEX_REVISIT_S old
+    ],
+)
+def test_a_namespace_is_due_unless_its_last_refresh_finished_after_every_change(
+    marker: IndexMarker | None, changed: datetime | None, due: bool
+) -> None:
+    """Fails when a refresh that raised or stopped at its bound leaves its namespace for
+    INDEX_REVISIT_S, or when a registry write in the second the refresh started, which its
+    read may have missed, does not bring the namespace back: the marker holds that second."""
+    assert catalog_leg.index_due(marker, changed, NOW + timedelta(seconds=1)) is due
 
 
 def test_a_namespace_the_lane_skips_never_marks_the_pass_behind(leg: _Leg) -> None:

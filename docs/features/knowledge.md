@@ -2419,18 +2419,22 @@ leaves it as it is.
   (`not_configured`). When the question cannot be embedded, the section serves
   the cards it names exactly and its leg is `partial`, with the error's code and the
   namespaces its scope left unread.
-- The lines and their vectors are refreshed when a card's text changes or a source is
-  added or removed, after any refresh of the namespace the governance worker is running,
-  and by the governance worker's passes, which refresh a namespace whose source changed
-  since its last refresh, or whose last refresh is an hour old, the longest ago first
-  (its [index lane](../architecture/source-governance.md#card-tags)): the item lists,
-  modes and tiers a sync changes reach the index within that hour. A line is embedded again
-  only when its text, the embedding model or the width the model emits changed, and a
-  refresh that fails keeps the lines it had. A removed card's line is hidden at once and
-  deleted 30 days later. Nothing is indexed until every replica runs the release that adds
-  the index, and a namespace erasure deletes the namespace's lines; the lines a deleted
-  namespace still holds, as after an erasure by an earlier release, go as a removed
-  card's do when the governance worker's index lane next reaches the namespace.
+- The lines and their vectors are refreshed at once, after any refresh of the namespace
+  the governance worker is running, by `knowledge.source.add`, `knowledge.source.remove`
+  and a `knowledge.source.update` of a card's text (`description`, `tags`,
+  `item_descriptions`) or contract (`modes`, `lag_bounds`, `terms`). The governance
+  worker's passes refresh the rest, the longest ago first (its
+  [index lane](../architecture/source-governance.md#card-tags)): a namespace whose last
+  refresh failed or ran out of time, one with a source written since that refresh
+  started, and one last refreshed an hour ago. So an assignment, a worker's registration
+  or commit, a namespace's deactivation and the item lists, modes and tiers a sync
+  changes reach the index within that hour. A line is embedded again only when its text,
+  the embedding model or the width the model emits changed, and a refresh that fails
+  keeps the lines it had. A removed card's line is hidden at once and deleted 30 days
+  later. Nothing is indexed until every replica runs the release that adds the index, and
+  a namespace erasure deletes the namespace's lines; the lines a deleted namespace still
+  holds, as after an erasure by an earlier release, go as a removed card's do when the
+  governance worker's index lane next reaches the namespace.
 - No tool listing reads the catalogue: adding a source changes no `tools/list` answer,
   and no source's name reaches a tool description.
 - During a rolling upgrade a replica of the previous release answers no `catalog`
