@@ -202,7 +202,7 @@ def test_every_startup_gap_line_fits_forty_tokens() -> None:
         ("git@git.example.internal:o/r.git", "", "git.example.internal"),
         ("", "o/r", "github.com"),  # a bare owner/name is a GitHub repository
         ("file:///srv/r.git", "", ""),  # parses as neither
-        # A remote the parser refuses after it read the host names that host, in the
+        # A remote the parser refuses as an `AmbiguousHost` names that host, in the
         # letter case and the brackets the parser gives it.
         ("https://git.example/o/[r].git", "o/r", "git.example"),
         ("git@Git.Example:o/[r].git", "o/r", "git.example"),

@@ -2007,10 +2007,11 @@ index, so the switches act as follows:
     address another way than the entry's remote (`[2001:0db8::1]` for
     `[2001:db8::1]`) names another host. A remote that holds a square bracket
     anywhere but around its host, written or percent-encoded, names no host and is no
-    candidate for the lookup; the user info of an `http` or `https` URL is cut first,
-    so a bracket there changes nothing. A remote with a square bracket, in its user
-    info too, and a character that renders as nothing is no candidate either.
-    `/clickhouse-loom:loom-status` shows the host it read.
+    candidate for the lookup; the user info of a URL under `http://` or `https://`,
+    written in lower case, is cut first, so a bracket there changes nothing. A remote
+    with a square bracket, in its user info too, and a character that renders as
+    nothing is no candidate either. `/clickhouse-loom:loom-status` shows the host it
+    read.
   - **Loom matched another repository's index to the checkout:** the prompt is not sent
     to it. That covers the `upstream` remote's index or another remote's, the index of
     the repository the origin is a fork of, the one `code_repo` names, and one whose

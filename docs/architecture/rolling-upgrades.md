@@ -13545,9 +13545,12 @@ in ClickHouse as before.
      remote names its host in brackets, a header built to the other build's key is
      refused (422 `INDEXER_MISMATCH`) until the indexer instance and every replica
      run N. A staged batch keeps the header it was started with, and the
-     `code_paths_apply` worker holds that header to the key of its own build: a
-     batch staged to the other build's key fails at its apply and writes nothing, so
-     such an entry is shipped again once every replica and worker run N. The
+     `code_paths_apply` worker holds that header to the key of its own build at each
+     pass: a batch staged to the other build's key fails at its apply. One no worker
+     had begun writes nothing; one a worker of the build it was staged to had begun
+     keeps the rounds that worker applied, and the entry then takes no delta. So a
+     complete snapshot of such an entry is shipped once the indexer instance and
+     every replica and worker run N. The
      mirror of a registry entry is named from its org and that key, so the mirror of
      an entry whose remote is such a URL has another name on N than on N-1. N-1 can
      hold one kind of such entry: a branch `code.repo.add_branch` added from an operator's
@@ -13603,9 +13606,9 @@ in ClickHouse as before.
      code, and the same words where no other sentence of the parser refuses the
      value first, a remote that holds one anywhere else, written or
      percent-encoded, in a URL and in `login@host:path`, and an SSH URL whose login
-     holds a percent-encoded `/` or `:`. N-1 takes such a remote where its host is a
-     name and its parser refuses it for nothing else. N reads a row N-1 stored with
-     such a remote by the same key and id, adds
+     holds a percent-encoded `/` or `:`. N-1 takes such a remote where its host
+     stands in no brackets and its parser, the URL split included, does not refuse
+     it. N reads a row N-1 stored with such a remote by the same key and id, adds
      no branch from it (`REMOTE_REFUSED`), and builds no URL of the Forgejo API and
      no pull request or issue link of a Forgejo entry for it; both builds hand git
      the remote as stored.
@@ -13614,17 +13617,15 @@ in ClickHouse as before.
      refuses. One refusal differs: where N refuses a remote N-1 takes, the refusal
      carries the provider of the host the parser read, which is the one N-1 answers,
      so such an entry is not read by its name and the two builds answer the same
-     provider for every entry. The
-     lookup of the coding-agent plugins
-     reads no host from a remote with a square bracket outside the brackets of its
-     host, and takes it as no candidate, from the plugin version that carries the
-     rule. The user info of an `http` or `https` URL is cut before that test, so a
-     bracket there changes no host, and a remote with a square bracket and a
-     character that renders as nothing is no candidate either. The reduction that
-     gives a capture its `repo:<id>` is unchanged, and reads
-     such a remote by the text after its last `@`. No fleet gate. After a rollback N-1
-     reads the rows N stored as above and registers no further repository on such a
-     host.
+     provider for every entry. The lookup of the coding-agent plugins reads no host
+     from a remote with a square bracket outside the brackets of its host, and takes
+     it as no candidate, from the plugin version that carries the rule. The user info
+     of a URL under `http://` or `https://`, written in lower case, is cut before
+     that test, so a bracket there changes no host, and a remote with a square
+     bracket and a character that renders as nothing is no candidate either. The
+     reduction that gives a capture its `repo:<id>` is unchanged, and reads such a
+     remote by the text after its last `@`. No fleet gate. After a rollback N-1 reads
+     the rows N stored as above and registers no further repository on such a host.
      `tests/unit/test_code_remote_spec.py`, `tests/unit/test_code_repo_self_service.py`,
      `tests/unit/test_code_repo_remote_branches.py` and
      `tests/unit/test_code_path_snapshot.py` check N's side, and

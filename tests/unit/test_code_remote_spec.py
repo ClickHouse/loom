@@ -346,7 +346,7 @@ def test_the_refusal_that_carries_the_host_stands_where_the_remote_is_otherwise_
     [
         # A remote the parser takes says the provider.
         ("acme/api", "https://git.example/acme/team/api.git", "git"),
-        # So does one it refuses after it read the host: for a bracket in the path, for
+        # So does one it refuses as an `AmbiguousHost`: for a bracket in the path, for
         # brackets that hold no address, for what the login holds.
         ("acme/api", "https://git.example/acme/[team]/api.git", "git"),
         ("acme/api", "https://git.example/acme/%5Bteam%5D/api.git", "git"),
@@ -377,7 +377,7 @@ def test_the_refusal_that_carries_the_host_stands_where_the_remote_is_otherwise_
 def test_an_entry_keeps_the_provider_of_a_host_the_parser_read(
     repo: str, remote: str, provider: str
 ) -> None:
-    """Fails when an entry whose remote `parse_remote` refuses after it read the host
+    """Fails when an entry whose remote `parse_remote` refuses as an `AmbiguousHost`
     is read by its name, or when an entry beside any other remote the parser refuses
     reads its provider from anything but its name: the pull requests and the links of
     an entry are read from its provider, with the entry's token."""
