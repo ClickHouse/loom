@@ -64,13 +64,13 @@ async def _lineage_from_memory_tags(input: MemoryLineageInput) -> MemoryLineageO
 
     ch = get_client()
     params: dict[str, Any] = {"org": input.org, "k": input.memory_key}
-    names = await label_scope.where(params, org=input.org, targets=[input.namespace])
+    in_label = await label_scope.where(params, org=input.org, targets=[input.namespace])
     row = await ch.query_one(
         f"""
         SELECT tags, created_at, user_id, agent, actor, source_trace, source_resource_id
         FROM loom.memory FINAL
         WHERE org = {{org:String}}
-          AND {names}
+          AND {in_label}
           AND memory_key = {{k:String}}
           AND tombstoned_at IS NULL
         LIMIT 1

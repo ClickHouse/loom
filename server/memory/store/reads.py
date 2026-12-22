@@ -166,9 +166,8 @@ async def get_by_key(
     `scope`: the request's read scope (`identity.domain.read_scope`); a
     write path that reads the row it replaces passes `WHOLE_NAMESPACE`.
 
-    A head the request's label scope leaves out reads as None, as it does for a write
-    that acts only on the head its caller is served (`memory.set`). A write that refuses
-    or scrubs by the head whatever its caller may read calls `get_by_key_for_write`.
+    A head the request's label scope leaves out reads as None. A write that goes above
+    the key's head, or refuses or scrubs by it, calls `get_by_key_for_write`.
     """
     return await _get_by_key(
         identity,
@@ -188,20 +187,23 @@ async def get_by_key_for_write(
     identity: Identity,
     memory_key: str,
     *,
+    scope: ReadFilters = WHOLE_NAMESPACE,
     ch: _CHClient | None = None,
     include_tombstoned: bool = False,
     fresh: bool = False,
     strong: bool = False,
 ) -> MemoryRow | None:
-    """The head `get_by_key` reads over the whole namespace, none left out by the request's
-    label scope: a write whose rows a plain read found, or whose refusals guard live data
-    (a redaction's live version and lock, the key a summary may take), must see the head
-    whatever its caller may read. A read that serves the row calls `get_by_key`."""
+    """The head `get_by_key` reads inside `scope`, none left out by the request's label
+    scope: a write that goes above the key's head (`memory.set`), or whose refusals guard
+    live data (a redaction's live version and lock, the key a summary may take), must see
+    the head whatever its caller may read, so it keeps the head's memory_id and label
+    columns and answers to its lock and pin. A read that serves the row calls
+    `get_by_key`."""
     return await _get_by_key(
         identity,
         memory_key,
         label=LabelScope(targets=(identity.namespace,)),
-        scope=WHOLE_NAMESPACE,
+        scope=scope,
         ch=ch,
         include_tombstoned=include_tombstoned,
         fresh=fresh,
@@ -628,8 +630,8 @@ async def get_by_id(
         return await _overlay_usage_totals(hydrated, ch) if include_usage_totals else hydrated
     params: dict[str, Any] = {"mid": memory_id, "org": org}
     label = await label_scope.scope(org, [namespace])
-    key_term = label_scope.key_sql(label, params)  # the namespace names alone
-    org_pred = f"AND org = {{org:String}} AND {key_term}" + scope_and(scope, params)
+    names = label_scope.key_sql(label, params)  # the namespace names alone
+    org_pred = f"AND org = {{org:String}} AND {names}" + scope_and(scope, params)
     # Discover the row's created_at and memory_key without FINAL, then read by them.
     # loom.memory is sorted by (org, namespace, agent, user_id, session_id, memory_key);
     # memory_id is not in the sort key and is found by its bloom-filter skip index, but
@@ -659,7 +661,7 @@ async def get_by_id(
     # memory_id and the tombstone are not key columns and stay in WHERE.
     prewhere = [
         "org = {org:String}",
-        key_term,
+        names,
         "memory_key = {k:String}",
         *scope_where(scope, params),
     ]
@@ -1357,13 +1359,13 @@ async def served_heads_holding(
         "pairs": pairs,
         "n": len(pairs) + len(keys),
     }
-    names = await label_scope.where(params, org=org, targets=[namespace])
+    in_label = await label_scope.where(params, org=org, targets=[namespace])
     rows = await (ch or _default_client()).query_all(
         f"""
         SELECT memory_key, if(content_sha256 IN ('', '0'), '', toString(content_sha256)) AS sha,
                agent, memory_id, version
         FROM loom.memory FINAL
-        WHERE org = {{org:String}} AND {names}
+        WHERE org = {{org:String}} AND {in_label}
           AND memory_key IN {{keys:Array(String)}}
           AND ((memory_key, content_sha256) IN {{pairs:Array(Tuple(String, String))}}
                OR content_sha256 IN ('', '0'))
@@ -1465,12 +1467,12 @@ async def actors_by_key(
         return {}
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org, "keys": sorted({(str(n), str(k)) for n, k in keys})}
-    names = await label_scope.where(
+    in_label = await label_scope.where(
         params, org=org, targets=sorted({target_of(str(n)) for n, _ in keys})
     )
     where = [
         "org = {org:String}",
-        names,
+        in_label,
         "(namespace, memory_key) IN {keys:Array(Tuple(String, String))}",
         "tombstoned_at IS NULL",
         "actor != ''",
@@ -2653,10 +2655,10 @@ async def live_tally(
     among them."""
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org}
-    names = await label_scope.where(params, org=org, targets=[namespace])
+    in_label = await label_scope.where(params, org=org, targets=[namespace])
     row = await ch.query_one(
         "SELECT count() AS n, if(n = 0, NULL, max(updated_at)) AS latest FROM loom.memory FINAL "
-        f"WHERE org = {{org:String}} AND {names} AND {SERVED_ROWS}" + scope_and(scope, params),
+        f"WHERE org = {{org:String}} AND {in_label} AND {SERVED_ROWS}" + scope_and(scope, params),
         params,
     )
     return (int(row["n"]), row["latest"]) if row else (0, None)
@@ -2667,10 +2669,10 @@ async def live_row_count(org: str, namespace: str, *, ch: _CHClient | None = Non
     `live_tally`), with no read scope."""
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org}
-    names = await label_scope.where(params, org=org, targets=[namespace])
+    in_label = await label_scope.where(params, org=org, targets=[namespace])
     row = await ch.query_one(
         "SELECT count() AS n FROM loom.memory FINAL "
-        f"WHERE org = {{org:String}} AND {names} AND tombstoned_at IS NULL",
+        f"WHERE org = {{org:String}} AND {in_label} AND tombstoned_at IS NULL",
         params,
     )
     return int((row or {}).get("n") or 0)
@@ -2699,11 +2701,11 @@ async def identity_tally(
     ch = ch or _default_client()
     # The total rides on the listed rows, so at least one is read.
     params: dict[str, Any] = {"org": org, "lim": max(1, limit)}
-    names = await label_scope.where(params, org=org, targets=[namespace])
+    in_label = await label_scope.where(params, org=org, targets=[namespace])
     rows = await ch.query_all(
         f"SELECT {column} AS name, count() AS n, count() OVER () AS total "
         "FROM loom.memory FINAL "
-        f"WHERE org = {{org:String}} AND {names} AND {SERVED_ROWS} "
+        f"WHERE org = {{org:String}} AND {in_label} AND {SERVED_ROWS} "
         f"AND {_NAMED[column]}{scope_and(scope, params)} "
         f"GROUP BY {column} ORDER BY n DESC, name LIMIT {{lim:UInt32}}",
         params,
@@ -2744,7 +2746,7 @@ async def live_revisions(
     ch = ch or _default_client()
     # Each id and identity names one row.
     params: dict[str, Any] = {"org": org, "cap": len(memory_ids) + len(identities)}
-    names = await label_scope.where(params, org=org, targets=[namespace])
+    in_label = await label_scope.where(params, org=org, targets=[namespace])
     # A branch is sent only for a list that names a row. Beside an `IN` over an empty
     # list, a server that does not fold it away cannot prune the other branch by the
     # sorting key or the memory_id index, and reads the whole namespace.
@@ -2766,7 +2768,7 @@ async def live_revisions(
                redacted_at IS NOT NULL AS redacted,
                agent, user_id, session_id, memory_type, source_class, updated_at, status
         FROM loom.memory FINAL
-        WHERE org = {{org:String}} AND {names} AND tombstoned_at IS NULL
+        WHERE org = {{org:String}} AND {in_label} AND tombstoned_at IS NULL
           AND ({" OR ".join(named)})
           {scope_and(scope, params)}
         LIMIT {{cap:UInt32}}
@@ -2852,12 +2854,12 @@ async def _served_hashes(
         }
     keys = [_row_key(r) for r in revisions]
     params: dict[str, Any] = {"org": org, "keys": keys, "cap": len(keys), "max": max_bytes}
-    names = await label_scope.where(params, org=org, targets=[namespace])
+    in_label = await label_scope.where(params, org=org, targets=[namespace])
     rows = await ch.query_all(
         f"""
         SELECT agent, user_id, session_id, memory_key, version, {SERVED_VALUE} AS value
         FROM loom.memory FINAL
-        WHERE org = {{org:String}} AND {names} AND tombstoned_at IS NULL
+        WHERE org = {{org:String}} AND {in_label} AND tombstoned_at IS NULL
           AND (agent, user_id, session_id, memory_key)
               IN {{keys:Array(Tuple(String, String, String, String))}}
           AND value_len <= {{max:UInt32}}

@@ -214,27 +214,26 @@ the condition reads them (`LabelScope.reads_labels`), so a scope with nothing to
 renders no label column. A history reads each version under the condition, so a hidden
 version is absent from it. A statement kept as text marks the whole condition `/*label*/`,
 the names alone `/*key*/` and those label columns `/*newest_label*/`, and
-`memory.store.sql.with_label` renders them. A Postgres head read puts `where_pg` beside
-its other terms, the search reads of the heads (`live_versions`, `chunk_heads`,
+`server.memory.store.sql.with_label` renders them. A Postgres head read puts `where_pg`
+beside its other terms, the search reads of the heads (`live_versions`, `chunk_heads`,
 `parent_heads`, `duplicate_status`, `usage_rows`) included; a read that loads heads by id
 or by key and filters them in Python (`heads_by_ids`, the conflict check's peer heads)
-applies `admits` to each head. `live_heads` judges the heads of the namespaces it is
-given under their scope: in the `WHERE` of the Postgres heads, and with `admits` after
-ClickHouse resolves each key's head, the namespaces going a form field a statement. Read
-for every namespace, as an id's holders are, it judges each head by its own namespace's
-scope. The conflict check, the dedupe
-reads and the pinned-peer statement take the condition too, so a write is judged only
-against the rows its caller may read, and a hidden row reads as absent to the request; a
-dedupe read of the rows a search pooled, or of the ids they name, scopes each namespace
-by its target.
+applies `admits` to each head. `live_heads` judges the heads of the namespaces it is given
+under their scope: in the `WHERE` of the Postgres heads, and with `admits` after
+ClickHouse resolves each key's head in the namespaces `key_sql` names. Read for every
+namespace, as an id's holders are, it judges each head by its own namespace's scope. The
+conflict check, the dedupe reads and the pinned-peer statement take the condition too, so
+a write is judged only against the rows its caller may read, and a hidden row reads as
+absent to the request; a dedupe read of the rows a search pooled, or of the ids they name,
+scopes each namespace by its target.
 
-A keyed write that acts only on the head its caller is served (`memory.set`) reads it with
-`get_by_key`: a head the caller cannot read is absent to it, and its lock or pin does not
-refuse the write, which lands above it. A write whose target a plain read found, or whose
-refusals guard live data, reads the head with `get_by_key_for_write`, which leaves no row
-out: a redaction refuses the live version and honours a lock whatever its caller may
-read, and a consolidation never writes its summary over a live row it did not merge. A
-write that holds the ids it rewrites reads them with `heads_by_ids_for_write`.
+A write that goes above a key's head, or whose refusals guard live data, reads the head
+with `get_by_key_for_write`, which leaves no row out. `memory.set` and its pin land above a
+head their caller cannot read under either authority, as `memory.bulk_set` does: the new
+version keeps the head's memory_id and label columns, and the head's lock and pin refuse
+it. A redaction refuses the live version and honours a lock whatever its caller may read,
+and a consolidation never writes its summary over a live row it did not merge. A write
+that holds the ids it rewrites reads them with `heads_by_ids_for_write`.
 
 A memory search computes the scope of each namespace it reads once
 (`retrieval.label.labelled`, held as `SearchQuery.label`), and every leg renders that one

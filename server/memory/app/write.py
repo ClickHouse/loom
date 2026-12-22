@@ -311,7 +311,9 @@ async def _set_fetch_existing(input: MemorySetInput) -> tuple[Any, Any]:
     """Phase 2 of memory.set: the row under this key and the write-config prefetch.
 
     Returns (the scheduled write-config task, the key's head or None): its live head, or
-    under Postgres its deleted head too.
+    under Postgres its deleted head too. Read whatever the caller's label scope leaves
+    out, on either authority: the write goes above the head, keeps its memory_id and
+    label columns, and answers to its lock and pin.
     """
     # Fetch existing up front to preserve fields that survive an update
     # (created_at, expires_at). Single read, reused below. The namespace's
@@ -324,7 +326,7 @@ async def _set_fetch_existing(input: MemorySetInput) -> tuple[Any, Any]:
         input.org, input.namespace, input.memory_type, input.memory_key
     )
     with traced("ch.query.existing_memory"):
-        head = await _mr.get_by_key(
+        head = await _mr.get_by_key_for_write(
             _mr.Identity(
                 org=input.org,
                 namespace=input.namespace,
@@ -519,7 +521,7 @@ async def _set_check_if_match(w: _SetWrite) -> None:
     elif not pg.enabled():
         import server.memory.store as memory_repo
 
-        existing = await memory_repo.get_by_key(
+        existing = await memory_repo.get_by_key_for_write(
             memory_repo.Identity(
                 org=input.org,
                 namespace=input.namespace,

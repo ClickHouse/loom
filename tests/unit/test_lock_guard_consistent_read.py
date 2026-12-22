@@ -58,6 +58,7 @@ def _lagging_replica(monkeypatch: pytest.MonkeyPatch) -> tuple[_CH, list[dict[st
         return locked if kw.get("strong") else stale
 
     monkeypatch.setattr("server.memory.store.get_by_key", _read)
+    monkeypatch.setattr("server.memory.store.get_by_key_for_write", _read)
     monkeypatch.setattr("server.memory.store.get_by_id", _read)
     monkeypatch.setattr("server.memory.store.namespaces_of_id", one_holder)
 

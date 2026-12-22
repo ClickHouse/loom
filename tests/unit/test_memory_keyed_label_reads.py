@@ -5,8 +5,8 @@ the reader does not hold it), a read of one key or one id tests `reach_removed` 
 versions are resolved (a FINAL WHERE, an `argMax` HAVING), and names the namespaces
 alone where it runs before them (a PREWHERE, a locate without FINAL, a fetch of located
 versions). A read that loads heads and filters them in Python applies `admits`; a
-Postgres head read binds the condition beside its other terms. A write that refuses or
-scrubs by a key's head reads it whatever its caller may read.
+Postgres head read binds the condition beside its other terms. A write that goes above a
+key's head, or refuses or scrubs by it, reads it whatever its caller may read.
 """
 
 from __future__ import annotations
@@ -14,19 +14,24 @@ from __future__ import annotations
 import uuid
 from collections.abc import Iterator
 from dataclasses import replace
+from datetime import datetime
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from fastapi import HTTPException
 
 from server.core import label_scope, naming, pg
 from server.core.label_scope import LabelScope
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
+from server.memory.api.models_crud import MemorySetInput
 from server.memory.app import conflicts
+from server.memory.domain.head_row import TYPED_HEAD_FIELDS
 from server.memory.domain.search_types import RowKey
 from server.memory.store import Identity, conflict_candidates, dedup, history, pg_memory
 from server.memory.store import conflicts as conflicts_repo
 from server.memory.store import reads as memory_reads
+from server.memory.store.rows import version_over
 from server.memory.store.sql import with_label
 from tests.unit.ch_fake import RecordingCH
 from tests.unit.memory_rows import projection_row
@@ -360,7 +365,7 @@ async def test_a_postgres_key_read_binds_the_condition_beside_its_terms(
     monkeypatch.setattr(pg, "fetchrow", fetchrow)
     monkeypatch.setattr(pg, "fetch", fetch)
     key = (ORG, NS, "bot", "-", "-", "k")
-    assert await pg_memory.head_by_key(key, scope=WHOLE_NAMESPACE) is None
+    assert await pg_memory.head_by_key(key, label=HIDING, scope=WHOLE_NAMESPACE) is None
     assert await pg_memory.head_by_id(MID, scope=WHOLE_NAMESPACE, org=ORG, namespace=NS) is None
     assert len(calls) == 2
     for sql, args in calls:
@@ -412,6 +417,102 @@ async def test_a_redaction_is_refused_by_a_head_its_caller_cannot_read(
                 ORG, target, version, memory_id=MID, reason="r", redacted_by="t"
             )
     assert hiding == []
+
+
+def _hidden_head(**cols: Any) -> dict[str, Any]:
+    head = projection_row(
+        org=ORG, namespace=NS, agent="bot", memory_key="k", memory_id=MID, version=7, **cols
+    )
+    return head | {"reach_removed": [ENTRY]}
+
+
+async def _set_reads(
+    monkeypatch: pytest.MonkeyPatch, authority: str, head: dict[str, Any]
+) -> tuple[Any, str]:
+    """The head `memory.set` reads under `authority` while the store holds `head`, and the
+    statement it read it with. The store leaves the head out of a statement that tests its
+    removal, as the label condition does."""
+    from server.memory.app import conflicts as write_config
+    from server.memory.app import write
+
+    monkeypatch.setattr(write_config, "start_write_config", lambda *_a: None)
+    sent: list[str] = []
+    if authority == "postgres":
+
+        async def fetchrow(sql: str, *_args: Any) -> dict[str, Any] | None:
+            sent.append(sql)
+            if "?|" in sql:
+                return None
+            typed = {col: head[col] for col in TYPED_HEAD_FIELDS}
+            return typed | {"row": pg_memory.encode_row(head)} | dict.fromkeys(_FOLDED)
+
+        monkeypatch.setattr(pg, "enabled", lambda: True)
+        monkeypatch.setattr(pg, "fetchrow", fetchrow)
+    else:
+        ch = RecordingCH().on(
+            "FROM loom.memory FINAL",
+            lambda sql, _p: [] if "hasAny(reach_removed" in sql else [head],
+        )
+        monkeypatch.setattr(memory_reads, "_default_client", lambda: ch)
+    _config, read = await write._set_fetch_existing(_set_input())
+    (sql,) = sent or [statement.sql for statement in ch.calls]
+    return read, sql
+
+
+_FOLDED = ("folded_evidence", "folded_recall", "folded_recalled_at")
+
+
+def _set_input(**over: Any) -> MemorySetInput:
+    return MemorySetInput(
+        org=ORG, namespace=NS, agent="bot", memory_key="k", value="new", classify=False, **over
+    )
+
+
+@pytest.mark.parametrize(
+    "authority, deleted", [("clickhouse", False), ("postgres", False), ("postgres", True)]
+)
+async def test_a_set_goes_above_a_head_its_caller_cannot_read(
+    hiding: list[tuple[str, tuple[str, ...]]],
+    monkeypatch: pytest.MonkeyPatch,
+    authority: str,
+    deleted: bool,
+) -> None:
+    """Fails when `memory.set` reads its key's head through the caller's label scope: a
+    hidden head would read as absent, so under Postgres the commit's recheck would find a
+    head the write never read and send it back every round, and on ClickHouse the write
+    would mint another memory_id below nothing that guards the key."""
+    tomb = {"tombstoned_at": datetime(2026, 1, 1)} if deleted else {}
+    head = _hidden_head(**tomb)
+    read, sql = await _set_reads(monkeypatch, authority, head)
+    assert read is not None and read.memory_id == MID and ENTRY in read.reach_removed
+    assert "hasAny(reach_removed" not in sql and "?|" not in sql
+    assert hiding == []
+    assert version_over(read, 5) > 7
+    if authority == "postgres":
+        row = {"pinned": 0, "version": version_over(read, 5), "content_sha256": "0" * 64}
+        pg_memory.write_recheck(read, row)(head)  # the head it read: the write lands
+        with pytest.raises(pg_memory.HeadMoved):
+            pg_memory.write_recheck(None, row)(head)
+
+
+@pytest.mark.parametrize("authority", ["clickhouse", "postgres"])
+async def test_a_hidden_heads_lock_and_pin_refuse_a_set(
+    hiding: list[tuple[str, tuple[str, ...]]], monkeypatch: pytest.MonkeyPatch, authority: str
+) -> None:
+    """Fails when a head the caller cannot read stops guarding its key: its lock refuses a
+    set and a pin, and its pin refuses a set that does not pin."""
+    from server.memory.app.write import _guard_existing_row
+
+    locked, _sql = await _set_reads(monkeypatch, authority, _hidden_head(lock_mode="read_only"))
+    for over in ({}, {"pinned": True}):
+        with pytest.raises(HTTPException) as refused:
+            _guard_existing_row(locked, _set_input(**over), "")
+        assert refused.value.status_code == 423
+    pinned, _sql = await _set_reads(monkeypatch, authority, _hidden_head(pinned=1))
+    with pytest.raises(HTTPException) as refused:
+        _guard_existing_row(pinned, _set_input(), "")
+    assert refused.value.detail["code"] == "PINNED_CONFLICT"
+    assert _guard_existing_row(pinned, _set_input(pinned=True), "") == (False, None)
 
 
 async def test_a_plain_scope_selects_no_label_column() -> None:

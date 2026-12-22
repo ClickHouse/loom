@@ -3111,18 +3111,18 @@ async def head_versions_at_keys(
 async def head_by_key(
     key: IdentityKey,
     *,
+    label: LabelScope,
     scope: Any,
     include_tombstoned: bool = False,
     include_expired: bool = True,
-    label: LabelScope | None = None,
 ) -> dict[str, Any] | None:
     """The head of one key, or None. An agent of '*' reads the key under any agent, of a
     named user and session, a served head first and then the newest
     (`WILDCARD_KEY_ORDER`), as `memory_repo.get_by_key` does. A head `label` leaves out
-    is not read; None: the request's label scope of the key's namespace."""
+    is not read."""
     if pg.unstorable(key):
         return None  # Postgres holds no such text, so no such key
-    org, ns, agent, uid, sid, memory_key = key
+    org, _namespace, agent, uid, sid, memory_key = key  # `label` names the namespace
     args: list[Any] = [org, memory_key]
     where = "org = $1 AND memory_key = $2"
     if agent != "*":
@@ -3133,8 +3133,6 @@ async def head_by_key(
             if named(value, wildcard=True):
                 args.append(value)
                 where += f" AND {column} = ${len(args)}"
-    if label is None:
-        label = await label_scope.scope(org, [ns])
     where += " AND " + label_scope.pg_namespaces(label, args)
     where += pg_scope_and(scope, args) + _live_sql(include_tombstoned, include_expired)
     row = await pg.fetchrow(

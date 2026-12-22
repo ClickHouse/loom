@@ -160,7 +160,7 @@ async def _key_head(
     identities may hold the key: the row a key read with an open axis serves answers
     (`WILDCARD_KEY_ORDER`)."""
     params: dict[str, Any] = {"o": input.org, "k": input.memory_key}
-    names = await label_scope.where(params, org=input.org, targets=[input.namespace])
+    in_label = await label_scope.where(params, org=input.org, targets=[input.namespace])
     axes = ""
     for column, value in (
         ("agent", input.agent),
@@ -173,7 +173,7 @@ async def _key_head(
     hit = await ch.query_all(
         "SELECT toString(memory_id) AS mid, value, sensitivity, memory_type, agent, user_id, "
         "session_id, source_resource_id FROM loom.memory FINAL "
-        f"WHERE org = {{o:String}} AND {names} AND memory_key = {{k:String}} "
+        f"WHERE org = {{o:String}} AND {in_label} AND memory_key = {{k:String}} "
         "AND tombstoned_at IS NULL"
         + axes
         + scope_and(scope, params)
@@ -245,11 +245,11 @@ async def handle_memory_evidence(input: MemoryEvidenceInput) -> MemoryEvidenceOu
         # A derived row (consolidation) cites the memories it compressed; the "evidence" is
         # their text, which is what a drift audit of the derived row compares against.
         src_params: dict[str, Any] = {"o": input.org, "ids": src_ids}
-        names = await label_scope.where(src_params, org=input.org, targets=[input.namespace])
+        in_label = await label_scope.where(src_params, org=input.org, targets=[input.namespace])
         src_rows = await ch.query_all(
             "SELECT toString(memory_id) AS eid, memory_key, value, created_at AS observed_at "
             "FROM loom.memory FINAL "
-            f"WHERE org = {{o:String}} AND {names} "
+            f"WHERE org = {{o:String}} AND {in_label} "
             "AND memory_id IN {ids:Array(UUID)} AND tombstoned_at IS NULL "
             # a cited memory that is high is readable by key only
             "AND sensitivity != 'high'" + scope_and(scope, src_params),

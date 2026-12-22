@@ -1,13 +1,14 @@
 """Every read of a labelled table takes its namespace condition from `label_scope`.
 
-A function of `server/` whose statement reads a table of `LABELLED_TABLES` or
-`DEPENDENT_TABLES` (or `loom.memory_current`, the Postgres heads of `loom.memory`) calls a
-`label_scope` condition (or a labelled org scope, or a condition builder that does), or is
-listed in `LABEL_SCOPE_EXEMPT` with its reason. A function that calls a statement builder
-(listed under `_BUILDER`) reads the builder's tables, so it takes the condition or is
-listed too. A converted function keeps no namespace term of its own beside the condition:
-AND-ing the two would leave out the rows the condition admits under another name. An
-exempt entry that no longer names an unguarded read fails, so the list only shrinks.
+A function of `server/` whose statement reads a table of `LABELLED_TABLES`,
+`DEPENDENT_TABLES` or `LABELLED_HISTORY` (or `loom.memory_current`, the Postgres heads of
+`loom.memory`) calls a `label_scope` condition (or a labelled org scope, or a condition
+builder that does), or is listed in `LABEL_SCOPE_EXEMPT` with its reason. A function that
+calls a statement builder (listed under `_BUILDER`) reads the builder's tables, so it takes
+the condition or is listed too. A converted function keeps no namespace term of its own
+beside the condition: AND-ing the two would leave out the rows the condition admits under
+another name. An exempt entry that no longer names an unguarded read fails, so the list
+only shrinks.
 """
 
 from __future__ import annotations
@@ -81,6 +82,10 @@ _RESOLVER = (
     "the conflict resolver's reads of the pairs it judges and settles: a background judge "
     "serves no caller, and each settle it writes carries the row's label columns"
 )
+_GUARD = (
+    "a sensitivity guard: a 'high' version keeps an item back or audits a read whatever its "
+    "caller may read, so it reads every version"
+)
 _PLAIN = (
     "a read of memory, records, conversations, briefs, skills, reports or working memory: it "
     "keeps the plain namespace filter until every read of its table takes the condition"
@@ -121,11 +126,18 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.store.vector_copy:_from_chunks",
             "server.knowledge.store.vector_index:_copy_revision",
             "server.knowledge.store.vector_index:copy_revisions_rows",
+            "server.memory.app.graph_holders:carried_by",
             "server.memory.app.restore:_key_head",
             "server.memory.app.set_chunks:_key_chunks",
             "server.memory.app.update:live_rows_for_key",
             "server.memory.store.conflicts:pair_still_held",
+            "server.memory.store.decision_purge:incarnations",
+            "server.memory.store.decision_purge:mutations_due",
+            "server.memory.store.decision_purge:record_ids",
             "server.memory.store.dedup:find_orphan_duplicates",
+            "server.memory.store.history:_status_before",
+            "server.memory.store.history:fetch_version_rows",
+            "server.memory.store.history:revision_by_client_op",
             "server.memory.store.history:rollback_change_rows",
             "server.memory.store.learnings:rule_promoted",
             "server.memory.store.pg_delete_checks:carry",
@@ -146,11 +158,17 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.pg_shared:copy",
             "server.memory.store.pg_shared:summary_entries",
             "server.memory.store.reads:clickhouse_head_versions",
+            "server.memory.store.reads:copy_hashes",
+            "server.memory.store.reads:derived_sources",
             "server.memory.store.reads:experiment_keys_of_user",
             "server.memory.store.reads:fact_ids_by_keys",
             "server.memory.store.reads:key_heads_across_sessions",
             "server.memory.store.reads:pending_heads_by_keys",
             "server.memory.store.reads:served_key_rows",
+            "server.memory.store.reads:versions_above",
+            "server.memory.store.redaction:_key_history",
+            "server.memory.store.redaction:keys_redacted",
+            "server.memory.store.redaction:profile_keys_built_from",
         ),
         _WRITE,
     ),
@@ -252,6 +270,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
     ),
     **dict.fromkeys(
         (
+            "server.identity.app.namespace_audit:version_churn",
             "server.insights.store.mentor:live_documents",
             "server.knowledge.app.bm25:_corpus",
             "server.knowledge.store.chunk_terms:_counts_sql",
@@ -260,7 +279,10 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.store.vector_index:live_chunks",
             "server.memory.app.retrieval.key_axis:_probe_key_reuse",
             "server.memory.app.search_bm25:_read",
+            "server.memory.store.curator:proposals_filed",
             "server.memory.store.embeddings:namespace_vector_rows",
+            "server.memory.store.history:earliest_version_in_namespace",
+            "server.memory.store.inspect:version_counts",
             "server.memory.store.reads:namespace_version",
         ),
         _STATISTICS,
@@ -296,12 +318,14 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.store.vector_index:fill",
             "server.knowledge.store.vector_index:fill_versions",
             "server.knowledge.store.vector_index:missing",
+            "server.memory.app.edge_repair:value_ended_at",
             "server.memory.domain.spelling_rollup_sql:fold_sql",
             "server.memory.store.decision_reviews:attested_without_records",
             "server.memory.store.decision_reviews:namespaces_with_attested_decisions",
             "server.memory.store.decision_sources:candidates",
             "server.memory.store.decision_sources:document_fingerprints",
             "server.memory.store.decision_sources:orphans",
+            "server.memory.store.entity_repair:read",
             "server.memory.store.pg_memory:_dropped_through",
             "server.memory.store.pg_memory:_gap_journal",
             "server.memory.store.pg_memory:_parked_exists",
@@ -311,8 +335,10 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.pg_memory:key_rows_left",
             "server.memory.store.pg_memory:keys_owed_document",
             "server.memory.store.pg_memory:sweep_erasure_evidence",
+            "server.memory.store.redaction:redacted_since",
             "server.memory.store.restore_backlog:republish",
             "server.memory.store.term_freq:rebuild",
+            "server.memory.store.webhooks:keys_with_history",
         ),
         _UPKEEP,
     ),
@@ -452,12 +478,20 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.conflict_resolver:_in_turns",
             "server.memory.store.conflict_resolver:_nearest_sql",
             "server.memory.store.conflict_resolver:_queued_pairs",
+            "server.memory.store.conflict_resolver:asserted_versions",
             "server.memory.store.conflict_resolver:cluster_peers",
             "server.memory.store.conflict_resolver:dead_flags",
             "server.memory.store.conflict_resolver:event_flags",
             "server.memory.store.conflict_resolver:protected_ids",
         ),
         _RESOLVER,
+    ),
+    **dict.fromkeys(
+        (
+            "server.memory.store.reads:high_keys",
+            "server.memory.store.reads:high_memory_ids",
+        ),
+        _GUARD,
     ),
     **dict.fromkeys(
         (
@@ -584,6 +618,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.app.bulk_set:_bulk_identity_dupes",
             "server.memory.app.conflicts_ops:handle_conflicts_propose_revision",
             "server.memory.app.consolidate:candidates",
+            "server.memory.app.curation:handle_memory_backlinks",
             "server.memory.app.deep_evidence:_links_sql",
             "server.memory.app.edge_links:_restore_kept_links",
             "server.memory.app.edge_links:_rows_still_high",
@@ -656,8 +691,11 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.decision_purge:links_without_rows",
             "server.memory.store.decision_purge:names_held",
             "server.memory.store.decision_purge:shared_keys",
+            "server.memory.store.decision_reviews:corrected_in_review",
+            "server.memory.store.decision_sources:content_authors",
             "server.memory.store.decision_sources:extractor_namespaces",
             "server.memory.store.decision_sources:kept_edges",
+            "server.memory.store.decision_sources:last_versions",
             "server.memory.store.decision_sources:source_decisions",
             "server.memory.store.decision_sources:unbacked_keys",
             "server.memory.store.definition_claims:definition_claims",
@@ -683,8 +721,11 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.entity_repair:residue_heads",
             "server.memory.store.entity_repair:residue_keys",
             "server.memory.store.entity_type_rows:entity_types",
+            "server.memory.store.event_refs:first_written",
+            "server.memory.store.event_refs:first_written_in",
             "server.memory.store.graph_relink:retired_page",
             "server.memory.store.graph_support:_backed_sql",
+            "server.memory.store.graph_support:support_sql",
             "server.memory.store.instructions:_drop_refs_of_erased",
             "server.memory.store.instructions:locate_repo_keys",
             "server.memory.store.integrity:dim0_with_vector_rows",
@@ -701,8 +742,21 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.lifecycle:consolidated_dependents_of",
             "server.memory.store.lifecycle:live_source_keys",
             "server.memory.store.lifecycle:reject_by_identity",
+            "server.memory.store.past_time:_bounds",
+            "server.memory.store.past_time:_change_details",
+            "server.memory.store.past_time:_changes",
+            "server.memory.store.past_time:_span_end",
+            "server.memory.store.past_time:before_retained_history",
             "server.memory.store.past_time:bounds_and_heads",
+            "server.memory.store.past_time:fenced_and",
             "server.memory.store.past_time:heads_behind",
+            "server.memory.store.past_time:holders_at",
+            "server.memory.store.past_time:key_of_id",
+            "server.memory.store.past_time:ladder",
+            "server.memory.store.past_time:namespaces_of_id",
+            "server.memory.store.past_time:scope_reduction",
+            "server.memory.store.past_time_search:as_of_set",
+            "server.memory.store.past_time_search:words_leg",
             "server.memory.store.pg_memory:consolidated_heads",
             "server.memory.store.pg_memory:guidance_heads",
             "server.memory.store.pg_memory:head_sensitivities",
@@ -734,6 +788,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.profile_sources:users_behind",
             "server.memory.store.proposals:capture_queue",
             "server.memory.store.proposals:rejected_by",
+            "server.memory.store.proposals:text_floors",
             "server.memory.store.reads:_head_columns",
             "server.memory.store.reads:_session_writers",
             "server.memory.store.reads:memory_rows_by_identity_keys",
@@ -743,6 +798,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.record_query:active_record_tally",
             "server.memory.store.record_query:record_field_states",
             "server.memory.store.record_query:record_heads",
+            "server.memory.store.record_query:record_history_start",
             "server.memory.store.record_query:shared_record_count",
             "server.memory.store.record_rewrites:delete_below",
             "server.memory.store.record_rewrites:restamp",
@@ -754,18 +810,22 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.records:active_decision_records",
             "server.memory.store.records:active_kind_records",
             "server.memory.store.records:assessed_fields",
+            "server.memory.store.records:decision_record_history",
             "server.memory.store.records:decision_record_versions",
             "server.memory.store.records:decision_rows_in_scope",
+            "server.memory.store.records:first_versions",
             "server.memory.store.records:key_row_facts",
             "server.memory.store.records:kind_record_history",
             "server.memory.store.records:live_writer_record",
             "server.memory.store.records:namespaces_holding",
             "server.memory.store.records:supersede_active_record",
             "server.memory.store.records:tombstone_kind_records",
+            "server.memory.store.records:writer_versions",
             "server.memory.store.records_copy:copy_fields_page",
             "server.memory.store.records_copy:copy_heads_page",
             "server.memory.store.records_copy:projection_keys_since",
             "server.memory.store.records_copy:projection_of_keys",
+            "server.memory.store.redaction:key_versions",
             "server.memory.store.refusals:_delete_old_vector",
             "server.memory.store.restore_backlog:_documents",
             "server.memory.store.restore_backlog:_retire",
@@ -775,8 +835,12 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.sensitivity_sweep_sql:keys_sql",
             "server.memory.store.sensitivity_sweep_sql:scan_sql",
             "server.memory.store.served:served_by_agent",
+            "server.memory.store.session_briefs:_branch_join",
             "server.memory.store.session_briefs:_listing_sql",
+            "server.memory.store.session_briefs:branch_rows",
+            "server.memory.store.session_briefs:by_revision",
             "server.memory.store.session_briefs:current",
+            "server.memory.store.session_briefs:revision_count",
             "server.memory.store.session_briefs:sections_for",
             "server.memory.store.shared:newest_shared_vector_version",
             "server.memory.store.sql:final_sql",
@@ -790,9 +854,13 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.sweeps:find_memories_without_embedding_rows",
             "server.memory.store.sweeps:find_orphans_in_slice",
             "server.memory.store.sweeps:memory_mirror_rows_for_keys",
+            "server.memory.store.upstream_reads:_changed_sql",
+            "server.memory.store.upstream_reads:decision_changes_since",
             "server.memory.store.upstream_reads:decision_lapses_since",
             "server.memory.store.upstream_reads:holds_state_rows",
             "server.memory.store.upstream_reads:keys_of_ids",
+            "server.memory.store.upstream_reads:ladder_versions",
+            "server.memory.store.upstream_reads:version_states",
             "server.memory.store.usage:newest_key_ids",
             "server.memory.store.vector_index:batch_end",
             "server.observability.integrity_census:_next_org",

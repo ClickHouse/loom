@@ -37,10 +37,10 @@ async def peer_candidates(
     method: Method,
 ) -> list[dict[str, Any]]:
     """At most `k` nearest private vectors of the write's namespace inside its label scope
-    (`label`) and read scope (`in_scope`), nearest first: agent, user_id, session_id,
-    memory_key and dist, in one statement. `method` is the scope's serving vector method:
-    `exact` reads full precision, and `codes_first` reads the codes first where they
-    apply; `hnsw` and `ivf` read as `codes_first`."""
+    (`label`) and read scope (`in_scope`), nearest first: namespace, agent, user_id,
+    session_id, memory_key and dist, in one statement. `method` is the scope's serving
+    vector method: `exact` reads full precision, and `codes_first` reads the codes first
+    where they apply; `hnsw` and `ivf` read as `codes_first`."""
     sql = _peer_candidates_sql(k, in_scope, quantized=False if method == "exact" else None)
     sql = with_label(sql, label, params)
     rows: list[dict[str, Any]] = await ch.query_all(sql, params={**params, "k": k})
@@ -60,7 +60,7 @@ def _peer_candidates_sql(limit: int, in_scope: str = "", *, quantized: bool | No
 
     return (
         """
-        SELECT agent, user_id, session_id, memory_key,
+        SELECT namespace, agent, user_id, session_id, memory_key,
                """
         + "cosineDistance(embedding, {emb:Array(Float32)})"
         + """ AS dist
@@ -84,11 +84,12 @@ def _peer_candidates_sql(limit: int, in_scope: str = "", *, quantized: bool | No
 # Stage B: the candidates' rows, by sort key, with the row filters, whether each reads
 # undecided (`memory_stage`): a decided write disputes no undecided peer, and the tags its
 # scope key reads (`fact_scope.peers_for` keeps the write's own). Sent through
-# `with_label`.
+# `with_label`. A row is named with its namespace, as in the pinned peers' join: the label
+# condition can admit a readable shadow beside the target, holding the same identity.
 _PEER_ROWS_SQL = (
     """
         SELECT memory_id, memory_key, value, pinned,
-               agent, user_id, session_id, run_id, valid_at,
+               namespace, agent, user_id, session_id, run_id, valid_at,
                """
     + memory_stage.UNDECIDED_SQL
     + """ AS undecided,
@@ -98,8 +99,8 @@ _PEER_ROWS_SQL = (
         FROM loom.memory FINAL
         PREWHERE org = {org:String}
           AND /*key*/
-          AND (agent, user_id, session_id, memory_key)
-              IN {ids:Array(Tuple(String, String, String, String))}
+          AND (namespace, agent, user_id, session_id, memory_key)
+              IN {ids:Array(Tuple(String, String, String, String, String))}
         WHERE /*label*/
           AND memory_type = {mt:String}
           AND tombstoned_at IS NULL
@@ -137,25 +138,25 @@ def pinned_peers_sql(row_clause: str = "") -> str:
     return f"""
         SELECT
             m.memory_id, m.memory_key, m.value, m.pinned,
-            m.agent, m.user_id, m.session_id, m.run_id, m.valid_at,
+            m.namespace, m.agent, m.user_id, m.session_id, m.run_id, m.valid_at,
             {fact_scope.scope_tags_sql("m.")} AS scope_tags,
             e.dist AS dist
         FROM loom.memory m FINAL
         JOIN (
-            SELECT agent, user_id, session_id, memory_key,
+            SELECT namespace, agent, user_id, session_id, memory_key,
                    cosineDistance(embedding, {{emb:Array(Float32)}}) AS dist
             FROM loom.memory_embeddings FINAL
             WHERE org = {{org:String}}
               AND /*label*/
-              AND (agent, user_id, session_id, memory_key) IN (
-                  SELECT m.agent, m.user_id, m.session_id, m.memory_key
+              AND (namespace, agent, user_id, session_id, memory_key) IN (
+                  SELECT m.namespace, m.agent, m.user_id, m.session_id, m.memory_key
                   FROM loom.memory m FINAL
                   WHERE {row_filter})
               AND tombstoned_at IS NULL
               AND embedding_dim = {{dim:UInt16}}
               AND length(embedding) = {{dim:UInt16}}
         ) e
-          ON  e.agent = m.agent AND e.user_id = m.user_id
+          ON  e.namespace = m.namespace AND e.agent = m.agent AND e.user_id = m.user_id
           AND e.session_id = m.session_id AND e.memory_key = m.memory_key
         WHERE {row_filter}
           AND e.dist <= {{max_dist:Float32}}

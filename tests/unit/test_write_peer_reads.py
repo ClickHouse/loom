@@ -136,14 +136,19 @@ async def test_a_value_update_retires_its_peer_only_as_the_postgres_head_holds_i
     from server.memory.store import pg_memory
     from server.settings import settings
 
-    peer = {"agent": "a", "user_id": "u", "session_id": "-", "memory_key": "user_running_pb"}
+    peer = {
+        "namespace": "ns",
+        "agent": "a",
+        "user_id": "u",
+        "session_id": "-",
+        "memory_key": "user_running_pb",
+    }
     writes: list[str] = []
 
     async def fake_write(org: str, ids: list[str], update: Any, **kw: Any) -> int:
         row = SimpleNamespace(
             **peer,
             memory_id=ids[0],
-            namespace="ns",
             memory_type="semantic",
             value=json.loads(_EARLIER if stored_at_write == "scoped" else stored_at_write),
             pinned=0,

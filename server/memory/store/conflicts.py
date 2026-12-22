@@ -182,7 +182,7 @@ async def count_review(
     proposals, which have no links, share one group that counts them."""
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org}
-    names = await label_scope.where(params, org=org, targets=[namespace])
+    in_label = await label_scope.where(params, org=org, targets=[namespace])
     proposed = "status = 'proposed'"
     if visible_to is not None:
         proposed += f" AND {VISIBLE_PROPOSAL_SQL}"
@@ -200,7 +200,7 @@ async def count_review(
                 SELECT memory_id, status = 'conflicted' AS is_conflicted,
                        if(is_conflicted, conflict_with, []) AS links
                 FROM loom.memory FINAL
-                WHERE org = {{org:String}} AND {names}
+                WHERE org = {{org:String}} AND {in_label}
                   AND status IN ('conflicted', 'proposed')
                   AND (status = 'conflicted' OR ({proposed}))
                   AND tombstoned_at IS NULL{scope_and(scope, params)}
@@ -323,12 +323,12 @@ async def conflicted_keys(
     column too (49.5 MB for 2.3 kB of answer on a namespace of large values)."""
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org, "limit": int(limit)}
-    names = await label_scope.where(params, org=org, targets=[namespace])
+    in_label = await label_scope.where(params, org=org, targets=[namespace])
     rows = await ch.query_all(
         f"""
         SELECT memory_key
         FROM loom.memory FINAL
-        WHERE org = {{org:String}} AND {names}
+        WHERE org = {{org:String}} AND {in_label}
           AND status = 'conflicted' AND tombstoned_at IS NULL{scope_and(scope, params)}
         ORDER BY version DESC
         LIMIT {{limit:UInt32}}
@@ -371,12 +371,12 @@ async def lookup_target(
     """
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org, "mid": memory_id}
-    names = await label_scope.where(params, org=org, targets=[namespace])
+    in_label = await label_scope.where(params, org=org, targets=[namespace])
     r = await ch.query_one(
         f"""
         SELECT memory_id, conflict_with, status
         FROM loom.memory FINAL
-        WHERE org = {{org:String}} AND {names} AND memory_id = {{mid:UUID}}
+        WHERE org = {{org:String}} AND {in_label} AND memory_id = {{mid:UUID}}
           AND tombstoned_at IS NULL
         LIMIT 1
         """,

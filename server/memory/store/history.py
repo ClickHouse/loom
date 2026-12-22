@@ -214,9 +214,9 @@ async def list_history(
     # Each version is judged by its own label columns: both tables hold one row a version
     # (`LIMIT 1 BY` drops the repeat), so a version the request may not read is absent.
     params: dict[str, Any] = {}
-    names = await label_scope.where(params, org=identity.org, targets=[identity.namespace])
+    in_label = await label_scope.where(params, org=identity.org, targets=[identity.namespace])
     if identity.agent == "*":
-        ident_where = f"""org = {{org:String}} AND {names}
+        ident_where = f"""org = {{org:String}} AND {in_label}
           AND memory_key = {{k:String}}"""
         for column, param, value in (
             ("user_id", "u", identity.user_id),
@@ -225,7 +225,7 @@ async def list_history(
             if named(value, wildcard=True):
                 ident_where += f" AND {column} = {{{param}:String}}"
     else:
-        ident_where = f"""org = {{org:String}} AND {names}
+        ident_where = f"""org = {{org:String}} AND {in_label}
           AND agent = {{a:String}} AND user_id = {{u:String}}
           AND session_id = {{s:String}}
           AND memory_key = {{k:String}}"""
@@ -342,12 +342,12 @@ async def versions_by_hashes(
         "k": memory_key,
         "hashes": wanted,
     }
-    names = await label_scope.where(params, org=identity.org, targets=[identity.namespace])
+    in_label = await label_scope.where(params, org=identity.org, targets=[identity.namespace])
     rows = await (ch or _default_client()).query_all(
         f"""
         SELECT {_HISTORY_COLS}, value, toString(value_json) AS value_json, content_sha256
         FROM loom.memory_versions FINAL
-        WHERE org = {{org:String}} AND {names} AND agent = {{a:String}}
+        WHERE org = {{org:String}} AND {in_label} AND agent = {{a:String}}
           AND user_id = {{u:String}} AND session_id = {{s:String}} AND memory_key = {{k:String}}
           AND content_sha256 IN {{hashes:Array(String)}}
         ORDER BY version DESC

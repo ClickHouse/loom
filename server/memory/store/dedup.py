@@ -290,7 +290,7 @@ async def find_duplicate_clusters(
     """
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org, "lim": int(limit)}
-    names = await label_scope.where(params, org=org, targets=[namespace])
+    in_label = await label_scope.where(params, org=org, targets=[namespace])
     rows = await ch.query_all(
         f"""
         SELECT
@@ -299,7 +299,7 @@ async def find_duplicate_clusters(
             groupArray(50)((memory_id, memory_key, agent, created_at)) AS dups
         FROM loom.memory FINAL
         WHERE org = {{org:String}}
-          AND {names}
+          AND {in_label}
           AND {DUPLICATE_SQL}
           AND tombstoned_at IS NULL
         GROUP BY duplicate_of
@@ -327,13 +327,13 @@ async def get_canonical_row(
     """
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org, "mid": memory_id}
-    names = await label_scope.where(params, org=org, targets=[namespace])
+    in_label = await label_scope.where(params, org=org, targets=[namespace])
     r = await ch.query_one(
         f"""
         SELECT memory_id, memory_key, agent, value, created_at
         FROM loom.memory FINAL
         WHERE org = {{org:String}}
-          AND {names}
+          AND {in_label}
           AND memory_id = {{mid:UUID}}
           AND tombstoned_at IS NULL
         LIMIT 1
@@ -381,7 +381,7 @@ async def status_by_rows(
         return []
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org, "rows": wanted}
-    names = await label_scope.where(
+    in_label = await label_scope.where(
         params, org=org, targets={target_of(r.namespace) for r in wanted}
     )
     in_scope = scope_and(scope, params)
@@ -395,7 +395,7 @@ async def status_by_rows(
         WHERE org = {{org:String}}
           AND (namespace, agent, user_id, session_id, memory_key)
               IN {{rows:Array(Tuple(String, String, String, String, String))}}
-          AND {names}
+          AND {in_label}
           AND tombstoned_at IS NULL{in_scope}
         SETTINGS select_sequential_consistency = 0
         """,
@@ -430,7 +430,7 @@ async def canonical_rows_by_ids(
         return [_canonical_row(h) for h in heads]
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org, "ids": ids}
-    names = await label_scope.where(params, org=org, targets=nss)
+    in_label = await label_scope.where(params, org=org, targets=nss)
     in_scope = scope_and(scope, params)
     rows = await query_all_sliced(
         ch,
@@ -441,7 +441,7 @@ async def canonical_rows_by_ids(
                toString(coalesce(valid_at, toDateTime(0))) AS valid_at
         FROM loom.memory FINAL
         WHERE org = {{org:String}}
-          AND {names}
+          AND {in_label}
           AND memory_id IN {{ids:Array(UUID)}}
           AND tombstoned_at IS NULL
           AND status = 'active'{in_scope}
@@ -488,14 +488,14 @@ async def live_ids_in_scope(
         return {mid for _, mid in await pg_memory.keys_by_ids(org, nss, ids, scope=scope)}
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org, "ids": ids}
-    names = await label_scope.where(params, org=org, targets=nss)
+    in_label = await label_scope.where(params, org=org, targets=nss)
     in_scope = scope_and(scope, params)
     rows = await ch.query_all(
         f"""
         SELECT DISTINCT toString(memory_id) AS mid
         FROM loom.memory FINAL
         WHERE org = {{org:String}}
-          AND {names}
+          AND {in_label}
           AND memory_id IN {{ids:Array(UUID)}}
           AND tombstoned_at IS NULL{in_scope}
         SETTINGS select_sequential_consistency = 0
@@ -525,7 +525,7 @@ async def superseded_successors(
         return await _successors_from_heads(org, wanted, scope)
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org, "rows": wanted}
-    names = await label_scope.where(
+    in_label = await label_scope.where(
         params, org=org, targets={target_of(r.namespace) for r in wanted}
     )
     in_scope = scope_and(scope, params)
@@ -543,7 +543,7 @@ async def superseded_successors(
             WHERE org = {{org:String}}
               AND (namespace, agent, user_id, session_id, memory_key)
                   IN {{rows:Array(Tuple(String, String, String, String, String))}}
-              AND {names}
+              AND {in_label}
               AND status = 'superseded'
               AND tombstoned_at IS NULL{in_scope}
         ) AS m
@@ -551,7 +551,7 @@ async def superseded_successors(
             SELECT namespace, toString(memory_id) AS mid, memory_key
             FROM loom.memory FINAL
             WHERE org = {{org:String}}
-              AND {names}
+              AND {in_label}
               AND tombstoned_at IS NULL{in_scope}
         ) AS s ON s.namespace = m.namespace AND s.mid = m.superseded_by
         SETTINGS select_sequential_consistency = 0

@@ -25,6 +25,7 @@ from tests.unit.memory_rows import CONTENT_KEY, sealed
 NUL = "a\x00b"
 OWN_SESSION = ReadFilters(scope="own_session", user_id="u", session_id="s")
 OWN_USER = ReadFilters(scope="own_user", user_id="u", session_id=None)
+_PLAIN = LabelScope(targets=("n",))
 
 
 class _PG:
@@ -255,14 +256,19 @@ async def test_parked_heads_of_an_org_read_every_namespace(fake: _PG) -> None:
 async def test_head_by_key_under_the_wildcard_agent_keeps_a_named_user_and_session(
     fake: _PG,
 ) -> None:
-    assert await pg_memory.head_by_key(("o", "n", "*", "u", "s", "k"), scope=OWN_USER) is None
+    assert (
+        await pg_memory.head_by_key(("o", "n", "*", "u", "s", "k"), label=_PLAIN, scope=OWN_USER)
+        is None
+    )
     sql, args = fake.only()
     assert args == ("o", "k", "u", "s", ["n"], "u") and "agent =" not in sql
     assert "AND user_id = $3 AND session_id = $4 AND (namespace = ANY($5::text[]))" in sql
     # '-' and '*' open the axis: the defaults read as before.
     for user, session in (("-", "-"), ("*", "*")):
         fake.calls.clear()
-        await pg_memory.head_by_key(("o", "n", "*", user, session, "k"), scope=WHOLE_NAMESPACE)
+        await pg_memory.head_by_key(
+            ("o", "n", "*", user, session, "k"), label=_PLAIN, scope=WHOLE_NAMESPACE
+        )
         sql, args = fake.only()
         assert args == ("o", "k", ["n"]) and "user_id =" not in sql and "session_id =" not in sql
 
@@ -272,6 +278,7 @@ async def test_head_by_key_of_one_identity(fake: _PG) -> None:
     fake.rows = [_record(_head())]
     head = await pg_memory.head_by_key(
         ("o", "n", "a", "u", "s", "k"),
+        label=_PLAIN,
         scope=WHOLE_NAMESPACE,
         include_tombstoned=True,
         include_expired=False,
@@ -281,7 +288,10 @@ async def test_head_by_key_of_one_identity(fake: _PG) -> None:
     assert args == ("o", "k", "a", "u", "s", ["n"])
     # tombstoned heads kept, expired ones left out
     assert "AND row->>'tombstoned_at' IS NULL" not in sql and "AND NOT" in sql
-    assert await pg_memory.head_by_key(("o", "n", "a", "u", "s", NUL), scope=OWN_USER) is None
+    assert (
+        await pg_memory.head_by_key(("o", "n", "a", "u", "s", NUL), label=_PLAIN, scope=OWN_USER)
+        is None
+    )
 
 
 @pytest.mark.asyncio
@@ -748,7 +758,9 @@ def _owing_head(heads: Any) -> Any:
 # Each head read, given the fake, and how to take out the one head the fake answers it with.
 _COUNTED_READS = [
     pytest.param(
-        lambda _fake: pg_memory.head_by_key(_KEY, scope=WHOLE_NAMESPACE), _itself, id="head_by_key"
+        lambda _fake: pg_memory.head_by_key(_KEY, label=_PLAIN, scope=WHOLE_NAMESPACE),
+        _itself,
+        id="head_by_key",
     ),
     pytest.param(
         lambda _fake: pg_memory.head_by_id(_MID, scope=WHOLE_NAMESPACE, org="o", namespace="n"),

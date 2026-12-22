@@ -1381,7 +1381,7 @@ async def _services(ch: RecordingCH, c: dict[str, Any]) -> None:
     for method in ("exact", "codes_first"):
         await conflict_candidates.peer_candidates(ch, _peer, "", 50, label=label, method=method)
     peer_rows = with_label(conflict_candidates._PEER_ROWS_SQL, label, _peer)
-    await ch.query_all(peer_rows, params={**_peer, "ids": [(AGENT, "-", "-", "k2")]})
+    await ch.query_all(peer_rows, params={**_peer, "ids": [(NS, AGENT, "-", "-", "k2")]})
     # A writer bounded to one user: its peers in its scope, others' pinned rows.
     one_user = ReadFilters(scope="own_user", user_id="u1", session_id=None)
     await CF.nearest_peer_rows(ch, dict(_peer), one_user, write_scope=ew)

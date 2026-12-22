@@ -204,11 +204,14 @@ class MemoryStore:
         return self._hydrate(max(rows, key=_wildcard_order))
 
     async def get_by_key_for_write(
-        self, identity: mr.Identity, memory_key: str, *, include_tombstoned: bool = False, **_: Any
+        self,
+        identity: mr.Identity,
+        memory_key: str,
+        *,
+        scope: ReadFilters = WHOLE_NAMESPACE,
+        **kw: Any,
     ) -> mr.MemoryRow | None:
-        return await self.get_by_key(
-            identity, memory_key, scope=WHOLE_NAMESPACE, include_tombstoned=include_tombstoned
-        )
+        return await self.get_by_key(identity, memory_key, scope=scope, **kw)
 
     async def get_many_by_keys(
         self,

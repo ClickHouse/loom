@@ -303,7 +303,7 @@ async def _get_chunk_with_neighbors(input: MemoryGetInput) -> MemoryGetOutput:
     }
     # A chunk carries its memory row's label columns: one the request may not read is
     # absent, as its row is.
-    names = await label_scope.where(params, org=input.org, targets=[input.namespace])
+    in_label = await label_scope.where(params, org=input.org, targets=[input.namespace])
     user_pred = ""
     if bound is not None:
         user_pred = "AND user_id = {uid:String}"
@@ -314,7 +314,7 @@ async def _get_chunk_with_neighbors(input: MemoryGetInput) -> MemoryGetOutput:
         SELECT chunk_index, content, parent_memory_key, embedding_dim
         FROM loom.memory_chunks FINAL
         WHERE org = {{org:String}}
-          AND {names}
+          AND {in_label}
           AND session_id = {{sid:String}}
           AND chunk_index BETWEEN {{lo:UInt32}} AND {{hi:UInt32}}
           {user_pred}

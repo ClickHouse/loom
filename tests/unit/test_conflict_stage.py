@@ -203,6 +203,7 @@ def test_a_peer_row_reads_the_committed_rows_stage() -> None:
         "memory_id": "m1",
         "memory_key": "ci_cache",
         "value": '"Move CI caching to a Redis sidecar"',
+        "namespace": "n",
         "agent": "ag",
         "user_id": "u",
         "session_id": "s",

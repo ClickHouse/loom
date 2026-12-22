@@ -348,8 +348,13 @@ async def nearest_peer_rows(
     return out[:limit]
 
 
+# A peer row's identity, its namespace first: the label condition can admit a readable
+# shadow beside the target, which holds the same agent, user, session and key.
+_Ident = tuple[str, str, str, str, str]
+
+
 async def _pinned_past(
-    ch: Any, params: dict[str, Any], scope: ReadFilters, seen: set[tuple[str, str, str, str]]
+    ch: Any, params: dict[str, Any], scope: ReadFilters, seen: set[_Ident]
 ) -> list[dict[str, Any]]:
     """The scope's pinned peers inside `max_dist` past the candidates (`seen`), for a read
     whose candidates were all inside `max_dist` and left places empty: a live peer may sit
@@ -362,8 +367,9 @@ async def _pinned_past(
     return [dict(r) for r in rows if _ident(r) not in seen]
 
 
-def _ident(r: dict[str, Any]) -> tuple[str, str, str, str]:
+def _ident(r: Mapping[str, Any]) -> _Ident:
     return (
+        str(r.get("namespace") or ""),
         str(r.get("agent") or ""),
         str(r.get("user_id") or ""),
         str(r.get("session_id") or ""),
@@ -379,8 +385,7 @@ async def _peer_heads(
     that `label` admits, as `peer_row` shapes it."""
     from server.memory.store import pg_memory
 
-    org, ns = params["org"], params["ns"]
-    heads = await pg_memory.heads_by_keys([(org, ns, *_ident(c)) for c in candidates])
+    heads = await pg_memory.heads_by_keys([(params["org"], *_ident(c)) for c in candidates])
     return [
         peer_row(h)
         for h in heads.values()
@@ -398,6 +403,7 @@ def peer_row(r: Mapping[str, Any]) -> dict[str, Any]:
         "memory_key": r["memory_key"],
         "value": r["value"],
         "pinned": int(bool(r.get("pinned"))),
+        "namespace": r["namespace"],
         "agent": r["agent"],
         "user_id": r["user_id"],
         "session_id": r["session_id"],

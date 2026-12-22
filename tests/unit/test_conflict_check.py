@@ -29,6 +29,7 @@ def _row(mid: str, key: str, value: str, dist: float, pinned: int = 0, run_id: s
         "memory_key": key,
         "value": value,
         "pinned": pinned,
+        "namespace": "n",
         "agent": "ag",
         "user_id": "u",
         "session_id": "s",

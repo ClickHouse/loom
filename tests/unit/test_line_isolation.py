@@ -485,6 +485,7 @@ def _peer(mid: str, value: str, dist: float, scope_tags: list[str], **over: Any)
         "memory_key": f"key_{mid}",
         "value": value,
         "pinned": 0,
+        "namespace": "n",
         "agent": "a",
         "user_id": "-",
         "session_id": "s-other",
@@ -539,11 +540,12 @@ class _PeerCH:
         if "loom.memory_embeddings FINAL" in sql:
             near = sorted(self.rows.values(), key=lambda r: r["dist"])[: int(params["k"])]
             return [
-                {k: r[k] for k in ("agent", "user_id", "session_id", "memory_key", "dist")}
+                {k: r[k] for k in ("namespace", "agent", "user_id", "session_id", "memory_key")}
+                | {"dist": r["dist"]}
                 for r in near
             ]
         if "{ids:Array(Tuple" in sql:
-            keys = {i[3] for i in params["ids"]}
+            keys = {i[4] for i in params["ids"]}
             return [
                 {k: v for k, v in r.items() if k != "dist"}
                 for key, r in self.rows.items()
