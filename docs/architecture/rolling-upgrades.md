@@ -14143,6 +14143,31 @@ in ClickHouse as before.
      checks that a quota N stores refuses the bot's call on N and that N-1 serves the same
      bot's calls.
 
+632. **A repository branch takes its trunk's readers once every process applies it**
+     (`339_branch_inheritance.sql`, `pg_migrations/145_code_repos_inheritance.sql`;
+     `inheritance.INHERITANCE_MIGRATION`): the migrations add
+     `loom.code_repos.inherits_trunk_access`, 0 no, 1 yes and 2 undecided, which a row
+     written before the column, or by a build that does not know it, reads. N-1 reads no
+     branch through its trunk. N decides each undecided branch once in the code-repos
+     refresher, never before it serves, but reads a branch through its trunk only once
+     `machines.fleet_at` says every live process runs migration 339, asked at each
+     registry read; until then both builds answer every read as N-1 does, and `code.repos`
+     lists such a branch `from_upgrade`. N-1's writers of an existing row copy it whole
+     (`upsert_access`, `deactivate_code_repo`'s `INSERT … SELECT *`, the Postgres head's
+     update of named columns), so a value N stored survives them; a branch N-1 adds reads
+     2, and N decides it. Under the Postgres authority only the head is read for the
+     column: an N-1 mirror sender delivers a row without it, so the ClickHouse mirror holds
+     2 for that row until its next delivery. A pass of the decider writes at most 32
+     decisions, so a branch can still be undecided once the fleet runs N; it takes its
+     trunk's readers when N decides it 1, and the upgrade steps wait for `code.repos` to
+     list none `undecided` before the last N-1 process stops. A rollback to N-1 turns
+     inheritance off at each N process's next registry read, which is narrower, and the
+     stored values apply again at the next upgrade ([branch inheritance](branch-inheritance.md)).
+     `tests/unit/test_inheritance_decide.py`, `tests/unit/test_branch_inheritance_directory.py`
+     and `tests/integration/test_branch_inheritance.py` check N's side; the mixed-version
+     gate checks the refusal while N-1 serves, N-1's copy, N's decision and the read once
+     N-1 stops.
+
 632. **People list, revoke and renew their consents** (no migration): `delegation.list` and
      `delegation.revoke` read and write `loom.delegation_consents`, which N-1 reads, and
      N-1 answers both ops 404. A revoke writes its revocation, which every replica's
@@ -14293,6 +14318,13 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   a 30-second retry, and once the base build stops answers both `unauthorized_client`, as
   delegation is off (`delegation_waits_for_the_fleet`, rule 627; skipped where the base
   build has the gate);
+- while a base build without branch inheritance serves, each build serves a trunk's reader
+  the trunk and refuses them a branch stored to take its readers; the base build's
+  `code.repo.set_access` on that branch keeps its stored value, a branch row written
+  without the column, as the base build adds one, is decided by this build, and once the
+  base build stops this build serves the reader the branch
+  (`branch_inheritance_waits_for_the_fleet`, rule 632; skipped where the base build has
+  the migration);
 - this build answers a signed-in person's `delegation.list` with their consents, none
   there, and a base build that does not declare the op answers it 404
   (`delegation_list_across`, rule 632; skipped where the base build declares it);

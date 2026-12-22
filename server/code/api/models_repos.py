@@ -251,6 +251,33 @@ class CodeRepoSummary(ProjectedRow):
     # `not_member` (no grant; join or request), `closed` (otherwise). Empty on a
     # readable row, and where a grant read of the listing failed.
     unreadable_reason: str = ""
+    # Whether this branch takes its trunk's readers: its stored or configured value; null
+    # on a trunk, on a branch not decided yet, on an operator entry that sets no value, and
+    # on a row the caller may not read.
+    inherits_trunk_access: bool | None = None
+    # `inherits`: whoever reads the trunk reads this branch; `from_upgrade`: it will once
+    # every live process runs migration 339; `off`: it keeps its own readers, for the reason
+    # `inheritance_blocked_by` gives; '' on a trunk, on a branch of a repository with no
+    # trunk entry, and on a row the caller may not read.
+    inheritance: Literal["", "inherits", "from_upgrade", "off"] = ""
+    # Why a branch with `inheritance` `off` keeps its own readers: `field` (its value is
+    # false: set so, or, for a restricted operator entry that sets none, the rule's),
+    # `undecided` (waits for the code-repos refresher to decide it), `classification`
+    # (classified otherwise than its trunk), `join_policy` (a stricter join rule than its
+    # trunk's), `unknown` (a classification or join rule could not be read),
+    # `several_trunks` (more than one entry could be the repository's trunk, so it has
+    # none), `newer_trunk` (the trunk was added from the page after this branch, so it
+    # never takes its readers).
+    inheritance_blocked_by: Literal[
+        "",
+        "field",
+        "undecided",
+        "classification",
+        "join_policy",
+        "unknown",
+        "several_trunks",
+        "newer_trunk",
+    ] = ""
     # The namespace the repository's documents live in (its trunk branch's); the same on
     # every branch row of the repository.
     docs_namespace: str = ""
@@ -439,6 +466,12 @@ class CodeRepoAddBranchInput(BaseModel):
     namespace: str
     # The branch to index as a new namespace; it must exist on the remote.
     branch: str
+    # Whether the new branch takes its trunk's readers (it must also be classified as the
+    # trunk is, with a join rule no stricter); false closes the new branch to the trunk's
+    # readers from creation. True stores the branch undecided, decided by the rule against
+    # the trunk, on a repository with no trunk yet and from a branch registered before its
+    # trunk (`newer_trunk`), whose readers that branch never takes.
+    inherits_trunk_access: bool = True
 
 
 class CodeRepoRemoveInput(BaseModel):

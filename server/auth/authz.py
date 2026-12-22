@@ -517,11 +517,14 @@ async def check_authorized(
     grants: GrantMap | None = None,
     allow_repository_read: bool = True,
     member_write: bool = False,
+    allow_trunk_read: bool = True,
 ) -> None:
     """Authorize an actual request principal with the common claim and live-grant rules.
     `member_write`: the op is a repository member's own write
     (`member_writes.CODE_MEMBER_WRITE_OPS`); it changes only a refusal's text, which can
-    then name the join or grant that admits it, never what is admitted."""
+    then name the join or grant that admits it, never what is admitted.
+    `allow_trunk_read=False` decides on the namespace itself, never on the trunk whose
+    readers read a branch (`_check_caller`): a check that a write rests on."""
     from server.auth.jwt import AuthInfo
 
     if auth is not None and not isinstance(auth, AuthInfo):
@@ -537,6 +540,7 @@ async def check_authorized(
         grants=grants,
         allow_repository_read=allow_repository_read,
         member_write=member_write,
+        allow_trunk_read=allow_trunk_read,
     )
     note_admitted(auth, org, namespace, required_role)
 
@@ -562,6 +566,61 @@ async def _check_authorized_claims(
     required_role: Role,
     org: str | None = None,
     namespace: str | None = None,
+    **kw: Any,
+) -> None:
+    """The one decision on `auth`'s access to (org, namespace) at `required_role`
+    (`_check_caller`); every request form reaches it."""
+    await _check_caller(auth, required_role, org, namespace, **kw)
+
+
+async def _check_caller(
+    auth: AuthorizationClaims | None,
+    required_role: Role,
+    org: str | None = None,
+    namespace: str | None = None,
+    *,
+    allow_trunk_read: bool = True,
+    **kw: Any,
+) -> None:
+    """`_check_branch_claims`, and where it refuses a read of a repository branch that
+    takes its trunk's readers (`directory().trunk_of`), the same check on the trunk: who
+    reads the trunk, by a grant, a claim, a join or an org-readable entry, reads the
+    branch. A write, an admin op, a collection and a check with `allow_trunk_read` off (a
+    read a write rests on) are never decided on a trunk. A refusal on the trunk raises the
+    branch's own, so its words never name the trunk; a trunk that cannot be told refuses
+    as the branch did, marked unverified."""
+    try:
+        await _check_branch_claims(auth, required_role, org, namespace, **kw)
+    except PermissionError as refused:
+        if (
+            not allow_trunk_read
+            or auth is None
+            or org is None
+            or namespace is None
+            or required_role > Role.VIEWER
+            or sharing.is_collection(namespace)
+        ):
+            raise
+        try:
+            trunk = await directory().trunk_of(org, namespace)
+        except ClassificationUnavailable:
+            note_unreadable()
+            raise refused from None
+        if not trunk:
+            raise
+        # The branch's grant says nothing of the trunk: the check reads the trunk's.
+        kw["known_grant"] = _UNKNOWN_GRANT
+        try:
+            await _check_branch_claims(auth, required_role, org, trunk, **kw)
+        except PermissionError:
+            raise refused from None
+
+
+async def _check_branch_claims(
+    auth: AuthorizationClaims | None,
+    required_role: Role,
+    org: str | None = None,
+    namespace: str | None = None,
     *,
     deployment_scoped: bool = False,
     row_scoped: bool = False,
@@ -571,7 +630,7 @@ async def _check_authorized_claims(
     member_write: bool = False,
 ) -> None:
     """Raise PermissionError if `auth` lacks `required_role` or access to `(org,
-    namespace)`. Consults `loom.namespace_grants` as a fallback when the JWT role alone
+    namespace)` itself. Consults `loom.namespace_grants` as a fallback when the JWT role alone
     is insufficient. With `auth is None` (LOOM_AUTH_REQUIRED=false) it refuses only a
     mirror's or a code store's name and a name past the bound a call may send.
     `deployment_scoped`: the op reads the deployment's own facts and no namespace, so a
@@ -1642,7 +1701,28 @@ async def restricted_verdict(
     *,
     grants: GrantMap | None = None,
 ) -> bool | None:
-    """`restricted_allows`' answer, None for a refusal that could not be verified."""
+    """`restricted_allows`' answer, None for a refusal that could not be verified. A read
+    of a branch that takes its trunk's readers (`directory().trunk_of`) is answered on
+    the trunk where the branch refuses it, as `_check_caller` decides it."""
+    verdict = await _restricted_answer(auth, required_role, org, namespace, grants)
+    if verdict is not False or required_role > Role.VIEWER:
+        return verdict
+    try:
+        trunk = await directory().trunk_of(org, namespace)
+    except ClassificationUnavailable:
+        return None
+    if not trunk:
+        return False
+    return await _restricted_answer(auth, required_role, org, trunk, grants)
+
+
+async def _restricted_answer(
+    auth: AuthorizationClaims,
+    required_role: Role,
+    org: str,
+    namespace: str,
+    grants: GrantMap | None,
+) -> bool | None:
     try:
         await _check_restricted(auth, required_role, org, namespace, grants)
     except PermissionError as e:
