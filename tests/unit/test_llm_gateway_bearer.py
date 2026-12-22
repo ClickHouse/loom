@@ -364,8 +364,6 @@ def test_a_suppressed_exchange_warning_retries_once_on_the_next_public_read(monk
     monkeypatch.setattr("time.time", lambda: now[0])
     monkeypatch.setattr(settings, "inference_workload_token_mode", "exchange")
     monkeypatch.setattr(settings, "inference_token_url", "https://gateway.example/oauth/token")
-    monkeypatch.setattr(settings, "inference_client_id", "id")
-    monkeypatch.setattr(settings, "inference_client_secret", "secret")
     gateway._token = "tok-1"
     gateway._expires_at = now[0] + 600
     gateway._renew_at = now[0]
