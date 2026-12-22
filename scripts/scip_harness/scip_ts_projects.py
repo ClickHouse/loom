@@ -2464,8 +2464,8 @@ def _emitted(config: Path, pkg_dir: Path, options: Any) -> bool:
     import of the package in `pkg_dir` as the source it is emitted from: the compiler
     does so where `outDir` or `declarationDir` is set and the config lies in the package
     (`tryLoadInputFileForPath`), from a source root this check does not compute
-    (`_emitted_moved`). The directories compare as text, as `scip_ts_paths.owner` compares
-    them, without building each one's parents."""
+    (`_emitted_moved`). The directories compare as text, as `_self_named` compares them,
+    without building each one's parents."""
     inside = str(config) == str(pkg_dir) or str(config).startswith(f"{pkg_dir}{os.sep}")
     return inside and (options is None or options.emits)
 
