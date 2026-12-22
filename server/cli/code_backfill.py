@@ -492,11 +492,7 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
 
     repair = _is_repair(args)
     suffix = str(getattr(args, "embedding_model_suffix", "") or "")
-    head = await _backfill_head(git_dir, cfg, args)
-    if not (repair or suffix):
-        head = await _first_index_commit(
-            repo, cfg, org, ns, head, chosen=bool(getattr(args, "commit", ""))
-        )
+    head = await _run_head(repo, cfg, args, org, ns, keep=bool(repair or suffix))
     prefixes = cfg.path_prefixes
     paths, tree = await _backfill_paths(cfg, args, head)
     print(
@@ -1264,6 +1260,18 @@ async def _first_index_commit(
     if pinned != head:
         await repo.set_state(org, ns, HEAD_KEY, head)
     return head
+
+
+async def _run_head(
+    repo: Any, cfg: Any, args: argparse.Namespace, org: str, ns: str, *, keep: bool
+) -> str:
+    """The commit the run indexes; a run that builds the live index (not `keep`) resumes
+    a first index at the commit it is pinned to."""
+    head = await _backfill_head(cfg.git_dir, cfg, args)
+    if keep:
+        return head
+    chosen = bool(getattr(args, "commit", ""))
+    return await _first_index_commit(repo, cfg, org, ns, head, chosen=chosen)
 
 
 async def _backfill_head(git_dir: str, cfg: Any, args: argparse.Namespace) -> str:
