@@ -1134,9 +1134,8 @@ def _doctor_backups_check(settings: Any) -> tuple[str, str, str]:
     group at, each group's age from its backup there and its recovery point
     (`backup_groups.backups_check`), as `ops.health` reports it. Loom Lite takes no native
     backup: its data directory is its backup."""
-    from datetime import UTC, datetime
-
     from server.core import backup_groups, backup_points
+    from server.core.datetimes import naive_utc_now
 
     if settings.storage == "chdb":
         return ("backups", PASS, backup_groups.LITE)
@@ -1145,9 +1144,7 @@ def _doctor_backups_check(settings: Any) -> tuple[str, str, str]:
     except Exception as e:  # noqa: BLE001 — a doctor line must never crash the doctor
         return ("backups", WARN, f"could not read loom.backup_points: {e}")
     reading = backup_groups.restorable_set(backup_points.head_rows(rows))
-    status, detail, repair = backup_groups.backups_check(
-        reading, datetime.now(UTC).replace(tzinfo=None)
-    )
+    status, detail, repair = backup_groups.backups_check(reading, naive_utc_now())
     text = f"{detail}: {repair}" if repair else detail
     return ("backups", _DOCTOR_GRADE[status], text)
 

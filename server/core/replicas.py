@@ -20,9 +20,10 @@ from typing import Any, Final
 from server.core.ch_names import database
 from server.settings import settings
 
-# Two replicas' clocks can differ by this much: it widens the bounds a read matches a
-# replica's times against.
-CLOCK_MARGIN_S: Final = 5  # not a setting: a bound on clock skew between replicas, not a policy
+# The most two ClickHouse replicas' clocks differ by: it widens the bounds a read matches
+# one replica's part, part log or mutation times against. `past_time.CLOCK_MARGIN_S` is the
+# wider tolerance between the clocks of any two servers that stamp a record time.
+REPLICA_SKEW_S: Final = 5  # not a setting: a bound on clock skew between replicas, not a policy
 
 # Whether the Loom database is Replicated, and how many servers system.clusters lists for
 # LOOM_CH_CLUSTER.

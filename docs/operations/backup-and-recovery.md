@@ -55,10 +55,12 @@ the server time of the backup's point and the migration head it was taken at, wi
 7 days or with `--full`; the runs between are incremental on the group's last full backup
 at the same destination.
 
-Loom's ClickHouse user needs `BACKUP` and `SELECT` on `loom.*`, `NAMED COLLECTION` on the
-collection (for `s3:`), `SYSTEM SYNC REPLICA`, `SYSTEM FLUSH LOGS` and `SELECT` on
-`system.part_log`. On replicated tables a run reads the parts, mutations, part log, running
-queries and backups of every replica, through the cluster the
+Loom's ClickHouse user needs `BACKUP` and `SELECT` on `loom.*`, `NAMED COLLECTION` and
+`SHOW NAMED COLLECTIONS` on the collection (for `s3:`: a run looks the collection up in
+`system.named_collections`, which lists it only to a user that may show it),
+`SYSTEM SYNC REPLICA`, `SYSTEM FLUSH LOGS` and `SELECT` on `system.part_log`. On
+replicated tables a run reads the parts, mutations, part log, running queries and backups
+of every replica, through the cluster the
 [deployment guide](./deployment.md#replicated-mergetree-tables) sets up.
 
 ### Patch parts
@@ -222,7 +224,8 @@ and the census pass. The target server needs the named collection or backup disk
 With `--apply` it:
 
 1. refuses a server without the named collection or backup disk `backup_destination`
-   names, and a database that already holds a table;
+   names, and a database that already holds a table; a server without the database passes,
+   and the migrate creates it;
 2. runs `loom migrate --target <head>`;
 3. refuses while a worker reported a recent pass or `loom.instances` holds a live
    heartbeat;

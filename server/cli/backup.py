@@ -26,7 +26,7 @@ import time
 import uuid
 from collections.abc import Awaitable, Callable, Iterable, Sequence
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any, Final
 
 from server import __version__
@@ -53,10 +53,10 @@ from server.core.backup_groups import (
 )
 from server.core.backup_points import Attempt, PointRow, PointStatus
 from server.core.ch import query_tag, set_query_tag
-from server.core.ch_errors import UNKNOWN_DATABASE_CODE, error_code
 from server.core.ch_names import database
 from server.core.datetimes import iso_utc_ms
 from server.core.patch_parts import Mutation
+from server.core.replicas import REPLICA_SKEW_S
 from server.core.retention_stamps import EPOCH, read_time
 from server.settings import settings
 
@@ -171,24 +171,33 @@ async def _server_now(ch: Any) -> datetime:
     return read_time((row or {}).get("t"))
 
 
-async def _destination_missing(ch: Any) -> str:
-    """Why `backup_destination` names nothing on the connected server, or ''; the caller
-    names its command."""
+def _destination_check() -> tuple[str, dict[str, str], str]:
+    """The read that counts `backup_destination` on the connected server, its parameters,
+    and why the destination is missing when it counts 0; the caller names its command.
+    system.named_collections lists a collection only to a user that holds SHOW NAMED
+    COLLECTIONS on it."""
     m = DESTINATION_RE.fullmatch(settings.backup_destination)
     if m is None:
-        return NO_DESTINATION
+        raise ValueError(NO_DESTINATION)
     kind, name = m.groups()
     if kind == "s3":
-        row = await ch.query_one(
-            "SELECT count() AS n FROM system.named_collections WHERE name = {nc:String}",
-            {"nc": name},
+        return (
+            "SELECT count() AS n FROM system.named_collections WHERE name = {name:String}",
+            {"name": name},
+            f"named collection {name} is not defined on this server, or this user lacks "
+            "SHOW NAMED COLLECTIONS on it",
         )
-        missing = f"named collection {name} is not defined on this server"
-    else:
-        row = await ch.query_one(
-            "SELECT count() AS n FROM system.disks WHERE name = {d:String}", {"d": name}
-        )
-        missing = f"backup disk {name} is not configured"
+    return (
+        "SELECT count() AS n FROM system.disks WHERE name = {name:String}",
+        {"name": name},
+        f"backup disk {name} is not configured",
+    )
+
+
+async def _destination_missing(ch: Any) -> str:
+    """Why `backup_destination` names nothing on the server `ch` reaches, or ''."""
+    sql, params, missing = _destination_check()
+    row = await ch.query_one(sql, params)
     return "" if int((row or {}).get("n") or 0) else missing
 
 
@@ -229,18 +238,33 @@ async def _fold_and_probe(tables: Sequence[str], cluster: str, ch: Any) -> list[
 
 async def _fold(due: list[tuple[str, str]], tables: Sequence[str], cluster: str, ch: Any) -> None:
     """Fold each (table, partition) of `due`, then wait up to WAIT_S until no fold of them
-    is unfinished on a replica of `cluster`. A fold runs on a part only after every older
-    mutation of it, so one that would wait behind another mutation, such as an erasure's,
-    fails the attempt at once and names it, as does a fold ClickHouse reports failing."""
+    is unfinished on a replica of `cluster`. A replicated table lists a new mutation up to
+    FIRST_SEEN_S late, so a fold the mutation log holds neither unfinished nor done counts
+    as done only once that long has passed since it was sent. A fold runs on a part only
+    after every older mutation of it, so one that would wait behind another mutation, such
+    as an erasure's, fails the attempt at once and names it, as does a fold ClickHouse
+    reports failing."""
+    from server.erasure.store.mutations import latest_mutation
+    from server.storage.retention_state import FIRST_SEEN_S
+
     _refuse_held_back(due, await patch_parts.pending_mutations(tables, cluster=cluster, ch=ch))
+    since = await _server_now(ch) - timedelta(seconds=REPLICA_SKEW_S)
     for table, partition_id in due:
         await patch_parts.fold(table, partition_id, wait=False, ch=ch)
-    wanted = set(due)
-    deadline = time.monotonic() + WAIT_S
+    wanted, unlisted = set(due), set(due)
+    sent = time.monotonic()
+    deadline = sent + WAIT_S
     while True:
         pending = await patch_parts.pending_mutations(tables, cluster=cluster, ch=ch)
         folds = [m for m in pending if m.fold is not None and (m.table, m.fold) in wanted]
-        if not folds:
+        unlisted.difference_update((f.table, f.fold) for f in folds)
+        if time.monotonic() - sent >= FIRST_SEEN_S:
+            unlisted.clear()
+        for table, partition_id in sorted(unlisted):
+            tag = patch_parts.fold_tag(partition_id)
+            if await latest_mutation(table, tag, since=since, ch=ch) is not None:
+                unlisted.discard((table, partition_id))
+        if not folds and not unlisted:
             return
         for f in folds:
             if f.fail_reason:
@@ -249,9 +273,9 @@ async def _fold(due: list[tuple[str, str]], tables: Sequence[str], cluster: str,
                 )
             _refuse_held_back([(f.table, str(f.fold))], pending, created=f.created)
         if time.monotonic() >= deadline:
-            f = folds[0]
+            table, partition_id = (folds[0].table, str(folds[0].fold)) if folds else min(unlisted)
             raise _Failed(
-                f"{f.table}: the fold of partition {f.fold} is not done after {WAIT_S:.0f} s"
+                f"{table}: the fold of partition {partition_id} is not done after {WAIT_S:.0f} s"
             )
         await asyncio.sleep(POLL_S)
 
@@ -753,7 +777,7 @@ def restore_groups(
     if not apply:
         _print_plan(parsed, head)
         return 0
-    code = _run_step(_target_refusal)
+    code = _target_refusal()
     if code:
         return code
     with timed(steps, "migrate"):
@@ -845,36 +869,42 @@ def _run_step(step: Callable[[Any], Awaitable[int]]) -> int:
     return run_interruptible(_go())
 
 
-async def _target_refusal(ch: Any) -> int:
+def _target_refusal() -> int:
     """What `--apply` checks before its first migrate: the server holds the destination
-    the backups were written to, and the database is fresh. A refusal leaves the server
-    as it was."""
-    if missing := await _destination_missing(ch):
+    the backups were written to, and the database is fresh. Read, as the migrate's
+    preflight reads, on a client with no database selected: a session whose database does
+    not exist fails every statement, and an absent database is a fresh target, which the
+    migrate creates. A refusal leaves the server as it was."""
+    from server.core.schema import preflight
+
+    try:
+        ch = preflight.connect()
+    except preflight.PreflightError as e:
+        print(f"loom backup restore: {e}", file=sys.stderr)
+        return 1
+    db = database()
+    sql, params, missing = _destination_check()
+    try:
+        found = int(ch.query(sql, parameters=params).result_rows[0][0])
+        tables = int(
+            ch.query(
+                "SELECT count() FROM system.tables WHERE database = {db:String}",
+                parameters={"db": db},
+            ).result_rows[0][0]
+        )
+    finally:
+        ch.close()
+    if not found:
         print(
             f"loom backup restore: {missing}: define it here as on the server the backups "
             "were taken on, then run the restore again",
             file=sys.stderr,
         )
         return 2
-    return await _fresh_target(ch)
-
-
-async def _fresh_target(ch: Any) -> int:
-    db = database()
-    try:
-        row = await ch.query_one(
-            "SELECT count() AS n FROM system.tables WHERE database = {db:String}", {"db": db}
-        )
-    except Exception as e:
-        # An absent database is a fresh target.
-        if error_code(e) != UNKNOWN_DATABASE_CODE:
-            raise
-        return 0
-    n = int((row or {}).get("n") or 0)
-    if n:
+    if tables:
         print(
-            f"loom backup restore: {db} already holds {n} tables: a restore goes into a fresh "
-            f"database. Restore on another ClickHouse, or RENAME DATABASE {db} TO "
+            f"loom backup restore: {db} already holds {tables} tables: a restore goes into a "
+            f"fresh database. Restore on another ClickHouse, or RENAME DATABASE {db} TO "
             f"{db}_damaged, drop its KeeperMap tables, and keep it until the reconcile and "
             f"the census pass. Only a database that a restore cut short wrote is dropped: "
             f"DROP DATABASE {db} SYNC, then run it again",

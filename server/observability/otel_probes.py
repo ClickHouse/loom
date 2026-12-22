@@ -858,14 +858,13 @@ def _probe_index_cache() -> dict[str, list[tuple[float, dict[str, str]]]]:
 def _probe_backups() -> dict[str, list[tuple[float, dict[str, str]]]]:
     """Each table group's age from its newest restorable backup, and its recovery point:
     one read of loom.backup_points (`backup_groups.restorable_set`)."""
-    from datetime import datetime
-
     from server.core import backup_groups, backup_points
+    from server.core.datetimes import naive_utc_now
 
     result = _probe_client().query(backup_points.RESTORABLE_SQL)
     rows = [dict(zip(result.column_names, r, strict=True)) for r in result.result_rows]
     reading = backup_groups.restorable_set(backup_points.head_rows(rows))
-    return backup_groups.age_series(reading, datetime.now(UTC).replace(tzinfo=None))
+    return backup_groups.age_series(reading, naive_utc_now())
 
 
 def _state_gauge_probes() -> dict[str, Any]:

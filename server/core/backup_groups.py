@@ -8,10 +8,12 @@ so a new one is backed up the day it lands) once a day. A restore takes one path
 all of one migration head (`restorable_set`). KeeperMap tables and the migration runner's
 `_` tables hold coordination state no restore brings back (`NOT_BACKED_UP`).
 
-A table joins a group in the change that creates it and never moves to another. A restore
-takes each group's tables from the lists of the build that runs it, so a table that moved
-would be named in the `RESTORE` of a group whose older backups lack it, and the backups of
-its old group would restore it nowhere (`tests/unit/test_backup_groups.py` pins the lists).
+A table joins a group in the change that creates it and never leaves it, even once a
+migration drops it. A restore takes each group's tables from the lists of the build that
+runs it, so a table that moved would be named in the `RESTORE` of a group whose older
+backups lack it, and the backups of its old group would restore it nowhere. A dropped table
+stays listed because a restore of a backup taken before the drop migrates to that backup's
+head, where the table exists again (`tests/unit/test_backup_groups.py` pins the lists).
 
 Pure: nothing here talks to ClickHouse.
 """

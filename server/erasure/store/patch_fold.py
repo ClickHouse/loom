@@ -16,10 +16,6 @@ from server.core import patch_parts
 from server.erasure.store.mutations import MutationFailed, kill_mutation, latest_mutation
 
 
-def _fold_tag(partition_id: str) -> str:
-    return f"APPLY PATCHES IN PARTITION ID '{partition_id}'"
-
-
 async def check_or_submit_fold(
     table: str, partition_id: str, *, since: datetime, ch: Any = None
 ) -> bool:
@@ -27,7 +23,7 @@ async def check_or_submit_fold(
     since, this submits one and answers False: the next pass looks again. A failing one is
     killed, since it would hold back every later mutation of the table, erasure's
     included, and raises MutationFailed; the next pass submits it again."""
-    row = await latest_mutation(table, _fold_tag(partition_id), since=since, ch=ch)
+    row = await latest_mutation(table, patch_parts.fold_tag(partition_id), since=since, ch=ch)
     if row is None:
         await patch_parts.fold(table, partition_id, wait=False, ch=ch)
         return False

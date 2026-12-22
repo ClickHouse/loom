@@ -128,7 +128,7 @@ def test_the_patch_part_reads_ask_the_replicated_databases_own_cluster(
         assert sql.endswith("SETTINGS skip_unavailable_shards = 1")
         assert params["c"] == "loom"
     unfolded, _, written, _ = (params for _, params in statements)
-    assert unfolded["margin"] == written["margin"] == replicas.CLOCK_MARGIN_S
+    assert unfolded["margin"] == written["margin"] == replicas.REPLICA_SKEW_S
     assert ch.executed == [
         (
             "SYSTEM FLUSH LOGS ON CLUSTER 'loom' part_log",

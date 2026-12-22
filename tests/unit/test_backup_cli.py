@@ -43,10 +43,13 @@ from server.core.governance_journal_store import DataKeyDestroyed, Pending
 from server.core.patch_parts import Mutation, Unfolded
 from server.core.paths import MIGRATIONS_DIR
 from server.core.retention_stamps import EPOCH
+from server.core.schema import preflight
 from server.core.schema.journal import live_tables, migration_number, through_target
+from server.erasure.store import mutations
 from server.knowledge.app import connected_restore
 from server.observability import otel_probes
 from server.settings import settings
+from server.storage import retention_state
 from tests.fixtures.governance import (
     Clock,
     MemoryJournalStore,
@@ -72,7 +75,8 @@ _REAL_FLUSH = patch_parts.flush_part_log
 class _CH:
     """Answers the system tables a run and a restore read, by a marker in the SQL, and
     records each statement sent. A BACKUP or RESTORE ends at its first poll with
-    `ends[kind]`."""
+    `ends[kind]`. As ClickHouse answers a client whose session database does not exist,
+    every statement fails while `tables` is None."""
 
     def __init__(self) -> None:
         self.sent: list[str] = []
@@ -89,7 +93,14 @@ class _CH:
         self.destination = True  # the server defines backup_destination's disk
         self.replica_down = False  # a replica of the cluster does not answer
 
+    def _in_session(self) -> None:
+        if self.tables is None:
+            raise RuntimeError(
+                "Code: 81. DB::Exception: Database loom does not exist. (UNKNOWN_DATABASE)"
+            )
+
     async def execute(self, sql: str, params: Any = None, settings: Any = None) -> None:
+        self._in_session()
         self.sent.append(sql)
         self.settings[sql] = settings
         if sql.startswith("SYSTEM FLUSH LOGS ON CLUSTER") and self.replica_down:
@@ -108,6 +119,7 @@ class _CH:
             self.ops[m[1]] = self.ends[sql.split()[0]]
 
     async def query_all(self, sql: str, params: Any = None, settings: Any = None) -> list[Any]:
+        self._in_session()
         self.reads.append(sql)
         if "FROM system.view_refreshes" in sql:
             return [{"view": v} for v in self.views]
@@ -116,6 +128,7 @@ class _CH:
         return []
 
     async def query_one(self, sql: str, params: Any = None, settings: Any = None) -> Any:
+        self._in_session()
         self.reads.append(sql)
         if "allow_concurrent_backups" in sql:
             return {"n": int(self.concurrent is not None), "v": self.concurrent or ""}
@@ -126,16 +139,31 @@ class _CH:
             return {"status": status, "error": error, "total_size": 4096}
         if "FROM system.named_collections" in sql or "FROM system.disks" in sql:
             return {"n": int(self.destination)}
-        if "FROM system.tables" in sql:
-            if self.tables is None:
-                raise RuntimeError("Code: 81. DB::Exception: Database loom does not exist")
-            return {"n": self.tables}
         if "FROM system.databases" in sql:
             engine = "Replicated" if self.replicated else "Atomic"
             return {"engine": engine, "replicated": int(self.replicated), "n": 1}
         if "status = 'Running'" in sql:
             return {"n": 0}
         return None
+
+
+class _NoDatabase:
+    """The client `preflight.connect` opens on `_CH`'s server, with no database selected:
+    its reads of the system tables answer whether or not the database exists."""
+
+    def __init__(self, ch: _CH) -> None:
+        self.ch = ch
+        self.closed = False
+
+    def query(self, sql: str, parameters: Any = None) -> SimpleNamespace:
+        self.ch.reads.append(sql)
+        if "FROM system.named_collections" in sql or "FROM system.disks" in sql:
+            return SimpleNamespace(result_rows=[[int(self.ch.destination)]])
+        assert "FROM system.tables" in sql, sql
+        return SimpleNamespace(result_rows=[[self.ch.tables or 0]])
+
+    def close(self) -> None:
+        self.closed = True
 
 
 class _World:
@@ -152,10 +180,12 @@ class _World:
         self.folds: list[tuple[str, str]] = []
         self.pending: list[Mutation] = []  # the unfinished mutations every read lists
         self.folding: list[list[Mutation]] = []  # and per read once a fold was sent, then none
+        self.unlisted = 0  # reads of the mutation log that find no fold yet; then it lists each
         self.updating: list[list[str]] = []  # tables updating per read, then none
         self.written: list[list[tuple[str, str]]] = []  # patch parts per read, then none
         self.clusters: list[str] = []  # the cluster each replica read asked
         self.clock = NOW
+        self.no_database = _NoDatabase(self.ch)
         monkeypatch.setattr(settings, "backup_destination", "disk:backups")
         monkeypatch.setattr(backup, "POLL_S", 0.0)
         monkeypatch.setattr(backup, "WAIT_S", 0.0)
@@ -170,6 +200,7 @@ class _World:
         monkeypatch.setattr(patch_parts, "probe", self.probe)
         monkeypatch.setattr(patch_parts, "fold", self.fold)
         monkeypatch.setattr(patch_parts, "pending_mutations", self.pending_mutations)
+        monkeypatch.setattr(mutations, "latest_mutation", self.latest_mutation)
         monkeypatch.setattr(patch_parts, "updates_running", self.updates_running)
         monkeypatch.setattr(patch_parts, "flush_part_log", self.flush_part_log)
         monkeypatch.setattr(patch_parts, "patches_written_since", self.patches_written_since)
@@ -215,6 +246,15 @@ class _World:
         self.clusters.append(cluster)
         listed = self.pending + (self.folding.pop(0) if self.folds and self.folding else [])
         return [m for m in listed if m.table in tables]
+
+    async def latest_mutation(
+        self, table: str, tag: str, *, since: datetime, ch: Any = None
+    ) -> dict[str, Any] | None:
+        if self.unlisted:
+            self.unlisted -= 1
+            return None
+        sent = (table, tag) in {(t, patch_parts.fold_tag(p)) for t, p in self.folds}
+        return {"is_done": 1} if sent else None
 
     async def updates_running(self, tables: Any, *, cluster: str, ch: Any = None) -> list[str]:
         self.clusters.append(cluster)
@@ -455,6 +495,32 @@ def test_a_fold_held_back_failing_or_not_done_in_time_fails_the_run(
     world.folding = [[_mutation("0000000009", NOW, fold="202606"), later], [later]]
     assert world.run().status == "completed"
     assert world.folding == []
+
+
+def test_a_fold_the_mutation_log_lists_late_is_waited_for_and_sent_once(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A replicated table lists a new mutation late: the first reads after the fold find it
+    # neither unfinished nor done, and the run waits for it instead of reading it as done.
+    monkeypatch.setattr(backup, "WAIT_S", 60.0)
+    world.unfolded = [[Unfolded("loom.memory", "202606", 10, NOW)]]
+    world.unlisted = 2
+    world.folding = [[], [], [_mutation("0000000009", NOW, "202606", fold="202606")]]
+    assert world.run().status == "completed"
+    assert world.folding == []
+    assert world.folds == [("loom.memory", "202606")]
+
+
+def test_a_fold_never_listed_reads_as_done_once_the_listing_bound_passed(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(backup, "WAIT_S", 60.0)
+    monkeypatch.setattr(retention_state, "FIRST_SEEN_S", 0)
+    world.unfolded = [[Unfolded("loom.memory", "202606", 10, NOW)]]
+    world.unlisted = 100
+    assert world.run().status == "completed"
+    assert world.unlisted == 100
+    assert world.folds == [("loom.memory", "202606")]
 
 
 def test_a_lightweight_update_running_past_the_wait_fails_the_run(
@@ -731,12 +797,15 @@ def offline(world: _World, monkeypatch: pytest.MonkeyPatch) -> _World:
 
     def migrate(target: int | None) -> int:
         world.ch.sent.append(f"migrate {target}")
+        if world.ch.tables is None:  # the migrate creates the database
+            world.ch.tables = 0
         return 0
 
     monkeypatch.setattr(connected_restore, "offline_refusal", no_refusal)
     monkeypatch.setattr(instances, "read_live", no_beat)
     monkeypatch.setattr(backup, "_migrate", migrate)
     monkeypatch.setattr(backup, "_run_step", lambda step: asyncio.run(step(world.ch)))
+    monkeypatch.setattr(preflight, "connect", lambda: world.no_database)
     return world
 
 
@@ -774,7 +843,9 @@ def test_a_restore_migrates_to_the_head_restores_each_group_then_migrates_on(
 ) -> None:
     ch = offline.ch
     ch.views = ["usage_rollup"]
-    ch.tables = None  # the database does not exist yet
+    # The database does not exist yet: the checks before the migrate read with no database
+    # selected, since every statement of a session on it fails.
+    ch.tables = None
     # The codec settings this user may turn on go with each RESTORE; one held is not sent.
     ch.codec = [
         _codec_setting("enable_quantized_codec", value=0, readonly=0),
@@ -801,6 +872,11 @@ def test_a_restore_migrates_to_the_head_restores_each_group_then_migrates_on(
     assert all(s.endswith("' ASYNC") for s in restores)
     coded = {"enable_quantized_codec": 1, "allow_suspicious_codecs": 1}
     assert [ch.settings[s] for s in restores] == [coded, coded]
+    assert ch.reads[:2] == [
+        "SELECT count() AS n FROM system.disks WHERE name = {name:String}",
+        "SELECT count() FROM system.tables WHERE database = {db:String}",
+    ]
+    assert offline.no_database.closed
     (restored,) = offline.rows
     assert restored.point == NOW - timedelta(minutes=5)
     assert restored.detail == {"error": "restored copy"}
@@ -911,14 +987,45 @@ def test_a_restore_refuses_a_database_that_holds_a_table(
     assert offline.ch.sent == []
 
 
+@pytest.mark.parametrize("tables", [0, None])
 def test_a_restore_refuses_a_server_without_the_destination_before_migrating(
-    offline: _World, capsys: pytest.CaptureFixture[str]
+    offline: _World, capsys: pytest.CaptureFixture[str], tables: int | None
 ) -> None:
     offline.ch.destination = False
+    offline.ch.tables = tables  # None: the database does not exist either
     assert backup.restore_groups([("memory", _path("memory", 5))], apply=True) == 2
     assert (
         "loom backup restore: backup disk backups is not configured: define it here as on the "
         "server the backups were taken on, then run the restore again"
+    ) in capsys.readouterr().err
+    assert offline.ch.sent == []
+    assert offline.no_database.closed
+
+
+def test_a_restore_reports_a_server_it_cannot_reach_and_sends_nothing(
+    offline: _World, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def unreachable() -> Any:
+        raise preflight.PreflightError("cannot reach ClickHouse at db.example.com:8443")
+
+    monkeypatch.setattr(preflight, "connect", unreachable)
+    assert backup.restore_groups([("memory", _path("memory", 5))], apply=True) == 1
+    assert "loom backup restore: cannot reach ClickHouse at db.example.com:8443" in (
+        capsys.readouterr().err
+    )
+    assert offline.ch.sent == []
+
+
+def test_a_named_collection_the_user_may_not_show_names_the_grant(
+    offline: _World, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # system.named_collections lists a collection only to a user that may show it.
+    monkeypatch.setattr(settings, "backup_destination", "s3:backups")
+    offline.ch.destination = False
+    assert backup.restore_groups([("memory", _path("memory", 5))], apply=True) == 2
+    assert (
+        "loom backup restore: named collection backups is not defined on this server, or this "
+        "user lacks SHOW NAMED COLLECTIONS on it"
     ) in capsys.readouterr().err
     assert offline.ch.sent == []
 

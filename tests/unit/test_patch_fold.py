@@ -12,7 +12,7 @@ import pytest
 
 from server.core import patch_parts, replicas
 from server.core.patch_parts import Unfolded
-from server.core.replicas import CLOCK_MARGIN_S
+from server.core.replicas import REPLICA_SKEW_S
 from server.erasure.store import patch_fold as store
 from server.erasure.store import retention_recalc as recalc_store
 from server.erasure.store import retention_restamp as rr_store
@@ -25,7 +25,7 @@ from server.workers import registry
 NOW = datetime(2026, 6, 1, 12, 0)
 LIMIT = 1_000_000
 # A fold counts once it was created more than the clock margin after the oldest patch.
-PAST_MARGIN = timedelta(seconds=CLOCK_MARGIN_S + 1)
+PAST_MARGIN = timedelta(seconds=REPLICA_SKEW_S + 1)
 _REAL_CHECK = store.check_or_submit_fold
 
 
@@ -222,7 +222,7 @@ async def test_a_done_fold_since_the_patch_counts_as_folded(
         # Both times count whole seconds, and the writer's clock may run behind the fold's:
         # a fold in the patch's own second, or within the margin, may have skipped it.
         timedelta(0),
-        timedelta(seconds=CLOCK_MARGIN_S),
+        timedelta(seconds=REPLICA_SKEW_S),
     ],
 )
 @pytest.mark.asyncio

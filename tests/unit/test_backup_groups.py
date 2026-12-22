@@ -13,7 +13,7 @@ from server.core import backup_groups as bg
 from server.core.backup_groups import HeadRow
 from server.core.governance_fields import GOVERNED_FIELDS
 from server.core.paths import MIGRATIONS_DIR
-from server.core.schema.journal import live_tables, migration_number, through_target
+from server.core.schema.journal import live_tables, migration_number, object_ddl, through_target
 from tests.unit.schema_ddl import ddl, schema_text, tables, views
 
 NOW = datetime(2026, 5, 3, 12, 0)
@@ -84,13 +84,22 @@ FIRST_MEMORY: frozenset[str] = frozenset(
 )
 
 
-def _schema_tables() -> set[str]:
-    return {f"loom.{t}" for t in tables()}
+def _created_tables() -> set[str]:
+    """Every `loom` table a migration of this build creates, dropped since or not."""
+    return {
+        f"loom.{name}"
+        for path in MIGRATIONS_DIR.glob("*.sql")
+        for op, kind, name in object_ddl(path.read_text("utf-8"))
+        if op == "create" and kind == "table" and "." not in name
+    }
 
 
-def test_the_lists_are_disjoint_and_name_tables_of_the_schema() -> None:
+def test_the_lists_are_disjoint_and_name_tables_a_migration_created() -> None:
+    """A table a later migration drops stays listed: a restore of a backup taken before
+    the drop migrates to that backup's head, where the table exists, and takes it from
+    its group's backup."""
     assert not bg.GOVERNANCE_TABLES & bg.MEMORY_TABLES
-    assert sorted((bg.GOVERNANCE_TABLES | bg.MEMORY_TABLES) - _schema_tables()) == []
+    assert sorted((bg.GOVERNANCE_TABLES | bg.MEMORY_TABLES) - _created_tables()) == []
 
 
 def test_a_table_joins_a_group_when_it_lands_and_never_moves() -> None:

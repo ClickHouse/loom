@@ -18,7 +18,7 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from server.core import pg_org_retention, pg_registry
-from server.core.replicas import CLOCK_MARGIN_S
+from server.core.replicas import REPLICA_SKEW_S
 from server.core.retention_stamps import EPOCH, FOREVER_DAYS, read_time
 from server.core.ttl_cache import TtlCache
 from server.settings import settings
@@ -62,7 +62,7 @@ def eligibility_delay_s() -> int:
     """Seconds after a change before its restamp may start."""
     from server.core.retention_stamps import cache_cap_s
 
-    return cache_cap_s() + int(settings.ch_timeout_write_s) + CLOCK_MARGIN_S
+    return cache_cap_s() + int(settings.ch_timeout_write_s) + REPLICA_SKEW_S
 
 
 _BACKFILLED: TtlCache[str, frozenset[tuple[str, str]]] = TtlCache(
@@ -124,10 +124,10 @@ async def walks_trusted_after(ch: Any) -> datetime | None:
     from server.core.datetimes import naive_utc_now
 
     age_ms, live = await instances.read_below(ch, RESTAMP_MIGRATION)
-    if live or age_ms < CLOCK_MARGIN_S * 1000:
+    if live or age_ms < REPLICA_SKEW_S * 1000:
         return None
     last_beat = naive_utc_now() - timedelta(milliseconds=age_ms)
-    return last_beat + timedelta(seconds=CLOCK_MARGIN_S)
+    return last_beat + timedelta(seconds=REPLICA_SKEW_S)
 
 
 @dataclass(frozen=True)
@@ -389,7 +389,6 @@ def readings(name: str) -> dict[tuple[tuple[str, str], ...], float]:
 
 
 __all__ = [
-    "CLOCK_MARGIN_S",
     "EARLY_HOLD_S",
     "FIRST_SEEN_S",
     "HOLD_ORGS_CAP",

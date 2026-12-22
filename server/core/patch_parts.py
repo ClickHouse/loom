@@ -24,7 +24,7 @@ from datetime import datetime
 from typing import Final
 
 from server.core.ch_names import database, split_table
-from server.core.replicas import CLOCK_MARGIN_S, read
+from server.core.replicas import REPLICA_SKEW_S, read
 from server.core.repo_base import _CHClient, _default_client
 from server.core.retention_stamps import read_time
 
@@ -86,7 +86,7 @@ async def unfolded(*, cluster: str, ch: _CHClient | None = None) -> list[Unfolde
     `cluster`. A replica down leaves its parts unread; the fold of the parts it holds runs
     when it is back."""
     ch = ch or _default_client()
-    params = {"db": database(), "margin": CLOCK_MARGIN_S}
+    params = {"db": database(), "margin": REPLICA_SKEW_S}
     sql, params = read(cluster, UNFOLDED_SQL, params, skip_unavailable=True)
     # With no fold, `folded_at` reads the epoch.
     rows = await ch.query_all(sql, params=params, settings={"join_use_nulls": 0})
@@ -112,6 +112,11 @@ async def patched_partitions(
         params={"db": database(), "tables": _names(tables)},
     )
     return {f"loom.{r['table']}": [str(p) for p in r["partitions"]] for r in rows}
+
+
+def fold_tag(partition_id: str) -> str:
+    """How system.mutations shows the command of a fold of one partition."""
+    return f"APPLY PATCHES IN PARTITION ID '{partition_id}'"
 
 
 async def fold(table: str, partition_id: str, *, wait: bool, ch: _CHClient | None = None) -> None:
@@ -238,7 +243,7 @@ async def patches_written_since(
         "db": database(),
         "tables": _names(tables),
         "since": since.replace(microsecond=0),
-        "margin": CLOCK_MARGIN_S,
+        "margin": REPLICA_SKEW_S,
     }
     sql, params = read(cluster, PATCHES_WRITTEN_SQL, params, skip_unavailable=True)
     rows = await ch.query_all(sql, params=params)

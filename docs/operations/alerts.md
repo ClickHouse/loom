@@ -1774,8 +1774,9 @@ each group's age and any group whose backup at a newer head is missing.
   retention restamp. Check that no `loom backup run` of the group is alive and that no
   replica still runs its backup,
   `SELECT id, status FROM system.backups WHERE id LIKE 'loom-<group>-%' AND status = 'CREATING_BACKUP'`
-  on each server, then end the row:
-  `INSERT INTO loom.backup_points (table_group, point, started_at, finished_at, status, detail) SELECT table_group, point, point, now64(3), 'failed', '{"error":"ended by hand"}' FROM loom.backup_points WHERE table_group = '<group>' GROUP BY table_group, point HAVING argMax(status, finished_at) = 'running'`,
+  on each server, then end the row with the detail it carries, whose migration head the
+  restorable set files it under:
+  `INSERT INTO loom.backup_points (table_group, point, started_at, finished_at, status, detail) SELECT table_group, point, point, now64(3), 'failed', jsonMergePatch(argMax(detail, finished_at), '{"error":"ended by hand"}') FROM loom.backup_points WHERE table_group = '<group>' GROUP BY table_group, point HAVING argMax(status, finished_at) = 'running'`,
   and run `loom backup run --group <group>`.
 
 The alert clears once a backup of the group completes at the restorable head.

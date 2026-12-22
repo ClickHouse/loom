@@ -287,7 +287,7 @@ async def _check_mutations(ch: Any, table: str, entries: list[Entry], now: datet
             by_tag[e.issued_tag].append(e)
     for tag, group in by_tag.items():
         issued_at = min(e.issued_at for e in group)
-        since = issued_at - timedelta(seconds=retention_state.CLOCK_MARGIN_S)
+        since = issued_at - timedelta(seconds=replicas.REPLICA_SKEW_S)
         row = await latest_mutation(table, tag, since=since, ch=ch)
         if row is None:
             if (now - issued_at).total_seconds() < retention_state.FIRST_SEEN_S:
