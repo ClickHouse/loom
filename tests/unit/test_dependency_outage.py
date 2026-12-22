@@ -1338,6 +1338,23 @@ def test_a_recovery_a_failing_turn_met_is_retried_after_the_next_clean_turn(
     assert (detail["full"], detail["retry_classes"]) == (True, ["dependency"])
 
 
+def test_a_held_pass_reads_no_source_after_its_retirements(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A shared hold is read in memory right after the retirements, so a pass held for the
+    whole outage reads no source list, cell refusal, registry or sync state."""
+
+    async def unread(*a: Any, **k: Any) -> Any:
+        raise AssertionError("a held pass reads nothing past its retirements")
+
+    monkeypatch.setattr(source_sync.store, "all_active_sources", unread)
+    monkeypatch.setattr(source_sync.store, "read_states", unread)
+    monkeypatch.setattr(source_sync.org_registry, "work_refused", unread)
+    dependency_holds.hold_shared("store")
+    result = asyncio.run(source_sync.run_sync())
+    assert result.held is not None and result.held["dependency"] == "store"
+
+
 # ---- the ingest worker ------------------------------------------------------------
 
 

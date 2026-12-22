@@ -730,27 +730,30 @@ async def run_sync(
     """One pass over every active source, or over one namespace's (`org`,
     `namespace`, and `only` one source by name). `full` records a full sync request
     for each (`source_ops.request_full_sync`), as `sync_now(full=true)` does. While an
-    embedder, extractor or store outage holds this process (`dependency_holds`), no turn,
-    mirrored leg or mining starts (`_held`); a source whose upstream its last turn held
+    embedder, extractor or store outage holds this process (`dependency_holds`), the pass
+    stops after its retirements (`_held`): it reads no source, registry or state, and no
+    turn, mirrored leg or mining starts. A source whose upstream its last turn held
     waits out the hold unless a sync request other than the one that turn read was
     recorded (`_upstream_held`)."""
     result = PassResult()
     run = Pass(budget=_budget(), left=int(settings.knowledge_source_sync_documents_per_pass))
-    found = await store.all_active_sources()
-    # A source of an org that is not active on this cell waits; a shut cell gate takes
-    # none. Retirements below delete, and run either way.
-    refused = await org_registry.work_refused()
-    found = [s for s in found if org_registry.takes_work(s.org, refused)]
-    if org:
-        found = [s for s in found if (s.org, s.namespace) == (org, namespace)]
-    if only:
-        found = [s for s in found if s.name == only]
     # An admin's delete request goes first, before the backlog of changed files and
     # before anything that reads the code registry.
     await _retire_removed_sources(run, result, org=org, namespace=namespace, only=only)
     # Nothing a tenant does fails a retirement (it deletes Loom's own copies, with no
     # credential), so it is judged against the orgs it retired for alone, held pass or not.
     result.retiring.note("retirement", set())
+    if (hold := dependency_holds.held_shared()) is not None:
+        return _held(result, hold)  # read in memory: a held pass reads no source or state
+    found = await store.all_active_sources()
+    # A source of an org that is not active on this cell waits; a shut cell gate takes
+    # none. Retirements above delete, and ran either way.
+    refused = await org_registry.work_refused()
+    found = [s for s in found if org_registry.takes_work(s.org, refused)]
+    if org:
+        found = [s for s in found if (s.org, s.namespace) == (org, namespace)]
+    if only:
+        found = [s for s in found if s.name == only]
     if found:
         # The repository tags come from the registry: refresh it once per pass, and
         # stop the pass (RegistryUnread) while it has never been read.
@@ -763,8 +766,6 @@ async def run_sync(
         for src in usable:
             await source_ops.request_full_sync(src)
     states = await _states(usable)
-    if (hold := dependency_holds.held_shared()) is not None:
-        return _held(result, hold)
     now = utc_now()  # the clock the holds are stamped with
     held_back = {_cursor_of(s) for s in usable if _upstream_held(states, s, now)}
     usable = [s for s in usable if _cursor_of(s) not in held_back]
