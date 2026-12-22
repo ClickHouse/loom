@@ -581,9 +581,10 @@ def _unselected_tier_note(tool: str, producer: str, cfg: RepoConfig) -> str:
         return f"{note}; removing {producer} from scip_excluded_producers selects it."
     return (
         f"{note}: this branch keeps the scip_excluded_producers of the index it was added "
-        "from. Only adding it again from an index that does not exclude it selects it. Removing "
-        "it first erases all that Loom stores in its namespace, memories and documents too, and "
-        "adding it again restores none of them."
+        "from. Selecting it means removing the branch and adding it again with code.repo.add, or "
+        "from an index that does not exclude it. Removing it erases all that Loom stores in its "
+        "namespace, memories and documents too. Adding it again rebuilds the index and does not "
+        "bring those memories and documents back."
     )
 
 
