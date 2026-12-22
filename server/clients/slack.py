@@ -26,7 +26,7 @@ import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from types import MappingProxyType
-from typing import Any
+from typing import Any, Final
 
 import httpx
 
@@ -321,6 +321,10 @@ async def channel_members(token: str, channel: str, *, cursor: str = "") -> tupl
     return found, _next_cursor("conversations.members", body, cursor)
 
 
+# Asks for each message's metadata, which the store leaves out by default.
+_WITH_METADATA: Final = {"include_all_metadata": "true"}
+
+
 async def history(
     token: str,
     channel: str,
@@ -332,11 +336,11 @@ async def history(
     limit: int = 0,
 ) -> Page:
     """One page of a channel's messages from `oldest` (to `latest` when given), newest
-    first; `inclusive` counts both bounds and is sent only with both. `limit` 0 asks for
-    the most a page holds."""
+    first, each with its metadata (which marks a post `loom_answer`); `inclusive` counts
+    both bounds and is sent only with both. `limit` 0 asks for the most a page holds."""
     _checked(CHANNEL_ID_RE, channel, "channel")
     _checked(_TS_RE, oldest, "oldest")
-    params: dict[str, Any] = {"channel": channel, "oldest": oldest}
+    params: dict[str, Any] = {"channel": channel, "oldest": oldest, **_WITH_METADATA}
     if latest:
         _checked(_TS_RE, latest, "latest")
         params["latest"] = latest
@@ -346,10 +350,11 @@ async def history(
 
 
 async def replies(token: str, channel: str, ts: str, *, cursor: str = "", limit: int = 0) -> Page:
-    """One page of a thread: its parent, then its replies, oldest first."""
+    """One page of a thread: its parent, then its replies, oldest first, each with its
+    metadata."""
     _checked(CHANNEL_ID_RE, channel, "channel")
     _checked(_TS_RE, ts, "ts")
-    params: dict[str, Any] = {"channel": channel, "ts": ts}
+    params: dict[str, Any] = {"channel": channel, "ts": ts, **_WITH_METADATA}
     return await _page(token, "conversations.replies", params, cursor, limit)
 
 

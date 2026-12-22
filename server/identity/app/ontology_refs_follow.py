@@ -69,11 +69,12 @@ MIRROR_LIMITS: Final = MirrorLimits(
 
 def prints_of(file: code.FileAt, d: Definition, def_kind: str) -> Prints:
     """`d`'s prints, as one repository file read gives them: the tree-sitter parse's where
-    the path's language has a grammar (members only for a container), else
+    the path's language has a grammar (its head without the fields or methods a Go type
+    lists, which its members print holds; members only for a container), else
     `symbol_prints` over the file's lines."""
     if has_grammar(d.path):
         members = d.members_sig if def_kind == "container" else ""
-        return Prints(d.sig_hash, d.doc_blind_hash, d.own_hash, d.body_hash, members)
+        return Prints(d.head_hash, d.doc_blind_hash, d.own_hash, d.body_hash, members)
     return symbol_prints(d, file.defs, file.lines, language(d.path))
 
 
@@ -564,10 +565,10 @@ async def _rehashed(subject: OntologyRefs, r: RefRow, at: str) -> dict[str, Any]
     """A symbol row printed again under this build's rules: the baseline at its source,
     what it was last checked against at its checked commit. Its state follows the new
     prints (a change they find not material reads fresh or moved, a material one
-    changed); its checked commit, signatures and members are kept, so the engine's retry
-    compares it against every change since. None when the baseline cannot be read: its
-    commit left the mirror, or holds no such definition. A checked text that cannot be
-    read, the same way, reads as the baseline."""
+    changed); its checked commit and signatures are kept, and its members while it reads
+    changed, so the engine's retry compares it against every change since. None when the
+    baseline cannot be read: its commit left the mirror, or holds no such definition. A
+    checked text that cannot be read, the same way, reads as the baseline."""
     _, bp, bn = anchor_follow.baseline_source(r)
     found = await subject._at(at, bp, bn)
     if found is None:
@@ -608,15 +609,13 @@ async def _rehashed(subject: OntologyRefs, r: RefRow, at: str) -> dict[str, Any]
             fields["members_now"] = await subject._members(
                 read_at, read_path, checked.qualified_name
             )
-    elif shown in STALE_SHOWN:
-        fields |= {
-            "change_kind": "",
-            "last_change_commit": r["last_change_commit"] or r["checked_commit"],
-        }
     else:
+        # no change to show: a rename read as a change under other rules lists no members
+        # either, and stays flagged from the commit it was first flagged at
+        stale = shown in STALE_SHOWN
         fields |= {
             "change_kind": "",
-            "last_change_commit": "",
+            "last_change_commit": (r["last_change_commit"] or r["checked_commit"]) if stale else "",
             "members_before": [],
             "members_now": [],
         }

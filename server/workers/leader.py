@@ -59,7 +59,9 @@ workers (`WorkerSpec.sharded`), the code workers whose work is per entry and rea
 entry's mirror, whether or not it holds the lease: each runs over the code entries the pod
 owns (`server.code.app.index.shards`), under each entry's or repository's lease or with
 writes a second run repeats harmlessly, not under this one, and stops only while the pod
-stands aside (`stand_aside_reason`). Every other worker stays with the holder.
+stands aside (`stand_aside_reason`). The shipment apply is sharded too: it claims the
+`code_paths` jobs of its shard group's namespaces, each under the job's own lease. Every
+other worker stays with the holder.
 
 Modes (`LOOM_BACKGROUND_WORKERS`, as `settings.workers_mode()` resolves it):
   auto  — contend for the lease (default); `off` outside the deployment

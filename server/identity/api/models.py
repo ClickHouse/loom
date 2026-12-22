@@ -847,6 +847,7 @@ class _SnapshotMemoryRow(BaseModel):
     content_sha256: str = ""
     actor: str = ""
     source_class: str = ""
+    evidence_class: str = ""
     source_resource_id: str = ""
     verified_by: str = ""
     verified_at: datetime | None = None
