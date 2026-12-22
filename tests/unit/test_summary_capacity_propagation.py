@@ -237,6 +237,8 @@ async def test_section_gather_preserves_typed_refusal(
         assert result["memory"]["results"] == []
         assert result["memory"]["error"] == "RuntimeError"
         assert result["knowledge"]["results"] == []
+        # the knowledge leg's own failure, not a stub the section could not read
+        assert result["knowledge"]["error"] == "RuntimeError"
         legs = {leg.leg: leg for leg in coverage.legs}
         assert legs["memory"].state == legs["knowledge"].state == "unavailable"
         assert legs["memory"].reason == "INTERNAL_ERROR"
