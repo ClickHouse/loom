@@ -496,17 +496,18 @@ UNREAD_REPAIR = "run loom doctor again once it can read the saved model configur
 def sealed_hold_gap() -> tuple[str, str]:
     """Where a server holds model work while its committed configuration is sealed under a
     root it does not hold, the line gives the fix the `sealing_root` problem gives in the
-    same state. While the key manager has not unwrapped the root, the refresh loop applies
-    that configuration once the root opens; a root it answered that is refused (one equal
-    to LOOM_JWT_SECRET) opens nothing until the sealing settings are corrected."""
+    same state. While the sealing configuration is refused (`sealing.configuration_refusal`,
+    such as a root equal to LOOM_JWT_SECRET), the line names that refusal and its fix, as
+    `sealing_root` does; otherwise the key manager has not unwrapped the root, and the
+    refresh loop applies that configuration once the root opens."""
     from server.auth import sealing
     from server.observability.problems import SEALING_REFUSAL_FIX, SEALING_ROOT_UNWRAP_FIX
 
     if refusal := sealing.configuration_refusal():
         return (
             "unavailable: session search by meaning — model work is held while the sealing "
-            f"configuration is refused (sealing_root: {refusal}), so the configuration saved "
-            "in Settings → Models & keys does not open",
+            f"configuration is refused (sealing_root: {refusal}) and the configuration saved "
+            "in Settings → Models & keys is sealed",
             SEALING_REFUSAL_FIX,
         )
     return (

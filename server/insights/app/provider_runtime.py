@@ -234,12 +234,12 @@ def sealed_configuration_held() -> str:
 
 def sealed_configuration_unread() -> str:
     """Why which configuration serves is not known here while the committed one is held
-    sealed (`sealed_configuration_held`), as `loom doctor` words it: the refusal of the
-    root the key manager answered, where it was refused, else that the root is not
-    available; '' otherwise. `/v1/health` grades the embedder as the doctor grades that
-    answer: a process held so has started, and the saved configuration may serve another
-    embedder once it opens. `ops.health`'s session line names the hold itself
-    (`ops.sealed_hold_gap`)."""
+    sealed (`sealed_configuration_held`), as `loom doctor` words it: the sealing
+    configuration's refusal (`sealing.configuration_refusal`), where there is one, as
+    `sealing_root` names it, else that the root is not available; '' otherwise.
+    `/v1/health` grades the embedder as the doctor grades that answer: a process held so
+    has started, and the saved configuration may serve another embedder once it opens.
+    `ops.health`'s session line names the hold itself (`ops.sealed_hold_gap`)."""
     if not _sealed_held:
         return ""
     from server.auth import sealing

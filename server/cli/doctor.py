@@ -1400,7 +1400,7 @@ def _doctor_models_served() -> _Served:
     except ValueError:
         return _Served(False)
     except SealingUnavailable as e:
-        # A root the key manager answered that is refused says why, as `sealing_root` does.
+        # A refused sealing configuration says why, as `sealing_root` names it.
         return _Served(None, unread=sealing.configuration_refusal() or str(e))
     if refusal := gateway_refusal(setup):
         return _Served(True, refused=refusal)

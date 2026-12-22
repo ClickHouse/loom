@@ -2199,11 +2199,12 @@ async def require_embedder_before_enrolling(ch: Any) -> None:
             # As the load: `committed_setup` raises where it refuses to start, and answers
             # None for a reset, where the environment's refusal stands.
             setup = committed_setup(active)
-        except SealingUnavailable:
+        except SealingUnavailable as e:
             logging.getLogger(__name__).warning(
                 "embedder check before enrolling: the saved model configuration is sealed "
-                "under a sealing root the key manager has not unwrapped; the check after "
-                "enrolling decides"
+                "under a sealing root this process does not hold (%s); the check after "
+                "enrolling decides",
+                sealing.configuration_refusal() or str(e),
             )
             return
         if setup is not None:
@@ -2246,6 +2247,7 @@ def require_embedder() -> None:
     from server.insights.app.provider_runtime import (
         refused_configuration,
         sealed_configuration_held,
+        sealed_configuration_unread,
     )
 
     if refusal := refused_configuration():
@@ -2257,8 +2259,9 @@ def require_embedder() -> None:
         return
     if sealed_configuration_held():
         logging.getLogger(__name__).warning(
-            "Embedder not checked: model work is held until the key manager unwraps the "
-            "sealing root the saved model configuration is sealed under"
+            "Embedder not checked: model work is held while the saved model configuration "
+            "is sealed under a sealing root this process does not hold (%s)",
+            sealed_configuration_unread(),
         )
         return
     if (refused := embedder_refusal()) is not None:

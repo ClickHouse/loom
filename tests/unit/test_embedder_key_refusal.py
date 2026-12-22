@@ -643,16 +643,23 @@ async def test_a_saved_configuration_the_secret_does_not_open_refuses_as_its_loa
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "refusal",
+    ["", "the root LOOM_SEALING_KMS_KEY unwraps equals LOOM_JWT_SECRET"],
+    ids=["not-unwrapped", "root-refused"],
+)
 async def test_a_configuration_sealed_under_a_root_not_unwrapped_holds_model_work_unchecked(
-    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, refusal: str
 ) -> None:
     """A committed configuration sealed under a sealing root the key manager has not
     unwrapped: the check before enrolling asks the key manager first, then leaves the
     decision to the load, which holds model work, and `require_embedder` lets the process
     start while it is held, though neither the environment's embedder nor that
-    configuration's has its key. Once the root opens, the load applies the configuration
-    and the check refuses, naming it. Fails when the boot refuses for the environment's
-    embedder while the configuration is held, or asks the key manager after reading it."""
+    configuration's has its key. Each warning says why the root is not held: a refused
+    sealing configuration's refusal, else the key manager's silence. Once the root opens,
+    the load applies the configuration and the check refuses, naming it. Fails when the
+    boot refuses for the environment's embedder while the configuration is held, asks the
+    key manager after reading it, or blames the key manager for a refused root."""
     from server.auth import sealing
     from server.core.secrets_at_rest import SealingUnavailable
     from server.insights.app import provider_runtime
@@ -674,7 +681,9 @@ async def test_a_configuration_sealed_under_a_root_not_unwrapped_holds_model_wor
         return real_open(envelope, **kwargs)
 
     monkeypatch.setattr(sealing, "unwrap_once", unwrap_once)
+    monkeypatch.setattr(sealing, "configuration_refusal", lambda: refusal)
     monkeypatch.setattr(provider_runtime, "open_configuration", open_configuration)
+    why = refusal or str(SealingUnavailable())
     with caplog.at_level(logging.WARNING, logger="server.boot"):
         await boot.require_embedder_before_enrolling(object())
         assert asked == ["unwrap uncounted", "open"]
@@ -683,9 +692,9 @@ async def test_a_configuration_sealed_under_a_root_not_unwrapped_holds_model_wor
     assert provider_runtime.get_model_work_gate().closed
     assert [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING] == [
         "embedder check before enrolling: the saved model configuration is sealed under a "
-        "sealing root the key manager has not unwrapped; the check after enrolling decides",
-        "Embedder not checked: model work is held until the key manager unwraps the sealing "
-        "root the saved model configuration is sealed under",
+        f"sealing root this process does not hold ({why}); the check after enrolling decides",
+        "Embedder not checked: model work is held while the saved model configuration is "
+        f"sealed under a sealing root this process does not hold ({why})",
     ]
     unwrapped = True
     await provider_runtime.load_active_configuration(hold_sealed=True)
