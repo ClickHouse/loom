@@ -107,11 +107,15 @@ UNPROJECTED: dict[str, str] = {
     "ProjectionFailureListInput": "an ops list read whole",
     "SearchTraceLogInput": "a diagnostic list read whole",
     "SessionBriefListInput": (
-        "at most the 50 most recently saved brief summaries, a goal and status each but never"
-        " the brief's text, which `brief_chars` counts"
+        "at most the 50 most recently saved brief summaries, a goal of at most 160 characters"
+        " and a status line of at most 200 each, never the brief's text, which `brief_chars`"
+        " counts"
     ),
     "SkillListInput": "four short fields per skill; a page is read whole",
-    "TaskHistoryInput": "at most 1000 events of one task in order, read whole as its timeline",
+    "TaskHistoryInput": (
+        "at most the oldest 1000 events of one task in seq order, with no cursor, each note"
+        " of at most 8000 characters"
+    ),
     "UserCorrectionsListInput": (
         "at most 200 events of short fields, the longest an excerpt of at most 400 characters"
     ),
