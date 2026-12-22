@@ -117,6 +117,7 @@ from server.transport.arg_check import response_body as arg_response_body
 from server.transport.mcp_op import UNKNOWN_OP
 from server.transport.post_rows import post_handler_rows
 from server.transport.reply_budget import HTTP_MEASURE, fit_answer, parked_refs, reply_budget
+from server.transport.reply_shaping import shaped, shaped_measure
 
 SENTINEL = "-"
 
@@ -949,12 +950,16 @@ async def _finish_success(
     )
     try:
         fitted = await fit_answer(
-            op, result, response_body, input_obj=payload, auth=auth, measure=HTTP_MEASURE
+            op,
+            result,
+            response_body,
+            input_obj=payload,
+            auth=auth,
+            measure=shaped_measure(HTTP_MEASURE, op.name, payload),
         )
-        response_body = fitted.payload
         # Before the reply: a read that must commit its receipts first is refused when
         # they cannot be committed.
-        await read_receipts.flush_deferred(response_body, dropped=fitted.dropped, kept=fitted.kept)
+        await read_receipts.flush_deferred(fitted.payload, dropped=fitted.dropped, kept=fitted.kept)
     except (ReplyBudgetTooSmallError, ReceiptsUnavailable) as refused:
         _emit_event(
             op,
@@ -970,6 +975,8 @@ async def _finish_success(
             refused.status_code, detail=detail, headers=refused.headers()
         ) from refused
     elapsed_ms += read_receipts.held_commit_ms()
+    # Shaped last: the receipts above follow each kept hit whole.
+    response_body = shaped(fitted.payload, op.name, payload)
 
     _emit_event(
         op,
