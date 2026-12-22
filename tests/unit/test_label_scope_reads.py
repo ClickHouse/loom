@@ -613,7 +613,6 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.app.activity_trivia_cleanup:find",
             "server.memory.app.activity_trivia_cleanup:find_junk",
             "server.memory.app.blacklist_sweep:sweep_pattern",
-            "server.memory.app.bulk_set:_bulk_identity_dupes",
             "server.memory.app.conflicts_ops:handle_conflicts_propose_revision",
             "server.memory.app.consolidate:candidates",
             "server.memory.app.curation:handle_memory_backlinks",

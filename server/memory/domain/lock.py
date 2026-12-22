@@ -95,9 +95,11 @@ def lock_state(row: Any, *, now: datetime | None = None) -> dict[str, Any]:
 def refusal(row: Any, action: str, *, op: str, mode: str, hidden: bool = False) -> HTTPException:
     """The 423 of `action` on `row`, which the lock in force (`mode`) refuses. `hidden`: the
     caller's label scope leaves `row` out, and a read by key answers it as missing, so the
-    refusal names none of its lock's reason, locker or expiry. Its id is named either way:
-    a write that lands above the row answers that id."""
+    refusal names none of its lock's reason, locker or expiry. Its id is named while a
+    write can land above the row and answer that id; under a lock that refuses every
+    value none can, and the refusal names no id either."""
     shown = None if hidden else row
+    named = not hidden or "value" not in REFUSES.get(mode, frozenset())
     until = _naive(getattr(shown, "lock_until", None))
     reason = str(getattr(shown, "lock_reason", "") or "")
     by = str(getattr(shown, "locked_by", "") or "")
@@ -122,7 +124,7 @@ def refusal(row: Any, action: str, *, op: str, mode: str, hidden: bool = False) 
                 "another route, token or credential to unlock it yourself."
             ),
             "memory_key": key,
-            "memory_id": str(getattr(row, "memory_id", "") or ""),
+            "memory_id": str(getattr(row, "memory_id", "") or "") if named else "",
             "lock_mode": mode,
             "lock_reason": reason,
             "locked_by": by,

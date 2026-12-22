@@ -102,8 +102,14 @@ class _StoreCH(StubCH):
         rows = [*self.rows, *sent]
         if params is None:
             return rows
-        ident = (params["org"], params["ns"], params["agent"], params["uid"])
-        return [r for r in rows if (r["org"], r["namespace"], r["agent"], r["user_id"]) == ident]
+        # The identity dedup names its namespaces as the label scope's names list.
+        names = params.get("lk_n") or [params["ns"]]
+        ident = (params["org"], params["agent"], params["uid"])
+        return [
+            r
+            for r in rows
+            if (r["org"], r["agent"], r["user_id"]) == ident and r["namespace"] in names
+        ]
 
     async def query_all(
         self, sql: str, params: dict[str, Any] | None = None
@@ -133,6 +139,7 @@ class _StoreCH(StubCH):
             heads = _newest(self._stored(params), _identity)
             return [
                 {
+                    "namespace": r["namespace"],
                     "head_sha": r["content_sha256"],
                     "session_id": r["session_id"],
                     "memory_key": r["memory_key"],

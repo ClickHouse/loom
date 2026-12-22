@@ -648,7 +648,8 @@ async def test_a_set_held_to_a_hash_names_none_of_a_hidden_head(
 ) -> None:
     """Fails when `memory.set`'s `if_match_sha256` check over a head the caller cannot
     read answers with that head's content hash, or lets a matching hash confirm it: a read
-    by key answers the head as missing, and the write would go above it."""
+    by key answers the head as missing, and the write would go above it. The 409 says no
+    hash holds, so a client does not retry from its empty `current_sha256`."""
     from server.memory.app import set_commit, write
 
     read, _sql = await _set_reads(monkeypatch, authority, _hidden_head())
@@ -666,6 +667,7 @@ async def test_a_set_held_to_a_hash_names_none_of_a_hidden_head(
     detail = refused.value.detail
     assert refused.value.status_code == 409 and detail["code"] == "PRECONDITION_FAILED"
     assert detail["current_sha256"] == "" and held not in detail["message"]
+    assert "may not read" in detail["message"] and "current_sha256=" not in detail["message"]
 
 
 async def test_a_set_held_to_a_hash_names_a_readable_heads_hash(
@@ -751,8 +753,10 @@ async def test_a_hidden_heads_own_value_meets_its_lock_without_its_details(
 ) -> None:
     """Fails when a set of the value a head the caller cannot read holds passes its lock,
     which would confirm the hidden content, or when the 423 names its lock's reason,
-    locker or expiry. It names the head's id, which a set that lands answers too."""
+    locker or expiry. A read_only lock lets no write land above the head, so its 423 names
+    no id either; under no_delete a set lands and answers the id, which the 423 names."""
     from server.memory.app.write import _guard_existing_row
+    from server.memory.domain import lock
 
     readable = _hidden_head(**_OWN, **_LOCK) | {"reach_removed": []}
     head, _sql = await _set_reads(monkeypatch, authority, readable)
@@ -762,9 +766,11 @@ async def test_a_hidden_heads_own_value_meets_its_lock_without_its_details(
         await _guard_existing_row(locked, _set_input("old"), "")
     detail = refused.value.detail
     assert refused.value.status_code == 423 and detail["lock_mode"] == "read_only"
-    assert [detail[f] for f in ("memory_id", "lock_reason", "locked_by")] == [MID, "", ""]
+    assert [detail[f] for f in ("memory_id", "lock_reason", "locked_by")] == ["", "", ""]
     assert detail["lock_until"] is None
     assert not any(s in detail["message"] for s in ("freeze", "alice", "2099"))
+    kept = lock.refusal(locked, "delete", op="memory.redact", mode="no_delete", hidden=True)
+    assert [kept.detail[f] for f in ("memory_id", "lock_reason", "locked_by")] == [MID, "", ""]
 
 
 @pytest.mark.parametrize("authority", ["clickhouse", "postgres"])

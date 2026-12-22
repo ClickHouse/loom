@@ -58,7 +58,7 @@ from server.memory.domain.files import files_for_set
 from server.memory.domain.graph_quality import canonical_entities
 from server.memory.domain.procedural_contract import retype_for as _procedural_retype
 from server.memory.domain.record_kinds import carry_state
-from server.memory.domain.resolved_head import stale_hash_refusal
+from server.memory.domain.resolved_head import hidden_head_refusal, stale_hash_refusal
 from server.memory.domain.value_shape import value_shape_advisories
 from server.memory.store import key_write_lock, pg_memory, review_gate
 from server.memory.store.lifecycle import finish_followups
@@ -116,8 +116,10 @@ async def _guard_existing_row(
 
     A row the caller's label scope leaves out restates nothing, so a value that passes its
     lock or pin confirms none of its content: its lock refuses every value and its pin every
-    write that does not pin. No refusal over it names its author, kind or lock details; its
-    id is named, as the write that lands above it answers that id too.
+    write that does not pin. No refusal over it names its author, kind or lock details. Its
+    pin's refusal names its id, which the set with pinned=true that lands above it answers
+    too; a lock that refuses every value lets no set land, so its 423 names no id
+    (`lock.refusal`).
     """
     if existing is None:
         return False, None
@@ -516,8 +518,8 @@ async def _set_check_if_match(w: _SetWrite) -> None:
     commit holds the write to (`commit_set_rows`); on ClickHouse it re-reads strongly under
     the key lock. Absence uses the head the guards checked, keeping an expired physical row
     for exact commit admission. A live head the caller's label scope leaves out meets no
-    precondition, since the write would go above it: it is refused with the answer a key
-    that holds no row gives a hash.
+    precondition, `absent` included, since the write would go above it: its 409 names none
+    of the head and says no hash holds (`hidden_head_refusal`).
     """
     input, existing = w.input, w.existing
     if not input.if_match_sha256:
@@ -546,7 +548,7 @@ async def _set_check_if_match(w: _SetWrite) -> None:
             scope=request_scope(),
         )
     if await label_scope.hides(input.org, input.namespace, existing):
-        raise stale_hash_refusal(None, "")
+        raise hidden_head_refusal()
     current_sha = served_sha256(existing)
     if current_sha != input.if_match_sha256:
         raise stale_hash_refusal(existing, current_sha)

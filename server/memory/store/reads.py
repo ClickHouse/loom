@@ -2655,10 +2655,10 @@ async def live_tally(
     among them."""
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org}
-    in_label = await label_scope.where(params, org=org, targets=[namespace])
+    names = await label_scope.where(params, org=org, targets=[namespace])
     row = await ch.query_one(
         "SELECT count() AS n, if(n = 0, NULL, max(updated_at)) AS latest FROM loom.memory FINAL "
-        f"WHERE org = {{org:String}} AND {in_label} AND {SERVED_ROWS}" + scope_and(scope, params),
+        f"WHERE org = {{org:String}} AND {names} AND {SERVED_ROWS}" + scope_and(scope, params),
         params,
     )
     return (int(row["n"]), row["latest"]) if row else (0, None)
@@ -2669,10 +2669,10 @@ async def live_row_count(org: str, namespace: str, *, ch: _CHClient | None = Non
     `live_tally`), with no read scope."""
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org}
-    in_label = await label_scope.where(params, org=org, targets=[namespace])
+    names = await label_scope.where(params, org=org, targets=[namespace])
     row = await ch.query_one(
         "SELECT count() AS n FROM loom.memory FINAL "
-        f"WHERE org = {{org:String}} AND {in_label} AND tombstoned_at IS NULL",
+        f"WHERE org = {{org:String}} AND {names} AND tombstoned_at IS NULL",
         params,
     )
     return int((row or {}).get("n") or 0)
@@ -2701,11 +2701,11 @@ async def identity_tally(
     ch = ch or _default_client()
     # The total rides on the listed rows, so at least one is read.
     params: dict[str, Any] = {"org": org, "lim": max(1, limit)}
-    in_label = await label_scope.where(params, org=org, targets=[namespace])
+    names = await label_scope.where(params, org=org, targets=[namespace])
     rows = await ch.query_all(
         f"SELECT {column} AS name, count() AS n, count() OVER () AS total "
         "FROM loom.memory FINAL "
-        f"WHERE org = {{org:String}} AND {in_label} AND {SERVED_ROWS} "
+        f"WHERE org = {{org:String}} AND {names} AND {SERVED_ROWS} "
         f"AND {_NAMED[column]}{scope_and(scope, params)} "
         f"GROUP BY {column} ORDER BY n DESC, name LIMIT {{lim:UInt32}}",
         params,

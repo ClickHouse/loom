@@ -225,7 +225,10 @@ namespace, as an id's holders are, it judges each head by its own namespace's sc
 conflict check, the dedupe reads and the pinned-peer statement take the condition too, so
 a write is judged only against the rows its caller may read, and a hidden row reads as
 absent to the request; a dedupe read of the rows a search pooled, or of the ids they name,
-scopes each namespace by its target.
+scopes each namespace by its target. A `memory.bulk_set` entry folds into a keeper of its
+bytes only when the caller may read the keeper's newest version
+(`bulk_set._bulk_identity_dupes`, and `admits` on the Postgres keepers' heads), and only
+into a row of the batch's own namespace, where the entry is reinforced.
 
 A write that goes above a key's head, or whose refusals guard live data, reads the head
 with `get_by_key_for_write`, which leaves no row out. `memory.set` and its pin land above
@@ -233,14 +236,17 @@ a head their caller cannot read under either authority, as `memory.bulk_set` doe
 version keeps the head's memory_id and label columns. Such a head restates no value, in a
 set or in a batch entry, so its lock refuses every value, the head's own included, and its
 pin every write that does not pin. A refusal over it (`label_scope.hides`) names none of
-its lock's reason, locker or expiry, nor its author or kind; it names the head's id, which
-the write that lands above the head answers too. A set's `if_match_sha256` holds over such
-a head for no hash, `absent` included, and the refusal is the one a key that holds no row
-gives a hash. The chunks of a long value carry the new version's label columns, and the
-set's check that the key's head still serves them reads every row. A redaction refuses the
-live version and honours a lock whatever its caller may read, and its 423 over a hidden
-head names no lock details; a consolidation never writes its summary over a live row it
-did not merge. A write reads the ids it holds and rewrites with `heads_by_ids_for_write`.
+its lock's reason, locker or expiry, nor its author or kind. Its pin's refusal, and the
+423 of a lock that lets a value through, name the head's id, which the write that lands
+above the head answers too; a lock that refuses every value lets no write land, so its 423
+names no id. A set's `if_match_sha256` holds over such a head for no hash, `absent`
+included: the 409 says that no precondition holds over a row the caller cannot read, and
+its empty `current_sha256` is no hash to retry with. The chunks of a long value carry the
+new version's label columns, and the set's check that the key's head still serves them
+reads every row. A redaction refuses the live version and honours a lock whatever its
+caller may read, and its 423 over a hidden head names no lock details; a consolidation
+never writes its summary over a live row it did not merge. A write reads the ids it holds
+and rewrites with `heads_by_ids_for_write`.
 A write by key that first lists the key's live rows (`memory.update`, `memory.amend`,
 `memory.apply_everywhere`) lists them under the condition, as its read by id does, so a
 hidden row makes no key ambiguous.

@@ -29,7 +29,7 @@ def not_renamed_key(params: Mapping[str, Any], alias: str = "") -> str:
 
 async def peer_candidates(
     ch: Any,
-    params: dict[str, Any],
+    params: Mapping[str, Any],
     in_scope: str,
     k: int,
     *,
@@ -41,9 +41,9 @@ async def peer_candidates(
     session_id, memory_key and dist, in one statement. `method` is the scope's serving
     vector method: `exact` reads full precision, and `codes_first` reads the codes first
     where they apply; `hnsw` and `ivf` read as `codes_first`."""
+    bound = {**params, "k": k}
     sql = _peer_candidates_sql(k, in_scope, quantized=False if method == "exact" else None)
-    sql = with_label(sql, label, params)
-    rows: list[dict[str, Any]] = await ch.query_all(sql, params={**params, "k": k})
+    rows: list[dict[str, Any]] = await ch.query_all(with_label(sql, label, bound), params=bound)
     return rows
 
 

@@ -15,6 +15,7 @@ import pytest
 import server.memory.store as memory_repo
 from server.core.errors import BackendUnavailableError, LoomServerError
 from server.core.hashing import sha256_value
+from server.core.label_scope import LabelScope
 from server.memory.api.models_bulk import MemoryBulkSetInput
 from server.memory.app import bulk_set, conflicts, pg_admission, pipeline, value_updates
 from server.memory.app.extract import line_isolation
@@ -998,6 +999,7 @@ async def test_identity_dupes_one_scope(monkeypatch: pytest.MonkeyPatch) -> None
         {"head_sha": sha, "session_id": "s-old", "memory_key": "rule"}
         | {"memory_id": "m2", "memory_type": "semantic", "head_tags": []},
     ]
+    found = [r | {"namespace": _bulk_input().namespace} for r in found]
 
     class _CH:
         async def query_all(self, sql: str, params: Any = None, **_: Any) -> Any:
@@ -1014,12 +1016,13 @@ async def test_identity_dupes_one_scope(monkeypatch: pytest.MonkeyPatch) -> None
         tags = {"note_this_session": SESSION, "rule": []}
         return {
             k: {"status": "active", "memory_type": "semantic", "memory_id": f"auth-{k[5]}"}
-            | {"content_sha256": sha, "tags": tags[k[5]]}
+            | {"namespace": k[1], "content_sha256": sha, "tags": tags[k[5]]}
             for k in keys
         }
 
     monkeypatch.setattr(pg_memory, "heads_by_keys", heads)
-    kept = await bulk_set._keepers_on_the_authority(_bulk_input(), found)
+    label = LabelScope((_bulk_input().namespace,))
+    kept = await bulk_set._keepers_on_the_authority(_bulk_input(), found, label)
     assert [(r["memory_key"], r["head_tags"]) for r in kept] == [
         ("note_this_session", SESSION),
         ("rule", []),
