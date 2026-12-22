@@ -16,6 +16,8 @@ from pathlib import Path
 
 import pytest
 
+from server.code.domain.index.repos import RepoConfig
+
 _SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "scip_harness" / "run_python_delta.sh"
 
 _FAKE_PYTHON = """#!/usr/bin/env bash
@@ -114,7 +116,9 @@ def _replay(r: dict[str, object], text: str) -> dict[str, str]:
 
 
 def _ident(r: dict[str, object], *fields: str) -> dict[str, str]:
-    """The env that makes the stub answer with `fields`, each ending in a NUL."""
+    """The env that makes the stub answer with `fields`, each ending in a NUL. The last,
+    why Python must not move its own checkout, is empty unless given."""
+    fields = (*fields, "") if len(fields) == 7 else fields
     return _replay(r, "".join(f"{f}\0" for f in fields))
 
 
@@ -287,6 +291,45 @@ def test_a_linked_python_checkout_is_left_alone(repos, link: str) -> None:
     assert _git(target, "rev-parse", "HEAD") == repos["c1"]
     assert (target / "a.py").read_text() == "edited\n"
     assert not (Path(str(repos["tmp"])) / "gone").exists()
+    assert not Path(str(repos["calls"])).exists()
+
+
+def test_a_python_checkout_another_entry_names_is_left_alone(repos, monkeypatch, capsys) -> None:
+    """The script asks the worker's rule, so an entry that works in `<checkout>.python`
+    keeps its commit and its edit."""
+    from server.code.app.index.producer_inference import TREE_KEY, tree_scope
+    from server.code.domain.index import repos as repos_mod
+    from tests.unit.code_fixtures import repo_config
+
+    entry = Path(str(repos["checkout"]))
+    own = Path(f"{entry}.python")
+    subprocess.run(["git", "clone", "-q", str(repos["bare"]), str(own)], check=True)
+    _git(own, "checkout", "-q", str(repos["c1"]))
+    (own / "a.py").write_text("edited\n")
+    common = {"org": "org", "git_dir": str(repos["bare"])}
+    a = repo_config(**common, namespace="code-x", scip_checkout_dir=str(entry), scip_producer="go")
+    b = repo_config(
+        **common, namespace="code-y", scip_checkout_dir=str(own), scip_producer="typescript"
+    )
+    head = str(repos["c2"])
+    ident = _real_ident(
+        monkeypatch,
+        capsys,
+        a,
+        others=[b],
+        py_worker=False,
+        wm=str(repos["c1"]),
+        head=head,
+        extra={TREE_KEY: f"{head}:{tree_scope(a)}:go,python"},
+    )
+    assert repos_mod.checkout_for(a, "python") == str(own)
+
+    done = _script(repos, **_replay(repos, ident))
+
+    assert done.returncode != 0, done.stdout
+    assert "another entry's checkout" in done.stderr
+    assert _git(own, "rev-parse", "HEAD") == repos["c1"]
+    assert (own / "a.py").read_text() == "edited\n"
     assert not Path(str(repos["calls"])).exists()
 
 
@@ -742,6 +785,7 @@ def _real_ident(
     wm: str,
     head: str,
     extra: dict[str, str] | None = None,
+    others: list[RepoConfig] | None = None,
 ) -> str:
     """What the script's identity snippet prints for `cfg`, for the stub `python` to replay."""
     from unittest.mock import AsyncMock
@@ -758,7 +802,7 @@ def _real_ident(
     monkeypatch.setattr(store_index, "CodeRepo", lambda: repo)
     monkeypatch.setattr(ch, "get_client", lambda: AsyncMock())
     monkeypatch.setattr(settings, "code_scip_py_delta_enabled", py_worker)
-    monkeypatch.setattr(repos, "configured_repos", lambda: [cfg])
+    monkeypatch.setattr(repos, "configured_repos", lambda: [cfg, *(others or [])])
     monkeypatch.setattr(repo_registry, "read_registry", AsyncMock(return_value=True))
     monkeypatch.setenv("ORG_ARG", cfg.org)
     monkeypatch.setenv("NS_ARG", cfg.namespace)

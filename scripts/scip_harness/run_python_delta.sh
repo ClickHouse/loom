@@ -58,7 +58,8 @@ else
   # the last pass left it), the entry's bare clone, whether this pass or the
   # in-process code_scip_py_delta worker runs the tier (this pass runs under
   # `loom code entry-lock`, the same lock a full C++ re-index holds), and
-  # Python's own checkout when another tier's worker moves the entry's without the entry lock.
+  # Python's own checkout when another tier's worker moves the entry's without the entry lock,
+  # and why the pass must not move that one (empty when it may).
   # Each field ends in a NUL, so a path with a space or a newline stays one field. An entry
   # another Loom instance indexes ends the read with a non-zero exit, and with it the
   # script: this host fetches and checks out nothing for it.
@@ -77,6 +78,7 @@ async def m():
         configured_repos,
         externally_indexed,
     )
+    from server.code.app.index.compiler_tier import shared_tree
     from server.code.app.index.repo_registry import read_registry_or_exit
     from server.code.domain.index.compiler_tiers import TIER_PRODUCERS
     await read_registry_or_exit("run_python_delta")
@@ -109,12 +111,14 @@ async def m():
     # pass runs under, so Python indexes its own, as its worker would
     moved = cfg and owner == "manual" and producer in TIER_PRODUCERS and producer not in ("clang", "python")
     own = os.path.abspath(checkout_for(cfg, "python")) if moved else ""
-    sys.stdout.write("".join(f"{v}\0" for v in (org, ns, wm or "", head or "", bare, owner, own)))
+    shared = shared_tree(cfg, "python") if moved else ""
+    fields = (org, ns, wm or "", head or "", bare, owner, own, shared)
+    sys.stdout.write("".join(f"{v}\0" for v in fields))
     await c.disconnect()
 asyncio.run(m())
 PYEOF
   ) >"$WORK/ident"
-  for field in ORG NS BASE HEAD_SHA BARE OWNER OWN_CHECKOUT; do
+  for field in ORG NS BASE HEAD_SHA BARE OWNER OWN_CHECKOUT SHARED; do
     IFS= read -r -d '' "$field" || {
       echo "run_python_delta: the identity read ends before $field" >&2
       exit 1
@@ -142,6 +146,11 @@ PYEOF
   fi
   ENTRY_CHECKOUT=""
   if [[ -n "$OWN_CHECKOUT" ]]; then
+    # the worker's own rule, over every configured entry
+    if [[ -n "$SHARED" ]]; then
+      echo "run_python_delta: $OWN_CHECKOUT: $SHARED" >&2
+      exit 1
+    fi
     # git would follow a link here, or one at the entry's checkout, into a tree someone edits
     if [[ -L "$OWN_CHECKOUT" || "$OWN_CHECKOUT" -ef "$CHECKOUT" ]]; then
       echo "run_python_delta: $OWN_CHECKOUT is a link or the entry's own checkout; give Python a directory of its own there" >&2

@@ -871,7 +871,8 @@ it would check out is not a standalone Git checkout with a `.git` directory of i
 the compiler worker requires. A folder that already holds files inside another checkout, a
 `.git` file or symlink and a linked worktree all stop it. Empty that folder or clone the
 repository into it. A `<checkout>.python` that is a link, or that the checkout's own path
-links to, stops the script too: give Python a directory of its own there.
+links to, stops the script too, and so does one another entry names as its checkout: give
+Python a directory of its own there.
 
 Every writer of `git_head` for an entry this deployment indexes (the commit walk, a
 bootstrap's last slice, a watermark reset, `loom code backfill` and `code.reindex`)
@@ -963,7 +964,8 @@ nonempty directories without their own working tree are refused without replacin
 their contents. Use a separate empty path for the compiler checkout, or point
 `scip_checkout_dir` at an existing standalone checkout root. A tier other than the entry's
 primary one needs a directory of its own: a `<scip_checkout_dir>.<producer>` that is a
-link, or one that `scip_checkout_dir` links to, is refused before any Git command.
+link, one that `scip_checkout_dir` links to even while it is missing, or one another entry
+names as its `scip_checkout_dir`, is refused before any Git command.
 `scip_checkout_dir` itself may be a link, and so may a directory above both.
 A worker whose project prerequisites are absent records a skip in `workers.status`; the Tree-sitter tier
 remains available. The text a pass records there (a skip, a failed installer and its

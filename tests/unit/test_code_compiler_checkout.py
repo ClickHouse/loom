@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import subprocess
 from pathlib import Path
 
@@ -10,6 +11,7 @@ import pytest
 
 from server.code.app.index.compiler_tier import resolve_checkout
 from server.code.domain.index.compiler_tiers import TIER_PRODUCERS
+from server.code.domain.index.repos import RepoConfig
 from tests.unit.code_fixtures import repo_config
 from tests.unit.git_repo import git
 
@@ -243,6 +245,94 @@ def test_a_linked_sibling_is_refused(tmp_path: Path, producer: str, link: str) -
 
     assert missing is not None and "give the tier a directory of its own" in missing
     assert (_files(target), _head(target)) == (before, head)
+
+
+def _load(monkeypatch: pytest.MonkeyPatch, *entries: dict[str, str]) -> dict[str, RepoConfig]:
+    """The operator's entries as the settings load them, by namespace."""
+    from server.code.domain.index import repos
+    from server.settings import settings
+
+    for name, value in {
+        "code_self_service_enabled": False,
+        "code_repo": "",
+        "code_repos_json": json.dumps([{"org": "o", "repo": "Org/Repo", **e} for e in entries]),
+    }.items():
+        monkeypatch.setattr(settings, name, value)
+    loaded = {c.namespace: c for c in repos.configured_repos()}
+    assert len(loaded) == len(entries)
+    return loaded
+
+
+@pytest.mark.parametrize("named", ["same-path", "through-a-link", "under-a-linked-parent"])
+def test_a_sibling_that_is_another_entrys_checkout_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, named: str
+) -> None:
+    """A's Python tier works in `a.python`, which B names as its own checkout. A must not
+    move it, whatever path B reaches it by, and B's own tier still may."""
+    bare = _packed_bare(tmp_path)
+    work = tmp_path / "work"
+    work.mkdir()
+    tree = work / "a.python"
+    subprocess.run(["git", "clone", "-q", "--no-local", str(bare), str(tree)], check=True)
+    (tree / "main.py").write_text("edited\n")
+    b_names = tree
+    if named == "through-a-link":
+        b_names = tmp_path / "b"
+        b_names.symlink_to(tree, target_is_directory=True)
+    elif named == "under-a-linked-parent":
+        (tmp_path / "linked").symlink_to(work, target_is_directory=True)
+        b_names = tmp_path / "linked" / "a.python"
+    mirror = {"git_dir": str(bare)}
+    entries = _load(
+        monkeypatch,
+        {**mirror, "namespace": "a", "scip_checkout_dir": str(work / "a"), "scip_producer": "go"},
+        {
+            **mirror,
+            "namespace": "b",
+            "scip_checkout_dir": str(b_names),
+            "scip_producer": "typescript",
+        },
+    )
+    before, head = _files(tree), _head(tree)
+
+    _tree, _bare, missing = resolve_checkout(entries["a"], "python")
+
+    assert missing is not None and "another entry" in missing
+    assert (_files(tree), _head(tree)) == (before, head)
+    assert resolve_checkout(entries["a"], "go")[2] is None
+    assert resolve_checkout(entries["b"], "typescript")[2] is None
+
+
+def test_a_sibling_another_entry_names_is_refused_before_it_exists(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Whichever tier runs first, the tree goes to the entry that names it."""
+    bare = _bare_repo(tmp_path)
+    tree = tmp_path / "a.python"
+    entries = _load(
+        monkeypatch,
+        {"namespace": "a", "git_dir": str(bare), "scip_checkout_dir": str(tmp_path / "a")},
+        {"namespace": "b", "git_dir": str(bare), "scip_checkout_dir": str(tree)},
+    )
+    assert "another entry" in (resolve_checkout(entries["a"], "python")[2] or "")
+    assert not tree.exists()
+
+
+@pytest.mark.parametrize("producer", TIER_PRODUCERS)
+def test_an_entry_checkout_that_links_to_a_missing_sibling_is_refused(
+    tmp_path: Path, producer: str
+) -> None:
+    """The link dangles until a tier makes the sibling. Both tiers would then work there."""
+    bare = _bare_repo(tmp_path)
+    entry, sibling = tmp_path / "checkout", tmp_path / f"checkout.{producer}"
+    entry.symlink_to(sibling, target_is_directory=True)
+    primary = "go" if producer != "go" else "python"
+    cfg = repo_config(git_dir=str(bare), scip_checkout_dir=str(entry), scip_producer=primary)
+
+    _tree, _bare, missing = resolve_checkout(cfg, producer)
+
+    assert missing is not None and "give the tier a directory of its own" in missing
+    assert not sibling.exists()
 
 
 @pytest.mark.parametrize("layout", ["linked-entry", "linked-parent"])

@@ -382,7 +382,7 @@ async def gc_tier_checkout(cfg: RepoConfig, producer: str) -> None:
     git_dir = checkout / ".git"
     try:
         if (
-            not shared_tree(cfg, producer)
+            not await asyncio.to_thread(shared_tree, cfg, producer)
             and await asyncio.to_thread(_checkout_metadata_error, checkout) is None
         ):
             await gc_if_due(str(git_dir))
@@ -637,18 +637,30 @@ def _share_mirror_packs(checkout: Path, bare: Path) -> None:
 
 def shared_tree(cfg: RepoConfig, producer: str) -> str:
     """Why `producer` must not move its checkout, '' when it may. A tier beside the entry's
-    primary one works in a sibling directory: a link there, or a link at the entry's
-    checkout that names the sibling, would send the tier's forced checkout into a tree
-    someone edits. The entry's own checkout may be a link, and so may a parent, which both
-    share."""
+    primary one works in a sibling directory: a link there, a link at the entry's checkout
+    that names the sibling, or an entry configured to work in it would send the tier's
+    forced checkout into a tree someone edits. Paths are compared resolved, so a link whose
+    target is still missing counts. The entry's own checkout may be a link, and so may a
+    parent, which both share. Workers run this in a thread."""
+    from server.code.domain.index.repos import configured_repos
+
     base, tree = entry_checkout(cfg), checkout_for(cfg, producer)
     if tree == base:
         return ""
     if os.path.islink(tree):
         return "it is a link; give the tier a directory of its own"
-    if os.path.exists(tree) and os.path.exists(base) and os.path.samefile(tree, base):
+    if _same_tree(tree, base):
         return "it is the entry's own checkout; give the tier a directory of its own"
+    if any(_same_tree(tree, entry_checkout(c)) for c in configured_repos()):
+        return "it is another entry's checkout; give each entry a directory of its own"
     return ""
+
+
+def _same_tree(tree: str, other: str) -> bool:
+    """Whether two paths name one directory, or will once it is made."""
+    if os.path.realpath(tree) == os.path.realpath(other):
+        return True
+    return os.path.exists(tree) and os.path.exists(other) and os.path.samefile(tree, other)
 
 
 def _prepare_checkout(checkout: Path, bare: Path) -> str | None:
