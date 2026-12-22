@@ -16,7 +16,7 @@ from server.cli._ch import reads, revokes, run_connected
 
 
 def register_bot_cli(sub: Any) -> None:
-    from server.auth import machines
+    from server.auth import machines, oauth
 
     p_bot = sub.add_parser(
         "bot", help="Bots and CI jobs that sign in with a key or their CI's identity."
@@ -135,7 +135,8 @@ def register_bot_cli(sub: Any) -> None:
         default=[],
         metavar="URL",
         help="With --delegation: where a person who answers is sent back, an https URL "
-        "(repeatable, at most 10); a consent link names one of them exactly",
+        f"(repeatable, at most {oauth.MAX_REDIRECT_URIS}); a consent link names one of them "
+        "exactly",
     )
     p_create.add_argument(
         "--replace",

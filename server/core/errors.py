@@ -1771,9 +1771,8 @@ class BackendUnavailableError(LoomServerError):
     spent the consent link: `reason: "not_recorded"` when the consent may not have been
     recorded, with `outcome_unknown: true` once its write was sent (a write cut off may
     still land), and `reason: "bot_not_told"` when it was recorded but no code could be
-    signed for the bot. A resend
-    finds the link spent: ask the bot for a new link, whose approval records or renews the
-    consent.
+    signed for the bot. A resend finds the link spent: ask the bot for a new link, whose
+    approval records or renews the consent.
 
     The proof is not read when it runs past its deadline, or when the store is too busy
     to run one of its statements: every pooled connection in use, or ClickHouse short of

@@ -609,8 +609,10 @@ async def test_an_erasure_revokes_then_deletes_the_consents_of_its_scope(
     async def given(person: str, namespaces: list[str]) -> str:
         async with _in_process.stores():
             roles = [(n, "viewer") for n in namespaces]
-            made, _ = await consent.record(org, bot, person, roles=roles, days=30)
-        return made.consent_id
+            seen = consent.Seen()
+            await consent.record(org, bot, person, roles=roles, days=30, seen=seen)
+        assert seen.consent is not None
+        return seen.consent.consent_id
 
     def naming(cid: str) -> int:
         return int(

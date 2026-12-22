@@ -5,6 +5,7 @@ consent store's rows, journal records and audit rows, in their order."""
 from __future__ import annotations
 
 import asyncio
+import logging
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -73,9 +74,11 @@ async def _grant(
     org: str, bot: str, person: str, *, roles: list[tuple[str, str]], days: int
 ) -> consent.Consent:
     """What an approval writes: the consent under the pair's claim, then its audit row."""
-    c, renewed = await consent.record(org, bot, person, roles=roles, days=days)
-    await consent.announce(c, renewed=renewed)
-    return c
+    seen = consent.Seen()
+    await consent.record(org, bot, person, roles=roles, days=days, seen=seen)
+    assert seen.landed and seen.consent is not None
+    await consent.announce(seen.consent, renewed=seen.renewed)
+    return seen.consent
 
 
 def _key(c: consent.Consent) -> consent.ConsentKey:
@@ -669,6 +672,31 @@ async def test_a_failed_revoke_lets_the_others_end_with_their_audit_rows(
     assert ended is not None and ended.revoked
 
 
+async def test_revokes_that_fail_raise_the_first_once_all_ended_and_log_their_count(
+    store: Store, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Fails when two failing revokes raise other than the first one's failure in the order
+    of the keys, raise before both ended, or log no count of them."""
+    ada = await _grant("acme", "helpdesk", "ada", roles=[("support", "viewer")], days=90)
+    bob = await _grant("acme", "helpdesk", "bob", roles=[("support", "viewer")], days=90)
+    ended: list[str] = []
+
+    async def revoke_tokens(token_id: str, **kw: Any) -> dict[str, Any]:
+        if token_id == ada.consent_id:
+            await asyncio.sleep(0.1)  # ada's fails after bob's
+        ended.append(token_id)
+        raise RuntimeError(f"the revocation list is away for {token_id}")
+
+    monkeypatch.setattr(consent.revocation, "revoke", revoke_tokens)
+    with caplog.at_level(logging.WARNING, logger=consent.log.name):
+        with pytest.raises(consent.ConsentUnavailable) as raised:
+            await consent.revoke_each("acme", [_key(ada), _key(bob)], by="ops", reason="test")
+    assert ada.consent_id in str(raised.value.__cause__)
+    assert ended == [bob.consent_id, ada.consent_id]
+    assert "2 revokes failed; the first is raised" in caplog.text
+    assert not any(r["revoked"] for r in store.rows)
+
+
 async def test_a_bot_s_consents_are_revoked_while_a_token_minted_under_one_may_live(
     store: Store,
 ) -> None:
@@ -1069,6 +1097,69 @@ async def test_a_revoke_cut_off_once_its_tombstone_landed_is_done_and_audited(
     assert steps == ["revocation", "restrictive", "write", "auth.delegation_revoked"]
     assert held_while_landing == [{'consent:["acme", "helpdesk", "ada"]'}]
     assert store.rows[-1]["revoked"] == 1 and claims.held == set()
+
+
+def _insert_in_flight(store: Store) -> tuple[Callable[..., Awaitable[None]], asyncio.Event]:
+    """An insert that sets the event once it is sent and answers 0.2 s later."""
+    insert, sent = store.insert, asyncio.Event()
+
+    async def slow(table: str, rows: list[dict[str, Any]], *a: Any, **k: Any) -> None:
+        sent.set()
+        await asyncio.sleep(0.2)
+        await insert(table, rows, *a, **k)
+
+    return slow, sent
+
+
+async def test_a_revoke_cancelled_with_its_tombstone_in_flight_writes_its_audit_row(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a revoke cancelled while its tombstone is written lands the tombstone
+    without its audit row, which no rerun writes, since the rerun finds the consent
+    revoked."""
+    c = await _grant("acme", "helpdesk", "ada", roles=[("support", "viewer")], days=90)
+    slow, sent = _insert_in_flight(store)
+    monkeypatch.setattr(store, "insert", slow)
+    del store.log[:]
+    revoking = asyncio.create_task(consent.revoke("acme", _key(c), by="admin", reason="test"))
+    await sent.wait()
+    revoking.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await revoking
+    steps = [step for step, _ in store.log]
+    assert steps == ["revocation", "restrictive", "write", "auth.delegation_revoked"]
+    audited = store.log[-1][1]
+    assert audited["actor"] == "admin" and audited["subject"]["consent_id"] == c.consent_id
+    assert store.rows[-1]["revoked"] == 1
+    await consent.revoke("acme", _key(c), by="admin", reason="test")
+    assert [step for step, _ in store.log].count("auth.delegation_revoked") == 1
+
+
+async def test_an_approval_cancelled_with_its_consent_in_flight_writes_its_audit_row(
+    store: Store, directory: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an approval cancelled while its consent is written lands the consent
+    live with no audit row of its grant."""
+    from server.auth import oauth
+
+    monkeypatch.setattr(oauth, "store", MemoryOAuthStore())
+    monkeypatch.setattr(machines, "get", AsyncMock(return_value=_bot()))
+    slow, sent = _insert_in_flight(store)
+    monkeypatch.setattr(store, "insert", slow)
+    link = consent.read_link(_link(), now=_now())
+    shown = AsyncMock(return_value=[("support", "viewer")])
+    approval = {"person": "ada", "org": "acme", "verified_email": "", "shown": shown}
+    approving = asyncio.create_task(consent.approve(link, signed_in_at=_iat(), **approval))
+    await sent.wait()
+    approving.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await approving
+    steps = [step for step, _ in store.log]
+    assert steps == ["write", "widening", "auth.delegation_granted"]
+    granted = store.log[-1][1]
+    assert granted["actor"] == "ada"
+    assert granted["subject"]["consent_id"] == store.rows[0]["consent_id"]
+    assert await consent.live("acme", "helpdesk", "ada") is not None
 
 
 async def test_a_consent_write_past_the_claims_end_leaves_them_to_expire(
