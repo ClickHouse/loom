@@ -108,24 +108,24 @@ VALUE_SCAN_ROWS: Final = 100_000
 # the run that holds it waits for the next change
 CARDS_LEASE_TRIES: Final = 3
 # not a setting: the wait between those tries, and the `retry_after_s` of a remove refused
-# while a cards step holds the claim
+# while the claim is held
 CARDS_LEASE_WAIT_S: Final = 10.0
 # not a setting: a run's waits in a row for a card owed to ClickHouse; how long a card
 # takes to publish follows the delivery worker's settings, not a second knob here
 OWED_WAITS: Final = 3
-# not a setting: the knowledge delivery worker's default idle interval
-# (`pg_delivery_idle_interval_seconds`), not read from it, and the `retry_after_s` of a
-# remove refused while a card waits to be published
+# not a setting: each of those waits, as long as the knowledge delivery worker's default
+# idle interval (`pg_delivery_idle_interval_seconds`) without reading it, and the
+# `retry_after_s` of a remove refused while a card waits to be published
 OWED_WAIT_S: Final = 10.0
 # not a setting: cards steps, a run's value reads among them, one process makes at once; a
 # burst of schema changes queues
 CARDS_STEPS_AT_ONCE: Final = 2
-# not a setting: an applied remove's inline retirement of every schema card, below the
-# op's client timeout
+# not a setting: an applied remove's inline retirement of every schema card, which with
+# RETIRE_WAIT_S stays under the op's client timeout
 RETIRE_S: Final = 150.0
-# not a setting: an applied remove's wait for a cards step that holds the claim; the
-# `_removing` mark's lease is derived from it and RETIRE_S, which together stay under
-# `live.source.remove`'s `client_timeout_s`
+# not a setting: an applied remove's wait for the claim; the `_removing` mark's lease is
+# derived from it and RETIRE_S, which together stay under `live.source.remove`'s
+# `client_timeout_s`
 RETIRE_WAIT_S: Final = 20.0
 # not a setting: schema cards one retirement deletes at once
 RETIRE_AT_ONCE: Final = 4
