@@ -230,29 +230,33 @@ def test_an_assertion_is_spent_once(bots) -> None:
     assert _with_key(c, assertion).status_code == 401
 
 
-# Each case builds its claims when it runs: an `exp` read at collection is not an hour
-# past the `iat` of a case that runs late in a long run, so the assertion is taken, or
-# refused as expired, instead of for living too long.
+# Each case builds its claims when it runs: an `exp` read at collection drifts from the
+# `iat` read when the case runs.
 @pytest.mark.parametrize(
     ("over", "why"),
     [
         # made for another server
-        (lambda: {"aud": "https://elsewhere/oauth/token"}, "Audience doesn't match"),
+        (
+            lambda: {"aud": "https://elsewhere/oauth/token"},
+            "client assertion refused: Audience doesn't match",
+        ),
         # kept, not made for one request
-        (lambda: {"exp": int(time.time()) + 3600}, "may live at most 5 minutes"),
-        (lambda: {"sub": "admin"}, "sub must be the client"),
+        (
+            lambda: {"exp": int(time.time()) + 3600},
+            "the assertion may live at most 5 minutes",
+        ),
+        (lambda: {"sub": "admin"}, "the assertion's sub must be the client"),
         # a bot with no key
-        (lambda: {"iss": "deploy", "sub": "deploy"}, ""),
+        (lambda: {"iss": "deploy", "sub": "deploy"}, None),
     ],
     ids=["aud", "exp", "sub", "no-key"],
 )
 def test_an_assertion_off_its_shape_is_refused(
-    bots, over: Callable[[], dict[str, Any]], why: str
+    bots, over: Callable[[], dict[str, Any]], why: str | None
 ) -> None:
     r = _with_key(TestClient(oauth_app()), _assertion(bots["key"], **over()), client_id="")
     assert r.status_code == 401 and r.json()["error"] == "invalid_client"
-    said = r.json().get("error_description", "")
-    assert (why in said) if why else not said, said
+    assert r.json().get("error_description") == why
 
 
 def test_only_the_bots_own_key_signs_for_it(bots) -> None:
