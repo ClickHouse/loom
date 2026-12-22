@@ -94,10 +94,11 @@ async def _held_taken(lock: asyncio.Lock, lease: leases.Lease | None) -> AsyncIt
 
 @contextlib.asynccontextmanager
 async def _held_waited(org: str, ns: str, lock: asyncio.Lock, wait_s: float) -> AsyncIterator[bool]:
-    """In Postgres mode, the lock, so a trigger here meanwhile answers `already_running`,
-    then the refresh lease once its holder gives it up, within `wait_s`; False when it
-    stayed held. LeaseUnavailable when the store did not answer: the refresh runs no pass
-    then, as the ingest pass runs no entry whose lease it could not take."""
+    """In Postgres mode, and for a branch that shares its repository's store, the lock, so a
+    trigger here meanwhile answers `already_running`, then the refresh lease once its holder
+    gives it up, within `wait_s`; False when it stayed held. LeaseUnavailable when the store
+    did not answer: the refresh runs no pass then, as the ingest pass runs no entry whose lease
+    it could not take."""
     async with lock:
         name = refresh_lease_name(org, ns)
         lease = await leases.take(name, ttl_s=entry_lease_ttl_s(), wait_s=wait_s)
@@ -217,7 +218,9 @@ async def handle_code_refresh(input: CodeRefreshInput) -> CodeRefreshOutput:
     beside it, harmlessly. In Postgres mode the poller's pass holds the lease of each
     entry it runs, and may have fetched before the push: a trigger waits for the lease,
     whoever holds it, then runs its own pass, so only triggers on one replica coalesce;
-    with `wait`, a wait the lease store cannot answer fails the call (503).
+    with `wait`, a wait the lease store cannot answer fails the call (503). A branch that
+    shares its repository's store is refreshed that way under ClickHouse too, since the
+    poller holds its lease while it serves it.
     A mirror this host lacks is cloned in the background, not in the pass.
     A pass that ran to its end is followed by the recheck of the memories linked to the
     namespace's code (`_settle_links`), inside the wait when the caller waits.
@@ -234,6 +237,7 @@ async def handle_code_refresh(input: CodeRefreshInput) -> CodeRefreshOutput:
     """
     from server.code.domain.index.repos import (
         INDEXED_ELSEWHERE,
+        content_store_of,
         externally_indexed,
         repo_for_namespace,
     )
@@ -280,15 +284,18 @@ async def handle_code_refresh(input: CodeRefreshInput) -> CodeRefreshOutput:
     # triggers can both get past it; the lease, or without one the lock, orders them.
     if lock.locked():
         return already_running
+    # A branch that shares its repository's store is written under the lease alone, which the
+    # poller holds while it serves the branch: the trigger waits for it, as in Postgres mode.
+    waits = pg.enabled() or bool(content_store_of(org, ns))
     lease: leases.Lease | None = None
-    if not pg.enabled():
+    if not waits:
         try:
             lease = await _take_lease(org, ns)
         except leases.LeaseBusy:
             return already_running
 
     def held(wait_s: float) -> contextlib.AbstractAsyncContextManager[bool]:
-        if pg.enabled():
+        if waits:
             return _held_waited(org, ns, lock, wait_s)
         return _held_taken(lock, lease)
 

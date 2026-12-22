@@ -215,6 +215,31 @@ def _postgres_mode(monkeypatch: pytest.MonkeyPatch) -> _PollerHolds:
     return poller
 
 
+async def test_a_refresh_of_a_shared_branch_waits_for_the_pollers_pass(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Under ClickHouse the poller holds a shared branch's refresh lease while it serves the
+    branch, and may have fetched before the push: the call waits for the lease, as in Postgres
+    mode, and indexes the push in a pass of its own, instead of answering `already_running`."""
+    from server.code.domain.index import repos
+    from server.core import leases
+
+    poller = _PollerHolds()
+    monkeypatch.setattr(leases, "take", poller.take)
+    monkeypatch.setitem(repos._content_stores, ("clickhouse", "code-clickhouse"), "crs-x")
+    ran: list[str] = []
+    _passes(monkeypatch, ran)
+    call = asyncio.create_task(
+        handle_code_refresh(CodeRefreshInput(namespace="code-clickhouse", wait=True))
+    )
+    await asyncio.sleep(0.05)
+    assert ran == [] and not call.done()
+    poller.done.set()
+    out = await call
+    assert (out.triggered, out.already_running, ran) == (True, False, ["pass"])
+    assert poller.waits == [math.inf]
+
+
 async def test_in_postgres_mode_a_waiting_refresh_runs_its_pass_after_the_pollers(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
