@@ -507,6 +507,7 @@ type AssistantAskInput struct {
 	AnswerChars        Optional[int64]     `json:"answer_chars,omitempty"`
 	TurnKey            Optional[string]    `json:"turn_key,omitempty"`
 	HistoryBudgetChars Optional[int64]     `json:"history_budget_chars,omitempty"`
+	Effort             *string             `json:"effort,omitempty"`
 	IncludePerItem     json.RawMessage     `json:"include_per_item,omitempty"`
 }
 
@@ -572,6 +573,7 @@ type AssistantCompletion struct {
 	Model          string         `json:"model"`
 	RequestID      string         `json:"request_id"`
 	TurnKeyChecked Optional[bool] `json:"turn_key_checked,omitempty"`
+	EffortApplied  *bool          `json:"effort_applied,omitempty"`
 	Outcome        string         `json:"outcome"`
 }
 

@@ -14,8 +14,9 @@ import httpx
 from server.clients._http import get_model_client
 from server.core.errors import AssistantUpstreamError
 from server.core.provider_keys import provider_key
-from server.llm import customer, gateway
+from server.llm import customer, gateway, traits
 from server.llm.agent import (
+    EFFORT_PROVIDERS,
     CitationSpan,
     SearchResult,
     ToolCall,
@@ -26,6 +27,7 @@ from server.llm.agent import (
     model_stream,
     sse,
 )
+from server.llm.openai import effort_for
 from server.observability.provider_health import recording
 from server.settings import settings
 
@@ -34,6 +36,20 @@ log = logging.getLogger(__name__)
 # or a wrong path) and a refusal's error fields are at its start.
 _ERROR_BODY_BYTES = 4096
 _ERROR_BODY_S = 5.0  # not a setting: the call's timeout bounds each read, not a trickled body
+# The beta the anthropic route's provider-side clearing of old tool results needs.
+_CONTEXT_MANAGEMENT_BETA: Final = "context-management-2025-06-27"
+# The fields of an answer's request a model may refuse, by route: the reasoning effort's,
+# on each route of `EFFORT_PROVIDERS`.
+_OPTIONAL: Final = {"anthropic": ("output_config",), "openai": ("reasoning",)}
+
+
+def _clearing() -> dict[str, Any]:
+    """The anthropic route's `context_management`: clear old tool results once a request's
+    input passes an eighth of `assistant_max_context_bytes` in tokens, about half the largest
+    request at four bytes a token. The provider's default trigger lies past every request
+    the default bounds let an answer send."""
+    trigger = {"type": "input_tokens", "value": settings.assistant_max_context_bytes // 8}
+    return {"edits": [{"type": "clear_tool_uses_20250919", "trigger": trigger}]}
 
 
 def anthropic_messages(
@@ -43,14 +59,19 @@ def anthropic_messages(
     tool message that carries `search_results` goes as search-result blocks with citations
     enabled, followed by a text block holding its `details`, and `results` gains its
     results in request order: the provider's `search_result_index` counts the search-result
-    blocks of the whole request in that order. Every other tool result goes as text."""
+    blocks of the whole request in that order. Every other tool result goes as text. An
+    assistant turn that reasoned goes back as its `provider_blocks`, unchanged and in
+    order, as the provider requires of its reasoning blocks."""
     out: list[dict[str, Any]] = []
     for message in messages:
         role = message["role"]
         blocks: list[dict[str, Any]]
         if role == "system":
             continue
-        if role == "tool":
+        if replayed := message.get("provider_blocks"):
+            # Copies: a cache marker set on the request never reaches the turn's own blocks.
+            blocks = [dict(block) for block in replayed]
+        elif role == "tool":
             call_id = message["tool_call_id"]
             sent = message.get("search_results")
             if sent and results is not None:
@@ -154,7 +175,10 @@ class HTTPAgentModel:
     ) -> tuple[str, dict[str, str], dict[str, Any], list[SearchResult]]:
         """The request's URL, headers and body for `turn`, and the search results its body
         sends, in the order the provider counts them. A turn with its tools off keeps the
-        tool list and asks for no tool call, on the routes that take a tool choice."""
+        tool list and asks for no tool call, on the routes that take a tool choice. The
+        turn's reasoning effort goes in the anthropic and openai routes' own fields, unless
+        the model refused them, and its clearing of old tool results on the anthropic
+        route; the other routes send neither."""
         who = await customer.require()
         anthropic = self.provider == "anthropic"
         root = (
@@ -177,6 +201,7 @@ class HTTPAgentModel:
             # A local server takes no key; an empty bearer is not a legal header value.
             headers["Authorization"] = f"Bearer {bearer}"
         results: list[SearchResult] = []
+        refused = traits.traits(self.model).refused
         if anthropic:
             headers.update({"x-api-key": bearer, "anthropic-version": "2023-06-01"})
             converted = anthropic_messages(messages, results)
@@ -205,10 +230,20 @@ class HTTPAgentModel:
             }
             if turn.tools_off:
                 body["tool_choice"] = {"type": "none"}
+            # The one-shot client's field and the fields it learned the model refuses. No
+            # `thinking` is sent: a model that reasons by default goes on doing so, and the
+            # effort bounds what it spends.
+            if turn.effort and not {"output_config", "output_config.effort"} & refused:
+                body["output_config"] = {"effort": turn.effort}
+                turn.effort_sent = turn.effort
+            if turn.clear_tool_results:
+                body["context_management"] = _clearing()
+                headers["anthropic-beta"] = _CONTEXT_MANAGEMENT_BETA
         elif self.provider == "openai":
-            # No temperature, reasoning effort or speculative capability negotiation: the
-            # model's defaults. An incompatible endpoint refuses this route; no paid 400 is
-            # retried with another field. `store: false`, as Loom's other Responses calls.
+            # No temperature or speculative capability negotiation: the model's defaults,
+            # and a reasoning effort only when the answer asks for one. An incompatible
+            # endpoint refuses this route; no paid 400 is retried with another field.
+            # `store: false`, as Loom's other Responses calls.
             body = {
                 "model": self.model,
                 "instructions": messages[0]["content"],
@@ -228,6 +263,10 @@ class HTTPAgentModel:
             }
             if turn.tools_off:
                 body["tool_choice"] = "none"
+            if turn.effort and "reasoning" not in refused:
+                # Never below the model's learned floor.
+                turn.effort_sent = effort_for(self.model, turn.effort)
+                body["reasoning"] = {"effort": turn.effort_sent}
         else:
             # A local model server speaks Chat Completions (Ollama, vLLM, llama.cpp).
             body = {
@@ -264,7 +303,7 @@ class HTTPAgentModel:
                 if self.provider == "local" and response.status_code == 404:
                     raise await _not_served(response, url, self.model)
                 if response.is_error:
-                    await _log_refusal(response, self.provider, self.model)
+                    await _note_refusal(response, self.provider, self.model, body, turn.effort_sent)
                 response.raise_for_status()
                 turn.streaming()
                 parser: AnthropicStream | ResponsesStream | ChatCompletionsStream = (
@@ -350,16 +389,24 @@ def _shown(url: str) -> str:
     return str(httpx.URL(url).copy_with(userinfo=b""))
 
 
-async def _log_refusal(response: httpx.Response, provider: str, model: str) -> None:
+async def _note_refusal(
+    response: httpx.Response, provider: str, model: str, sent: dict[str, Any], effort: str
+) -> None:
     """Log what a refusal's body names: its error type, code and the field it refused
     (OpenAI's `error.param`), read from a bounded prefix. Not its message, which can quote
-    part of the key, and nothing to the caller."""
-    fields: dict[str, Any] = {}
+    part of the key, and nothing to the caller. A 400 also teaches what the model does not
+    take of the request `sent`, which carried the reasoning effort `effort`
+    (`traits.learn_refusal`). The request is not sent again, so an effort the model takes
+    none of is left out of later answers, and one out of its range fails only this one."""
+    data: Any = None
     with contextlib.suppress(ValueError, UnicodeError):
         data = json.loads(await _body_prefix(response))
-        error = data.get("error") if isinstance(data, dict) else None
-        if isinstance(error, dict):
-            fields = {k: error[k] for k in ("type", "code", "param") if error.get(k)}
+    error = data.get("error") if isinstance(data, dict) else None
+    fields = (
+        {k: error[k] for k in ("type", "code", "param") if error.get(k)}
+        if isinstance(error, dict)
+        else {}
+    )
     log.warning(
         "the %s model %s refused the assistant's request (HTTP %d) %s",
         provider,
@@ -367,6 +414,8 @@ async def _log_refusal(response: httpx.Response, provider: str, model: str) -> N
         response.status_code,
         json.dumps(fields)[:300],
     )
+    if response.status_code == 400 and provider in EFFORT_PROVIDERS:
+        traits.learn_refusal(model, data, sent, _OPTIONAL[provider], effort, resend=False)
 
 
 class ChatCompletionsStream:
@@ -562,17 +611,26 @@ def _bounded(call: ToolCall) -> None:
 # Most citation spans one turn may carry; the parser bounds its content blocks at 64.
 MAX_SPANS: Final = 64  # not a setting: a bound on parser state, as the block bound
 _SPAN_INDEXES = ("search_result_index", "start_block_index", "end_block_index")
+# Most characters of reasoning one turn may carry, signatures included; past it the stream
+# is refused. Not a setting: a bound on parser state, far above any output cap.
+MAX_REASONING_CHARS: Final = 1_000_000
+# The field of a thinking block each reasoning delta appends to.
+_REASONING_DELTAS: Final = {"thinking_delta": "thinking", "signature_delta": "signature"}
 
 
 class AnthropicStream:
     """A Messages API stream. A citation on a text block, which the provider sends only
     for the request's search results (`results`, in request order), is kept as a span on
-    the turn; the block's end then writes the cited results' markers into the text."""
+    the turn; the block's end then writes the cited results' markers into the text. A
+    reasoning block is kept whole for the next request alone: none of it is returned, so
+    it never reaches the answer's text or stream."""
 
     def __init__(self, turn: Turn, results: Sequence[SearchResult] = ()) -> None:
         self.turn = turn
         self.results = results
-        self.blocks: dict[int, ToolCall | None] = {}
+        # Each block by index: text (None), a tool call, or a reasoning block as it goes back.
+        self.blocks: dict[int, ToolCall | dict[str, Any] | None] = {}
+        self.reasoned = 0
         self.open: set[int] = set()
         self.started = self.done = False
         # The markers of the results each open text block cites, in citation order.
@@ -635,6 +693,10 @@ class AnthropicStream:
             self.blocks[index] = None
         elif kind == "tool_use" and not block.get("input"):
             self.blocks[index] = ToolCall(str(block["id"]), str(block["name"]), "")
+        elif kind == "thinking" and not block.get("thinking") and not block.get("signature"):
+            self.blocks[index] = {"type": "thinking", "thinking": "", "signature": ""}
+        elif kind == "redacted_thinking" and (data := self._reasoning(block.get("data"))):
+            self.blocks[index] = {"type": "redacted_thinking", "data": data}
         else:
             raise AssistantUpstreamError(
                 "the model returned unsupported content", reason="model_failed"
@@ -647,21 +709,38 @@ class AnthropicStream:
             raise AssistantUpstreamError(
                 "the model wrote to an unopened block", reason="model_failed"
             )
-        delta, call = frame["delta"], self.blocks[index]
-        if delta.get("type") == "text_delta" and call is None:
+        delta, block = frame["delta"], self.blocks[index]
+        kind = delta.get("type")
+        if kind == "text_delta" and block is None:
             text = delta["text"]
             if isinstance(text, str):
                 return text
-        elif delta.get("type") == "citations_delta" and call is None:
+        elif kind == "citations_delta" and block is None:
             self._span(index, delta.get("citation"))
             return ""
-        elif delta.get("type") == "input_json_delta" and call is not None:
-            call.arguments += delta["partial_json"]
-            if len(call.arguments) <= 20000:
+        elif kind == "input_json_delta" and isinstance(block, ToolCall):
+            block.arguments += delta["partial_json"]
+            if len(block.arguments) <= 20000:
                 return ""
+        elif (
+            (field := _REASONING_DELTAS.get(kind))
+            and isinstance(block, dict)
+            and block["type"] == "thinking"
+            and (value := self._reasoning(delta.get(field))) is not None
+        ):
+            block[field] += value
+            return ""
         raise AssistantUpstreamError(
             "the model returned an invalid block delta", reason="model_failed"
         )
+
+    def _reasoning(self, value: Any) -> str | None:
+        """`value` when it is reasoning text within the turn's bound, which it then counts
+        toward; None otherwise."""
+        if not isinstance(value, str) or self.reasoned + len(value) > MAX_REASONING_CHARS:
+            return None
+        self.reasoned += len(value)
+        return value
 
     def _span(self, block: int, raw: Any) -> None:
         """Keep one citation of text block `block`. A malformed one, one of another type
@@ -713,5 +792,25 @@ class AnthropicStream:
             raise AssistantUpstreamError(
                 "the model stream ended before message_stop", reason="model_failed"
             )
-        self.turn.calls = [b for b in self.blocks.values() if b is not None]
+        self.turn.calls = [b for b in self.blocks.values() if isinstance(b, ToolCall)]
         self.turn.check()
+        if any(isinstance(b, dict) for b in self.blocks.values()):
+            # A turn that is sent back holds no answer text (text beside tool calls fails
+            # its answer), so its text blocks are left out; the rest go back in order.
+            self.turn.provider_blocks = [
+                _sent_back(b) for _, b in sorted(self.blocks.items()) if b is not None
+            ]
+
+
+def _sent_back(block: ToolCall | dict[str, Any]) -> dict[str, Any]:
+    """A block of a turn that reasoned as the next request sends it back: a reasoning block
+    as it came, a tool call as the provider's `tool_use` block."""
+    if isinstance(block, dict):
+        return block
+    try:
+        arguments = json.loads(block.arguments)
+    except ValueError as e:
+        raise AssistantUpstreamError(
+            "the model returned malformed tool arguments", reason="model_failed"
+        ) from e
+    return {"type": "tool_use", "id": block.id, "name": block.name, "input": arguments}

@@ -149,6 +149,8 @@ def test_a_refused_read_leaves_no_receipt_to_send_as_a_search_result(
 
     answer, events = _answer(monkeypatch, STREAMS["valid_span"], tools_answer=refused)
     assert _error(events)["reason"] == "tool_failed"
+    # The host plan's reads are sent together: the refusal ended the answer, and only the
+    # read that answered before it is kept.
     assert [r.op for r in answer.state.receipts] == ["memory.search"]
 
 

@@ -23,7 +23,7 @@ from server.assistant.app.tools import CallRecord, Prepared, Receipt, Tools
 from server.assistant.domain import budgets, context, corpus, corpus_context, fitting, instructions
 from server.assistant.domain.steps import Step, step_of
 from server.code.app.history import holds_tracker_records
-from server.core import cut_deadline
+from server.core import cut_deadline, shielded
 from server.core.ch import set_query_tag
 from server.core.datetimes import utc_now
 from server.core.errors import AssistantUpstreamError
@@ -69,10 +69,12 @@ class State:
     model_cost_usd: float = 0.0
     estimated_usd: float = 0.0
     # The reported turns' uncached input tokens, and their reasoning tokens while every
-    # reported turn gave a count (`reasoning_known`).
+    # model turn reported a count (`reasoning_known`).
     uncached_input_tokens: int = 0
     reasoning_tokens: int = 0
     reasoning_known: bool = True
+    # The reasoning effort the route sent the answer's turns with, '' when it sent none.
+    effort: str = ""
     # The `perf_counter()` the answer started at, once its slot was taken.
     started: float = 0.0
     # The model the answer runs on, fixed when its loop starts: a live change of the model
@@ -109,6 +111,12 @@ class State:
     # None before it fitted them.
     history_used: fitting.HistoryUsed | None = None
 
+    @property
+    def reasoning(self) -> int | None:
+        """The reasoning tokens of the answer's model turns, None unless every turn was sent
+        and reported a count: unknown, never 0."""
+        return self.reasoning_tokens if self.reasoning_known and self.turns else None
+
 
 def _event(obj: str, state: State, **fields: Any) -> dict[str, Any]:
     return {"object": obj, "id": state.run_id, "choices": [], **fields}
@@ -117,15 +125,25 @@ def _event(obj: str, state: State, **fields: Any) -> dict[str, Any]:
 # What a route with search results sends in place of a tool message's `content`, which
 # holds the same text.
 _RESULT_KEYS = frozenset({"search_results", "details"})
+# What a turn sent back as its `provider_blocks` holds again: the blocks carry its calls.
+_REPLAYED_KEYS = frozenset({"tool_calls"})
+# The ops whose calls an answer sends one at a time, beside its other calls: each refuses
+# a call past its org's few slots on the replica rather than queue it, with a rate refusal
+# that ends the answer (`insights.query`, `ch_analysis_max_concurrent_per_org`).
+_ONE_AT_A_TIME: Final = frozenset({"insights.query"})
 
 
 def _size(messages: list[dict[str, Any]], tools: list[dict[str, Any]]) -> int:
-    """The request's size in UTF-8 bytes, a tool message measured by its `content`."""
+    """The request's size in UTF-8 bytes: a tool message measured by its `content`, and a
+    turn sent back as its `provider_blocks` by those blocks."""
     sized = [
-        {k: v for k, v in m.items() if k not in _RESULT_KEYS} if _RESULT_KEYS & m.keys() else m
-        for m in messages
+        _without(m, _REPLAYED_KEYS if "provider_blocks" in m else _RESULT_KEYS) for m in messages
     ]
     return len(json.dumps([sized, tools], ensure_ascii=False).encode())
+
+
+def _without(message: dict[str, Any], keys: frozenset[str]) -> dict[str, Any]:
+    return {k: v for k, v in message.items() if k not in keys} if keys & message.keys() else message
 
 
 def _reservation(size: int, definition: service.Definition) -> float:
@@ -204,12 +222,14 @@ def _account(
     generation: Any,
 ) -> None:
     if not turn.sent:
+        state.reasoning_known = False
         generation.record_accounting(usage_status="not_sent", price_model=model)
         return
     usage = turn.reported_usage()
     if usage is None:
         # A failed in-flight request has unknown spend. Its failed answer row holds
         # the reservation estimate, never invented token counts or a free call.
+        state.reasoning_known = False
         state.spent += reserve
         cost_accumulator.report_charge(model, reserve, estimated=True)
         generation.record_accounting(
@@ -303,6 +323,9 @@ async def _model(
         finally:
             if turn.sent:
                 span.note_attempt()
+                # Whatever the turn's outcome: a failed answer's row names the effort its
+                # request carried.
+                state.effort = turn.effort_sent or state.effort
             _account(state, turn, definition.price_model, reserve, span)
     if state.spent > settings.assistant_answer_ceiling_usd:
         raise AssistantUpstreamError("the model exceeded its reserved cost", reason="cost_ceiling")
@@ -338,10 +361,13 @@ def _append(
     *,
     nonce: str,
     vertex_parts: list[dict[str, Any]] | None = None,
+    provider_blocks: list[dict[str, Any]] | None = None,
     sends_search_results: bool = False,
 ) -> None:
     """The model's tool calls and their results, the text of each item copied from outside
     Loom or read live fenced with the answer's `nonce` (`prompt_fence.fence_untrusted`).
+    A turn's provider parts (`vertex_parts`) and blocks (`provider_blocks`, its reasoning
+    with its calls) ride on its message, for its route to send back unchanged.
     On a route that sends search results, a document read's message also carries the
     documents it read as `search_results`, the provider's own document blocks, and the
     rest of its result as `details`, both built from the fenced result; its `content`
@@ -353,6 +379,8 @@ def _append(
     }
     if vertex_parts is not None:
         message["vertex_parts"] = vertex_parts
+    if provider_blocks is not None:
+        message["provider_blocks"] = provider_blocks
     messages.append(message)
     for call, record in zip(calls, records, strict=True):
         fenced, _ = prompt_fence.fence_untrusted(record.result, nonce)
@@ -368,28 +396,34 @@ def _append(
         messages.append(tool_message)
 
 
-async def _call(
-    tools: Tools,
-    state: State,
-    call_id: str,
-    name: str,
-    args: dict[str, Any],
-    *,
-    origin: str,
-    wrapped: bool = False,
-) -> CallRecord:
-    """One call through the tools (`Tools.call`), sent under the answer's spend checks
-    when it passes (`_dispatch`), then kept: a step for each call that was sent or refused
-    as the model can correct, and the other namespaces whose text an answered call's
-    result holds."""
-
-    async def send(prepared: Prepared) -> CallRecord:
-        return await _dispatch(tools, prepared, state)
-
-    record = await tools.call(
-        name, args, origin=origin, call_id=call_id, wrapped=wrapped, send=send
-    )
+async def _send_checked(
+    tools: Tools, state: State, checked: Sequence[Prepared | CallRecord]
+) -> list[CallRecord]:
+    """The calls of one turn, each already through the tools' checks in call order
+    (`Tools.prepare`): those that passed sent together (`_dispatch_all`), then every
+    record kept in call order, whatever order the calls ended in, with a step for each
+    call that was sent or refused as the model can correct, and the other namespaces whose
+    text an answered call's result holds. When the batch ends the answer, the calls that
+    ended first are kept all the same, so a failed answer's row names what they read; the
+    call that failed and those cancelled are not."""
     state.calls_used = tools.calls_used
+    prepared = [c for c in checked if isinstance(c, Prepared)]
+    try:
+        if prepared:
+            await _dispatch_all(tools, state, prepared)
+    finally:
+        records = [
+            c if isinstance(c, CallRecord) else c.record
+            for c in checked
+            if isinstance(c, CallRecord) or c.ended
+        ]
+        tools.commit(records)
+        for record in records:
+            _keep(tools, state, record)
+    return records
+
+
+def _keep(tools: Tools, state: State, record: CallRecord) -> None:
     if record.outcome in ("ok", "recoverable"):
         ok = record.outcome == "ok"
         state.steps.append(
@@ -411,15 +445,22 @@ async def _call(
         state.carried |= receipt.quoted
         if _records_held(receipt) - receipt.quoted_records:
             state.carried.add((tools.org, endpoint_posture.UNNAMED))
-    return record
 
 
-async def _dispatch(tools: Tools, prepared: Prepared, state: State) -> CallRecord:
-    # Host context and model tools pass the same operation transport and its spend
-    # checks. The answer's admission bit and token are fixed before this work.
+async def _dispatch_all(tools: Tools, state: State, prepared: Sequence[Prepared]) -> None:
+    """Send `prepared`, each filling its record, at most `assistant_parallel_tool_calls`
+    at a time and the calls of an op of `_ONE_AT_A_TIME` one at a time. Host context and
+    model tools pass the same operation transport and spend checks: the spend gate once,
+    before anything is sent, so a refused batch spends nothing, then one share of the
+    answer's cost allowance for the whole batch. Each send reserves its cost from it with
+    no wait between the check and the debit, so calls running together cannot overspend
+    it; a send past it ends the answer, and the other calls are cancelled. The answer's
+    admission bit and token are fixed before this work."""
     from server.assistant.app.runtime import _afford
 
     await _afford(tools.org, tools.namespace)
+    limit = settings.assistant_parallel_tool_calls
+    started = time.monotonic()
     with (
         provider_budget.limited(settings.assistant_answer_ceiling_usd - state.spent) as budget,
         # the answer's cut, which does not move: a search's wait for the local reranker's
@@ -427,10 +468,56 @@ async def _dispatch(tools: Tools, prepared: Prepared, state: State) -> CallRecor
         cut_deadline.cut_at(state.ends),
     ):
         try:
-            return await tools.dispatch(prepared)
+            await _bounded(tools, prepared, limit)
         finally:
             state.spent += budget.cost_usd
             state.estimated_usd += budget.estimated_usd
+            log.info(
+                "assistant tool calls sent run=%s calls=%d limit=%d duration_ms=%d",
+                state.run_id,
+                len(prepared),
+                limit,
+                int((time.monotonic() - started) * 1000),
+            )
+
+
+def _lane(prepared: Prepared) -> str:
+    """The op whose other calls `prepared` waits for (`_ONE_AT_A_TIME`), '' for none."""
+    op = prepared.record.op
+    return op if op in _ONE_AT_A_TIME else ""
+
+
+async def _bounded(tools: Tools, prepared: Sequence[Prepared], limit: int) -> None:
+    """Send each of `prepared` (`Tools.dispatch`), at most `limit` at a time and one at a
+    time among the calls of one `_lane` that is not ''. Once one fails, the first failure
+    in call order among those that ended is raised, after every other send is cancelled
+    and joined. Each send starts inside its own task, so one cancelled before it starts
+    leaves no coroutine unawaited. Not `background.bounded_gather`, which makes every
+    coroutine up front and joins unshielded: a repeated cancel of the answer would end the
+    join before its sends' costs are counted."""
+    gate = asyncio.Semaphore(limit)
+    lanes = {name: asyncio.Lock() for name in map(_lane, prepared) if name}
+
+    async def gated(p: Prepared) -> None:
+        # Waits for its lane's lock before a slot, so a send waiting for the lock holds none.
+        async with lanes.get(_lane(p)) or contextlib.nullcontext(), gate:
+            await tools.dispatch(p)
+
+    tasks = [asyncio.create_task(gated(p)) for p in prepared]
+    try:
+        await asyncio.wait(tasks, return_when=asyncio.FIRST_EXCEPTION)
+        for task in tasks:
+            # a send cancelled from within raises its CancelledError here, as a failure
+            if task.done() and (error := task.exception()):
+                raise error
+    finally:
+
+        async def joined() -> None:
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+        await shielded.to_its_end(joined(), name="assistant.tools.join")
 
 
 def _records_held(receipt: Receipt) -> set[endpoint_posture.RecordKind | Literal["unknown"]]:
@@ -466,23 +553,32 @@ async def _host_context(
     messages: list[dict[str, Any]],
     sends_search_results: bool,
 ) -> AsyncGenerator[dict[str, Any]]:
-    """The host plan's calls, in order, each result appended to `messages` and announced
-    as `loom.context`. A recoverable refusal of a planned call is shown to the model like
-    any result."""
-    for index, (op, args) in enumerate(plan):
-        if state.spent >= settings.assistant_answer_ceiling_usd:
-            raise AssistantUpstreamError(
-                "the answer exhausted its tool cost budget", reason="cost_ceiling"
-            )
-        call = models.ToolCall(f"host-context-{index}", tools.name_of(op), json.dumps(args))
-        record = await _call(tools, state, call.id, call.name, args, origin="host_context")
+    """The host plan's calls, sent together as a model turn's are (`_send_checked`), then
+    each result appended to `messages` and announced as `loom.context`, in plan order. A
+    recoverable refusal of a planned call is shown to the model like any result."""
+    if not plan:
+        return
+    if state.spent >= settings.assistant_answer_ceiling_usd:
+        raise AssistantUpstreamError(
+            "the answer exhausted its tool cost budget", reason="cost_ceiling"
+        )
+    calls = [
+        models.ToolCall(f"host-context-{index}", tools.name_of(op), json.dumps(args))
+        for index, (op, args) in enumerate(plan)
+    ]
+    checked = [
+        tools.prepare(call.id, call.name, args, origin="host_context", wrapped=False)
+        for call, (_, args) in zip(calls, plan, strict=True)
+    ]
+    records = await _send_checked(tools, state, checked)
+    for call, record in zip(calls, records, strict=True):
         _append(
             messages, [call], [record], nonce=state.nonce, sends_search_results=sends_search_results
         )
         yield _event(
             "loom.context",
             state,
-            operation=op,
+            operation=record.op,
             origin=record.origin,
             duration_ms=record.duration_ms,
             outcome=record.outcome,
@@ -499,28 +595,30 @@ async def _tool_turn(
     share: float,
     sends_search_results: bool,
 ) -> AsyncGenerator[dict[str, Any]]:
-    """The calls of one model turn, in order, each announced as `loom.tool`, then their
-    results appended to `messages`. The first call that would take the tool calls past
-    `share` of their budget is refused with the rest of the turn, and the wrap-up follows
-    the results. A turn whose calls are refused once the answer was wrapping up counts
-    toward switching its tools off."""
+    """The calls of one model turn: checked in call order, those that pass sent together
+    (`_send_checked`), then each announced as `loom.tool` and their results appended to
+    `messages`, in call order. The first call that would take the tool calls past `share`
+    of their budget is refused with the rest of the turn, and the wrap-up follows the
+    results. A turn whose calls are refused once the answer was wrapping up counts toward
+    switching its tools off."""
     wrapped_before = state.wrapped
-    records: list[CallRecord] = []
+    if state.spent >= settings.assistant_answer_ceiling_usd:
+        raise AssistantUpstreamError(
+            "the answer exhausted its tool cost budget", reason="cost_ceiling"
+        )
+    checked: list[Prepared | CallRecord] = []
     pending: budgets.WrapTrigger | None = None
     for call in turn.calls:
-        if state.spent >= settings.assistant_answer_ceiling_usd:
-            raise AssistantUpstreamError(
-                "the answer exhausted its tool cost budget", reason="cost_ceiling"
-            )
         args = _arguments(call, offered, call_ids)
         one_more = budgets.Budget(tools.calls_used, 1, settings.assistant_max_tool_calls)
         if not (state.wrapped or pending) and one_more.crosses(share):
             pending = "tool_calls"
         wrapped = state.wrapped or pending is not None
-        record = await _call(
-            tools, state, call.id, call.name, args, origin="model_tool", wrapped=wrapped
+        checked.append(
+            tools.prepare(call.id, call.name, args, origin="model_tool", wrapped=wrapped)
         )
-        records.append(record)
+    records = await _send_checked(tools, state, checked)
+    for record in records:
         yield _event(
             "loom.tool",
             state,
@@ -537,6 +635,7 @@ async def _tool_turn(
         records,
         nonce=state.nonce,
         vertex_parts=turn.vertex_parts,
+        provider_blocks=turn.provider_blocks,
         sends_search_results=sends_search_results,
     )
     if pending:
@@ -696,10 +795,11 @@ async def run(
     question's message, after the cached prefix; what was kept is recorded on `state`.
     The tools of an answer whose token `reads_mirrors` serve the namespace's mirrored
     documents under it, from whichever mirror holds them when they read, so its turns
-    carry text no namespace names (`endpoint_posture.UNNAMED`). `reader_digest` names
-    who the answer reads as, which keys the catalogue this process keeps
-    (`catalogue.read`). `options` are the request's: a length hint ends the question,
-    after the cached prefix, and the current time ends it after that.
+    carry text no namespace names (`endpoint_posture.UNNAMED`). `reader_digest` names who
+    the answer reads as, which keys the catalogue this process keeps (`catalogue.read`).
+    `options` are the request's: a length hint ends the question, after the cached
+    prefix, and the current time ends it after that; its effort, else the deployment's,
+    is asked of every model turn on a route that takes one.
 
     The namespace's catalogue decides the mode first (`_mode`): where it holds a document
     corpus, the answer plans from the newest question alone, is offered the corpus roster
@@ -710,7 +810,8 @@ async def run(
     Before a turn would take a hard budget past `assistant_wrap_up_share` of its limit,
     and when a call would take the tool calls past it, the model is asked once to answer
     from what it holds (`budgets`): the calls it asks for after that are refused unsent,
-    and two turns of them switch its tools off for the next turn."""
+    and two turns of them switch its tools off for the next turn. The calls of one turn,
+    and those of the host plan, are sent together (`_dispatch_all`)."""
     set_query_tag("assistant.native")
     room = fitting.budget(
         options.history_budget_chars,
@@ -718,14 +819,21 @@ async def run(
         settings.assistant_max_context_bytes,
     )
     earlier, state.history_used = fitting.fit([_history_item(m) for m in history[:-1]], room)
-    tools = Tools(org, namespace, token, state.run_id)
-    state.receipts, state.calls = tools.receipts, tools.calls
-    if reads_mirrors:
-        state.carried.add((org, endpoint_posture.UNNAMED))
     # One definition for the whole answer: its tool messages are shaped for its route,
     # so a live change of provider or model applies from the next answer.
     definition = service.current_definition()
     state.model = definition.model
+    # Read once, so every turn asks the same. Where the provider may clear old tool
+    # results from its context, a repeat carries the result it repeats, which the model
+    # may no longer see.
+    effort = options.effort or settings.assistant_reasoning_effort
+    clearing = (
+        settings.assistant_provider_compaction and definition.provider in models.CLEARING_PROVIDERS
+    )
+    tools = Tools(org, namespace, token, state.run_id, repeat_results=clearing)
+    state.receipts, state.calls = tools.receipts, tools.calls
+    if reads_mirrors:
+        state.carried.add((org, endpoint_posture.UNNAMED))
     sends_search_results = definition.provider in models.SEARCH_RESULT_PROVIDERS
     plan, roster, system = await _mode(
         tools,
@@ -768,7 +876,11 @@ async def run(
         step_started = loop.time()
         # Calls refused turn after turn switch the tools off for the next; the same tool
         # list is still sent, so the provider's cached prefix stays warm.
-        turn = models.Turn(tools_off=state.refused_turns >= budgets.TOOLS_OFF_AFTER)
+        turn = models.Turn(
+            tools_off=state.refused_turns >= budgets.TOOLS_OFF_AFTER,
+            effort=effort,
+            clear_tool_results=clearing,
+        )
         # The first model call writes the prefix or waits for the answer writing it; the
         # host's reads above never wait.
         gate = (

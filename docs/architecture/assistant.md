@@ -450,10 +450,11 @@ An answer whose checks passed sends `loom.done` after `loom.citations` and befor
 | `cost_usd`, `cost_status`       | what the answer cost, and how sure that is: `reported`, `estimated` or `unknown`; `cost_usd` is null when unknown                                                                                                                      |
 | `duration_ms`                   | from the answer's start, once its slot was taken, to its end                                                                                                                                                                           |
 | `queue_ms`                      | from the request's arrival to the answer's start                                                                                                                                                                                       |
-| `usage`                         | over its model turns: `input` read uncached, `output`, `cache_read`, `cache_write`, and `reasoning`, null unless every turn reported a count                                                                                           |
+| `usage`                         | over its model turns: `input` read uncached, `output`, `cache_read`, `cache_write`, and `reasoning`, null unless every turn reported a count (the `anthropic` route reports none)                                                      |
 | `steps`, `tool_calls`           | its model turns, and the tool calls its tool budget counted, host context and calls refused as the model can correct included; a repeat and a call refused after the wrap-up are not counted                                           |
 | `run_id`, `model`, `request_id` | the answer's run, the model it answered with, and the request's id                                                                                                                                                                     |
 | `turn_key_checked`              | with a [turn key](#turn-keys), whether its claim ran: false when the claim store could not answer and the answer ran unchecked; null without a key                                                                                     |
+| `effort_applied`                | whether a model turn was sent with a [reasoning effort](#reasoning-effort); false on a route that sends none                                                                                                                           |
 | `outcome`                       | `ok`, `ok_partial` when it [wrapped up](#wrap-up) before a hard budget, `ok_unsupported` when what it read does not back it, or `no_answer` when it claims nothing; the type also names `needs_choice`, which this build does not send |
 
 The cost is the answer's model turns priced from their reported usage, plus the cost
@@ -493,17 +494,17 @@ one the host takes itself when the text starts. Each step carries `op` (`""` for
 step), `ok`, `origin` (`host_context` for a read the host planned, `model_tool` for a call
 the model chose, `host` for the host's own step), `duration_ms`, `phase` and `label`
 (`server/assistant/domain/steps.py`). `loom.step` sends every step so far just before the
-`loom.context` or `loom.tool` event of each call that was sent or refused as the model can
-correct, listing that call's step, and once more just before the first text chunk that is
-not blank, with the `answering` step ("Writing the answer") last: a model turn that goes
-on to call tools may stream blank text first. `loom.citations` carries the same list as
-the last `loom.step`. A whole answer carries no steps. An `insights.query` step also
-carries `statement`, the statement the call ran as its result returned it (the SQL itself
-for a call with no document set, and none for a failed call, such as one the tool
-refused), so a person can read what a count counted; it never carries the result's rows,
-and no other step carries the field. A statement is at most the SQL's 20,000 characters
-and one comment line per set, and like the rest of a step it is neither logged nor stored
-by the server.
+`loom.context` or `loom.tool` event of the first call that was sent or refused as the
+model can correct among the calls sent together, listing the steps of all of them, and
+once more just before the first text chunk that is not blank, with the `answering` step
+("Writing the answer") last: a model turn that goes on to call tools may stream blank text
+first. `loom.citations` carries the same list as the last `loom.step`. A whole answer
+carries no steps. An `insights.query` step also carries `statement`, the statement the
+call ran as its result returned it (the SQL itself for a call with no document set, and
+none for a failed call, such as one the tool refused), so a person can read what a count
+counted; it never carries the result's rows, and no other step carries the field. A
+statement is at most the SQL's 20,000 characters and one comment line per set, and like
+the rest of a step it is neither logged nor stored by the server.
 
 The phase is `searching`, `reading`, `counting`, `querying`, `charting`, `answering` or
 `wrapping_up`, and each op of the assistant's toolset has one, with fixed words for its
@@ -774,17 +775,50 @@ compared as casefolded words, null values left out and a search's filters as the
 applies them; a page of a search's hits is keyed by its handle alone. A call whose key an
 earlier call of the answer holds, in an earlier turn or the same one, is not sent and not
 counted: the model reads `{"repeat_of": "<call id>"}`, naming the call that ran, whose
-result it holds. A call the op refused as the model can correct holds instead the key of
-its arguments exactly as sent, nothing folded or left out: the key above leaves out values
-the search refuses, a blank `since` or a `date` it does not take, so sending the refused
-call again repeats the refusal, and its correction runs.
+result it holds. With [provider-side clearing](#provider-side-clearing), which can take
+that result out of what the model reads, a repeat of a call from an earlier turn carries
+its result too, as `result`. A call the op refused as the model can correct holds instead
+the key of its arguments exactly as sent, nothing folded or left out: the key above
+leaves out values the search refuses, a blank `since` or a `date` it does not take, so
+sending the refused call again repeats the refusal, and its correction runs.
 
 A `search.query`, `memory.search` or `knowledge.search` call that names no `top_k`
 searches at the op's default and is keyed at it, so it repeats one that names the
 default. One that differs from earlier ones only by a larger `top_k` runs, and its
 result holds only the hits no earlier one returned, with `widens`, the id of the widest
-earlier call, and `already_returned`, how many hits it left out. A hit is known by its
-`ref`, else its memory key and version, else its document address, section and chunk.
+earlier call, and `already_returned`, how many hits it left out. An earlier call of the
+same turn counts: results are kept in call order, so the wider call drops the narrower
+one's hits even when both were sent together. A hit is known by its `ref`, else its
+memory key and version, else its document address, section and chunk.
+
+### Parallel tool calls
+
+The calls of one model turn pass the host's checks one at a time, in call order: the
+tool budget and its wrap-up share, the inputs and the repeat keys, so a call that repeats
+another of the same turn is caught before anything is sent. Those that pass are sent
+together, at most `assistant_parallel_tool_calls` at a time (4 by default, from 1 to 16,
+live; 1 sends them one after another), and the host plan's reads are sent the same way
+before the first model turn. The spend check runs once for the batch, which then draws on
+one share of the answer's cost allowance: each send reserves its upper bound from it with
+no wait between the check and the debit, so calls running together cannot spend past it.
+
+An answer sends its `insights.query` calls one at a time, beside its other calls. The op
+refuses a statement past its org's slots on the replica
+(`LOOM_CH_ANALYSIS_MAX_CONCURRENT_PER_ORG`, 2 by default) rather than queue it, and that
+rate refusal ends the answer, so three statements sent together would fail it where three
+sent in turn answer. Its calls wait for each other without holding any of the batch's
+slots.
+
+Results keep call order whatever order the calls end in: the receipts, the steps, the
+`loom.tool` and `loom.context` events and the tool messages the model reads next. A call
+refused as the model can correct comes back as its result while the others run on. A
+failure that ends the answer, such as a refused read or a send past the allowance,
+cancels the calls still running and waits for them to stop; the answer then ends with
+the first failure in call order among the calls that had ended. The calls that ended
+before it are kept, so the failed answer's ledger row counts what they searched and the
+codes they were refused with; the failed call and the cancelled ones are not. The
+answer's deadline cuts each call as it cuts one sent alone. Each batch logs its run id,
+its size, the limit and how long it ran.
 
 ### Corpus mode
 
@@ -861,8 +895,10 @@ read failed is told apart from one whose namespace holds no corpus. Every answer
 also carries `out_wrapped_up` (`true` or `false`), `out_wrap_up_trigger`, the budget that
 asked for the wrap-up (empty for none), `out_recoverable_codes`, each code its calls were
 refused with as the model could correct and how often
-(`VALIDATION_FAILED:2,PAGE_EXPIRED:1`), and `out_repeats`, how many of its calls repeated
-an earlier one.
+(`VALIDATION_FAILED:2,PAGE_EXPIRED:1`), `out_repeats`, how many of its calls repeated an
+earlier one, `out_effort`, the [reasoning effort](#reasoning-effort) its model turns were
+sent with (empty for none), and `out_reasoning_tokens`, empty unless every turn reported a
+count.
 
 ### Corpus context
 
@@ -1493,7 +1529,8 @@ shared router) or an embeddings call is priced by its body. Behind the gateway i
 price like any route. A model merely named `local` elsewhere reports as
 `<provider>:local`, which has no price. Usage records preserve cache reads and both
 cache-write TTLs; reasoning tokens remain unknown when the provider does not report
-them. No default temperature or speculative 400 negotiation is sent.
+them. No default temperature or speculative 400 negotiation is sent, and a reasoning
+effort only when the answer asks for one ([reasoning effort](#reasoning-effort)).
 
 Bounds cover total time, model steps, tool count, context bytes, tool result size,
 answer size, per-turn output tokens, total tokens and model cost. Each model turn
@@ -1587,6 +1624,64 @@ does, and carries the answer loop's own totals beside its other facts as
 `bench/assistant_cache_replay.py` measures the saving on a deployment, on its owner's
 request.
 
+### Reasoning effort
+
+An answer asks for a reasoning effort when its request names one (`effort`: `low`,
+`medium` or `high`, in the chat route's `loom` object) or else when
+`assistant_reasoning_effort` is set. The setting is a default, not a limit: a request may
+ask for more or less. The `anthropic` route sends it as `output_config.effort` and sends
+no `thinking` field, so a model that reasons by default goes on doing so. The `openai`
+route sends it as `reasoning.effort`, raised to the lowest effort Loom has learned the
+model takes. A model Loom has learned refuses the field is sent none. A 400 that refuses
+the effort ends its answer as `provider_refused`, with no request sent again, and Loom
+learns what it names. On `openai` the lowest effort a refusal names as supported raises
+that model's later answers to it; a refusal that lists none raises nothing, since it does
+not say which way the model's range lies. A refusal that names an effort level refuses
+that value alone, so a request's effort out of the model's range fails only the answer
+that asked for it, and an `assistant_reasoning_effort` out of it fails every answer that
+takes the default until it is lowered or unset. Only a refusal of the field itself leaves
+the effort out of that model's later answers, the deployment's default included. The
+other routes (`bedrock`, `vertex`, `local` and `fake`) send none: a request's effort is
+not sent there, and while `assistant_reasoning_effort` is set on one of them the
+assistant refuses answers with `effort_unsupported`, which readiness reports, rather than
+drop the effort from every answer. The setting is read at start.
+
+Reasoning spends output tokens. Each turn's output cap, `assistant_max_output_tokens`,
+bounds its reasoning and its text together, and the answer's token and cost ceilings and
+the reservation before each turn count it as output, so an effort raises no bound; with
+an effort set, size the cap for the reply and the reasoning expected before it.
+
+The completion's `effort_applied` is true when a model turn was sent with an effort, and
+the ledger's `out_effort` names the effort sent, on a failed answer's row too.
+`usage.reasoning` and `out_reasoning_tokens` count the reasoning tokens the provider
+reports: the `openai` route's `output_tokens_details.reasoning_tokens` and the `vertex`
+route's thought tokens. The `anthropic` route counts reasoning inside its output and
+reports no figure, so both are null there: unknown, never 0.
+
+On the `anthropic` route a turn that reasons before calling tools returns its thinking
+and redacted thinking blocks, with their signatures. The host keeps them on the turn and
+sends them back unchanged and in order on the next request, as the provider requires.
+They are never streamed, cited, stored, logged or put in a ledger row, and a turn whose
+reasoning passes 1,000,000 characters is refused. The `bedrock` route keeps no reasoning
+blocks.
+
+### Provider-side clearing
+
+With `assistant_provider_compaction` on (off by default, live), the `anthropic` route asks
+the provider to clear old tool results from its context once a request's input passes an
+eighth of `assistant_max_context_bytes` in tokens (12,500 by default), about half the
+largest request at four bytes a token: the request carries `context_management` with the
+`clear_tool_uses_20250919` edit and that `input_tokens` trigger, under the
+`context-management-2025-06-27` beta. The provider's default trigger lies past every
+request the default bounds let an answer send. Loom still sends the whole conversation;
+the provider replaces the oldest tool results with a placeholder before the model reads
+them. Citations still verify, since the check reads Loom's own receipts of what each call
+returned, never the provider's context. A [repeat](#repeats) carries the result it
+repeats, which the model may no longer see. A clear changes the conversation the provider
+cached after the prefix, so the turn after it writes that part again and reads less from
+the cache; the instructions and tools stay cached. The other routes send neither field,
+so the setting changes nothing there.
+
 ## Who can use it
 
 Viewer access to the namespace is required. With auth off, the single user asks, and
@@ -1649,6 +1744,17 @@ than a reply past its budget or an expired page, which its model reads, refuses 
 as `model_failed`, sends no `loom.wrap_up`, `wrapped_up` or `not_checked`, which the SDKs
 and Ask AI read as false and empty, and ignores an override of `assistant_wrap_up_share`;
 its ledger rows carry none of the wrap-up facts.
+
+Parallel tool calls, reasoning effort and provider-side clearing change no stored shape. A
+replica of the build before them sends a turn's calls one at a time, ignores a request's
+`effort`, which it names in `ignored_args`, ignores the `assistant_reasoning_effort`
+setting, which it does not know, and an override of `assistant_parallel_tool_calls` or
+`assistant_provider_compaction`, sends no `effort_applied`, which the SDKs read as false,
+and writes no `out_effort` or `out_reasoning_tokens`. Each build sends only its own
+requests to the provider, so a reasoning block never crosses builds. Set
+`assistant_reasoning_effort` once every replica runs this build: during the roll only
+this build sends the effort, and only it refuses answers on a route that takes none
+(`effort_unsupported`).
 
 The analyst's main profile is at version 11, whose statements start with the operator's
 profile. A build at version 10 never writes over it, so during the roll the inherited

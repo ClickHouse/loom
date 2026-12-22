@@ -9095,6 +9095,7 @@ class AssistantAskInput(TypedDict, total=False):
     answer_chars: NotRequired[Optional[int]]
     turn_key: NotRequired[Optional[str]]
     history_budget_chars: NotRequired[Optional[int]]
+    effort: NotRequired[Literal["", "low", "medium", "high"]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -9114,6 +9115,7 @@ class AssistantAskBody(TypedDict, total=False):
     answer_chars: NotRequired[Optional[int]]
     turn_key: NotRequired[Optional[str]]
     history_budget_chars: NotRequired[Optional[int]]
+    effort: NotRequired[Literal["", "low", "medium", "high"]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -9397,6 +9399,7 @@ class AssistantCompletion(TypedDict, total=False):
     model: Required[str]
     request_id: Required[str]
     turn_key_checked: NotRequired[Optional[bool]]
+    effort_applied: NotRequired[bool]
     outcome: Required[Literal["ok", "ok_partial", "ok_unsupported", "no_answer", "needs_choice"]]
 
 

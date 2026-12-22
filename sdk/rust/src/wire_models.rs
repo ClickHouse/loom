@@ -14368,6 +14368,8 @@ pub struct AssistantCompletion {
     pub request_id: String,
     #[serde(default = "default_assistant_completion_turn_key_checked")]
     pub turn_key_checked: Option<bool>,
+    #[serde(default = "default_assistant_completion_effort_applied")]
+    pub effort_applied: bool,
     pub outcome: AssistantCompletionOutcome,
 }
 
@@ -14467,6 +14469,19 @@ impl AssistantMessage {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum AssistantAskInputEffort {
+    #[serde(rename = "")]
+    Empty,
+    #[serde(rename = "low")]
+    Low,
+    #[serde(rename = "medium")]
+    Medium,
+    #[serde(rename = "high")]
+    High,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct AssistantAskInput {
@@ -14516,6 +14531,12 @@ pub struct AssistantAskInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub effort: Option<AssistantAskInputEffort>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
     pub include_per_item: Option<Option<IncludePerItem>>,
@@ -14531,6 +14552,7 @@ impl AssistantAskInput {
             answer_chars: None,
             turn_key: None,
             history_budget_chars: None,
+            effort: None,
             include_per_item: None,
         }
     }
@@ -14576,6 +14598,10 @@ impl AssistantAskInput {
     }
     pub fn history_budget_chars_null(mut self) -> Self {
         self.history_budget_chars = Some(None);
+        self
+    }
+    pub fn effort(mut self, effort: AssistantAskInputEffort) -> Self {
+        self.effort = Some(effort);
         self
     }
     pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
@@ -142616,6 +142642,9 @@ fn default_assistant_usage_reasoning() -> Option<Integer> {
 }
 fn default_assistant_completion_turn_key_checked() -> Option<bool> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_assistant_completion_effort_applied() -> bool {
+    serde_json::from_str("false").expect("schema default")
 }
 fn default_assistant_ask_output_completion() -> Option<AssistantCompletion> {
     serde_json::from_str("null").expect("schema default")

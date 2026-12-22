@@ -108,6 +108,8 @@ export interface AssistantAskInput {
   turn_key?: string | null;
   /** Most UTF-8 bytes (not characters) of earlier messages the answer keeps; it can only lower the deployment's history share; none by default. */
   history_budget_chars?: number | null;
+  /** How hard the model reasons: low, medium or high, sent where the provider takes one; '' (the default) takes the deployment's assistant_reasoning_effort. */
+  effort?: "" | "low" | "medium" | "high";
   include_per_item?: boolean | "own" | null;
 }
 
@@ -340,6 +342,8 @@ export interface AssistantCompletion {
   request_id: string;
   /** Whether the request's turn key was checked against the answers running and completed under it: false when the check could not run and the answer ran anyway; nul */
   turn_key_checked?: boolean | null;
+  /** Whether a model turn was sent with a reasoning effort; false where none was. */
+  effort_applied?: boolean;
   /** What a client does with the answer: ok, ok_partial, ok_unsupported, no_answer or needs_choice, in the vocabulary of an error's detail.outcome. */
   outcome: "ok" | "ok_partial" | "ok_unsupported" | "no_answer" | "needs_choice";
 }

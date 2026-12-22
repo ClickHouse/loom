@@ -195,6 +195,13 @@
           "type": "string",
           "description": "The assistant's model, required for real providers. The fake route defaults to fake-echo-1."
         },
+        "assistant_parallel_tool_calls": {
+          "default": 4,
+          "maximum": 16,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Tool calls of one model turn sent at once; they share the answer's cost allowance and are kept in call order. 1 sends them one at a time."
+        },
         "assistant_price_model": {
           "default": "",
           "type": "string",
@@ -234,6 +241,22 @@
           ],
           "type": "string",
           "description": "Native streaming provider. Vertex uses Google Application Default Credentials. Empty disables native model admission."
+        },
+        "assistant_provider_compaction": {
+          "default": false,
+          "type": "boolean",
+          "description": "Let the anthropic provider clear old tool results once a request's input tokens pass an eighth of assistant_max_context_bytes; citations still verify against Loom's receipts."
+        },
+        "assistant_reasoning_effort": {
+          "default": "",
+          "enum": [
+            "",
+            "low",
+            "medium",
+            "high"
+          ],
+          "type": "string",
+          "description": "Reasoning effort of an answer whose request names none (\"\" sends none), a default and not a limit; refused as effort_unsupported on any provider but anthropic or openai."
         },
         "assistant_turn_key_window_s": {
           "default": 3600,
