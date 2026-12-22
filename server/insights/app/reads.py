@@ -15,7 +15,7 @@ a time (`receipts.read_page`), or in each table's key order for a file of receip
 from __future__ import annotations
 
 from collections.abc import Sequence
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from server.auth import aliases, authz, context, machines, sharing
@@ -26,7 +26,13 @@ from server.core.ch import get_client
 from server.core.ch_params import none_of
 from server.core.cursor_envelope import filters_digest
 from server.core.cursors import decode_bound_cursor, encode_bound_cursor, not_issued
-from server.core.datetimes import UNIX_EPOCH, as_aware_utc, fits_datetime_column, utc_now
+from server.core.datetimes import (
+    UNIX_EPOCH,
+    as_aware_utc,
+    fits_datetime_column,
+    to_naive_utc,
+    utc_now,
+)
 from server.core.errors import AuthInsufficientError, ValidationError
 from server.core.naming import is_mirror_name, present
 from server.core.principals import COLLECTION_PREFIX
@@ -57,12 +63,12 @@ _NO_NAMESPACE = (
 
 
 def _whole_second(at: datetime) -> datetime:
-    """`at` in aware UTC, rounded up to a whole second: `ts` holds whole seconds, so a bound
-    rounded up keeps exactly the rows the exact bound keeps. A bound that a `DateTime`
-    column does not hold, before or after the rounding, is refused before any arithmetic
-    on it."""
+    """`at` in aware UTC, whatever its offset, rounded up to a whole second: `ts` holds
+    whole seconds, so a bound rounded up keeps exactly the rows the exact bound keeps. A
+    bound that a `DateTime` column does not hold, before or after the rounding, is refused
+    before any arithmetic on it."""
     if fits_datetime_column(at):
-        at = as_aware_utc(at)
+        at = to_naive_utc(at).replace(tzinfo=UTC)
         at = at.replace(microsecond=0) + receipts.TS_STEP if at.microsecond else at
         if fits_datetime_column(at):
             return at
@@ -123,6 +129,17 @@ def _write_claim(auth: AuthInfo, org: str) -> list[str] | None:
     return [ns for ns in auth.write_namespaces if present(ns)]
 
 
+def _admin_on_the_org(auth: AuthInfo, org: str) -> bool:
+    """Whether the gate admits `auth` at admin on every namespace of `org` but those
+    `_kept_unadministered` asks it about and the collections: a caller that reads the org
+    whole (`context.reads_every_namespace`), or a flat `*` claim of `org` with the admin
+    role (`context.flat_star_claim`), which the gate admits at admin there as it admits an
+    org admin's."""
+    return context.reads_every_namespace(auth, org) or (
+        context.flat_star_claim(auth) and auth.org == org and auth.has_role(Role.ADMIN)
+    )
+
+
 async def _kept_unadministered(
     gate: authz.CachedGate, org: str, hidden: Sequence[str]
 ) -> list[str] | None:
@@ -156,12 +173,12 @@ async def reads_scope(org: str, namespace: str | None) -> ReadsScope | None:
     """The receipts the request's caller reads in `org`. A named namespace the caller
     cannot read answers None (an empty page, which confirms nothing), one it reads without
     being its admin a 403. With none named: a platform admin's view of every namespace
-    `audit.list` shows it, with the org's private store; the view of a caller that reads
-    the org whole by an org admin's reach or a `*` claim (`context.reads_every_namespace`)
-    less the restricted namespaces, repositories, claimed namespaces and collections it
-    does not administer; anyone else's view of the namespaces it administers among its own
-    and those its write claim names, a 403 when there are none. A write claim keeps a
-    platform or org admin's token to that view too (`_write_claim`)."""
+    `audit.list` shows it, with the org's private store; the view of a caller the gate
+    admits at admin on the org whole by an org admin's reach or a `*` claim
+    (`_admin_on_the_org`) less the restricted namespaces, repositories, claimed namespaces
+    and collections it does not administer; anyone else's view of the namespaces it
+    administers among its own and those its write claim names, a 403 when there are none.
+    A write claim keeps a platform or org admin's token to that view too (`_write_claim`)."""
     if namespace is not None:
         # The check notes the namespace it admits the caller on, and the transport writes
         # its restricted-access row once the handler has answered (`gates.handled`).
@@ -177,9 +194,7 @@ async def reads_scope(org: str, namespace: str | None) -> ReadsScope | None:
         view = await context.every_namespace_scope(org)
         return ReadsScope(view.where, dict(view.params), private=True) if view.accessible else None
     gate = authz.CachedGate(auth, org)
-    # Its reach or `*` claim admits the caller at admin on every namespace of the org but
-    # those `_kept_unadministered` asks the gate about and the collections.
-    if claim is None and context.reads_every_namespace(auth, org):
+    if claim is None and _admin_on_the_org(auth, org):
         # One registry read answers the view's repositories and the admin check of each.
         with repositories_read_once():
             view = await context.every_namespace_scope(org)

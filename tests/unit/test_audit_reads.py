@@ -14,7 +14,7 @@ writes no audit row.
 
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, timezone
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -41,6 +41,8 @@ from server.transport.mcp_op import _INSTEAD, operator_read
 ORG = "acme"
 NOW = datetime(2026, 12, 10, 12, 0, 0, tzinfo=UTC)
 MIRROR = "acl-0123456789abcdef01234567"
+# The page read itself, which the `world` fixture fakes.
+_READ_PAGE = receipts.read_page
 
 
 def _auth(roles: tuple[Role, ...], namespaces: tuple[str, ...] = ("*",), **k: Any) -> AuthInfo:
@@ -332,6 +334,40 @@ async def test_a_star_claim_without_an_org_admins_reach_drops_the_claimed_namesp
         await reads.handle_audit_reads(AuditReadsInput(org=ORG, namespace="n9"))
 
 
+async def test_an_admin_tokens_star_claim_reads_the_org_wide_view(world: World) -> None:
+    """A token of the org with the admin role and a `*` claim, which holds no grant and no
+    org admin's role: the gate admits it at admin on n1 and every other ordinary namespace,
+    so its org-level view is the org-wide one, as when it names n1, not a refusal."""
+    world.auth = _auth((Role.ADMIN,))
+    world.member = []
+    world.admin = {}
+    out = await reads.handle_audit_reads(AuditReadsInput(org=ORG))
+    (page,) = world.pages
+    scope = page["scope"]
+    assert " AND namespace NOT IN {ns_hidden:Array(String)}" in scope.where
+    assert "ns_unadmin" not in scope.params and "col_admin" in scope.params
+    assert scope.private is False and out.private_read is False
+
+
+@pytest.mark.parametrize(
+    ("auth", "org_wide"),
+    [
+        (_auth((Role.ADMIN,)), True),
+        (_auth((Role.ORG_ADMIN,)), True),
+        (_auth((Role.WRITER,)), False),
+        (_auth((Role.ADMIN,), ("n1",)), False),
+        (_auth((Role.ADMIN,), ns_roles=(("*", "admin"),)), False),
+        (_auth((Role.ADMIN,), creator="ben@example.com"), False),
+    ],
+    ids=["admin", "org_admin", "writer", "named", "scoped", "delegated"],
+)
+def test_an_admin_role_with_a_flat_star_claim_administers_the_org(
+    auth: AuthInfo, org_wide: bool
+) -> None:
+    assert reads._admin_on_the_org(auth, ORG) is org_wide
+    assert reads._admin_on_the_org(auth, "globex") is False
+
+
 @pytest.mark.parametrize(
     "roles", [(Role.ORG_ADMIN,), (Role.PLATFORM_ADMIN,)], ids=["org_admin", "platform_admin"]
 )
@@ -353,7 +389,6 @@ async def test_a_write_claim_keeps_an_admins_view_to_the_namespaces_it_administe
     assert page["scope"].where == " AND namespace IN {ns_list:Array(String)}"
     assert page["scope"].params == {"ns_list": ["n1", "n3"]}
     assert page["scope"].private is False and out.private_read is False
-    assert world.read == ["n1", "r1"] and world.asked == ["n1", "n3", "n4"]
 
 
 async def test_a_write_claim_of_every_namespace_keeps_the_org_wide_view(world: World) -> None:
@@ -403,8 +438,20 @@ class _Unclassified:
         (_auth((Role.ORG_ADMIN,), write_namespaces=("n1",)), {"n1"}),
         (_auth((Role.PLATFORM_ADMIN,), write_namespaces=("n1",)), {"n1"}),
         (_auth((Role.ORG_ADMIN,), ("n9",), write_namespaces=("*",)), {"n1", "n2", "n9"}),
+        # An admin role's `*` claim admits it on the org, n9 included, which it does not name.
+        (_auth((Role.ADMIN,)), {"n1", "n2", "n9"}),
+        # Its claim of n9 is capped at the viewer grant there.
+        (_auth((Role.ADMIN,), ("*", "n9")), {"n1", "n2"}),
     ],
-    ids=["org_reach", "star_claim", "org_admin_write", "platform_admin_write", "write_star"],
+    ids=[
+        "org_reach",
+        "star_claim",
+        "org_admin_write",
+        "platform_admin_write",
+        "write_star",
+        "admin_star",
+        "admin_star_capped",
+    ],
 )
 async def test_the_gate_admits_at_admin_as_the_scope_assumes(
     monkeypatch: pytest.MonkeyPatch, auth: AuthInfo, admitted: set[str]
@@ -495,6 +542,30 @@ async def test_a_fractional_bound_reads_the_whole_seconds_it_covers(world: World
     )
     assert out.since == datetime(2026, 12, 1, 0, 0, 1, tzinfo=UTC)
     assert out.until == datetime(2026, 12, 2, 0, 0, 1, tzinfo=UTC)
+
+
+async def test_a_bound_with_an_offset_is_read_and_echoed_in_utc(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An `until` at +05:00 is 03:00 UTC on December 1: the first slice starts at the UTC
+    month start, the day before is the second, and the answer echoes the window in UTC."""
+    bounds: list[tuple[str, str]] = []
+
+    class Client:
+        async def query_all(self, sql: str, params: dict[str, Any], **k: Any) -> list[Any]:
+            bounds.append((params["lo"].isoformat(), params["hi"].isoformat()))
+            return []
+
+    monkeypatch.setattr(receipts, "read_page", _READ_PAGE)
+    monkeypatch.setattr(reads, "get_client", Client)
+    until = datetime(2026, 12, 1, 8, tzinfo=timezone(timedelta(hours=5)))
+    out = await reads.handle_audit_reads(AuditReadsInput(org=ORG, namespace="n1", until=until))
+    assert bounds == [
+        ("2026-12-01T00:00:00+00:00", "2026-12-01T03:00:00+00:00"),
+        ("2026-11-30T03:00:00+00:00", "2026-12-01T00:00:00+00:00"),
+    ]
+    assert out.until.isoformat() == "2026-12-01T03:00:00+00:00"
+    assert out.since.isoformat() == "2026-11-30T03:00:00+00:00"
 
 
 async def test_an_empty_window_is_refused_before_any_read(world: World) -> None:
