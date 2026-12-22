@@ -2415,6 +2415,12 @@ any reason ("Not searched: conversations (cut off: ran out of time)"), by
 [one rule](../architecture/assistant.md#what-an-abstention-lists). When the answer's reads
 were not complete, a source behind or a count withheld, the server's sentence for it follows
 the sources. While it answers, its working line names the latest call
+it made ("Read the audit"), or "Answering…" before the first; a call that failed or was refused
+reads "Couldn't read …", muted. Under the finished answer the disclosure **What it read (n)**
+lists every call (see [steps](../architecture/assistant.md#steps)). **Stop** ends an answer;
+closing the panel or leaving the page does not. Once the text is complete Stop goes, and the
+answer shows "Checking sources…" until its check ends; the next question waits for that check.
+An answer whose check never came back (the connection was lost, or the page was left) reads
 "Check didn't finish". Each question goes with the conversation's newest 50 messages.
 
 An answer's actions are small named icon buttons under it (44 px under a coarse pointer).

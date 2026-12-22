@@ -15,6 +15,7 @@ import pytest
 
 from server.code.domain.index import repo_documents
 from server.core.evidence import SyncedFrom
+from server.knowledge.api.models_knowledge import KnowledgeGetInput
 from server.knowledge.app import document_reads, lifecycle, synced_from
 from server.knowledge.domain.lifecycle import LifecycleMap
 from server.knowledge.domain.sources import REPO_DOCUMENTS_ACTOR
@@ -60,12 +61,17 @@ def _document(page: PageDocument) -> DocumentRow:
     )
 
 
-async def _read(row: DocumentRow, *, namespace: str = "", mirrored: bool = False) -> Any:
+async def _read(
+    row: DocumentRow, *, namespace: str = "", uri: str = "", mirrored: bool = False
+) -> Any:
     """The `knowledge.get` answer for the live `row` with its source's evidence filled,
-    read in `namespace` (the row's own by default) at the row's address."""
-    out = document_reads._get_output(row, row.source_uri, namespace=namespace, mirrored=mirrored)
-    await document_reads._source_evidence(
-        ORG, namespace or row.namespace, out, row, mirrored=mirrored
+    read in `namespace` (the row's own by default) at `uri` (the row's address by
+    default)."""
+    uri = uri or row.source_uri
+    out = document_reads._get_output(row, uri, namespace=namespace, mirrored=mirrored)
+    asked = KnowledgeGetInput(org=ORG, namespace=namespace or row.namespace, source_uri=uri)
+    out.synced_from, out.authority = await document_reads._source_evidence(
+        asked, row, out.metadata or {}, mirrored=mirrored
     )
     return out
 
@@ -147,9 +153,7 @@ async def test_a_mirrored_copy_reads_its_source_s_state_in_the_mirror(
         {("team", "drive"): MIRROR_SOURCE},
     )
     card = _graded(monkeypatch, reads, "corroborating")
-    row = _document(stored)
-    out = document_reads._get_output(row, uri, namespace="team", mirrored=True)
-    await document_reads._source_evidence(ORG, "team", out, row, mirrored=True)
+    out = await _read(_document(stored), namespace="team", uri=uri, mirrored=True)
     assert out.synced_from == SyncedFrom(
         name="drive", kind="gdrive", document_id="f", synced_at=VERIFIED
     )

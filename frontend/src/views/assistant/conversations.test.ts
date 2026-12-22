@@ -125,6 +125,19 @@ describe("stored conversations", () => {
     expect(back?.turns[1]).not.toHaveProperty("scope");
   });
 
+  it("reads a turn's stored coverage back as an answer's, and drops one it cannot read", () => {
+    const coverage = { complete: false, summary: "One source is behind.", extra: 1 };
+    saveConversation(
+      conv("c1", [
+        { ...turn(0), coverage } as unknown as Turn,
+        { ...turn(1), coverage: { complete: false, summary: 3 } } as unknown as Turn,
+      ]),
+    );
+    const back = readConversation("c1", alice);
+    expect(back?.turns[0].coverage).toEqual({ complete: false, summary: "One source is behind." });
+    expect(back?.turns[1]).not.toHaveProperty("coverage");
+  });
+
   it("keeps a turn saved mid-stream as it is when asked to, for a save to write it back", () => {
     saveConversation(conv("c1", [turn(0), { ...turn(1, "answering"), at: Date.now() }]));
     expect(readConversation("c1", alice, { answering: "kept" })?.turns[1].state).toBe("answering");

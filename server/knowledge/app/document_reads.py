@@ -35,7 +35,7 @@ from server.core.errors import (
     ReplyBudgetTooSmallError,
     ValidationError,
 )
-from server.core.evidence import TextRange, clean_iso
+from server.core.evidence import Authority, SyncedFrom, TextRange, clean_iso
 from server.core.read_envelope import Cut, NextCall, ReplyBudget, current_budget
 from server.core.tag_sql import list_tag_filter
 from server.embedding import get_embedder
@@ -1049,17 +1049,18 @@ async def handle_knowledge_get(input: KnowledgeGetInput) -> KnowledgeGetOutput:
         # A stale cursor is refused here, before any read the gather starts.
         start = discussion_hits.turns_start(row, input.turns_cursor) if row is not None else 0
         reads = None if mirrored else await _draft_reads(drafts_task)  # a copy holds none
-        # The turn map, and a live document's source evidence, are read beside the marks or
-        # the replacers, not after them.
+        # The turn map is read beside the marks or the replacers, and a live document's
+        # source evidence beside the marks, not after them.
         if row is not None and row.superseded_at is None:
             stored = (row.namespace, row.source_uri)  # a mirrored copy's marks are its own
             here = row.namespace == input.namespace
-            page, rules, output.discussion, _ = await asyncio.gather(
+            page, rules, output.discussion, evidence = await asyncio.gather(
                 _page_marks(input.org, stored, marks_task if stored == key else None),
                 _review_rules(input.org, row.namespace, rules_task if here else None),
                 _discussion(input, row, start),
-                _source_evidence(input.org, input.namespace, output, row, mirrored=mirrored),
+                _source_evidence(input, row, output.metadata or {}, mirrored=mirrored),
             )
+            output.synced_from, output.authority = evidence
             _living(output, row, page, rules, reads)
         else:  # a deleted address names its replacer, as after a rename; it has no marks
             _drop(marks_task)
@@ -1117,21 +1118,20 @@ async def _fetched(
 
 
 async def _source_evidence(
-    org: str, namespace: str, output: KnowledgeGetOutput, row: DocumentRow, *, mirrored: bool
-) -> None:
-    """Set on `output` where the copy the live `row` holds came from and how the admin of
-    `namespace`, where it is read (a mirrored copy's too), graded that source, as a search
-    hit of the document says them (`synced_from.of_document`, `lifecycle.authority_of`). A
-    document no source wrote reads nothing more, nor does a repository's file, whose
-    `repo:` name no source can carry."""
+    input: KnowledgeGetInput, row: DocumentRow, metadata: dict[str, Any], *, mirrored: bool
+) -> tuple[SyncedFrom | None, Authority]:
+    """Where the copy the live `row` holds came from, with `metadata` its parsed metadata,
+    and how the admin of the namespace it is read in (a mirrored copy's too) graded that
+    source, as a search hit of the document says them (`synced_from.of_document`,
+    `lifecycle.authority_of`). A document no source wrote reads nothing more, nor does a
+    repository's file, whose `repo:` name no source can carry: both are `unrated`."""
     found = await synced_from.of_document(
-        org, namespace, output.source_uri, row, output.metadata or {}, mirrored=mirrored
+        input.org, input.namespace, input.source_uri, row, metadata, mirrored=mirrored
     )
-    output.synced_from = found
-    if found is not None and found.name and found.kind != source_fields.REPO_FILE_KIND:
-        output.authority = await lifecycle.authority_of(
-            org, namespace, found.name, op="knowledge.get"
-        )
+    if found is None or not found.name or found.kind == source_fields.REPO_FILE_KIND:
+        return found, "unrated"
+    grade = await lifecycle.authority_of(input.org, input.namespace, found.name, op="knowledge.get")
+    return found, grade
 
 
 async def _draft_reads(started: asyncio.Task[drafts.GetReads]) -> drafts.GetReads | None:

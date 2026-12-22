@@ -18,7 +18,7 @@ import {
   type StoredIndex,
 } from "../../lib/assistantStorage";
 import { readIndex } from "./storedIndex";
-import { scopeOf, type AnswerScope, type Citation, type Step, type Support } from "../../api/assistantChat";
+import { coverageOf, scopeOf, type AnswerScope, type Citation, type Step, type Support } from "../../api/assistantChat";
 import { isRecord } from "../../lib/guards";
 import type { ReadCoverage } from "../../api/knowledge";
 import type { AskContext } from "./pageContext";
@@ -172,6 +172,15 @@ function storedScope(t: Turn): Turn {
   return isRecord(scope) ? { ...rest, scope: scopeOf(scope.searched, scope.coverage) } : rest;
 }
 
+/** A stored turn with its coverage read as an answer's is: one this dashboard cannot read
+ *  is dropped. */
+function storedCoverage(t: Turn): Turn {
+  if (t.coverage === undefined) return t;
+  const { coverage, ...rest } = t;
+  const read = coverageOf(coverage);
+  return read ? { ...rest, coverage: read } : rest;
+}
+
 /** The stored conversation `id`, when it is `owner`'s. */
 export function readConversation(
   id: string,
@@ -191,7 +200,7 @@ export function readConversation(
           t.state === "answering" && (answering === "stopped" || Date.now() - t.at > ANSWER_MAX_MS) ? cutOffTurn(t) : t,
         )
         .filter((t) => answering !== "omit" || t.state !== "answering")
-        .map(storedScope),
+        .map((t) => storedCoverage(storedScope(t))),
     };
   } catch {
     return null;

@@ -87,6 +87,17 @@ function namesOf(value: string | null): string[] {
   return [...new Set(names)].slice(0, SOURCES_MAX);
 }
 
+/** The address value `set` stores for filter `name` at `value`: the source names as the
+ *  address holds them, a text as typed, a switch's value when it is on; "" drops the key. */
+function addressValue(
+  name: keyof PassageFilterState,
+  value: PassageFilterState[keyof PassageFilterState] | undefined,
+): string {
+  if (Array.isArray(value)) return namesOf(value.join(",")).join(",");
+  if (typeof value === "string") return value;
+  return value ? ON[name as keyof typeof ON] : "";
+}
+
 /** The row's state, read from the address; `set` changes some of it and `clear` drops it
  *  all, each in the current history entry. */
 export function usePassageFilters(): {
@@ -116,14 +127,7 @@ export function usePassageFilters(): {
   const set = useCallback((patch: Partial<PassageFilterState>) => {
     for (const [key, value] of Object.entries(patch)) {
       const name = key as keyof PassageFilterState;
-      const text = Array.isArray(value)
-        ? namesOf(value.join(",")).join(",")
-        : typeof value === "string"
-          ? value
-          : value
-            ? ON[name as keyof typeof ON]
-            : "";
-      setViewParam(PASSAGE_FILTER_KEYS[name], text || null);
+      setViewParam(PASSAGE_FILTER_KEYS[name], addressValue(name, value) || null);
     }
     // The address moved without a navigation: the row is drawn again from it.
     setMoves((n) => n + 1);
@@ -200,14 +204,15 @@ function SourcePicker({
   picked: string[];
   onChange: (sources: string[]) => void;
 }) {
-  const key = `${place.org}\n${place.namespace}`;
+  const { org, namespace } = place;
+  // The place a read was made for: a list read for another place never shows under this one.
+  const key = `${org}\n${namespace}`;
   const [read, setRead] = useState<{ key: string; names?: string[]; error?: string } | null>(null);
   // Bumped by Retry, which stays on screen, busy, until the read lands.
   const [attempt, setAttempt] = useState(0);
   const [retrying, setRetrying] = useState(false);
   useEffect(() => {
     const ctl = new AbortController();
-    const [org, namespace] = key.split("\n");
     const land = (next: { key: string; names?: string[]; error?: string }) => {
       if (ctl.signal.aborted) return;
       setRead(next);
@@ -218,10 +223,9 @@ function SourcePicker({
       (e: unknown) => land({ key, error: errorLine(e, { read: true }) }),
     );
     return () => ctl.abort();
-  }, [key, attempt]);
+  }, [org, namespace, attempt]);
   const legendId = useId();
   const fullId = useId();
-  // A list read for another place never shows under this one.
   const shown = read?.key === key ? read : null;
   const listed = shown?.names ?? [];
   const names = [...listed, ...picked.filter((n) => !listed.includes(n))];
