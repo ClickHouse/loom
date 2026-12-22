@@ -45,9 +45,11 @@ _POSIX_CASE = pytest.mark.skipif(sys.platform == "win32", reason="names keep the
 
 @pytest.fixture
 def data(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
-    """A new data directory whose loom.env Lite reads, in a shell that sets no LLM."""
+    """A new data directory whose loom.env Lite reads, in a shell that sets no LLM and
+    leaves the dotenv copy on."""
     for name in ("LOOM_ENV_FILE", "LOOM_LLM_PROVIDER", "LOOM_LLM_MODEL", "LOOM_LOCAL_MODELS"):
         monkeypatch.delenv(name, raising=False)
+    monkeypatch.delenv("PYTHON_DOTENV_DISABLED", raising=False)
     for name in KEY_ENV_BY_PROVIDER.values():
         monkeypatch.delenv(name, raising=False)
     for name in LITE_PRESET:
@@ -1144,7 +1146,7 @@ def test_a_key_under_a_lower_case_name_counts_on_windows_alone(
     """`_key_copied` matches a key's name in any letter case only where the environment
     reads it so; the test above reaches one side, on the host it runs on. Fails when
     Windows matches the name in one case, or another system in any case."""
-    for name in ("OPENAI_API_KEY", "openai_api_key"):
+    for name in ("OPENAI_API_KEY", "openai_api_key", "PYTHON_DOTENV_DISABLED"):
         monkeypatch.delenv(name, raising=False)
     env_file = tmp_path / lite.SETTINGS_FILE
     env_file.write_text("openai_api_key=sk-file\n")

@@ -202,8 +202,9 @@ def cwd(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.chdir(tmp_path)
     # The loader writes os.environ itself. setenv first, so monkeypatch records
     # each name's state before the test and restores it after, whatever the
-    # loader added (delenv of an absent name records nothing).
-    for k in ("LOOM_ENV_FILE", "ZZ_DOTENV_A", "ZZ_DOTENV_B"):
+    # loader added (delenv of an absent name records nothing). A shell's
+    # PYTHON_DOTENV_DISABLED would turn the copy off.
+    for k in ("LOOM_ENV_FILE", "ZZ_DOTENV_A", "ZZ_DOTENV_B", "PYTHON_DOTENV_DISABLED"):
         monkeypatch.setenv(k, "")
         monkeypatch.delenv(k)
     return tmp_path
@@ -286,8 +287,9 @@ def test_a_file_the_copy_cannot_apply_stops_the_command_naming_it(
 ) -> None:
     """An undecodable file, a value os.environ refuses and a file the process may not read
     raise from the load, and the command stops with exit code 2 and a line naming the
-    file, where a NUL byte ran it with part of the file and the other two ended it with a
-    traceback: fails when the load swallows one or the command runs on."""
+    file: fails when the load swallows one, which runs the command with part of the file
+    (a NUL byte) or leaves the settings load to end it with a traceback (the other two),
+    or when the command runs on."""
     from server.cli import _entrypoint
 
     env = cwd / ".env"
