@@ -95,8 +95,8 @@ PROGRESS_EVERY: Final = 50
 # knowledge section of `search.query` at the present time.
 Op = Literal["knowledge.search", "search.query"]
 OPS: Final[tuple[Op, ...]] = get_args(Op)
-# The recorded filters a replayed search sends as recorded; a query with any other is
-# not comparable.
+# The recorded filters a replayed search sends as recorded, through either op; a query
+# with any other is not comparable.
 FILTER_FIELDS: Final = frozenset(
     {
         "tags",
@@ -113,9 +113,6 @@ FILTER_FIELDS: Final = frozenset(
         "block_types",
     }
 )
-# The recorded filters `search.query` takes: it reads no document's source class, format
-# or block type.
-QUERY_FILTER_FIELDS: Final = FILTER_FIELDS - {"source_classes", "formats", "block_types"}
 # The fields a search sends besides the recorded filters; a server that does not apply
 # one stops the run.
 CORE_FIELDS: Final = (
@@ -602,8 +599,7 @@ class _Run:
     async def retrieve(self, i: int, q: RecordedQuery) -> None:
         """Phase 2: Loom's first k documents for `q` against the baseline's."""
         op = self.options.op
-        sendable = QUERY_FILTER_FIELDS if op == "search.query" else FILTER_FIELDS
-        if not set(q.filters) <= sendable:
+        if not set(q.filters) <= FILTER_FIELDS:
             self.retrieval[i] = _Retrieval("not_comparable:filter_unsupported", ())
             return
         label, as_of = label_of(q), self.as_of(q)

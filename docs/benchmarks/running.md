@@ -1980,9 +1980,9 @@ text. A search at a past time runs no literal
 passes, so this replay reads at the present time: neither phase sends `known_as_of`, a
 document counts as present when Loom holds it now, and `--as-of` is refused. It still
 sends one search per namespace with `namespace_scope: "this"`, each with
-`coverage: "full"`, which keeps the knowledge leg's `literal`. `search.query` takes no
-`source_classes`, `formats` or `block_types`, so a query that recorded one is not
-comparable, and so is a query with no word: `search.query` refuses it (422
+`coverage: "full"`, which keeps the knowledge leg's `literal`. It sends the recorded
+filters a `knowledge.search` replay sends, which `search.query` passes to its knowledge
+section. A query with no word is not comparable: `search.query` refuses it (422
 `ORDER_RECENT_NEEDS_A_WORD`) or, under a recorded filter, lists its documents newest first
 (`applied` names `order` served `recent`), which is no ranking. A knowledge section that
 failed, was cut off or was skipped stops the run, and so does one whose literal passes
