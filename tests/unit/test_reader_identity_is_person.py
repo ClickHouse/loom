@@ -14,7 +14,7 @@ from typing import Any
 
 import pytest
 
-from server.auth import alias_rows, aliases, reader_identity
+from server.auth import alias_rows, aliases, fail_closed, reader_identity
 from server.auth.reader_identity import (
     PersonCheck,
     ReaderIdentity,
@@ -23,7 +23,7 @@ from server.auth.reader_identity import (
     persons_among,
     refused_persons,
 )
-from server.core import ttl_cache
+from server.core import request_work, ttl_cache
 
 PERSON = "ann@example.com"
 
@@ -168,14 +168,18 @@ async def test_kept_answers_are_not_read_again(directory: _Directory) -> None:
 async def test_an_unread_address_is_answered_apart_from_a_person(directory: _Directory) -> None:
     """Fails when an address whose read failed is reported as a person, so a surface would
     call a service mailbox a person's address during a directory outage, or when the read
-    path admits through it."""
+    path admits through it without marking the request as the server's failure, which
+    would leave the SLOs green while bots read fewer copies."""
+    request_work.begin()
     assert await persons_among("acme", ["svc@example.com"]) == frozenset()
+    assert not fail_closed.answered_unverified()
     directory.down = True
     found = await check_persons("acme", [PERSON, "svc@example.com", "new@example.com"])
     # A kept answer still holds; the miss could not be read.
     assert found == PersonCheck(persons=frozenset(), unread=frozenset({PERSON, "new@example.com"}))
-    # The read path admits through no unread address.
+    # The read path admits through no unread address, and the request is the server's.
     assert await persons_among("acme", [PERSON, "svc@example.com"]) == frozenset({PERSON})
+    assert fail_closed.answered_unverified()
     # Not kept: the next read answers.
     directory.down = False
     found = await check_persons("acme", [PERSON, "new@example.com"])

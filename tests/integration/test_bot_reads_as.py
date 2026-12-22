@@ -7,7 +7,8 @@ bot without the label and a namespace outside the bot's roles admit nothing; a r
 the bot that changes its labels ends its earlier tokens, and a new token reads through
 the new label. A mapping that adds a target stores only with the hash of its dry run,
 which counts the copies each target's list names; a person is never mapped, and a target
-that becomes one admits nothing; the bot's own dry run counts what its labels read as."""
+that becomes one, as an account's email or a proved alias, admits nothing; the bot's own
+dry run counts what its labels read as."""
 
 from __future__ import annotations
 
@@ -416,6 +417,30 @@ async def test_a_target_that_becomes_a_person_admits_nothing(world):
     assert await w.reads(token)
     await _person(w, f"desk{w.bot}", SERVICE)
     aliases.invalidate_org(w.org)  # as a link does; else once the cached answer expires
+    assert not await w.reads(token)
+    body = {"org": w.org, "namespace": w.docs, "name": "drive"}
+    seen = await w.post(w.admin(), "/v1/knowledge.source.inspect", body)
+    assert seen.status_code == 200, seen.text[:300]
+    assert seen.json()["reads_as_person"] == [f"user:{SERVICE}"]
+
+
+async def test_a_target_proved_as_a_persons_alias_admits_nothing_at_once(world):
+    """The alias write itself, not a hand-made invalidation, ends the bot's reads: a pending
+    alias of the mapped address admits as before, and its proof makes the address a
+    person's in this process at once."""
+    from server.auth import alias_rows
+
+    w = world
+    token = w.bot_token()
+    handle = f"desk{w.bot}"
+    await _person(w, handle, f"{handle}@example.com")
+    assert (await w.map({"svc": [f"user:{SERVICE}"]})).status_code == 200
+    assert await w.reads(token)
+    row, wrote = await alias_rows.claim(w.org, handle, SERVICE, entered_by="ana@example.com")
+    assert wrote and row.state == alias_rows.PENDING
+    assert await w.reads(token), "a pending alias proves nothing"
+    proved = await alias_rows.prove(w.org, handle, row.alias_id, SERVICE)
+    assert proved is not None and proved.state == alias_rows.VERIFIED
     assert not await w.reads(token)
     body = {"org": w.org, "namespace": w.docs, "name": "drive"}
     seen = await w.post(w.admin(), "/v1/knowledge.source.inspect", body)

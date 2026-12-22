@@ -13479,7 +13479,7 @@ export interface KnowledgeSourceUpdateOutput {
   reads_as?: Record<string, string[]> | null;
   /** The labels of the reads_as mapping a call sent that no active bot of the org declares, sorted; null when the bots could not be read, and for any other call. */
   labels_without_bot?: string[] | null;
-  /** A reads_as dry run: each label of the mapping, each target with the source's copies whose access list names it (null when the source's mirror holds more copies  */
+  /** A reads_as dry run: each label's targets with the source's copies whose access list names each (null when its mirror is too large to count); a user target that  */
   reads_as_preview?: ReadsAsLabel[] | null;
   /** A reads_as dry run: send it with the same mapping to confirm it; '' otherwise. It covers the source and the mapping, never the counts. */
   preview_sha256?: string;

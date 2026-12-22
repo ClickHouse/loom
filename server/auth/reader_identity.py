@@ -8,7 +8,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any, Final
 
-from server.auth import aliases, pg_sso_links
+from server.auth import aliases, fail_closed, pg_sso_links
 from server.auth.jwt import AuthInfo
 from server.core import pg
 from server.core.background import bounded_gather
@@ -219,16 +219,10 @@ def names_person(identity: ReaderIdentity | None) -> bool:
     return identity is None or bool(identity.emails)
 
 
-async def _kept_person(org: str, address: str) -> bool | None:
-    """Whether `address` names a person of `org` (`names_person`), read and kept per
-    process for `grant_cache_ttl_seconds` under the org's alias generation
-    (`aliases.generation`), so a link, an unlink or an alias change this process makes
-    misses at once and another process's within the TTL. None for a read that failed,
-    which is not kept: the address admits nothing until it reads."""
-    key = _person_key(org, address, aliases.generation(org))
-    hit = _PERSONS.get(key)
-    if hit is not None:
-        return hit
+async def _read_and_keep(org: str, address: str, key: tuple[str, str, int]) -> bool | None:
+    """Whether `address` names a person of `org` (`_reads_person`), kept under `key` for
+    `grant_cache_ttl_seconds` from the read's start. None for a read that failed, which is
+    not kept: the address admits nothing until it reads."""
     started = time.monotonic()
     try:
         found = await _reads_person(org, address)
@@ -237,10 +231,6 @@ async def _kept_person(org: str, address: str) -> bool | None:
         return None
     _PERSONS.put(key, found, started=started)
     return found
-
-
-def _person_key(org: str, address: str, generation: int) -> tuple[str, str, int]:
-    return (org, address.lower(), generation)
 
 
 async def _reads_person(org: str, address: str) -> bool:
@@ -262,17 +252,19 @@ class PersonCheck:
 
 async def check_persons(org: str, addresses: Iterable[str]) -> PersonCheck:
     """Whether each of `addresses` names a person of `org`, for a read that must not admit
-    through one: answered from the kept answers where they hold it (`_kept_person`) and
-    the rest read at most `_PERSON_READS_AT_ONCE` at a time, a failed read answered in
-    `unread` and not kept."""
-    asked = set(addresses)
+    through one: answered from what this process keeps under the org's alias generation
+    (`aliases.generation`), which a link, an unlink or an alias change here bumps, and the
+    rest read at most `_PERSON_READS_AT_ONCE` at a time (`_read_and_keep`), a failed read
+    answered in `unread` and not kept."""
     generation = aliases.generation(org)
-    known: dict[str, bool | None] = {}
-    for a in asked:
-        if (hit := _PERSONS.get(_person_key(org, a, generation))) is not None:
-            known[a] = hit
-    if missed := sorted(asked.difference(known)):
-        found = await bounded_gather(_PERSON_READS_AT_ONCE, (_kept_person(org, a) for a in missed))
+    keys = {a: (org, a.lower(), generation) for a in addresses}
+    known: dict[str, bool | None] = {
+        a: hit for a, key in keys.items() if (hit := _PERSONS.get(key)) is not None
+    }
+    if missed := sorted(keys.keys() - known.keys()):
+        found = await bounded_gather(
+            _PERSON_READS_AT_ONCE, (_read_and_keep(org, a, keys[a]) for a in missed)
+        )
         known.update(zip(missed, found, strict=True))
     return PersonCheck(
         persons=frozenset(a for a, person in known.items() if person),
@@ -282,8 +274,12 @@ async def check_persons(org: str, addresses: Iterable[str]) -> PersonCheck:
 
 async def persons_among(org: str, addresses: Iterable[str]) -> frozenset[str]:
     """Those of `addresses` that admit no bot, for the read path: each that names a person
-    of `org` or whose read failed (`check_persons`)."""
+    of `org` or whose read failed (`check_persons`). A failed read marks the request as
+    answered unverified (`fail_closed`), so a directory outage that hides copies counts as
+    the server's failure."""
     found = await check_persons(org, addresses)
+    if found.unread:
+        fail_closed.note_answered_unverified()
     return found.persons | found.unread
 
 

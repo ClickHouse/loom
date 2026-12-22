@@ -2594,11 +2594,10 @@ class KnowledgeSourceUpdateOutput(AudienceEcho):
     )
     reads_as_preview: list[ReadsAsLabel] | None = Field(
         default=None,
-        description="A reads_as dry run: each label of the mapping, each target with the "
-        "source's copies whose access list names it (null when the source's mirror holds more "
-        "copies than one dry run counts), and a user the source already maps that admits "
-        "nothing refused with none: reads_as_person for one Loom now knows as a person, "
-        "unchecked for one whose lookup failed. Null for any other call.",
+        description="A reads_as dry run: each label's targets with the source's copies whose "
+        "access list names each (null when its mirror is too large to count); a user target "
+        "that admits nothing has items 0 and refused reads_as_person (Loom knows it as a "
+        "person) or unchecked (its lookup failed). Null for any other call.",
     )
     preview_sha256: str = Field(
         default="",

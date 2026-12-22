@@ -14,7 +14,7 @@ from server.auth.reader_identity import PersonCheck, check_persons
 from server.core.background import bounded_gather
 from server.core.ch import set_query_tag
 from server.core.diagnostics import private_work
-from server.knowledge.api.models_sources import ReadsAsRefusal
+from server.knowledge.api.models_sources import ReadsAsRefusal, ReadsAsTarget
 from server.knowledge.domain.sources import MappedSource, mapped_groups, mapped_users, user_of
 from server.knowledge.store import source_access as access_store
 from server.knowledge.store import sources as sources_store
@@ -111,6 +111,19 @@ def refusal(target: str, checked: PersonCheck) -> ReadsAsRefusal | None:
     return READS_AS_UNCHECKED if user in checked.unread else None
 
 
+def target_counts(
+    targets: Iterable[str], checked: PersonCheck, counted: Mapping[str, int | None]
+) -> list[ReadsAsTarget]:
+    """Each of `targets` with the copies `counted` for it, or, for one that admits nothing
+    by `checked`, no copy and its `refusal`."""
+    return [
+        ReadsAsTarget(target=t, items=0, refused=refused)
+        if (refused := refusal(t, checked))
+        else ReadsAsTarget(target=t, items=counted[t])
+        for t in targets
+    ]
+
+
 # Mirrors one dry run counts at once, each in a statement of its own.
 # not a setting: one dry run's fan-out; the ClickHouse pool bounds the total
 _MIRROR_COUNTS_AT_ONCE: Final = 4
@@ -185,11 +198,10 @@ async def preview(
 
     def targets(row: MappedSource, label: str) -> list[dict[str, Any]]:
         counted = counts[(row.namespace, row.source_id)]
+        # `refused` is left out where it is None; `items` stays, null when not counted.
         return [
-            {"target": t, "items": 0, "refused": refused}
-            if (refused := refusal(t, checked))
-            else {"target": t, "items": counted[t]}
-            for t in row.reads_as[label]
+            t.model_dump(exclude_defaults=True)
+            for t in target_counts(row.reads_as[label], checked, counted)
         ]
 
     return [

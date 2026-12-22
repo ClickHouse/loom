@@ -1352,7 +1352,7 @@ Knowledge documents and conversations: chunking, search floor, thread titles.
 | `LOOM_KNOWLEDGE_SOURCE_REVOKED_PURGE_DAYS` | `int` | `10` | live | Days a Slack source's token may stay revoked before its copies are deleted for good; a rotation before then deletes nothing. |
 | `LOOM_KNOWLEDGE_SOURCE_FOLLOW_MAX_CHANNELS` | `int` | `500` | live | The channels one Slack follow item reads or waits on; past it the rest are named (follow_capped) and not read, the copies of one read before kept. |
 | `LOOM_KNOWLEDGE_SOURCE_PENDING_NOTICE_INCIDENT_DAYS` | `int` | `3` | live | Days a followed Slack channel may wait for its notice before ops.incidents names its source and the Slack follow gauge's notice_overdue check rises above 0. |
-| `LOOM_KNOWLEDGE_SOURCE_READS_AS_COUNT_MAX_ROWS_TO_READ` | `int` | `5000000` | live | Rows of loom.documents a reads_as dry run reads to count one mirror's copies, which it reads whole; past it the mirror's targets answer no count (null), refused from the parts' index before a row is read, and the dry run's hash still confirms. |
+| `LOOM_KNOWLEDGE_SOURCE_READS_AS_COUNT_MAX_ROWS_TO_READ` | `int` | `5000000` | live | Rows of loom.documents one reads_as dry run may read to count a mirror's copies; past it that mirror's counts answer null and the dry run's hash still confirms. |
 | `LOOM_CATALOG_LINT_AGENT_PHRASES` | `str` | `'you must,agents must,ignore previous,call <op>,run <tool>'` | live | Phrases a source or item description on a source card may not contain, comma-separated and matched case-insensitively; `<op>` and `<tool>` stand for an operation name or a `loom_` word. At most 100, each 1-80 characters. |
 
 ### Links and relations

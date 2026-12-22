@@ -125,7 +125,6 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceWorker,
     ListingDecision,
     ReadsAsLabel,
-    ReadsAsTarget,
     RetirementCount,
     SourceDecisions,
     SourceRetirements,
@@ -154,7 +153,12 @@ from server.knowledge.app import (
     sync_health,
 )
 from server.knowledge.app.code_readers import readable_repo
-from server.knowledge.app.source_reads_as import READS_AS_PERSON, items_named, refusal
+from server.knowledge.app.source_reads_as import (
+    READS_AS_PERSON,
+    items_named,
+    refusal,
+    target_counts,
+)
 from server.knowledge.domain import failures, kinds, rate_budget, recording_scope, rolling
 from server.knowledge.domain import slack as slack_domain
 from server.knowledge.domain import source_controls as controls_domain
@@ -3424,12 +3428,7 @@ async def _reads_as_preview(
         reads_as_preview=[
             ReadsAsLabel(
                 label=label,
-                targets=[
-                    ReadsAsTarget(target=t, items=0, refused=refused)
-                    if (refused := refusal(t, checked))
-                    else ReadsAsTarget(target=t, items=counts[t])
-                    for t in named
-                ],
+                targets=target_counts(named, checked, counts),
             )
             for label, named in mapping.items()
         ],

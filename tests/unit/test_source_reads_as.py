@@ -416,8 +416,8 @@ async def test_the_mirrors_are_counted_at_once_up_to_the_bound(
 async def test_the_dry_run_of_a_bots_labels_names_each_principal_and_marks_a_person(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails when a principal that admits nothing is counted, or when one whose lookup
-    failed is marked as a person."""
+    """Fails when a principal that admits nothing is counted, when one whose lookup failed
+    is marked as a person, or when a target its mirror could not count loses its `items`."""
     counted = _Counted(monkeypatch)
     mapping = {
         "support": (
@@ -477,3 +477,13 @@ async def test_the_dry_run_of_a_bots_labels_names_each_principal_and_marks_a_per
     # Neither the person nor the unread address is counted.
     [(_, _, emails, groups)] = counted.asked
     assert emails == ["svc@example.com"] and groups == ["support"]
+    # A mirror past the bound answers each count null, and the target keeps its `items`.
+    counted.past_bound.add(MIRROR)
+    rows, _ = await source_reads_as.preview("acme", ["support"], view=VIEW)
+    [targets] = [src["targets"] for src in rows[0]["sources"]]
+    assert targets[0] == {"target": "group:support", "items": None}
+    assert targets[1] == {
+        "target": "user:ann@example.com",
+        "items": 0,
+        "refused": "reads_as_person",
+    }

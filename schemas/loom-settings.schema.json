@@ -4784,7 +4784,7 @@
           "default": 5000000,
           "minimum": 1,
           "type": "integer",
-          "description": "Rows of loom.documents a reads_as dry run reads to count one mirror's copies, which it reads whole; past it the mirror's targets answer no count (null), refused from the parts' index before a row is read, and the dry run's hash still confirms."
+          "description": "Rows of loom.documents one reads_as dry run may read to count a mirror's copies; past it that mirror's counts answer null and the dry run's hash still confirms."
         },
         "knowledge_source_retire_documents_per_pass": {
           "default": 40,
