@@ -2818,10 +2818,10 @@ def rows(_world, monkeypatch) -> _RowStore:
 
 
 def _rotate_the_root_secret(monkeypatch, *, previous: str = "") -> None:
-    """The deployment runs under another root secret. With no `previous` one, what the
+    """The deployment runs under another sealing root. With no `previous` one, what the
     root before it sealed does not open."""
-    monkeypatch.setattr(oauth.settings, "jwt_secret", ANOTHER_ROOT)
-    monkeypatch.setattr(oauth.settings, "jwt_secret_previous", previous)
+    monkeypatch.setattr(oauth.settings, "sealing_secret", ANOTHER_ROOT)
+    monkeypatch.setattr(oauth.settings, "sealing_secret_previous", previous)
 
 
 def _idp_asked(monkeypatch) -> list[str]:
@@ -2885,7 +2885,7 @@ def test_each_reader_marks_a_stored_idp_token_that_does_not_open(monkeypatch) ->
             "device": oauth_store._record(g, oauth_store._DEVICE_FIELDS, spent=False),
         }
 
-    sealed_under = str(oauth.settings.jwt_secret)
+    sealed_under = str(oauth.settings.sealing_secret)
     held, none = stored("idp-r1"), stored("")
     for kind, reader in read.items():
         assert reader(held[kind])["upstream_refresh"] == "idp-r1"
@@ -2980,12 +2980,12 @@ def test_a_session_whose_idp_token_opens_with_the_previous_root_secret_refreshes
     c = _client()
     tokens = _sso_tokens(c)
     asked = _idp_asked(monkeypatch)
-    _rotate_the_root_secret(monkeypatch, previous=str(oauth.settings.jwt_secret))
+    _rotate_the_root_secret(monkeypatch, previous=str(oauth.settings.sealing_secret))
     r = _refresh(c, tokens["refresh_token"])
     assert r.status_code == 200, r.text
     assert asked == ["idp-r1"]  # the token the sign-in stored went to the IdP
-    # The next row holds the IdP's rotated token under the root secret alone.
-    monkeypatch.setattr(oauth.settings, "jwt_secret_previous", "")
+    # The next row holds the IdP's rotated token under the sealing root alone.
+    monkeypatch.setattr(oauth.settings, "sealing_secret_previous", "")
     kept = oauth_store._grant(rows.rows[oauth.token_id(r.json()["refresh_token"])])
     assert (kept["upstream_refresh"], kept["upstream_lost"]) == ("idp-r1+", False)
 

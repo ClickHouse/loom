@@ -22,7 +22,6 @@ from __future__ import annotations
 
 import asyncio
 import base64
-import binascii
 import json
 import logging
 import math
@@ -35,7 +34,7 @@ from server.auth.context import current_auth
 from server.auth.jwt import AuthInfo
 from server.auth.reader_identity import reader_subject
 from server.auth.sessions import is_primary_session
-from server.core import ch
+from server.core import admission, ch
 from server.core.errors import (
     AuthInsufficientError,
     BackendUnavailableError,
@@ -273,19 +272,22 @@ def _seen(namespaces: tuple[str, ...], view: org_view.OrgWideView | None) -> lis
 
 
 def _cursor(c: consent.Consent) -> str:
-    # As UTF-8, not escaped: a subject of 320 characters out of ASCII stays within the
-    # input's bound.
+    # As UTF-8, not escaped: a name out of ASCII takes fewer bytes.
     raw = json.dumps([c.bot, c.person, c.consent_id], separators=(",", ":"), ensure_ascii=False)
     return base64.urlsafe_b64encode(raw.encode()).decode()
 
 
 def _after(cursor: str) -> tuple[str, str, str]:
-    """The key a page starts after; 422 for a cursor no page answered."""
+    """The key a page starts after; 422 for a cursor no page answered, JSON nested too
+    deeply to parse included. The body's reservation counted no value inside the cursor's
+    base64, so its JSON's parsed size is reserved on top of it before it is parsed."""
     if not cursor:
         return "", "", ""
     try:
-        key = json.loads(base64.urlsafe_b64decode(cursor.encode()))
-    except (binascii.Error, ValueError, UnicodeDecodeError):
+        body = base64.urlsafe_b64decode(cursor)
+        admission.reserve_inner_json(body)
+        key = admission.parse_json(body)
+    except ValueError:  # not base64, not JSON in UTF-8, or nested too deeply
         key = None
     if not (isinstance(key, list) and len(key) == 3 and all(isinstance(k, str) for k in key)):
         raise ValidationError("cursor: not a next_cursor this op answered", field="cursor")
@@ -295,7 +297,6 @@ def _after(cursor: str) -> tuple[str, str, str]:
 async def handle_delegation_list(input: DelegationListInput) -> DelegationListOutput:
     auth = current_auth()
     _no_delegation_token(auth)
-    after = _after(input.cursor)
     persons: list[str] | None
     if input.scope == "own":
         if input.bot or input.person:
@@ -310,6 +311,8 @@ async def handle_delegation_list(input: DelegationListInput) -> DelegationListOu
         wanted = wanted.lower() if "@" in wanted else wanted
         persons = await _spellings(input.org, wanted) if wanted else None
     view = await _org_view(auth, input.org)
+    # Only a caller the checks above let in has its cursor reserved and parsed.
+    after = _after(input.cursor)
     consents, more = await consent.listing(
         input.org, persons=persons, bot=input.bot, view=view, after=after, limit=input.limit
     )

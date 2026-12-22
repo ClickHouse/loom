@@ -6,7 +6,7 @@ from typing import Any
 
 from server.auth.source_registration import PURPOSE, check_scope
 from server.core.ch import get_client, set_query_tag
-from server.core.secrets_at_rest import resealed, unseal
+from server.core.secrets_at_rest import resealed, under_target, unseal
 from server.knowledge.app import sources as source_ops
 from server.knowledge.store import sources as source_store
 from server.settings import settings
@@ -41,15 +41,22 @@ async def _approvals(
     ch: Any,
 ) -> tuple[int, bool]:
     count, unreadable = 0, False
-    async with source_ops.sources_lease(org, namespace):
-        rows = await source_store.crawl_approval_values(
+
+    async def values() -> list[dict[str, Any]]:
+        return await source_store.crawl_approval_values(
             org,
             namespace,
             name,
             maximum=settings.knowledge_crawl_registry_scan_limit,
             ch=ch,
         )
-        for row in rows:
+
+    # Every envelope of the name already under the sealing root: nothing to move, so no
+    # lease is taken.
+    if all(under_target(PURPOSE, str(row["approval_enc"])) for row in await values()):
+        return 0, False
+    async with source_ops.sources_lease(org, namespace):
+        for row in await values():
             encoded = str(row["approval_enc"])
             if not unseal(PURPOSE, encoded, warn=False):
                 # Reported, and the name's other envelopes are still resealed.

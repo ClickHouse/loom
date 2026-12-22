@@ -34,7 +34,7 @@ from server.core.sealed_columns import (
     CredentialKind,
     SealedColumn,
 )
-from server.core.secrets_at_rest import Root, RootKeys, root_keys, sealed_root
+from server.core.secrets_at_rest import Root, RootKeys, root_keys, sealed_root, sealing_state
 from server.identity.api.models_credentials import (
     CredentialEntry,
     CredentialHolder,
@@ -198,12 +198,16 @@ class _Roots:
         self._keys: dict[str, RootKeys] = {}
 
     def of(self, sealed: _Sealed | None) -> Root | None:
+        """The root `sealed` opens under; None for no value, and for one no held root opens
+        while the key manager has not unwrapped the sealing root, which may hold it: an
+        outage must not read as a credential to enter again."""
         if sealed is None:
             return None
         keys = self._keys.get(sealed.purpose)
         if keys is None:
             keys = self._keys[sealed.purpose] = root_keys(sealed.purpose)
-        return sealed_root(sealed.purpose, sealed.value, keys)
+        root = sealed_root(sealed.purpose, sealed.value, keys)
+        return None if root == "none" and sealing_state() == "unavailable" else root
 
 
 # A row as read, with the value its root is told from; the value is None for a row Loom
@@ -604,6 +608,22 @@ def _cursor(
     return at, cursor
 
 
+def _refuse_unstorable(org: str, holders: Sequence[CredentialHolder]) -> None:
+    """With a source read on Postgres, 422 naming `org` or the first holder field it reads
+    that Postgres cannot store: never its 500, nor a name dropped, which widens the read."""
+    on_pg = [s for s in store.sources() if s.on_pg]
+    if not on_pg:
+        return
+    held = {_HOLDER_OF_KIND[s.entry.kind] for s in on_pg if s.entry.kind in _HOLDER_OF_KIND}
+    names = {
+        f"holders[{i}].{field}": getattr(holder, field)
+        for i, holder in enumerate(holders)
+        if holder.kind in held
+        for field in ("namespace", "name")
+    }
+    pg.refuse_unstorable({"org": org, **names})
+
+
 def _wanted(
     source: _RowSource,
     input: CredentialsListInput,
@@ -635,6 +655,7 @@ async def handle_credentials_list(input: CredentialsListInput) -> CredentialsLis
         raise AuthInsufficientError(_DEPLOYMENT_REFUSED)
     if auth is not None and not platform and org != auth.org:
         raise AuthInsufficientError(_OTHER_ORG)
+    _refuse_unstorable(org, input.holders)
     sources = _row_sources()
     first, cursor = _cursor(input, org, sources) or (0, None)
     max_age = int(settings.credential_max_age_days)

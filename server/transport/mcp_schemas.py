@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import copy
 import functools
+import hashlib
+import json
 from collections.abc import Callable, Iterator
 from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any
@@ -96,24 +98,33 @@ def _leaf_widen_integer(node: dict[str, Any]) -> dict[str, Any] | None:
     return None
 
 
-def strip_titles(schema: Any, *, _in_properties: bool = False) -> Any:
+def _without_keywords(
+    schema: Any, keywords: frozenset[str], *, _in_properties: bool = False
+) -> Any:
+    """Drop the schema ``keywords`` everywhere. A key inside a ``properties`` mapping is
+    a field NAME, so a model with a field called ``title`` (``task.create``) or
+    ``required`` keeps it — only the keyword goes."""
+    if isinstance(schema, dict):
+        return {
+            k: _without_keywords(v, keywords, _in_properties=(k == "properties"))
+            for k, v in schema.items()
+            if _in_properties or k not in keywords
+        }
+    if isinstance(schema, list):
+        return [_without_keywords(v, keywords) for v in schema]
+    return schema
+
+
+_TITLE = frozenset({"title"})
+
+
+def strip_titles(schema: Any) -> Any:
     """Drop pydantic's auto-generated per-field `title` keys everywhere.
 
     694 of them across the roster ("Top K", "User Id", …) — pure token
     noise for an LLM that already sees the property name. Field semantics
-    live in `description`; titles carry nothing. A key inside a
-    ``properties`` mapping is a field NAME, so a model with a field called
-    ``title`` (``task.create``) keeps it — only the metadata
-    key goes."""
-    if isinstance(schema, dict):
-        return {
-            k: strip_titles(v, _in_properties=(k == "properties"))
-            for k, v in schema.items()
-            if _in_properties or k != "title"
-        }
-    if isinstance(schema, list):
-        return [strip_titles(v) for v in schema]
-    return schema
+    live in `description`; titles carry nothing."""
+    return _without_keywords(schema, _TITLE)
 
 
 # A continuation as an MCP result names it (`next_render.render_nexts`): `{tool,
@@ -130,17 +141,12 @@ _RENDERED_NEXT: dict[str, Any] = {
 }
 
 
-def _leaf_served_shape(node: dict[str, Any]) -> dict[str, Any] | None:
-    """Declare what an MCP result serves where its output model says otherwise, so a
-    client that checks `structuredContent` against `outputSchema` accepts it: a
-    continuation (`NextCall`) as rendered for the connection, and a lifecycle without the
-    `current` status the lean pass leaves out of a document hit
-    (`lean_results.lean_evidence`). The models are output-only."""
-    title = node.get("title")
-    if title == "NextCall":
+def _leaf_served_next(node: dict[str, Any]) -> dict[str, Any] | None:
+    """Declare a continuation (`NextCall`) as an MCP result renders it for the
+    connection, so a client that checks `structuredContent` against `outputSchema`
+    accepts it. The model is output-only."""
+    if node.get("title") == "NextCall":
         return copy.deepcopy(_RENDERED_NEXT)
-    if title == "GuidanceLifecycle" and "status" in node.get("required", ()):
-        return {**node, "required": [k for k in node["required"] if k != "status"]}
     return None
 
 
@@ -149,7 +155,6 @@ _SCHEMA_LEAF_RULES: tuple[Callable[[dict[str, Any]], dict[str, Any] | None], ...
     _leaf_strip_datetime,
     _leaf_widen_integer,
     _leaf_redact_episodic,
-    _leaf_served_shape,
 )
 
 
@@ -161,7 +166,7 @@ _SCHEMA_LEAF_RULES: tuple[Callable[[dict[str, Any]], dict[str, Any] | None], ...
 _INERT_DEFAULTS: tuple[Any, ...] = (None, "", "-")
 
 
-def collapse_nullable(schema: Any) -> Any:
+def collapse_nullable(schema: Any, *, keep_null: bool = False) -> Any:
     """Fold pydantic's Optional spelling — `anyOf: [T, {type: null}]` plus
     `default: null` — into T, drop inert defaults everywhere, and drop
     `additionalProperties: true` (the JSON-Schema default, spelled out by
@@ -171,14 +176,16 @@ def collapse_nullable(schema: Any) -> Any:
     shape only. An Optional field is one a caller may omit, and omission is
     how a model leaves a field unset — the null branch and the null default
     spend ~41 bytes per field to say so twice. Runs after the per-node rules so a widened
-    integer or a redacted enum inside the surviving branch is kept."""
+    integer or a redacted enum inside the surviving branch is kept. ``keep_null`` keeps
+    the null branch, for an output schema a served null must pass; the inert defaults and
+    `additionalProperties: true` still go."""
     if isinstance(schema, list):
-        return [collapse_nullable(v) for v in schema]
+        return [collapse_nullable(v, keep_null=keep_null) for v in schema]
     if not isinstance(schema, dict):
         return schema
     node = dict(schema)
     any_of = node.get("anyOf")
-    if isinstance(any_of, list) and len(any_of) == 2:
+    if not keep_null and isinstance(any_of, list) and len(any_of) == 2:
         branches = [b for b in any_of if b != {"type": "null"}]
         if len(branches) == 1 and isinstance(branches[0], dict):
             node.pop("anyOf")
@@ -192,7 +199,7 @@ def collapse_nullable(schema: Any) -> Any:
             node.pop("default")
     if node.get("additionalProperties") is True:
         node.pop("additionalProperties")
-    return {k: collapse_nullable(v) for k, v in node.items()}
+    return {k: collapse_nullable(v, keep_null=keep_null) for k, v in node.items()}
 
 
 def strip_model_docstring(schema: Any) -> Any:
@@ -214,6 +221,45 @@ def _shape_schema(schema: Any) -> Any:
     for leaf in _SCHEMA_LEAF_RULES:
         schema = _walk_schema(schema, leaf)
     return strip_titles(collapse_nullable(schema))
+
+
+# What an output schema leaves out: no field is required, since a lean result leaves out
+# empty and default values, and titles say nothing the property name does not.
+_OUTPUT_DROPPED = frozenset({"title", "required"})
+
+
+@functools.cache
+def _structured_output_schema(model: type[BaseModel]) -> dict[str, Any]:
+    schema: Any = model_schema(model)
+    for leaf in (*_SCHEMA_LEAF_RULES, _leaf_served_next):
+        schema = _walk_schema(schema, leaf)
+    out: dict[str, Any] = _without_keywords(
+        collapse_nullable(schema, keep_null=True), _OUTPUT_DROPPED
+    )
+    return out
+
+
+def structured_output_schema(model: type[BaseModel]) -> dict[str, Any]:
+    """The `outputSchema` an MCP result's `structuredContent` validates against: the
+    model's schema with the per-node MCP fixes and each continuation as the connection
+    renders it (`{tool, op, arguments}`, no other key), every `required` list dropped,
+    since a lean result leaves out empty and default values, and every null the model
+    allows kept, since a cut answer keeps its nulls; inert defaults and
+    `additionalProperties: true` go, as from an input schema. The top level refuses no
+    extra key: the transport adds notes to a result (`namespace_resolved`,
+    `namespace_defaulted`, `ignored_args`). Built once per model and handed out as a
+    fresh copy, as `model_schema` is."""
+    return copy.deepcopy(_structured_output_schema(model))
+
+
+def listing_hash(descriptors: list[dict[str, Any]]) -> str:
+    """The SHA-256 of a listing as a model reads it: each tool's name, description and
+    input schema, in listing order, as canonical JSON (sorted keys, no whitespace,
+    UTF-8). Annotations and loading hints are left out, so two listings that hash alike
+    show a model the same tools."""
+    rows = [[d["name"], d["description"], d["inputSchema"]] for d in descriptors]
+    canonical = json.dumps(rows, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
 # Attribution ride-alongs the server resolves without the LLM's help: org is

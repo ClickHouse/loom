@@ -84,8 +84,7 @@ def _fingerprint(secret: str) -> str:
 
 
 def key_fingerprints(s: Settings) -> dict[str, Any]:
-    """The fingerprint of `s`'s root secret, which signs as kid `default` and
-    seals every stored credential and every other signing key."""
+    """The fingerprint of `s`'s root secret, which signs as kid `default`."""
     return {"root": _fingerprint(str(s.jwt_secret))}
 
 
@@ -101,9 +100,8 @@ def check_keys(s: Settings, published: dict[str, Any]) -> None:
     if theirs["root"] != key_fingerprints(s)["root"]:
         raise ValueError(
             "this process's LOOM_JWT_SECRET differs from the deployment's, so its "
-            "tokens, signing keys and stored credentials do not open on the other "
-            "replicas: give it the deployment's LOOM_JWT_SECRET, or publish this one "
-            "with `loom deployment publish`"
+            "tokens do not verify on the other replicas: give it the deployment's "
+            "LOOM_JWT_SECRET, or publish this one with `loom deployment publish`"
         )
 
 
