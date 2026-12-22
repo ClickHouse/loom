@@ -11,9 +11,7 @@ standbys' flush or at the client's command timeout, a cancel that leaves the com
 the primary alone and raises. `transaction` reports it `outcome_unknown`; a single
 statement outside one reports it as not committed, so it writes only what a failover
 may lose: a lease, a claim, a counter. A setting, a credential, a grant or a record
-belongs in a `transaction`, one statement alone through `execute_in_transaction`;
-`tests/unit/test_pg_durable_writes.py` lists every function that writes through a
-single-statement helper, those that still send such a write alone included.
+belongs in a `transaction`, one statement alone through `execute_in_transaction`.
 
 A failure to reach Postgres answers 503 POSTGRES_UNAVAILABLE: with the authority
 down, writes and authoritative reads fail closed, never fall back to ClickHouse.

@@ -3249,15 +3249,10 @@ such table and runs no statement on it.
 A statement sent outside a transaction commits on its own. When its commit's answer is lost
 (a standby wait the client's command timeout cut, a connection that ended), the client
 cannot tell it from a statement that never ran, and the call answers 503
-`POSTGRES_UNAVAILABLE` with `outcome_unknown: false`. So a statement sent alone writes only
-what a failover may lose: a lease, a claim, the state of a job or a delivery, a counter, a
-cursor, a sweep's deletion. A setting, a credential, a grant or a record is written in a
-transaction (`pg.transaction()`, or `pg.execute_in_transaction` for one statement), whose
-lost commit answer is `outcome_unknown: true`.
-`tests/unit/test_pg_durable_writes.py` lists every function under `server/` that sends a
-writing statement through a single-statement helper of `pg`, with what makes its write
-losable, and names what its scan does not see. It also lists the durable writes still sent
-alone, which report a lost commit answer as not committed.
+`POSTGRES_UNAVAILABLE` with `outcome_unknown: false`. That suits what a failover may lose:
+a lease, a claim, the state of a job or a delivery, a counter, a cursor, a sweep's
+deletion. A write in a transaction (`pg.transaction()`, or `pg.execute_in_transaction` for
+one statement) answers a lost commit with `outcome_unknown: true`.
 
 The settings an org's admin writes commit in a transaction: `org.sso.set`, `org.sso.delete`,
 `org.issuers.set`, `org.issuers.delete`, `org.scim.issue`, `org.scim.revoke`,
