@@ -18,6 +18,15 @@ does: 1 to 64 letters, digits, `.`, `_` or `-`, else a fresh UUID. The answer's 
 row, its log lines and the route's ClickHouse statements carry it, and every response
 echoes it: a stream, a whole answer, a refusal and a 401 alike.
 
+A stream may open with `{"mirrored": true}`, then interleaves `loom.step` (live answers
+only), `loom.context`, `loom.tool`, `loom.model` and the text's chunks, then sends
+`loom.text_done`, `loom.citations` and `[DONE]`; an `error` event can end it at any
+point. The Python, TypeScript, Rust and Go SDKs skip a `loom.*` event they do not know.
+`tests/unit/test_assistant_contract.py` pins the wire shape of the op and the chat
+route in [`tests/unit/snapshots/assistant_contract.json`](../../tests/unit/snapshots/assistant_contract.json):
+the op's input and output schemas, the request fields and headers the route reads, the
+event order, the error fields, one stream per outcome and the outcomes table.
+
 ```mermaid
 flowchart LR
     Caller["dashboard / SDK / HTTP / MCP"] --> Runtime["native assistant"]
@@ -158,6 +167,51 @@ namespace, which is never a mirror's, so no mirror row is read. A failed read le
 fields the receipt gave and notes the degradation; the citation stays verified. Nothing
 is stored: the snippet and tags leave only in the response, never on the ledger.
 
+### What an answer searched
+
+Every answer, an abstention included, reports what its searches covered. The stream's
+`loom.citations` event, the whole chat response and `assistant.ask` carry both fields
+(`server/assistant/domain/searched.py`), computed from the receipts of the calls the
+server accepted, never from the answer's text:
+
+- `searched`: one entry per distinct set of filters among the answer's document searches
+  (`knowledge.search` and `knowledge.grep`), in the order they first ran, each search
+  named by the filters its op takes. An entry is the sources the search named, joined by
+  ", ", else `all sources`, then its other filters in one pair of parentheses: each
+  kind, each tag, each path prefix after `under`, and the date window by the date it
+  compares, as UTC days, such as `team-wiki (kind wiki; created since 2026-01-01)`; a
+  `date` without a window compares nothing and is not named. A list's values are named
+  once each, in sorted order. An answer that searched source `a` and then every source
+  reports `["a", "all sources"]`. A search's source filter matches the caller's readable
+  sources by name and refuses any other as `unknown_source`, which ends the answer, so a
+  source the caller cannot read is never named. A page of a search's hits (a `page` that
+  is not blank) runs no search and resolves no source, so it adds no entry, whatever
+  filters it carries.
+- `coverage`: the union of the coverage blocks the answer's `memory.search`,
+  `knowledge.search` and `insights.query` calls returned, in the summary view, or null
+  when none returned one. A leg takes the entry that falls furthest short of a whole
+  read, with its reason, the hits summed and the longest time; a skip the request
+  narrowed falls short of nothing. The namespaces a leg names are those its reason
+  concerns, so only entries of the same state and reason join theirs. A source takes its
+  worst state, its earliest sync and its largest lag bound. A source name is unique only
+  in its namespace, so a block that reads several namespaces can list one name more than
+  once: the name keeps as many entries as the block that lists it most often, each
+  block's worst joined with the worst held. Withheld and trimmed counts take each
+  reason's largest count, never the sum, as two searches can withhold the same item. The
+  counts a block's summary view keeps in place of names, `sources_current`,
+  `sources_more`, `source_notes_more` and a leg's `namespaces_more`, take the largest
+  count among the blocks, as the names are gone, so `sources_current` can overstate: a
+  source one block counts as current and another lists as behind is both counted and
+  listed. A source to connect is noted once, and the union is incomplete when any block
+  was.
+
+The answer's ledger row, the op's and the chat route's alike, carries
+`out_searched_count`, `out_coverage_complete` and `out_coverage_legs`
+(`server/assistant/app/ledger_facts.py`); the last holds each leg as `leg=state[:reason]`,
+as a search's own row does. They are counts and states: no source name or filter
+reaches the ledger. A failed answer's row counts the searches it made before it failed.
+A mirrored answer's row is marked and keeps none of them (`event_args.marked_request_args`).
+
 ### Steps
 
 Host context and model-selected tools have separate `origin` values in progress events.
@@ -267,6 +321,26 @@ The host's symbol lookup is sent with `lead: false`, `include_history: false` an
 the `lead` block. The MCP listing hides `lead`, and the model is not offered it: a
 lookup the model makes without it asks for the block, and a call that names it is
 accepted.
+
+The document search offers the model `query`, `top_k` and its filters: `sources`,
+`kinds`, `tags`, `uri_prefix`, `since`, `until` and `date`. An op's row in
+`ASSISTANT_OP_INPUTS` (`server/operations/toolsets.py`) lists the inputs the model is
+offered and may send, hidden ones included; an op without a row offers the common
+inputs its schema shows. An input outside them is refused as outside the tool's schema.
+The search's description tells the model to name only a source a hit's
+`synced_from.name` gave: the search refuses any other as `unknown_source`, which ends the
+answer. A repository's file names no source and no kind: its hit's `synced_from` is
+`repo:<id>` of kind `repo_file`, a name and a kind no registered source has, so a
+`sources` filter naming it is refused and a `kinds` filter naming it selects nothing.
+The description sends the model to `uri_prefix` `repo-doc:<id>:`, the start of each of
+that repository's file addresses. A search repeats an earlier one, and is refused as a
+repeat, only with the same normalized query and the same filters, a list's values in
+any order and a window's bounds in any spelling of their instants: another `top_k`, a
+filter sent empty or a `date` without a window searches the same again. A page of its
+hits serves the search whose reply named it, whatever else the call carries, so a page
+call is a repeat only of the same page, by its handle, and the page a reply's `cut.next`
+names is kept under the search that reply answered: when the page has expired, that
+search, filters and all, may run again. A blank `page` runs the search.
 
 An assistant call of `namespace.tune` is sent with `max_ontology_proposals: 0` and
 `draft_entity_types: false`: five ontology drafts citing five rows each nearly fill the
@@ -896,6 +970,10 @@ consumers enforce its publication boundaries. Do not restart a retired runtime t
 roll back: its durable queues may execute work. The [cutover procedure](../operations/assistant.md#retention-and-cutover)
 requires an approved maintenance window and a separately reviewed rollback plan.
 
+An answer from a build before `searched` and `coverage` carries neither, and the SDKs
+read them as empty and null; a ledger row such a build writes lacks the answer's facts
+([rule 609](rolling-upgrades.md)).
+
 The analyst's main profile is at version 11, whose statements start with the operator's
 profile. A build at version 10 never writes over it, so during the roll the inherited
 profile stays in force, and that build's `insights.query` statements run on the serving
@@ -907,6 +985,8 @@ compute until it is replaced, since it does not read `LOOM_CH_ANALYST_HOST`.
 - `server/assistant/app/agent.py`: bounded host and model orchestration.
 - `server/assistant/app/tools.py`: registry schemas and authenticated MCP dispatch.
 - `server/assistant/app/evidence.py`: citation receipts.
+- `server/assistant/domain/searched.py`, `app/ledger_facts.py`: what an answer
+  searched, its coverage and its ledger facts.
 - `server/assistant/app/search_results.py`: document reads as provider search results.
 - `server/llm/agent.py`, `agent_http.py`, `agent_bedrock.py`, `agent_vertex.py`:
   streaming model protocol.

@@ -379,6 +379,8 @@ _INPUT_FIELDS = (_CONFIG_FIELDS - {"version"}) | {
     "modes",
     "lag_bounds",
     "terms",
+    # Which per-item content the answer serves: a bool or the word "own", never stored.
+    "include_per_item",
 }
 # What an endpoint, a tool call and a credential look like.
 _CARRIED = ["https://tools.example/mcp", "host.example:8443", "Bearer abc.def-ghi", "a b"]

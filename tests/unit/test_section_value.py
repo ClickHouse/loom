@@ -689,7 +689,7 @@ def test_the_repository_docs_merge_keeps_noise_after_the_close_hits() -> None:
 
     base = [_hit("kb://sync", 0.9, noise=True), _hit("kb://design", 0.5)]
     extra = [_hit("repo://adr", 0.7)]
-    assert [h.source_uri for h in merge_hits(base, extra, 3)] == [
+    assert [h.source_uri for h in merge_hits(base, extra)] == [
         "repo://adr",
         "kb://design",
         "kb://sync",

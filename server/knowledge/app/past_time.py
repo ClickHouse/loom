@@ -538,7 +538,7 @@ async def search_past(input: KnowledgeSearchInput) -> KnowledgeSearchOutput:
     by meaning), and when an unfinished erasure may cover it. The legs read the chunks
     stored under today's embedding model: when an ingestion under another model would
     have passed the same filters and the same drops, the block lists `cut` (`_left_out`)."""
-    from server.knowledge.app import hit_evidence
+    from server.knowledge.app import hit_copies, hit_evidence
     from server.knowledge.app import knowledge_search as live
 
     assert input.known_as_of is not None
@@ -573,7 +573,16 @@ async def search_past(input: KnowledgeSearchInput) -> KnowledgeSearchOutput:
             hit_evidence.label_ranking(results, reranked_by, ordered)
             if input.collapse_sections:
                 results = live._collapse_by_section(results)
-            top = live.noise_last(results)[: input.top_k]
+            # No document row is read before the cut: only the same text folds.
+            results = live.noise_last(results)
+            results = hit_copies.serve(
+                input,
+                results,
+                seen=hit_copies.seen_copies(input, results),
+                replaced={},
+                lifecycles=None,
+            )
+            top = results[: input.top_k]
             if input.narrow_spans and top:
                 await live._narrow_spans(embedder, query_vec, top)
             await _mark(org, ns, top, restores, heads, found)
@@ -595,6 +604,7 @@ async def search_past(input: KnowledgeSearchInput) -> KnowledgeSearchOutput:
                 lexical_methods=lexical.lexical_methods(),
                 tie_shortlisted_legs=lexical.tie_shortlisted_legs(),
                 coverage=await _coverage(org, ns, asked, found),
+                dedupe_collapsed=hit_copies.folds(top),
             )
 
 
