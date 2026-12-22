@@ -555,7 +555,7 @@ a key into `LOOM_RERANK_ENDPOINT_TOKENS_JSON` too, behind a proxy that takes a b
 token when the endpoint reads it only from the path. Add an endpoint live
 (`loom settings set rerank_endpoints_json`) only once every replica runs this release: an
 older one does not adopt the override and refuses the name
-([rolling upgrades](../architecture/rolling-upgrades.md), rule 622).
+([rolling upgrades](../architecture/rolling-upgrades.md), rule 623).
 
 ## Tracker audiences
 
