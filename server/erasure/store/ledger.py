@@ -487,7 +487,8 @@ async def open_session_sagas(
     left (`LIVE_LEDGER`). Read with sequential consistency: the dedup must see a saga
     another replica just registered. A decision statement: it decides whether a delete of
     the session opens a saga of its own. Left out: an `in_progress` row under
-    `APPLY_ACTOR_PREFIX` that names every session step. `saga.complete_session_carried`
+    `APPLY_ACTOR_PREFIX` that names every session step of the ClickHouse authority, which
+    the apply runs under, whichever authority reads it since. `saga.complete_session_carried`
     writes one for a saga the apply completes with no step run, whose run from it deletes
     nothing, and an apply's run of the saga leaves one between its last step and its
     census. A delete of the session beside either opens a saga of its own."""
@@ -516,7 +517,7 @@ async def open_session_sagas(
                 "req": requester,
                 "abandoned": ABANDONED_REASON_PREFIX,
                 "applier": APPLY_ACTOR_PREFIX,
-                "steps": sorted(step_owners("session")),
+                "steps": sorted(step_owners("session", clickhouse=True)),
             },
         )
 

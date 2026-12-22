@@ -1875,8 +1875,9 @@ def namespace_tables() -> list[str]:
     return [s.table for s in _CENSUS if s.ns_pred is None and s.table not in _BESIDE_OTHER_ROWS]
 
 
-def step_owners(scope_type: str) -> dict[str, tuple[str, ...]]:
-    """Saga step → the census tables it owns in `scope_type` (namespace|user_id|session)."""
+def step_owners(scope_type: str, *, clickhouse: bool = False) -> dict[str, tuple[str, ...]]:
+    """Saga step → the census tables it owns in `scope_type` (namespace|user_id|session);
+    with `clickhouse`, the ClickHouse authority's alone, under either authority."""
     out: dict[str, list[str]] = {}
     for s in _CENSUS:
         if not s.counted_in(scope_type):
@@ -1886,7 +1887,7 @@ def step_owners(scope_type: str) -> dict[str, tuple[str, ...]]:
             out.setdefault(step, []).append(s.table)
     if keys := _verifier_keys(scope_type):
         out[_VERIFIER_OWNER] = keys
-    for table, step in _pg_census(scope_type).items():
+    for table, step in ({} if clickhouse else _pg_census(scope_type)).items():
         out.setdefault(step, []).append(table)
     return {k: tuple(v) for k, v in out.items()}
 

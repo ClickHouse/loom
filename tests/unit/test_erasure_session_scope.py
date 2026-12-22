@@ -270,13 +270,19 @@ async def test_a_finished_session_saga_stops_fencing(tmp_path: Path) -> None:
 
 
 @needs_clickhouse
+@pytest.mark.parametrize("postgres", [False, True])
 async def test_a_delete_of_the_session_reuses_no_checkpoint_the_apply_wrote(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, postgres: bool
 ) -> None:
     """The checkpoint of every step `loom restore-carry apply` writes before its receipt
     stands for a run that deletes nothing, so a delete of the session does not take it as
-    its saga; an apply's checkpoint naming fewer steps, a failed run of the apply's, and a
-    checkpoint of every step by another actor are sagas that still delete."""
+    its saga, under the Postgres authority too, which a deployment may move to after the
+    apply and whose sagas run steps of its own; an apply's checkpoint naming fewer steps,
+    a failed run of the apply's, and a checkpoint of every step by another actor are sagas
+    that still delete."""
+    from server.core import pg
+
+    monkeypatch.setattr(pg, "enabled", lambda: postgres)
     ch = KeptCH(tmp_path, ddl("erasure_requests"))
     applier = f"{erasure_ledger.APPLY_ACTOR_PREFIX}2026-01-09T12:00:00+00:00"
 
