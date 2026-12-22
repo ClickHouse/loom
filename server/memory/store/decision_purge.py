@@ -51,6 +51,21 @@ EXTRACTOR: Final[Identity] = (EXTRACTOR_AGENT, "-", "-")
 SHARED: Final[Identity] = (SHARED_AGENT, "-", "-")
 
 
+def writer_of(ident: IdentityKey) -> Identity:
+    """The row's writer in its namespace: (agent, user_id, session_id)."""
+    return ident[2:5]
+
+
+def key_of(ident: IdentityKey) -> str:
+    """The row's memory_key."""
+    return ident[5]
+
+
+def writer_key_of(ident: IdentityKey) -> WriterKey:
+    """The row within its namespace: (agent, user_id, session_id, memory_key)."""
+    return ident[2:]
+
+
 class Held(NamedTuple):
     """One writer's rows at a key as the derived purge finds them: the time of its last
     write that is no other hand's delete (UTC; `UNIX_EPOCH` when none is), and its newest
@@ -792,15 +807,16 @@ async def delete_key_derived(
     runs at the keys of `whole`, where the call keeps no row, and every version of each
     suggestion `suggestion_prints` finds, with its rejections, by fingerprint (a version
     names only the row of its own write, so deleting the matching versions alone would let
-    FINAL serve an older one again). Answers the statements sent."""
+    FINAL serve an older one again). Each list is bound a part that fits one form field at
+    a time. Answers the statements sent."""
     client = ch or _default_client()
     keys = sorted(set(whole))
     sent = 0
-    if keys:
+    for part in ch_params.chunks(keys):
         for table in _KEY_TABLES:
             await client.execute(
                 f"DELETE FROM {table} WHERE {_NS}{_KEYS}{_SYNC}",
-                {"org": org, "ns": namespace, "keys": keys},
+                {"org": org, "ns": namespace, "keys": part},
             )
             sent += 1
     prints = await suggestion_prints(org, namespace, keys, rows, ch=client)

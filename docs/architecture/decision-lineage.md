@@ -475,10 +475,11 @@ other privacy cause purges the extractor's decisions only.
   (`DERIVED_GROUPS_PER_PASS`), a group being at most 500 keys of one writer, so a writer
   with more keys counts as several and the last writer taken may give only its first
   keys; the rest wait with their decisions. The suggestions and the key tables go once
-  per call, and the pass's stop is checked before each row leaves reads and between
-  groups. A row whose tombstone or demote is contended waits quietly for the next pass,
-  and one whose step or group fails is logged and noted without keeping the other rows
-  back.
+  per call, before its groups, each statement binding as many keys as one form field
+  holds. The pass's stop is checked before each row leaves reads, before those
+  statements and between groups. A row whose tombstone or demote is contended waits
+  quietly for the next pass, and one whose step or group fails is logged and noted
+  without keeping the other rows back.
 - **Reach.** An edge names keys, not identities: a writer allowed `memory.link` in the
   namespace can declare another writer's key derived from a decision, and that writer's
   rows written since the decision's head was created are then purged with it. And an

@@ -57,7 +57,7 @@ from server.memory.store import (
 )
 from server.memory.store import decision_sources as store
 from server.memory.store import shared as shared_repo
-from server.memory.store.decision_purge import EXTRACTOR, SHARED, Held, Identity
+from server.memory.store.decision_purge import EXTRACTOR, SHARED, Held, key_of, writer_of
 from server.memory.store.pg_memory import AdmissionContendedError
 from server.memory.store.rows import IdentityKey
 from server.observability import metrics
@@ -454,15 +454,6 @@ def _derived_since(edge: Edge, head: MemoryRow) -> bool:
     return to_naive_utc_second(declared) >= to_naive_utc_second(head.created_at)
 
 
-def _writer(ident: IdentityKey) -> Identity:
-    """The row's writer in its namespace: (agent, user_id, session_id)."""
-    return ident[2:5]
-
-
-def _key(ident: IdentityKey) -> str:
-    return ident[5]
-
-
 async def purge_derived_of(
     batch: Batch,
     memory_keys: Sequence[str],
@@ -497,14 +488,18 @@ async def purge_derived_of(
         return set(memory_keys)
     held = await decision_purge.derived_identities(batch.org, batch.namespace, sorted(since))
     # The extractor's row at a key this call purges is that decision's own.
-    found = {i: h for i, h in held.items() if not (_writer(i) == EXTRACTOR and _key(i) in purging)}
-    derived = [i for i, h in sorted(found.items()) if to_naive_utc(h.written_at) >= since[_key(i)]]
-    marked = await _terms_marked(batch, [_key(i) for i in derived if _writer(i) == EXTRACTOR])
+    found = {
+        i: h for i, h in held.items() if not (writer_of(i) == EXTRACTOR and key_of(i) in purging)
+    }
+    derived = [
+        i for i, h in sorted(found.items()) if to_naive_utc(h.written_at) >= since[key_of(i)]
+    ]
+    marked = await _terms_marked(batch, [key_of(i) for i in derived if writer_of(i) == EXTRACTOR])
     waiting = marked - await _waiting_on(batch, marked, memory_keys)
-    derived = [i for i in derived if not (_writer(i) == EXTRACTOR and _key(i) in marked)]
+    derived = [i for i in derived if not (writer_of(i) == EXTRACTOR and key_of(i) in marked)]
     taken = _within_budget(batch, derived)
     promoted = await shared_repo.promotion_heads(
-        batch.org, batch.namespace, [_key(i) for i in taken if _writer(i) == SHARED]
+        batch.org, batch.namespace, [key_of(i) for i in taken if writer_of(i) == SHARED]
     )
     # Read before the purge, which may take a promoted row's source too.
     sources = await _promotion_sources(batch, promoted)
@@ -521,7 +516,7 @@ async def purge_derived_of(
             due_by=due_by,
         )
         _audit_derived(batch, gone, into, held, sources, cause)
-    left = {_key(i) for i in derived if i not in gone} | waiting
+    left = {key_of(i) for i in derived if i not in gone} | waiting
     return {k for k in memory_keys if not into.get(k, set()) & left}
 
 
@@ -623,17 +618,17 @@ async def _leave_reads(
     tombstone: sequential, with the condition cache off. Answers the rows out of every
     read; the others, and every row after the pass is asked to stop, wait for the next
     pass."""
-    own = [i for i in identities if _writer(i) != SHARED]
+    own = [i for i in identities if writer_of(i) != SHARED]
     with decision_reads():
         heads = await memory_rows_by_identity_keys(own, sequential=True, include_tombstoned=True)
     out: list[IdentityKey] = []
     for ident in identities:
         if pass_context.stop_requested():
             break
-        if _writer(ident) == SHARED:
-            row = promoted.get(_key(ident))
+        if writer_of(ident) == SHARED:
+            row = promoted.get(key_of(ident))
             if row is not None and row.get("tombstoned_at") is None:
-                if not await _quietly(_demote(batch, _key(ident), cause), "derived_demote"):
+                if not await _quietly(_demote(batch, key_of(ident), cause), "derived_demote"):
                     continue
         elif (head := heads.get(ident)) is not None and head.tombstoned_at is None:
             step = _tombstone(head, cascade_privacy_trace(cause), keep_runs=True)
@@ -660,7 +655,7 @@ def _audit_derived(
         for from_key in from_keys:
             of_key.setdefault(from_key, memory_key)
     for ident in sorted(gone):
-        ref = batch.first_gone(of_key[_key(ident)])
+        ref = batch.first_gone(of_key[key_of(ident)])
         subject = {
             "action": "deleted",
             "reason": f"derived_from:{cause}",
@@ -669,8 +664,8 @@ def _audit_derived(
             "doc_namespace": ref[0],
             "pass_id": batch.pass_id,
         }
-        if _writer(ident) == SHARED:
-            memory_id = sources.get(_key(ident))
+        if writer_of(ident) == SHARED:
+            memory_id = sources.get(key_of(ident))
         else:
             memory_id = held[ident].memory_id
         if memory_id:

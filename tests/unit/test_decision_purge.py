@@ -290,11 +290,15 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     monkeypatch.setattr(app.pg_records, "purge_writer_heads", purge_record_heads)
     monkeypatch.setattr(app.pg_records, "writer_head_keys", pg_record_heads)
 
-    async def shared_head_ids(org: str, ns: str, keys: list[str]) -> dict[str, str]:
+    async def promoted_heads(org: str, ns: str, keys: list[str]) -> dict[str, Any]:
         note("pg_shared_heads")
-        return {k: w.shared_heads[k] for k in keys if k in w.shared_heads}
+        return {
+            k: app.pg_shared.PromotedHead(w.shared_heads[k], None)
+            for k in keys
+            if k in w.shared_heads
+        }
 
-    monkeypatch.setattr(app.pg_shared, "head_ids", shared_head_ids)
+    monkeypatch.setattr(app.pg_shared, "promoted_heads", promoted_heads)
     monkeypatch.setattr(app.key_rewrite, "rewrite", rewrite)
     monkeypatch.setattr(app.pg, "enabled", lambda: True)
     monkeypatch.setattr(app.decision_reviews, "delete_by_memory_ids", delete_reviews)
@@ -925,11 +929,22 @@ async def test_a_failing_group_leaves_only_its_own_rows(world: _World) -> None:
 async def test_a_stopped_pass_starts_no_further_group(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    asked = iter([False, True])
+    asked = iter([False, False, True])
     monkeypatch.setattr(app.pass_context, "stop_requested", lambda: next(asked))
     rows = [(ORG, "team", "agent-x", "-", "-", "note:a"), (ORG, "team", *PERSON, "note:b")]
     done = await app.purge_derived(ORG, "team", rows, kept=(), **DERIVED_ARGS)
     assert done == {rows[0]} and len(world.fences) == 1
+
+
+async def test_a_pass_stopped_before_the_call_sends_nothing(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The tables that name no writer wait with the groups: a pass asked to stop before
+    the call deletes nothing at the keys."""
+    monkeypatch.setattr(app.pass_context, "stop_requested", lambda: True)
+    rows = [(ORG, "team", "agent-x", "-", "-", "note:a")]
+    assert await app.purge_derived(ORG, "team", rows, kept=(), **DERIVED_ARGS) == set()
+    assert world.log == [] and world.key_calls == []
 
 
 async def test_no_row_sends_no_statement(world: _World) -> None:
@@ -979,12 +994,12 @@ async def test_the_authoritys_heads_join_the_identities_found(
     async def pg_heads(org: str, ns: str, keys: list[str]) -> list:
         return [(*PERSON, "note:b", later, "m-pg"), ("agent-x", "-", "-", "note:a", None, "m-a")]
 
-    async def promotions(org: str, ns: str, keys: list[str]) -> dict:
-        return {"note:s": later}
+    async def promoted_heads(org: str, ns: str, keys: list[str]) -> dict:
+        return {"note:s": app.pg_shared.PromotedHead("s-1", later)}
 
     monkeypatch.setattr(app.store, "identities_at", identities_at)
     monkeypatch.setattr(app.pg_memory, "identities_at_keys", pg_heads)
-    monkeypatch.setattr(app.pg_shared, "promotions_at", promotions)
+    monkeypatch.setattr(app.pg_shared, "promoted_heads", promoted_heads)
     monkeypatch.setattr(app.pg, "enabled", lambda: True)
     found = await app.derived_identities(ORG, "team", ["note:a", "note:b", "note:s"])
     aware = later.replace(tzinfo=UTC)
@@ -1182,6 +1197,22 @@ async def test_the_tables_that_name_no_writer_go_once_for_the_keys_taken_whole(
     at_keys, of_rows = ch.statements(kind="query_all")
     assert "target_key IN {keys:Array(String)}" in at_keys.sql and "FINAL" not in at_keys.sql
     assert of_rows.params["rows"] == [(*PERSON, "kept")] and "FINAL" not in of_rows.sql
+
+
+async def test_keys_taken_whole_wider_than_one_field_go_a_part_at_a_time() -> None:
+    """A call may take thousands of keys whole: each statement binds a part of them that
+    fits one form field, and together the parts bind every key once."""
+    keys = [f"note:{i:06d}-{'x' * 40}" for i in range(3000)]
+    assert not ch_params.fits(keys)
+    ch = RecordingCH().on("SELECT DISTINCT fingerprint", [])
+    sent = await store.delete_key_derived(ORG, "team", keys, [], ch=ch)
+    deletes = ch.statements(kind="execute")
+    tables = ("loom.procedure_runs", "loom.learnings_queue")
+    assert sent == len(deletes) > len(tables)
+    for table in tables:
+        bound = [s.params["keys"] for s in deletes if s.sql.split()[2] == table]
+        assert all(ch_params.fits(part) for part in bound), table
+        assert [k for part in bound for k in part] == sorted(keys), table
 
 
 async def test_no_key_taken_whole_and_no_suggestion_found_deletes_none() -> None:

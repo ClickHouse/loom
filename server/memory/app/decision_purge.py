@@ -95,8 +95,8 @@ def groups_of(identities: Sequence[IdentityKey]) -> list[tuple[store.Identity, l
     counts them against its pass's budget: an identity's keys, at most `GROUP_KEYS` a
     group, in identity order."""
     by_identity: dict[store.Identity, set[str]] = defaultdict(set)
-    for _org, _ns, agent, user_id, session_id, key in identities:
-        by_identity[(agent, user_id, session_id)].add(key)
+    for ident in identities:
+        by_identity[store.writer_of(ident)].add(store.key_of(ident))
     groups: list[tuple[store.Identity, list[str]]] = []
     for identity, keys in sorted(by_identity.items()):
         names = sorted(keys)
@@ -184,19 +184,18 @@ async def purge_derived(
     table of `DERIVED_PURGE_TABLES`, a statement that binds part of a writer's identity
     leaving a key where a kept row shares it; then the residue check. Vectors join the
     memory index's purge window, closed no later than `due_by`. A group that fails is
-    logged and noted and left for the next pass, and none starts once the pass is asked to
-    stop. Answers the rows with nothing left. No content refusal is recorded, and no edge
-    is written. Under Postgres the content keys the rows took leave the key partition's
-    file at the rewrite of the decision purge that follows: no decision's edge reads
-    `deleted` before it."""
-    if not identities:
+    logged and noted and left for the next pass; once the pass is asked to stop, neither
+    the first statements nor a further group start. Answers the rows with nothing left. No
+    content refusal is recorded, and no edge is written. Under Postgres the content keys
+    the rows took leave the key partition's file at the rewrite of the decision purge that
+    follows: no decision's edge reads `deleted` before it."""
+    if not identities or pass_context.stop_requested():
         return set()
-    whole = {i[5] for i in identities} - {i[5] for i in kept}
-    others = [i[2:] for i in kept]
+    whole = {store.key_of(i) for i in identities} - {store.key_of(i) for i in kept}
+    others = [store.writer_key_of(i) for i in kept]
+    partial = [store.writer_key_of(i) for i in identities if store.key_of(i) not in whole]
     with governance_journal.not_journalled("decision.purge"):
-        await store.delete_key_derived(
-            org, namespace, sorted(whole), [i[2:] for i in identities if i[5] not in whole]
-        )
+        await store.delete_key_derived(org, namespace, sorted(whole), partial)
     confirmed: set[IdentityKey] = set()
     for identity, group in groups_of(identities):
         if pass_context.stop_requested():
@@ -241,9 +240,9 @@ async def derived_identities(
         heads = await pg_memory.identities_at_keys(org, namespace, keys)
         for agent, user_id, session_id, key, written_at, memory_id in heads:
             _hold(found, (org, namespace, agent, user_id, session_id, key), written_at, memory_id)
-        promoted = await pg_shared.promotions_at(org, namespace, keys)
-        for key, promoted_at in promoted.items():
-            _hold(found, (org, namespace, *store.SHARED, key), promoted_at, "")
+        promoted = await pg_shared.promoted_heads(org, namespace, keys)
+        for key, head in promoted.items():
+            _hold(found, (org, namespace, *store.SHARED, key), head.promoted_at, "")
     return found
 
 
@@ -286,11 +285,11 @@ async def _purge_group(
         )
     ids = await store.incarnations(org, namespace, group, identity=identity)
     for ident, row in heads.items():
-        ids.setdefault(ident[5], set()).add(str(row.memory_id))
+        ids.setdefault(store.key_of(ident), set()).add(str(row.memory_id))
     if pg.enabled() and identity == store.SHARED:
         # A promoted row's head has its own id, which no memory row holds.
-        for key, held_id in (await pg_shared.head_ids(org, namespace, group)).items():
-            ids.setdefault(key, set()).add(held_id)
+        for key, head in (await pg_shared.promoted_heads(org, namespace, group)).items():
+            ids.setdefault(key, set()).add(head.memory_id)
     records = await store.record_ids(org, namespace, group, identity=identity, derived=derived)
     if pg.enabled():
         # A record whose send is pending is in no ClickHouse table yet.
@@ -495,9 +494,9 @@ async def _clean(
     if pg.enabled():
         every = [k for p in parts for k in p]
         heads = await pg_memory.heads_by_keys(identities, include_tombstoned=True)
-        left.update(ident[5] for ident in heads)
+        left.update(store.key_of(ident) for ident in heads)
         if identity == store.SHARED:
-            left.update(await pg_shared.head_ids(org, namespace, every))
+            left.update(await pg_shared.promoted_heads(org, namespace, every))
         left.update(
             await pg_records.writer_head_keys(
                 org, namespace, every, writer=identity, schemas=schemas

@@ -410,8 +410,7 @@ async def _write_derived(org: str, ns: str) -> None:
 
 async def _derived_left(org: str, ns: str, keys: list[str]) -> dict[str, int]:
     """Rows at `keys` in every ClickHouse table of `DERIVED_PURGE_TABLES` keyed by
-    `memory_key` (a long value's chunks by `parent_memory_key`), and under the Postgres
-    authority the memory and shared heads."""
+    `memory_key` (a long value's chunks by `parent_memory_key`)."""
     from server.memory.store.decision_purge import DERIVED_PURGE_TABLES
 
     column = {
@@ -435,17 +434,22 @@ async def _derived_left(org: str, ns: str, keys: list[str]) -> dict[str, int]:
         )
         if n:
             out[table] = n
-    if pg.enabled():
-        for table in ("memory_current", "shared_current"):
-            n = await pg.fetchval(
-                f"SELECT count(*) FROM loom.{table} WHERE org = $1 AND namespace = $2"
-                " AND memory_key = ANY($3::text[])",
-                org,
-                ns,
-                keys,
-            )
-            if n:
-                out[f"pg:loom.{table}"] = int(n)
+    return out
+
+
+async def _pg_heads_left(org: str, ns: str, keys: list[str]) -> dict[str, int]:
+    """Under the Postgres authority, the memory and shared heads at `keys`."""
+    out: dict[str, int] = {}
+    for table in ("memory_current", "shared_current"):
+        n = await pg.fetchval(
+            f"SELECT count(*) FROM loom.{table} WHERE org = $1 AND namespace = $2"
+            " AND memory_key = ANY($3::text[])",
+            org,
+            ns,
+            keys,
+        )
+        if n:
+            out[f"pg:loom.{table}"] = int(n)
     return out
 
 
@@ -577,14 +581,14 @@ async def _settle_jobs(org: str) -> None:
         )
 
 
-async def test_the_rows_derived_from_a_decision_leave_every_table(org: str) -> None:
+async def _purge_derived_rows(org: str) -> str:
     """Every identity at the derived keys is found, the promoted row's included, and
-    purged until each reads clean; nothing of them is left, under either authority, with
-    the suggestion of the person's row and its rejection, its correction, its procedure
-    runs, and a key's learning candidates where the key is taken whole. A key where
-    another row is kept keeps its candidates and the kept row's runs, and the namespace's
-    other row, another suggestion of the person's session and a conversation's chunk
-    naming a derived key stay."""
+    purged until each reads clean; nothing of them is left in ClickHouse, with the
+    suggestion of the person's row and its rejection, its correction, its procedure runs,
+    and a key's learning candidates where the key is taken whole. A key where another row
+    is kept keeps its candidates and the kept row's runs, and the namespace's other row,
+    another suggestion of the person's session and a conversation's chunk naming a derived
+    key stay. Answers the namespace."""
     from server.memory.domain.search_types import SHARED_AGENT
 
     ns = "derived"
@@ -632,6 +636,21 @@ async def test_the_rows_derived_from_a_decision_leave_every_table(org: str) -> N
     assert await _prints_left(org, [kept_print]) == {"loom.memory_suggestions": 1}
     assert await decision_purge.derived_identities(org, ns, DERIVED_KEYS) == {}
     assert await _derived_left(org, ns, ["note:kept"])
+    return ns
+
+
+@pytest.mark.skipif(pg.enabled(), reason="the Postgres authority's case checks this too")
+async def test_the_rows_derived_from_a_decision_leave_every_table(org: str) -> None:
+    await _purge_derived_rows(org)
+
+
+@pytest.mark.skipif(not pg.enabled(), reason="the Postgres authority's heads")
+async def test_the_rows_derived_from_a_decision_leave_postgres(org: str) -> None:
+    """Under the Postgres authority no memory or shared head is left at a derived key,
+    and the namespace's other row keeps its head."""
+    ns = await _purge_derived_rows(org)
+    assert await _pg_heads_left(org, ns, DERIVED_KEYS) == {}
+    assert await _pg_heads_left(org, ns, ["note:kept"]) == {"pg:loom.memory_current": 1}
 
 
 async def _link(org: str, ns: str, from_keys: Sequence[str], to_key: str) -> None:
@@ -670,15 +689,13 @@ async def _readable(org: str, ns: str, identities: Sequence[Any]) -> list[Any]:
     return live
 
 
-async def test_a_terms_removal_purges_what_was_derived_from_its_decision_first(
-    org: str, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def _terms_removal(org: str, monkeypatch: pytest.MonkeyPatch) -> str:
     """A document removed for a provider's terms: a person's row, an agent's row and its
     promoted copy, each declared derived from one of its decisions, leave every read
     before their purge. While the history's mutation is held back the first pass leaves
     them unconfirmed, the decision waits, and the next passes find them again through
     their history alone; the decision is purged once they are gone. The namespace's other
-    row and a conversation's chunk naming a derived key stay."""
+    row and a conversation's chunk naming a derived key stay. Answers the namespace."""
     from server.memory.app import decision_cascade
     from server.memory.store import decision_purge as store
     from server.settings import settings
@@ -745,3 +762,22 @@ async def test_a_terms_removal_purges_what_was_derived_from_its_decision_first(
     assert await _chunk_left(org, chunk) == 1
     assert await _ids_left(org, ns, decision, [decision_id]) == {}
     assert await _derived_left(org, ns, ["note:kept"])
+    return ns
+
+
+@pytest.mark.skipif(pg.enabled(), reason="the Postgres authority's case checks this too")
+async def test_a_terms_removal_purges_what_was_derived_from_its_decision_first(
+    org: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await _terms_removal(org, monkeypatch)
+
+
+@pytest.mark.skipif(not pg.enabled(), reason="the Postgres authority's heads")
+async def test_a_terms_removal_leaves_no_postgres_head_of_what_was_derived(
+    org: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Under the Postgres authority the cascade leaves no memory or shared head at a
+    derived key, and the namespace's other row keeps its head."""
+    ns = await _terms_removal(org, monkeypatch)
+    assert await _pg_heads_left(org, ns, DERIVED_KEYS) == {}
+    assert await _pg_heads_left(org, ns, ["note:kept"]) == {"pg:loom.memory_current": 1}
