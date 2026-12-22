@@ -255,9 +255,10 @@ def test_the_ingest_adds_only_what_the_namespace_lacks_in_tagged_batches(monkeyp
 
 
 def test_a_search_query_arm_scores_its_knowledge_section_without_knowledge_only_fields() -> None:
-    """Fails when an arm through `search.query` sends `collapse_sections` or a reranker,
-    which that op does not take, scores anything but its knowledge section, does not
-    count the queries whose literal passes ran, or scores one whose passes failed."""
+    """Fails when an arm through `search.query` that names no reranker sends one, or sends
+    `collapse_sections`, which the harness leaves at that op's default; scores anything
+    but its knowledge section; does not count the queries whose literal passes ran;
+    scores one whose passes failed; or may set `collapse_sections`."""
     sent: list[tuple[str, dict]] = []
     hits = [{"source_uri": "beir:d1", "lexical_score": 1.0}]
     literal = "first"
@@ -277,8 +278,22 @@ def test_a_search_query_arm_scores_its_knowledge_section_without_knowledge_only_
     literal = "dropped"
     with pytest.raises(SystemExit, match="literal passes failed"):
         bk.search(post, "o", "beir-x", {"q1": "x"}, {"q1": {"d1": 1}}, params, "search.query")
-    with pytest.raises(SystemExit, match="not a ranking knob"):
+    with pytest.raises(SystemExit, match="collapse_sections is refused"):
         bk.arm_params(["collapse_sections=true"], "search.query")
+
+
+def test_a_search_query_arm_whose_named_reranker_never_ran_fails() -> None:
+    """Fails when a `search.query` arm that names a reranker writes a report though no
+    answer's knowledge section names one: the treatment did not run."""
+    hits = [{"source_uri": "beir:d1", "lexical_score": 1.0}]
+    leg = {"leg": "knowledge", "state": "searched", "literal": "none"}
+    answer = {"knowledge": {"results": hits}, "coverage": {"legs": [leg]}}
+    queries, qrels, params = {"q1": "x"}, {"q1": {"d1": 1}}, {"rerank": "builtin:openai"}
+    with pytest.raises(SystemExit, match="the rerank arm did not run"):
+        bk.search(lambda p, b: answer, "o", "beir-x", queries, qrels, params, "search.query")
+    answer["knowledge"]["reranked_by"] = "builtin:openai"
+    report = bk.search(lambda p, b: answer, "o", "beir-x", queries, qrels, params, "search.query")
+    assert report["reranked"] == 1
 
 
 def test_a_rerank_arm_is_a_search_field_the_harness_takes() -> None:

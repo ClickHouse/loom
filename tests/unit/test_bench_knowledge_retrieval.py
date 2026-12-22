@@ -400,10 +400,10 @@ def test_a_recorded_setting_is_the_value_in_force_of_that_name_alone() -> None:
 
 
 def test_a_search_query_report_records_the_default_reranker_unasked() -> None:
-    """Fails when a `search.query` arm, which the deployment's default reranker ranks,
-    can write a report that does not record that reranker, so the gate could pair two arms
-    whose reranker changed; or when a `knowledge.search` arm, which pins its reranker,
-    reads a setting it was not asked for."""
+    """Fails when a `search.query` arm, which the deployment's default reranker ranks when
+    it names none, can write a report that does not record that reranker, so the gate
+    could pair two arms whose reranker changed; or when a `knowledge.search` arm, which
+    pins its reranker, reads a setting it was not asked for."""
     rerank, weights = "knowledge_search_rerank_default", "search_fusion_weights"
     assert settings_to_record([], "search.query") == [rerank]
     assert settings_to_record([weights, rerank], "search.query") == [weights, rerank]
@@ -460,6 +460,28 @@ def test_a_search_query_arm_scores_the_knowledge_section_it_asks_for_alone() -> 
     assert "rerank" not in body and body["literal"] == "off"
     assert report["params"] == {"literal": "off"} and report["reranked"] == 1
     assert report["metrics"]["all"]["mrr"] == 1.0
+
+
+@pytest.mark.parametrize(
+    ("named", "reranked_by", "why"),
+    [
+        ("builtin:openai", "", "the rerank arm did not run"),
+        ("none", "builtin:openai", "names none"),
+    ],
+    ids=["rerank-never-ran", "baseline-reranked"],
+)
+def test_a_search_query_arm_that_names_a_reranker_is_held_to_it(
+    named: str, reranked_by: str, why: str
+) -> None:
+    """Fails when a `search.query` arm that names a reranker, or names none to turn the
+    default off, writes a report though its answers' knowledge sections say otherwise."""
+    queries = [
+        {"id": "a", "query": "x", "gold": [["a.md", "y"]], "kind": "context", "cluster": "c"}
+    ]
+    hit = {"source_uri": "a.md", "content": "y", "similarity": 0.5, "lexical_score": 1.0}
+    answer = {"knowledge": {"results": [hit], "reranked_by": reranked_by}, "memory": {}}
+    with pytest.raises(SystemExit, match=why):
+        search(lambda path, body: answer, "o", "n", queries, {"rerank": named}, "search.query")
 
 
 @pytest.mark.parametrize(

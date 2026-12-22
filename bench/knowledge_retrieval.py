@@ -46,7 +46,8 @@ that section's hits, as an agent gets them: under the similarity floor and with
 `search.query` takes (`QUERY_FIELDS`), the floor `min_similarity` and `rerank` among
 them. An arm that names no reranker reranks its section as the deployment does by
 default, which the report counts in `reranked` and records in `settings`
-(`knowledge_search_rerank_default`, read with an admin token as `--setting` reads). On
+(`knowledge_search_rerank_default`, read with an admin token as `--setting` reads); an
+arm that names one fails when it did not run as it says, as on `knowledge.search`. On
 either op, `literal_ran` counts the queries whose literal passes ran (the knowledge
 leg's `literal` in `coverage`), and a query whose passes failed (`dropped`) fails the
 run.
@@ -489,7 +490,9 @@ def search(
     mode = params.get("search_mode", KnowledgeSearchInput.model_fields["search_mode"].default)
     if mode != "semantic" and not lexical_fired:
         raise SystemExit("the lexical leg never fired: the arm ran as semantic")
-    if op == "knowledge.search":
+    # A `search.query` arm that names no reranker runs at the deployment default, which
+    # the report records in `settings`; every other arm names the reranker it ran with.
+    if "rerank" in sent:
         check_reranked(sent["rerank"], reranked)
     return {
         "params": sent,
