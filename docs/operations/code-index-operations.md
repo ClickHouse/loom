@@ -3412,11 +3412,16 @@ built only once its move lands, and drops each module it retried from
 `scip_commit_go_retry` only after that, so a pass that stops first leaves both, and the
 module runs again from its base. Before a run of the pass writes the rows of a module
 the key names from a commit (the module's delta, or any module in a full run), it names
-the module there from a full run's base instead: those rows then hold the pass's build,
-which a run from that commit does not answer for (a branch that puts back its `go.mod`
-changes nothing from it), so a pass that stops after that, in a later run's build,
-before its move or after it, leaves the module to run in full. It writes the key once it
-holds the tier's rows, so a pass that another one superseded while it built writes none.
+the module there from a full run's base instead, in one write for the run's modules:
+those rows then hold the pass's build, which a run from that commit does not answer for
+(a branch that puts back its `go.mod` changes nothing from it), so a pass that stops after
+that, in a later run's build, before its move or after it, leaves the module to run in
+full. A delta refused in the run puts back the commit of each module the run has not
+applied, whose run the refusal holds. A pass writes the key only once it holds the tier's
+rows, so one that another pass superseded while it built writes none, and it keeps a full
+run's base the key holds for a module it would run from a commit: the pass that wrote it
+may have stopped after an apply no claim marks, as a retry's at the watermark's own
+commit is.
 A batch whose apply or move fails marks each file its delta names stale at its commit
 and gives the key up before it is recorded failed, so a later native move does not read
 those rows current; a later delta that applies a file ends its mark. While the key still
