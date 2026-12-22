@@ -22,6 +22,7 @@ from typing import Any
 
 from server.core import org_registry
 from server.core.background import gather_or_cancel
+from server.core.errors import LLMDisabledError
 from server.llm import customer
 from server.llm.fallback import request_rejected
 from server.memory.app.drops import record_drop
@@ -461,6 +462,10 @@ async def _extract_one(
         # Switched off since the scan, or the switch unread: left for later, no sentinel.
         result.skipped_switched_off += 1
         return
+    except LLMDisabledError:
+        # LOOM_LLM_PROVIDER=none applied since the group started: no failure.
+        _defer([r], result)
+        return
     except Exception as e:  # noqa: BLE001 — one call's failure must not stop the pass
         _fail([r], e, result)
         return
@@ -477,8 +482,8 @@ async def _extract_group(
     left out or gave in another shape. A call the provider rejected for what it carries (a
     value its filter refuses, a request too long for the model) sends each value alone, so
     the rejection fails only its own row; any other failure fails every row. Cut by the
-    pass's deadline, the group keeps the answers it has and leaves the other rows for a
-    later pass."""
+    pass's deadline, or refused because LOOM_LLM_PROVIDER=none applied since it started,
+    the group keeps the answers it has and leaves the other rows for a later pass."""
     if len(rows) == 1:
         await _extract_each(who, rows, result, updates)
         return
@@ -490,6 +495,9 @@ async def _extract_group(
         raise
     except customer.HOLDS:
         result.skipped_switched_off += len(rows)
+        return
+    except LLMDisabledError:
+        _defer(rows, result)
         return
     except Exception as e:  # noqa: BLE001 — one call's failure must not stop the pass
         if not request_rejected(e):

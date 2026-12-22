@@ -176,26 +176,55 @@ async def test_a_pass_starts_no_call_in_the_second_half_of_its_deadline(
 
 
 @pytest.mark.asyncio
-async def test_a_pass_starts_no_call_once_the_llm_is_switched_to_none(
+@pytest.mark.parametrize("when", ["between groups", "during a call", "during the switch read"])
+async def test_rows_that_none_reaches_mid_pass_are_deferred_not_failed(
     monkeypatch: pytest.MonkeyPatch,
     wired: dict[str, Any],
     settings_override: Callable[..., None],
+    when: str,
 ) -> None:
-    """A configuration that sets LOOM_LLM_PROVIDER=none while a pass runs leaves the groups
-    no call has taken for a later pass, as deferred rows, not as failures."""
+    """LOOM_LLM_PROVIDER=none applied while a pass runs: after the first group's call, inside
+    it (the values its answer left out go alone), or as a group reads the model-call switch.
+    Every row no call answered waits for a later pass, counted as deferred, with no failure;
+    the client refuses under none, as the real factory does."""
+    from server.core.errors import LLMDisabledError
+
     wired["rows"] = [_row(i, namespace=f"ns{i // 10}") for i in range(30)]
     settings_override(entity_extract_pass_rows=30, entity_extract_call_rows=10)
 
+    def switch_to_none() -> None:
+        settings_override(llm_provider="none", llm_model="")
+
     class _SwitchedOff(_Model):
         async def complete(self, system: str, user: str, **kw: Any) -> Any:
-            settings_override(llm_provider="none", llm_model="")
+            if when != "during the switch read":
+                switch_to_none()
             return await super().complete(system, user, **kw)
 
-    model = _model(monkeypatch, _SwitchedOff())
+    # The answer to the first call leaves out its first five values.
+    left_out = {str(i) for i in range(1, 6)} if when == "during a call" else set()
+    model = _SwitchedOff(
+        answer=lambda reply: json.dumps({k: v for k, v in reply.items() if k not in left_out})
+    )
+
+    def client() -> _Model:
+        if settings.llm_disabled():
+            raise LLMDisabledError("LOOM_LLM_PROVIDER=none")
+        return model
+
+    monkeypatch.setattr("server.llm.client.get_llm_client", client)
+    if when == "during the switch read":
+
+        async def switched_off(org: str) -> bool:
+            switch_to_none()
+            return False
+
+        monkeypatch.setattr(customer, "switched_off", switched_off)
     result = await ee.run_pass()
-    assert len(model.calls) == 1
-    assert result.deferred == 20 and not result.failures
-    assert {it["memory_key"] for it in wired["applied"]} == {f"k{i}" for i in range(10)}
+    answered = {"between groups": 10, "during a call": 5, "during the switch read": 0}[when]
+    assert len(model.calls) == (0 if when == "during the switch read" else 1)
+    assert result.deferred == 30 - answered and not result.failures
+    assert len(wired["applied"]) == answered
 
 
 class _Stalls(_Model):
