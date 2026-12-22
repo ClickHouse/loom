@@ -334,7 +334,7 @@ def _erasure_change(
 
 
 async def begin_erasure(
-    input: ErasureRequestInput, *, erasure_id: str | None = None
+    input: ErasureRequestInput, *, erasure_id: str | None = None, detail: str = ""
 ) -> tuple[ErasureRequestInput, RequestRow, str, datetime]:
     """Register a saga: normalise a `namespace_list` scope, write the
     `in_progress` checkpoint and the `erasure.started` audit row. Returns what
@@ -343,7 +343,8 @@ async def begin_erasure(
     already passed the transport's ADMIN gate on the namespace it retires, and
     `code.repo.remove_all` checks ADMIN on each branch's namespace. `erasure_id`:
     an id the caller generated to name the saga before it exists (a removal request
-    taken for it), else a new one."""
+    taken for it), else a new one. `detail`: the ledger row's first `detail` (a speaker
+    saga's, `speaker_saga.registered_detail`)."""
     # A CLI process configured for another deployment's Postgres is refused here,
     # before the ledger row a recovery worker would later run.
     await pg.verify_deployment()
@@ -370,7 +371,7 @@ async def begin_erasure(
         requested_at=now,
         attempts=1,
         reference=input.reference,
-        detail="",
+        detail=detail,
     )
 
     # Before the saga's first write, so a restore past this point erases the scope again.
@@ -424,7 +425,9 @@ def _detached_done(task: asyncio.Task[Any]) -> None:
         log.warning("erasure: detached saga ended with %s: %s", type(exc).__name__, exc)
 
 
-async def run_erasure_detached(input: ErasureRequestInput, *, erasure_id: str | None = None) -> str:
+async def run_erasure_detached(
+    input: ErasureRequestInput, *, erasure_id: str | None = None, detail: str = ""
+) -> str:
     """Register the saga and run it in the background; the
     caller gets the erasure id at once. Every step checkpoints, so a process
     that dies mid-saga leaves an `in_progress` row the erasure_recovery worker
@@ -437,9 +440,11 @@ async def run_erasure_detached(input: ErasureRequestInput, *, erasure_id: str | 
     erasure_recovery, which resumes it once the row is stale. Nor is the
     registration refused past the call's write deadline (`write_deadline`): a
     retry would find no repository to purge. The saga is held to it
-    (`run_saga`). `erasure_id` as `begin_erasure` takes it."""
+    (`run_saga`). `erasure_id` and `detail` as `begin_erasure` takes them."""
     with pg.background_waits(), write_deadline.lifted():
-        input, row, erasure_id, now = await begin_erasure(input, erasure_id=erasure_id)
+        input, row, erasure_id, now = await begin_erasure(
+            input, erasure_id=erasure_id, detail=detail
+        )
 
     run = run_on_saga_session(
         lambda: run_saga(

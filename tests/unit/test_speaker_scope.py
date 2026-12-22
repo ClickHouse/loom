@@ -31,10 +31,10 @@ def _request(**changes: Any) -> str:
     return json.dumps({**_REQUEST, **changes})
 
 
-def _stored(reach: scopes.DecisionReach = "scope") -> str:
+def _stored(reach: scopes.DecisionReach = "scope", **changes: Any) -> str:
     return scopes.hash_speaker_scope(
         "o",
-        scopes.parse_speaker_scope(_request()),
+        scopes.parse_speaker_scope(_request(**changes)),
         preview_sha256="b" * 64,
         narrowed={"eng": {"kb://eng/m1": [label_hash("o", "Ana Ruiz")]}},
         decisions_reach=reach,
@@ -128,13 +128,16 @@ def test_a_speaker_scope_fences_documents_of_its_namespaces_only() -> None:
 
 
 def _fence_form(stored: str) -> str:
-    """What `ledger_sql.FENCE_SCOPE_VALUE` builds: the raw namespaces and reach."""
+    """What `ledger_sql.FENCE_SCOPE_VALUE` builds: the raw namespaces, reach and mirror
+    lines, `{}` for none."""
     parsed = json.loads(stored)
     return (
         '{"v":"speaker:fence","namespaces":'
         + json.dumps(parsed["namespaces"])
         + ',"decisions_reach":'
         + json.dumps(parsed["decisions_reach"])
+        + ',"mirrors":'
+        + json.dumps(parsed.get("mirrors", {}))
         + "}"
     )
 
@@ -146,6 +149,23 @@ def test_the_fence_of_a_stored_scope_and_of_its_fence_form_agree() -> None:
     assert scopes.speaker_fence_of(_fence_form(stored)) == fence
     for selection_key in ("selection", "narrowed", "preview_turns"):
         assert selection_key not in _fence_form(stored)
+
+
+MIRROR, LEFT = "acl-0123456789abcdef0123abcd", "acl-fedcba9876543210fedcabcd"
+
+
+def test_a_speaker_fence_covers_the_documents_of_each_mirror_it_includes() -> None:
+    """Fails when a restore, a move or an originals switch in an included mirror does not
+    wait for the saga that rewrites its copies, or one in a left mirror does."""
+    stored = _stored(mirrors={MIRROR: "include", LEFT: "leave"})
+    for value in (stored, _fence_form(stored)):
+        fence = scopes.speaker_fence_of(value)
+        assert fence == scopes.SpeakerFence(("eng", "support"), "scope", (MIRROR,))
+        assert scopes.may_cover_documents("speaker", value, MIRROR)
+        assert not scopes.may_cover_documents("speaker", value, LEFT)
+    # A mirror line that is no mirror's name fences every namespace.
+    broken = _fence_form(stored).replace(MIRROR, "eng-copy")
+    assert scopes.may_cover_documents("speaker", broken, LEFT)
 
 
 @pytest.mark.parametrize(

@@ -5,6 +5,7 @@ export default {
     "clickhouse-cloud",
     "postgres",
     "replicas",
+    "run-with-no-network",
     "sso",
     "monitoring",
     "alerts",
