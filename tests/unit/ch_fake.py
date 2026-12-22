@@ -169,11 +169,13 @@ class RecordingCH:
         settings: dict[str, Any] | None = None,
         external_data: ExternalData | None = None,
         form_params: bool = False,
+        dedup: bool = True,
         **_: Any,
-    ) -> None:
+    ) -> int:
         self.calls.append(
             Statement("execute", sql, dict(params or {}), external_data=external_data)
         )
+        return 0  # the real client's count for an answer without a summary
 
     async def insert(
         self,
