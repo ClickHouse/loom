@@ -400,8 +400,8 @@ class LegContext:
     attempt: int = 0
     # Whom the leg runs as (`leg_identity.identity_for`).
     identity: LegIdentity = SERVICE
-    # On an `obo` leg, a new grant for each request the runner sends upstream
-    # (`hop_grant.Signer`); None on every other leg.
+    # On an `obo` leg, a new grant for each request the runner sends upstream, and
+    # TimeoutError past `deadline` (`hop_grant.Signer`); None on every other leg.
     hop_grant: Callable[[], str] | None = field(default=None, repr=False)
 
     def remaining_s(self) -> float:

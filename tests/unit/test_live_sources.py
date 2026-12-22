@@ -1709,6 +1709,32 @@ async def test_an_obo_source_holds_the_key_its_grants_are_signed_with(
     assert json.loads(store.rows[-1]["engine_json"])[handlers.PUBLIC_KEY_FIELD] != public
 
 
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("host", "db2.example.com"),
+        ("port", 9440),
+        ("login", "other"),
+        ("replica_hosts", ["db2.example.com"]),
+    ],
+)
+async def test_an_obo_source_moved_elsewhere_gets_a_new_key(
+    store: Store, monkeypatch: pytest.MonkeyPatch, field: str, value: Any
+) -> None:
+    _obo_engine(monkeypatch)
+    await handlers.handle_add(_first(credential_mode="obo", credential=None))
+    before = store.rows[-1]
+    # No credential is sent, and none is asked for: the key stays with the old target, so
+    # a grant the new one is sent never verifies there.
+    out = await handlers.handle_add(_add(**{field: value}))
+    moved = store.rows[-1]
+    public = json.loads(moved["engine_json"])[handlers.PUBLIC_KEY_FIELD]
+    assert public != json.loads(before["engine_json"])[handlers.PUBLIC_KEY_FIELD]
+    private = hop_grant.private_key(unseal(PURPOSE, moved["credential_enc"]))
+    assert hop_grant.public_pem(private.public_key()) == public == out.hop_grant_public_key
+    assert moved["source_id"] == before["source_id"]
+
+
 async def test_an_obo_key_never_reaches_a_login_and_no_secret_replaces_it(
     store: Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -481,26 +481,24 @@ def request_reach(auth: AuthInfo | None) -> LiveReach:
     except Exception as e:  # noqa: BLE001 — a token that cannot be read refuses every leg
         log.warning("live reach: the token could not be read: %s", type(e).__name__)
         return LiveReach(org=auth.org, subject="", principal="", unreadable=True)
+    reader, bot = reader_subject(auth), bot_name(auth)
     bound = auth_reach.current()
-    reads_as: dict[str, Any] = (
-        {}
-        if bound is None
-        else {
-            "audience": bound.audience.wire(),
-            "narrowed": bound.narrowed,
-            "mode": bound.mode,
-            "person": bound.person,
-            "caller_bot": bound.bot,
-            "delegation_id": bound.delegation_id,
-        }
-    )
+    if bound is None:
+        return LiveReach(
+            org=auth.org, subject=auth.subject, principal=principal, reader=reader, bot=bot
+        )
     return LiveReach(
         org=auth.org,
         subject=auth.subject,
         principal=principal,
-        reader=reader_subject(auth),
-        bot=bot_name(auth),
-        **reads_as,
+        reader=reader,
+        bot=bot,
+        audience=bound.audience.wire(),
+        narrowed=bound.narrowed,
+        mode=bound.mode,
+        person=bound.person,
+        caller_bot=bound.bot,
+        delegation_id=bound.delegation_id,
     )
 
 
@@ -918,15 +916,20 @@ async def _upstream(
 
 async def _signing_key(reg: Registration) -> Ed25519PrivateKey:
     """The key an `obo` registration's grants are signed with, sealed in its row. Raises
-    LegFailure: `registration_refused` for a row replaced since the leg was resolved, and
-    `credential` for a key that cannot be read."""
+    LegFailure: `registration_refused` for a row replaced since the leg was resolved,
+    `unavailable` with no reason for a row the store did not answer for, and `credential`
+    for a key that cannot be read."""
     try:
         row = await registrations.leg_row(reg)
-        return hop_grant.private_key(unseal(CREDENTIAL_PURPOSE, row.credential_enc, warn=False))
     except LegFailure:
         raise
-    except Exception as e:  # noqa: BLE001 — a key that cannot be read refuses the leg, never runs it ungranted
-        log.warning("live leg %s: its key could not be read: %s", reg.source_id, type(e).__name__)
+    except Exception as e:  # noqa: BLE001 — a row that cannot be read refuses the leg, never runs it ungranted
+        log.warning("live leg %s: its row could not be read: %s", reg.source_id, type(e).__name__)
+        raise LegFailure("unavailable", None) from None
+    try:
+        return hop_grant.private_key(unseal(CREDENTIAL_PURPOSE, row.credential_enc, warn=False))
+    except ValueError:
+        log.warning("live leg %s: its key could not be read", reg.source_id)
         raise LegFailure("unavailable", "credential") from None
 
 

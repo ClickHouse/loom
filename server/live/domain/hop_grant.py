@@ -31,6 +31,8 @@ from server.settings import settings
 MAX_HOP_GRANT_S: Final = 30
 # A grant whose `iat` is this far ahead of the verifier's clock is still accepted; its
 # expiry has no leeway.
+# not a setting: the clock lead an upstream allows, equal to the source worker's
+# ISSUER_CLOCK_LEAD_SECONDS
 CLOCK_LEAD_S: Final = 2
 # not a setting: a header's size an upstream accepts, alike on every deployment
 _MAX_GRANT_BYTES: Final = 4096
@@ -154,7 +156,8 @@ def verify(token: str, *, key: Ed25519PublicKey, issuer: str, audience: str) -> 
 @dataclass(frozen=True, slots=True)
 class Signer:
     """Signs a new grant for each request one leg sends: its own `jti`, and a lifetime that
-    ends with the leg's deadline, within 1 to `MAX_HOP_GRANT_S` seconds."""
+    ends with the leg's deadline, within 1 to `MAX_HOP_GRANT_S` seconds. Past the deadline
+    it signs none: TimeoutError, as for a runner the broker cuts there."""
 
     key: Ed25519PrivateKey = field(repr=False)
     aud: str
@@ -168,14 +171,16 @@ class Signer:
     deadline: float
 
     def __call__(self) -> str:
+        left = self.deadline - time.monotonic()
+        if left <= 0:
+            raise TimeoutError("the leg's deadline has passed: no grant is signed")
         now = int(time.time())
-        left = int(self.deadline - time.monotonic())
         return issue(
             HopGrantClaims(
                 iss=issuer(),
                 aud=self.aud,
                 iat=now,
-                exp=now + min(MAX_HOP_GRANT_S, max(1, left)),
+                exp=now + min(MAX_HOP_GRANT_S, max(1, int(left))),
                 jti=secrets.token_hex(16),
                 org=self.org,
                 person=self.person,

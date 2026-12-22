@@ -296,6 +296,19 @@ async def test_an_obo_leg_whose_key_cannot_be_read_sends_nothing(
     assert engine.calls["live:docs"] == 0
 
 
+async def test_an_obo_leg_whose_row_the_store_cannot_read_sends_nothing(
+    engine: ScriptedEngine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def down(reg: Registration) -> SimpleNamespace:
+        raise ConnectionError("the store did not answer")
+
+    monkeypatch.setattr(registrations, "leg_row", down)
+    result = await _run(engine, registration(credential_mode="obo"), _live(_bound(person=OWNER)))
+    # A store blip is no unreadable key: no `credential` reason sends an admin to re-add it.
+    assert (result.state, result.reason) == ("unavailable", None)
+    assert engine.calls["live:docs"] == 0
+
+
 async def test_an_obo_leg_on_a_replaced_registration_sends_nothing(
     engine: ScriptedEngine, monkeypatch: pytest.MonkeyPatch
 ) -> None:

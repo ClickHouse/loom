@@ -180,9 +180,13 @@ def test_a_signer_draws_a_new_jti_and_ends_with_the_legs_deadline(
     first, second = (_verify(sign(), public, issuer=hop_grant.issuer()) for _ in range(2))
     assert first.jti != second.jti
     assert first.exp - first.iat == 5
-    for left_s, lifetime in ((0.2, 1), (-3.0, 1), (600.0, hop_grant.MAX_HOP_GRANT_S)):
+    for left_s, lifetime in ((0.2, 1), (600.0, hop_grant.MAX_HOP_GRANT_S)):
         claims = _verify(signer(left_s)(), public, issuer=hop_grant.issuer())
         assert claims.exp - claims.iat == lifetime
+    # Past the leg's deadline no grant is signed.
+    for left_s in (0.0, -3.0):
+        with pytest.raises(TimeoutError):
+            signer(left_s)()
 
 
 def _unknown_algorithm_pem() -> str:

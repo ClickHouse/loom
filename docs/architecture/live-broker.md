@@ -422,7 +422,9 @@ reach or request headers.
 An `obo` leg's runner sends its upstream a grant as its only bearer
 (`server/live/domain/hop_grant.py`): an EdDSA JWT signed with the registration's own
 Ed25519 key, made for each request the runner sends (`LegContext.hop_grant()`), and never
-stored, cached or logged. It never carries a Loom token. Its claims:
+stored, cached or logged. It never carries a Loom token, and none is made past the leg's
+deadline: the call raises `TimeoutError`, which ends the leg `cut_off: deadline`. Its
+claims:
 
 | Claim        | Value                                                                     |
 | ------------ | ------------------------------------------------------------------------- |
@@ -438,20 +440,24 @@ stored, cached or logged. It never carries a Loom token. Its claims:
 | `request_id` | the Loom request's id                                                     |
 
 An add of an `obo` registration makes its key pair: the private key is sealed as the
-registration's credential, and a re-add keeps it, so the key the upstream pinned stays
-valid. The key is the server's, never a caller's secret: an add that sends a credential
-for an `obo` registration is refused, no checklist login is handed the key, and
-`live.source.rotate` refuses one. A new key comes from a remove and an add, which also
-gives the registration a new `source_id`, so the upstream pins the new public key and the
-new audience. A re-add that moves a registration to another mode makes a new key, or asks
-for that mode's credential.
+registration's credential, and a re-add to the same target (`checklist.target`) keeps it,
+so the key the upstream pinned stays valid. The key is the server's, never a caller's
+secret: an add that sends a credential for an `obo` registration is refused, no checklist
+login is handed the key, and `live.source.rotate` refuses one. A new key comes from a
+remove and an add, which also gives the registration a new `source_id`, so the upstream
+pins the new public key and the new audience. A re-add that moves where an `obo`
+registration connects makes a new key too, with the same `source_id`: a grant sent to the
+new host never verifies at the old one, and the new host pins the new public key before
+its legs are accepted. A re-add that moves a registration into `obo` makes a new key, and
+one that moves it out asks for the new mode's credential.
 `live.source.list` shows a namespace admin the public key (`hop_grant_public_key`,
 PEM) and the issuer (`hop_grant_issuer`); other readers see neither. The upstream accepts
 a grant that is signed by that key with `alg` `EdDSA`, carries that issuer and its own
 audience, holds exactly these claims, lives at most 30 s (`exp - iat <= 30`), has an
 `iat` at most 2 s ahead of its clock and an `exp` not yet past, and carries a `jti` it has
 not accepted before, each `jti` held until its grant's `exp` has passed. A key that cannot
-be opened makes the leg `unavailable: credential`, and nothing is sent. The ClickHouse
+be opened makes the leg `unavailable: credential`, and a registration row the store does
+not answer for makes it `unavailable` with no reason; neither sends anything. The ClickHouse
 engine takes `service` only; an engine adapter that lists `obo` among its modes gets the
 key and the grant with no code of its own.
 
@@ -774,7 +780,8 @@ The password is sealed (`live_sources.credential`) and opened only to connect. A
 merges first: each field the caller left out keeps its stored value. One without the
 credential may change what the source reads, never where, as whom or in which credential
 mode it connects (`checklist.target`), so a stored credential never reaches a host it was
-not sent for. A rotate checks the new credential on the stored target first, so a failed
+not sent for. An `obo` registration holds no caller's credential: a re-add may move it,
+and it gets a new key there ([per-hop grants](#per-hop-grants)). A rotate checks the new credential on the stored target first, so a failed
 rotate keeps the working one. A re-add or rotate that moves the target drops the stored
 golden check, which never ran there, and the registration reads `pending` until its spec
 is approved on the new target. `live.source.add`, `.rotate` and `.remove` are kept off
