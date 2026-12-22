@@ -9,6 +9,7 @@ are a fake in this process."""
 from __future__ import annotations
 
 import dataclasses
+import time
 import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -48,8 +49,14 @@ async def test_a_copy_past_its_sources_recheck_age_is_served_once_the_source_adm
     monkeypatch.setattr(settings, "auth_required", True)
     asked: list[str] = []
 
-    async def verify(item: FreshItem, reach: Any, **_: Any) -> Fresh | FreshUnavailable:
+    async def verify(
+        item: FreshItem, reach: Any, *, deadline: float, **_: Any
+    ) -> Fresh | FreshUnavailable:
         asked.append(item.source_name)
+        # As the broker ends a leg it has no time for: a deadline bound by the request's
+        # budget, shorter than any search reserve, would withhold every copy.
+        if time.monotonic() >= deadline:
+            return FreshUnavailable(reason="deadline")
         if item.source_name == "silent":
             return FreshUnavailable(reason="rate_limited")
         return Fresh(

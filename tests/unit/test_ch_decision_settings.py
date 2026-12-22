@@ -73,7 +73,6 @@ from server.knowledge.app import (
     access_explain,
     copy_freshness,
     item_links_write,
-    permission_recheck,
     revocation_purge,
     source_access,
     source_search,
@@ -229,12 +228,6 @@ async def _mirror_check(client: _SettingsRecorder) -> None:
 async def _mirror_confirm(client: _SettingsRecorder) -> None:
     """The plan's read of the rows of the copies past their source's recheck age, which
     decides the copies a recheck asks about: a wrong read serves one."""
-    asked: list[Any] = []
-
-    async def recheck(org: str, targets: list[Any], **_: Any) -> list[str]:
-        asked.append(targets)
-        return []
-
     key = ("acl-mirror", "11111111-2222-4333-8444-555555555555")
     plan = ReadPlan(
         "acme",
@@ -248,11 +241,9 @@ async def _mirror_confirm(client: _SettingsRecorder) -> None:
         "tags": [f"source-id:{key[1]}"],
     }
     copy = source_access.Admitted("docs", dict(document), document)
-    with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(permission_recheck, "recheck", recheck)
-        # No row comes back: the copy is withheld, and nothing is asked.
-        assert await plan.confirm([copy]) == []
-    assert not plan.failed and asked == [[]]
+    # No row comes back: the copy is withheld.
+    assert await plan.confirm([copy]) == []
+    assert not plan.failed
     # The rows' read (`documents.page_documents`), whose table the record cuts off.
     assert [sql[:48] for sql, _ in client.sent] == [
         "SELECT namespace, source_uri, title, source_link"

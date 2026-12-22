@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import heapq
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
 
 from server.core import pg, request_work
@@ -36,6 +36,9 @@ type Covered = Callable[[str, str], bool]
 class Listing:
     rows: list[DocumentListRow]
     proofs: ListProofs
+    # Where the mirror was read down to when its rechecks left the page short (`select`):
+    # the list's page ends there, and its next page starts there.
+    stop: Position | None = None
 
 
 def _family(item: Admitted) -> Family:
@@ -126,11 +129,11 @@ class _Selection:
                 if self.source_id is None
                 else set()
             )
-            # A copy no source can answer a recheck for takes no place on the page.
-            for item in await self.plan.settle([i for i in batch if _family(i) not in shadows]):
-                heapq.heappush(self.heap, (_position(item, self.input.order), item))
-                if len(self.heap) > self.size:
-                    heapq.heappop(self.heap)
+            for item in batch:
+                if _family(item) not in shadows:
+                    heapq.heappush(self.heap, (_position(item, self.input.order), item))
+                    if len(self.heap) > self.size:
+                        heapq.heappop(self.heap)
         except Exception:  # noqa: BLE001 — a failed property or shadow read invalidates the mirror leg
             self.plan.failed = True
 
@@ -151,10 +154,11 @@ class _Selection:
         if not self.plan.failed and not self.plan.unread:
             try:
                 # A copy search and listing leave out is never staged; a fetch by address
-                # still serves it. The sources of the copies picked are asked once the
-                # stream is closed (`select`).
+                # still serves it. A copy no source can answer a recheck for is settled
+                # before an address picks its copy, as a fetch confirms before it does; the
+                # sources of the copies picked are asked once the stream is closed (`select`).
                 checked = await self.plan.check(batch, live=False)
-                selected = [p for p in checked if self.plan.discoverable(p)]
+                selected = await self.plan.settle([p for p in checked if self.plan.discoverable(p)])
                 wanted = {(row["namespace"], row["source_uri"]) for row in batch}
                 for proof in selected:
                     key = (proof.candidate["namespace"], proof.candidate["source_uri"])
@@ -230,21 +234,20 @@ async def select(
     namespaces: list[str],
     source_id: str | None = None,
     covered: Covered | None = None,
-) -> list[Admitted]:
-    """Select metadata families; a source inspection selects only its own copies, and
-    `covered`, when given, keeps a copy by its served address. A copy past its source's
-    recheck age that no source can answer for takes no place on the page
-    (`ReadPlan.settle`), and the rest picked are asked about once the pass's stream is
-    closed (`ReadPlan.confirm`). When that leaves a full pass short, one more pass reads
-    on below its last copy for twice the copies the page lacks; a page that loses more
-    than that ends short."""
+) -> tuple[list[Admitted], Position | None]:
+    """Select metadata families, and the position the mirror was read down to when the
+    page ends short of copies it did not read; a source inspection selects only its own
+    copies, and `covered`, when given, keeps a copy by its served address. The copies
+    picked are confirmed once the pass's stream is closed (`ReadPlan.confirm`); when that
+    leaves a full pass short, one more pass reads on below it for twice the copies the
+    page lacks, so the stream is read at most twice."""
     sources = {
         key: original for key, original in plan.discovery_sources.items() if original in namespaces
     }
     if source_id is not None:
         sources = {key: value for key, value in sources.items() if key[1] == source_id}
     if not sources:
-        return []
+        return [], None
     coarse = None if pg.enabled() else plan.discovery_keys()
 
     def selection(after: Position | None, size: int) -> _Selection:
@@ -253,14 +256,19 @@ async def select(
     # The page and the copy past it, which tells whether a next page exists.
     want = input.limit + 1
     first = await selection(cursor, want).read(coarse)
-    kept = await plan.confirm(first)
+    kept, stop = await plan.confirm(first), None
     if not (plan.failed or plan.unread) and len(first) == want and len(kept) < want:
         # The sources revoked copies of a full pass or gave no answer for them: one more
         # pass reads on below its last copy, for twice the copies the page lacks.
-        after = _position(first[-1], input.order)
-        more = await selection(after, 2 * (want - len(kept))).read(coarse)
+        size = 2 * (want - len(kept))
+        more = await selection(_position(first[-1], input.order), size).read(coarse)
         kept += await plan.confirm(more)
-    return [] if plan.failed or plan.unread else kept[:want]
+        if len(more) == size and len(kept) < want:
+            # Still short, with copies below it unread: the page ends at its last copy.
+            stop = _position(more[-1], input.order)
+    if plan.failed or plan.unread:
+        return [], None
+    return kept[:want], stop
 
 
 async def renew(plan: ReadPlan, items: list[Admitted]) -> list[Admitted] | None:
@@ -394,11 +402,11 @@ async def collect(
     """Return at most limit+1 complete admitted families, or an empty mirror leg."""
     set_query_tag("knowledge.mirror.list")
     with private_work(), sequential_reads():
-        items = await select(plan, input, cursor, namespaces=namespaces, covered=covered)
+        items, stop = await select(plan, input, cursor, namespaces=namespaces, covered=covered)
         if not items or plan.failed or plan.unread:
-            return Listing([], ListProofs(plan, input.include_superseded, ()))
+            return Listing([], ListProofs(plan, input.include_superseded, ()), stop)
         try:
-            return await _materialize(plan, items, input)
+            return replace(await _materialize(plan, items, input), stop=stop)
         except LostCorpus:
             pass
         except Exception:  # noqa: BLE001 — selected fields, counts and final proofs fail closed together

@@ -5241,16 +5241,18 @@ shared or connected credential that the sync writes into the namespace's mirror.
 for every read path: search, fetch and listing. A copy's list is as old as the source's
 last listing. Once that is older than the age, the read asks the source whether the caller
 may still open the item, through the same live re-read as `recheck_permissions`, within
-the read's deadline. It asks in one call, once it has closed its reads of the mirror.
-Search and listing never ask about a copy they would leave out for the caller anyway, such
-as an org-wide copy its source does not show in search. A search asks about the copies
-each of its legs keeps, up to the leg's pool, before the legs are fused into the page. A
-listing asks about its page and the one copy past it, which tells it whether a next page
-exists. A copy that can get no answer, in the cases listed below, is withheld without a
-read of its row or an ask, and a listing gives it no place on the page. When the source
-revokes copies of a full page or gives no answer for them, the listing reads on once
-below the page, for twice as many copies as the page lacks; a page that loses more than
-that ends short.
+`knowledge_live_search_timeout_s` and, inside a `search.query` section, before the section
+is cut. The wait is an upstream's, so the operation's own latency budget does not bound
+it. It asks in one call, once it has closed its reads of the mirror. Search and listing
+never ask about a copy they would leave out for the caller anyway, such as an org-wide
+copy its source does not show in search. A search asks about the copies each of its legs
+keeps, up to the leg's pool, before the legs are fused into the page. A listing asks about
+its page and the one copy past it, which tells it whether a next page exists. A copy that
+can get no answer, in the cases listed below, is withheld without a read of its row or an
+ask, and a listing gives it no place on the page. When the source revokes copies of a full
+page or gives no answer for them, the listing reads on once below the page, for twice as
+many copies as the page lacks. A page that loses more than that ends short at the last
+copy it read, and still carries a `next_cursor`: the next page reads on from there.
 
 - **Admitted.** The copy is served.
 - **Revoked.** The copy is left out and counted nowhere.
@@ -5284,10 +5286,10 @@ loom knowledge source update --namespace team --name handbook --recheck-after-s 
 Each recheck is one upstream call on the budget the source's sync draws on, so a short age
 on a large source spends that budget on reads, and a copy the budget cannot cover is
 withheld. The copy past a listing's page is asked about again by the request for the next
-page. A source assigned to a worker takes no
-recheck age: its copies are bounded by its own `permission_lag_bound_s`. While an upgrade
-is in progress, an age is refused with 503 `rollout_incomplete` until every replica runs
-the build that keeps it ([rolling upgrades](../architecture/rolling-upgrades.md)).
+page. A source assigned to a worker takes no recheck age: its copies are bounded by its
+own `permission_lag_bound_s`. While an upgrade is in progress, an age is refused with 503
+`rollout_incomplete` until every replica runs the build that keeps it
+([rolling upgrades](../architecture/rolling-upgrades.md)).
 
 ### Leaving tagged documents out of a list
 

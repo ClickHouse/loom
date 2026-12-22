@@ -1,15 +1,7 @@
 """Explicit checked mirror legs; ordinary stores do not widen their reads.
 
-A copy the stored list admits whose source's listing is older than the source's recheck
-age (`recheck_after_s`) is asked of its source before any read path serves it
-(`ReadPlan.confirm`), so search, fetch and listing agree: a copy the source no longer
-lets the reader open is left out uncounted, and one the source gives no answer for is
-withheld, and counted `recheck_unavailable` under an answer's coverage. A copy no source
-can answer for now is withheld with no row read and no ask (`ReadPlan.settle`), and a
-listing drops it before it takes a place on the page. A read that holds a stream asks
-about the copies it keeps once the stream is closed: search about each leg's pool,
-listing about its page and the copy past it. No read asks under the plan's lock. A
-recheck stores nothing: the copy's list moves only at its source's next listing."""
+A copy past its source's recheck age is asked of its source before any read serves it
+(`ReadPlan.confirm`), so search, fetch and listing agree."""
 
 from __future__ import annotations
 
@@ -82,10 +74,8 @@ Address = tuple[str, str]
 
 @dataclass(frozen=True)
 class RecheckAge:
-    """A bound source's recheck age, and what decides, before any upstream call, whether
-    its source can answer a live recheck of one of its copies (`fresh.verify`): its kind,
-    whose reader names the addresses it re-reads, and for a connected account its owner,
-    the one reader whose own session reads it."""
+    """A source's recheck age, with the kind and connected owner that decide whether a
+    live recheck can answer."""
 
     seconds: int
     kind: str
@@ -198,9 +188,7 @@ class ReadPlan:
     # The (mirror, source id) of each bound source whose writer classes its lists, a
     # worker's: an `anyone` entry stored with no class is read as shared by link.
     classified: frozenset[tuple[str, str]] = frozenset()
-    # The (mirror, source id) of each bound source whose admins set a recheck age, to it:
-    # a copy whose source's listing is older is asked of its source before it is served
-    # (`confirm`).
+    # The recheck age of each bound source that sets one, by (mirror, source id) (`confirm`).
     recheck_ages: dict[tuple[str, str], RecheckAge] = field(default_factory=dict)
     marked: bool = False
     unread: bool = False
@@ -362,9 +350,8 @@ class ReadPlan:
         self, candidates: list[dict[str, Any]], *, chunks: bool = False, live: bool = True
     ) -> list[Admitted]:
         """Check a bounded batch; any candidate read failure invalidates the whole plan.
-        `live` asks the sources of the admitted copies past their recheck age (`confirm`)
-        once the lock is released. A read that holds a stream passes False, as does a
-        discovery read that filters what it shows, and confirms the copies it keeps."""
+        `live` confirms the admitted copies once the lock is released; a read that holds a
+        stream or filters what it shows passes False and confirms the copies it keeps."""
         async with self._checking:
             # Serialize shared evidence so an older refresh cannot overwrite a newer check.
             if self.failed or self.unread or not self.sources or not candidates:
@@ -552,11 +539,9 @@ class ReadPlan:
     async def _past_age(
         self, items: list[Admitted]
     ) -> tuple[dict[Address, Admitted], set[Address]]:
-        """Of `items`, the copies whose source's listing is older than the source's recheck
-        age: those its source can answer for, by address, and the addresses of those it
-        cannot answer for now (`_answers`). Only the sync writes the copies of a source with
-        an age, and a list it read carries no time of its own (`AccessList.checked_at`): the
-        listing is its evidence."""
+        """Of `items`, the copies past their source's recheck age: those its source can
+        answer for, by address, and the addresses of the rest. A synced copy's list carries
+        no time of its own, so its age is its source's last listing start."""
         at, asks = now(), permission_recheck.asks(self._auth)
         answered: dict[Address, Admitted] = {}
         unanswered: set[Address] = set()
@@ -573,9 +558,8 @@ class ReadPlan:
         return answered, unanswered
 
     async def _answers(self, age: RecheckAge, uri: str) -> bool:
-        """Whether the source of the copy at `uri` can answer a live recheck for the plan's
-        caller, as `fresh.verify` decides before any upstream call: its kind's reader
-        re-reads the address, and a connected account's copy is asked by its owner alone."""
+        """Whether `fresh.verify` can answer for the copy at `uri` for the plan's caller:
+        its kind's reader re-reads the address, and a connected account's only its owner."""
         from server.knowledge.app import read_item
 
         entry = read_item.reader_for(age.kind)
@@ -587,12 +571,8 @@ class ReadPlan:
         return bool(own) and own == age.owner
 
     async def settle(self, items: list[Admitted]) -> list[Admitted]:
-        """`items`, copies `check` admitted, less those past their source's recheck age that
-        no source can answer for now, withheld and counted `recheck_unavailable` with no row
-        read and no ask: every one under a bound audience (`permission_recheck.asks`), one
-        whose kind's reader does not re-read its address, and a connected account's but for
-        its owner. A listing settles the copies it would place on its page before it places
-        them, so one no source answers for takes no place there."""
+        """`items` less the copies past their age that no source can answer for now,
+        withheld and counted `recheck_unavailable` with no row read and no ask."""
         if not self.recheck_ages:
             return items
         _, unanswered = await self._past_age(items)
@@ -602,16 +582,9 @@ class ReadPlan:
         return [item for item in items if _address(item) not in unanswered]
 
     async def confirm(self, admitted: list[Admitted]) -> list[Admitted]:
-        """`admitted`, copies `check` admitted, less those past their source's recheck age
-        that the source does not let the reader open: one it denies is left out uncounted,
-        and one it gives no answer for is withheld and counted `recheck_unavailable`, unasked
-        when no source can answer for it now (`settle`), or after an upstream failure, the
-        deadline or a row gone since. A discovery read passes only the copies it may show
-        (`discoverable`), so no count covers a copy it leaves out unasked. The rest are asked
-        in one call, each address once per plan and once per request and reader
-        (`permission_recheck.recheck`), so a later check or render of the same request
-        reuses the answer. A failed row read fails the plan closed, as one of `check`
-        does."""
+        """`admitted` less the copies past their age the source does not admit now: a
+        denied one is left out uncounted, one with no answer withheld as
+        `recheck_unavailable`. Each address is asked once per plan, in one call."""
         if self.failed or self.unread:
             return []
         if not self.recheck_ages:
@@ -629,17 +602,20 @@ class ReadPlan:
                 self.failed = True
                 return []
             found = [address for address in ask if address in rows]
-            # Private work: no metric counts a copy's recheck.
-            with private_work():
-                answers = await permission_recheck.recheck(
-                    self.org,
-                    [(answered[address].namespace, rows[address]) for address in found],
-                    auth=self._auth,
-                    deadline=permission_recheck.deadline(),
-                )
-            # A copy whose row is gone since it was admitted has no answer either.
+            # A copy whose row is gone since it was admitted has no answer.
             gone: RecheckOutcome = "unavailable"
-            self._rechecks |= dict.fromkeys(ask, gone) | dict(zip(found, answers, strict=True))
+            self._rechecks |= dict.fromkeys(ask, gone)
+            if found:
+                # Private work: no metric counts a copy's recheck. The request's budget
+                # does not bound it: the upstream's wait is a provider wait.
+                with private_work():
+                    answers = await permission_recheck.recheck(
+                        self.org,
+                        [(answered[address].namespace, rows[address]) for address in found],
+                        auth=self._auth,
+                        deadline=permission_recheck.deadline(),
+                    )
+                self._rechecks.update(zip(found, answers, strict=True))
         held = unanswered | {a for a in answered if self._rechecks[a] == "unavailable"}
         if held:
             coverage_tally.add_withheld("recheck_unavailable", held)
@@ -897,9 +873,8 @@ def opts_in(row: dict[str, Any]) -> bool:
 
 
 def recheck_age(row: dict[str, Any]) -> RecheckAge | None:
-    """An `active_sources` row's recheck age, None for none: a worker's row takes none,
-    whatever its stored options hold. Its kind is the row's, read as the registry reads
-    it: `source_kind`, else the legacy `kind`."""
+    """An `active_sources` row's recheck age; None when off and for a worker's row,
+    whatever its options hold. Its kind is `source_kind`, else the legacy `kind`."""
     mode = row.get("credential_mode")
     seconds = int(row.get("recheck_after_s") or 0)
     if mode == "worker" or seconds <= 0:

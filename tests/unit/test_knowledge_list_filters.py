@@ -183,7 +183,7 @@ def mirror(monkeypatch: pytest.MonkeyPatch) -> tuple[Any, Any]:
 
 async def _selected(plan: Any, **fields: Any) -> list[str]:
     input = KnowledgeListInput(org="acme", namespace="team", **fields)
-    items = await source_listing.select(plan, input, None, namespaces=["team"])
+    items, _ = await source_listing.select(plan, input, None, namespaces=["team"])
     return sorted(source_listing._family(item)[1] for item in items)
 
 
@@ -217,7 +217,7 @@ async def test_covered_keeps_a_copy_before_the_page_is_cut(mirror: tuple[Any, An
     for uri in ("adr/001", "notes/a", "notes/b"):
         add(uri, SINCE)
     input = KnowledgeListInput(org="acme", namespace="team", limit=1)
-    items = await source_listing.select(
+    items, _ = await source_listing.select(
         plan,
         input,
         None,
