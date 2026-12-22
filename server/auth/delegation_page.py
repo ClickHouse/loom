@@ -545,6 +545,27 @@ async def _approve_renewal(
     )
 
 
+async def _deny(tid: str, link: consent.LinkState, rid: str, shown: str) -> Response:
+    """Deny what the ticket's page showed (`consent.deny`), which records nothing, then
+    send the browser back with `access_denied`, or say nothing changed when a renewal link
+    carries no return URL."""
+    try:
+        denied = await consent.deny(link)
+    except consent.LinkSpent:
+        return _used(shown)
+    except consent.BotNotConsented:
+        return _bot_gone(shown)
+    except LoomServerError as e:
+        return _failed(e, rid, shown, _not_sent)
+    await _take(tid)
+    metrics.record_delegation(outcome="denied")
+    if not denied:  # a renewal link that carries no return URL
+        return _said(
+            "Nothing changed", "The bot keeps its consent until it ends.", 200, shown=shown
+        )
+    return RedirectResponse(denied, 303)
+
+
 @router.post(f"{PATH}/decide")
 async def decide(request: Request) -> Response:
     """Approve or deny what the ticket's page showed. Approve records the consent through
@@ -567,21 +588,7 @@ async def decide(request: Request) -> Response:
     if isinstance(link, Response):
         return link
     if f.get("decision") != "approve":
-        try:
-            denied = await consent.deny(link)
-        except consent.LinkSpent:
-            return _used(shown)
-        except consent.BotNotConsented:
-            return _bot_gone(shown)
-        except LoomServerError as e:
-            return _failed(e, rid, shown, _not_sent)
-        await _take(tid)
-        metrics.record_delegation(outcome="denied")
-        if not denied:  # a renewal link that carries no return URL
-            return _said(
-                "Nothing changed", "The bot keeps its consent until it ends.", 200, shown=shown
-            )
-        return RedirectResponse(denied, 303)
+        return await _deny(tid, link, rid, shown)
     sign_in = ticket.get("sign_in") or {}
     try:
         changed = bool(org_connections.Via.from_pending(sign_in).connection_id) and (

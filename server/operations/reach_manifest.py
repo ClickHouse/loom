@@ -455,6 +455,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     ),
     "delegation.revoke": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "entity.decide": (
