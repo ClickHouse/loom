@@ -32,6 +32,7 @@
 -- Counts: 295 tables + 8 views + 29 materialized views.
 -- Counts: 297 tables + 8 views + 29 materialized views.
 -- Counts: 299 tables + 8 views + 29 materialized views.
+-- Counts: 300 tables + 8 views + 29 materialized views.
 
 CREATE DATABASE IF NOT EXISTS `loom`;
 CREATE DATABASE IF NOT EXISTS `loom_telemetry`;
@@ -52,6 +53,7 @@ CREATE DATABASE IF NOT EXISTS `loom_telemetry`;
 -- Tables (295)
 -- Tables (297)
 -- Tables (299)
+-- Tables (300)
 -- ======================================================================
 
 -- loom.acl_versions
@@ -3793,6 +3795,31 @@ ORDER BY (seen_at, process)
 TTL toDateTime(seen_at) + toIntervalDay(1)
 SETTINGS non_replicated_deduplication_window = 1000, index_granularity = 8192;
 
+-- loom.knowledge_catalog_index
+CREATE TABLE IF NOT EXISTS loom.knowledge_catalog_index
+(
+    `org` LowCardinality(String),
+    `namespace` LowCardinality(String),
+    `card_type` LowCardinality(String),
+    `card_key` String,
+    `name` String DEFAULT '',
+    `agent` LowCardinality(String) DEFAULT '-',
+    `user_id` String DEFAULT '-',
+    `session_id` String DEFAULT '-',
+    `source_id` String DEFAULT '',
+    `item_key` String DEFAULT '',
+    `line` String DEFAULT '',
+    `line_sha256` String DEFAULT '',
+    `model` LowCardinality(String) DEFAULT '',
+    `embedding` Array(BFloat16) CODEC(NONE),
+    `removed` Bool DEFAULT false,
+    `written_at` DateTime64(3, 'UTC') DEFAULT now64(3),
+    `version` UInt64 DEFAULT toUInt64(toUnixTimestamp64Nano(now64(9)))
+)
+ENGINE = ReplacingMergeTree(version)
+ORDER BY (org, namespace, card_type, card_key)
+SETTINGS index_granularity = 256, non_replicated_deduplication_window = 1000;
+
 -- loom.knowledge_gaps
 CREATE TABLE IF NOT EXISTS loom.knowledge_gaps
 (
@@ -4101,7 +4128,8 @@ CREATE TABLE IF NOT EXISTS loom.knowledge_source_cards
     `preferred_sources` Array(String) DEFAULT [],
     `mode_choices` String DEFAULT '{}',
     `lag_bounds` String DEFAULT '{}',
-    `terms_override` String DEFAULT ''
+    `terms_override` String DEFAULT '',
+    `deletion_lag_action` LowCardinality(String) DEFAULT 'flag'
 )
 ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, namespace, card_key, source_id)
