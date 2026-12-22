@@ -90,7 +90,9 @@ async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> s
     """List every file of a mirrored source, bring every stored copy's list up to date,
     then write its new and changed files and retire the gone ones. `state` is the
     namespace row, which holds only the source's sync request; the turn's own state is
-    under the mirror (`sync.mirror_state`)."""
+    under the mirror (`sync.mirror_state`). A rolling source's due copies are derived
+    again as the listing reaches them (`sync.rolling_turn`), and the versions below each
+    address the turn wrote are purged (`sync.purging`)."""
     asked = json_object(state.get("detail", ""))
     known = await mirrors.live_mirror(src.org, src.namespace)
     detail = await own_state(src, known, asked)
@@ -111,9 +113,11 @@ async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> s
         sync.start_waits(result, detail)
     result.mirror = mirror
     src = dataclasses.replace(src, mirror=mirror)
+    await sync.rolling_turn(src, detail, run, result)
     async with private_sync.mirror_costs(src.org, mirror, sync.WORKER, source_id=src.source_id):
         set_worker_identity(sync.WORKER, org=src.org, namespace=mirror)
-        await _in_mirror(src, opened, detail, started, run, result)
+        async with sync.purging(src, result):
+            await _in_mirror(src, opened, detail, started, run, result)
     return result
 
 

@@ -13407,6 +13407,33 @@ in ClickHouse as before.
      `tests/unit/test_sdk_assistant_client.py` check that an answer from an older server
      reads as empty and null, and the mixed-version gate does not check this rule.
 
+610. **Rolling Drive sources** (`328_gdrive_rolling_gate.sql`, no statement;
+     `sources.GDRIVE_ROLLING_MIGRATION`). N keeps every Drive source's copies under a
+     rolling window ([rolling sources](source-governance.md#rolling-sources)). From N's
+     deploy, with no gate, N mines no Drive source (`sources.mines`),
+     `loom decisions extract` refuses a copy of one, N's writes of a Drive copy stamp
+     `source_terms: rolling` and `derived_at` and reuse no stored vector, a
+     `memory.ask` over a Drive passage skips the LLM response cache and stores no
+     precedent, the curator drafts nothing from a Drive copy, and N reads the removal
+     cause `rolling_expired`. Each is safe beside N-1: N-1 mines a Drive source N stopped
+     mining, which N's next turn does not undo, and N-1 ignores the two metadata keys.
+     What moves the clock or deletes waits for `machines.fleet_at` on the migration,
+     read once a sync pass: a source's `rolling_since`, the re-derivation of due copies
+     and the purge of the versions below them. Until then
+     `kind_options.rolling_days` and `rolling_rederive` answer 503 `OVERLOADED`
+     (`reason: "rollout_incomplete"`) and write nothing. No build writes the cause
+     before the same gate, so every live process reads it once one does. The purge
+     queue `rolling_purge_below` is a sync-state map; under the Postgres authority its
+     entries are rows of `loom.cursor_entries`, which N-1 never reads once the gate has
+     passed. **Named break:** from N's deploy no Drive source is mined (N-1 still mines
+     during the rollout), and past the gate every existing Drive source's `rolling(28)`
+     window starts its clock: the copies derived before `rolling_since` are derived again
+     over the window's first days, each embedded again and charged as any sync write. A
+     rollback leaves the stamps and the state keys, which N-1 ignores; a copy N purged
+     below its head is not restored.
+     `tests/unit/test_knowledge_source_gdrive_gate.py` checks the gate; the mixed-version
+     gate does not check this rule.
+
 610. **A person's consent to a bot reading as them** (`328_delegation_consents.sql`;
      `consent.DELEGATION_CONSENTS_MIGRATION`): the migration adds
      `loom.delegation_consents`, which no earlier build reads or writes. N answers

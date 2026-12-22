@@ -77,7 +77,9 @@ DETAIL: Final[dict[str, str]] = {
     ),
     vi.SKIP_FILTERED: (
         "A source of this namespace has not been verified within the withhold bound, or "
-        "its state could not be read. Searches use brute force until its worker verifies it."
+        "its state could not be read, or a source set to withhold is past its deletion "
+        "bound. Searches use brute force until its worker verifies it, or until a full "
+        "listing brings the deletion clock within its bound."
     ),
     vi.SKIP_UNVERIFIED: (
         "The index has not been verified in the last ten minutes. Searches use brute "

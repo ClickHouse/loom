@@ -66,6 +66,7 @@ CAUSE_WORDS: Final[Mapping[str, str]] = MappingProxyType(
         "held_purge": "held value purged",
         "credential_revoked": "credential revoked",
         "source_removed": "source removed",
+        "rolling_expired": "rolling window expired",
         "source_retired": "source retired",
         "store_retired": "gone from {store}",
         "copy_expired": "copy expired",
@@ -96,6 +97,7 @@ CAUSE_BY: Final[Mapping[str, str]] = MappingProxyType(
         "held_purge": "by the purge of a held value",
         "credential_revoked": "after its credential was revoked",
         "source_removed": "with its source",
+        "rolling_expired": "at the end of its source's rolling window",
     }
 )
 

@@ -2373,12 +2373,20 @@ links), each citation drawn as a number by where it first appears, as the search
 numbers it, then its **Sources**, one row per citation as the server checked it, led by the
 same number, which in the text links to its row once the check ends, named as the reader
 knows it (a memory by its key, with its kind and version in the row's tooltip), a memory
-or document citation found in Loom opening where the dashboard shows it (named, and opening
-nothing, while the conversation is about another namespace than the header's), a help citation
-found in the build's docs linking its section on the docs site, and any citation not found
-reading "not confirmed" with why, and a label for the answer's
+found in Loom opening in the drawer (named, and opening nothing, while the conversation is
+about another namespace than the header's), a document found in Loom named by its title and
+any section it cites ("Refund policy § Refunds"), then its date's month and year ("Mar 2026";
+the tooltip says whether it was created or last changed then), linking to its page at its
+source in a new tab when it has an https link, else to the document in the Library (in
+place for the header's namespace, otherwise loading the Library on the namespace it was read
+in), a help citation found in the build's
+docs linking its section on the docs site, and any citation not found reading "not
+confirmed" with why, linking nowhere, and a label for the answer's
 [support](../architecture/assistant.md#support), none on an answer that makes no claim,
-such as a greeting or an abstention. While it answers, its working line names the latest call
+such as a greeting or an abstention. An abstention lists, before any sources, what it
+searched ("Searched: Wiki; all sources") and each part it did not search, with its state and
+any reason ("Not searched: conversations (cut off: ran out of time)"), by
+[one rule](../architecture/assistant.md#what-an-abstention-lists). While it answers, its working line names the latest call
 it made ("Read the audit"), or "Answering…" before the first; a call that failed or was refused
 reads "Couldn't read …", muted. Under the finished answer the disclosure **What it read (n)**
 lists every call (see [steps](../architecture/assistant.md#steps)). **Stop** ends an answer;

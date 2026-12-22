@@ -132,6 +132,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "modes": "contract",
         "lag_bounds": "contract",
         "terms": "contract",
+        "deletion_lag_action": "contract",
     },
     # A guarded write answers `outcome`; a guarded bulk add answers `outcomes`. A bulk add
     # that reads `derived_from` answers `sources_linked`, one that reads `replaces`
@@ -236,6 +237,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "modes": "contract",
         "lag_bounds": "contract",
         "terms": "contract",
+        "deletion_lag_action": "contract",
     },
     "knowledge.source.worker_assign_preview": {
         "access": "",
@@ -244,6 +246,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "modes": "",
         "lag_bounds": "",
         "terms": "",
+        "deletion_lag_action": "",
     },
     "knowledge.synthesize": {"include_hidden": "", "include_turns": ""},
     # A server that confirms answers `confirm_results`; one that protects, `protected`.

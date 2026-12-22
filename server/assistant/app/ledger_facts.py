@@ -32,11 +32,16 @@ class AnswerFacts(TypedDict, total=False):
 
 def facts(state: State | None, **answer: Unpack[AnswerFacts]) -> dict[str, str]:
     """The ledger facts of an answer whose agent state is `state` (None for a request
-    that ran none) and which reported `answer`: with `searched`, `searched_count`, how many
-    distinct sets of search filters it used, and with a coverage block, `coverage_complete`
-    and `coverage_legs` as a search's own row has them (`event_args.coverage_columns`):
-    leg states and reasons, never a source's name."""
+    that ran none) and which reported `answer`: with the state, `cache_read_tokens` and
+    `cache_write_tokens`, the prompt tokens its model turns read from and wrote to the
+    provider's cache; with `searched`, `searched_count`, how many distinct sets of search
+    filters it used; and with a coverage block, `coverage_complete` and `coverage_legs` as
+    a search's own row has them (`event_args.coverage_columns`): leg states and reasons,
+    never a source's name."""
     out: dict[str, str] = {}
+    if state is not None:
+        out["cache_read_tokens"] = str(state.cache_read_tokens)
+        out["cache_write_tokens"] = str(state.cache_write_tokens)
     if (searched := answer.get("searched")) is not None:
         out["searched_count"] = str(len(searched))
     if (coverage := answer.get("coverage")) is not None:

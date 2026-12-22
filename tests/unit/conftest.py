@@ -1727,12 +1727,15 @@ def _no_registry_rows(request: pytest.FixtureRequest) -> Iterator[None]:
 def _no_assigned_sources(request: pytest.FixtureRequest) -> Iterator[None]:
     """A statement that reads documents or chunks first reads its namespaces' assigned
     sources, their stamps and the switches still retiring copies there
-    (`copy_freshness.stamps`), which a process keeps. Unit fakes answer statements by
-    shape, so the read answers no source unless a test is marked `copy_stamps`, and no
-    test sees the stamps another kept."""
+    (`copy_freshness.stamps`), and the cards of its native sources set to withhold
+    (`copy_freshness._native`), which a process keeps. Unit fakes answer statements by
+    shape, so the stamps read answers no source unless a test is marked `copy_stamps`,
+    the card read answers no card unless a test is marked `withhold_cards`, and no test
+    sees what another kept."""
     from server.knowledge.app import copy_freshness
 
     before = copy_freshness.store.assigned_in, copy_freshness.retirements.switched_in
+    cards = copy_freshness.catalog_store.withholding_cards
     if not request.node.get_closest_marker("copy_stamps"):
 
         async def _none(org: str, namespaces: list[str], **_k: object) -> list[object]:
@@ -1743,10 +1746,17 @@ def _no_assigned_sources(request: pytest.FixtureRequest) -> Iterator[None]:
 
         copy_freshness.store.assigned_in = _none  # type: ignore[assignment]
         copy_freshness.retirements.switched_in = _no_switch  # type: ignore[assignment]
+    if not request.node.get_closest_marker("withhold_cards"):
+
+        async def _no_cards(org: str, namespaces: list[str], **_k: object) -> list[object]:
+            return []
+
+        copy_freshness.catalog_store.withholding_cards = _no_cards  # type: ignore[assignment]
     copy_freshness.reset()
     yield
     copy_freshness.reset()
     copy_freshness.store.assigned_in, copy_freshness.retirements.switched_in = before
+    copy_freshness.catalog_store.withholding_cards = cards
 
 
 @pytest.fixture(autouse=True)

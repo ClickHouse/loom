@@ -624,8 +624,8 @@ def _id(ranked: dict[str, Any]) -> _Id:
 def _narrowed(q: search.HybridSearchQuery, held: copy_freshness.Withheld) -> bool:
     """Whether the request's WHERE over loom.chunks holds a term beside its scope's,
     `shared_only`'s and `hidden = 0`, which the postings carry: a filter of the request,
-    whichever `search._filters` renders, or the copies of a source that are withheld
-    (`held`)."""
+    whichever `search._filters` renders, or the documents a read withholds (`held`): a
+    source's copies, or a native source's documents past its deletion bound."""
     filters, _ = search._filters(dataclasses.replace(q, shared_only=False))
     return bool(filters) or bool(held)
 
@@ -671,7 +671,7 @@ async def _postings_page(
     page's last hit are counted, as the text ranking counts its own. A ranking that
     fails stops that count; a count that fails leaves the page served."""
     reads = await _postings_reads(q, ch, pruned)
-    if not reads.held or not coverage_tally.counting():
+    if not reads.held.holds_copies or not coverage_tally.counting():
         return await _ranked_postings(reads)
     beside: tuple[Awaitable[Any], ...] = (_ranked_postings(reads), _held_rows(reads))
     page: LexicalPage

@@ -579,7 +579,7 @@ async function answer(
           if (controller === mine) keptBack = null;
           update((t) => ({ answer: t.answer + text }));
         },
-        onCitations: (citations, landed, unknownNames, read) => {
+        onCitations: (citations, landed, unknownNames, read, scope) => {
           support = landed;
           allFound = landed === "supported" && citations.every((c) => c.verified);
           labelled = supportLabel(landed, citations, unknownNames)?.text ?? "";
@@ -590,6 +590,7 @@ async function answer(
             citations,
             support: landed,
             unknownNames,
+            scope,
             ...(read.listed ? { steps: read.steps, stepsCut: read.cut } : {}),
           }));
         },

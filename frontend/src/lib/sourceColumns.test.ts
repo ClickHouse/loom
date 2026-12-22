@@ -38,6 +38,7 @@ function contract(rung: string | RungView, sets = 1): ContractView {
     terms: { storage: "allowed", bounded_days: null, note: "" },
     credential_mode: "service",
     data_sets: Array.from({ length: sets }, (_, i) => ({ name: `set${i}`, mode })),
+    deletion_lag_action: "flag",
     qualification: null,
   };
 }

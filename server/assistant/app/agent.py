@@ -11,7 +11,7 @@ from collections.abc import AsyncGenerator, AsyncIterator
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
-from server.assistant.app import service
+from server.assistant.app import prompt_cache, service
 from server.assistant.app.search_results import documents
 from server.assistant.app.tools import Receipt, Tools
 from server.assistant.domain import context
@@ -32,6 +32,10 @@ class State:
     receipts: list[Receipt] = field(default_factory=list)
     input_tokens: int = 0
     output_tokens: int = 0
+    # Input tokens the provider read from its prompt cache, and wrote to it (both
+    # lifetimes), over the answer's model turns.
+    cache_read_tokens: int = 0
+    cache_write_tokens: int = 0
     spent: float = 0.0
     turns: int = 0
     # The (org, namespace) pairs beyond the answer's own whose text its receipts hold:
@@ -109,6 +113,8 @@ def _account(
     )
     state.input_tokens += usage.total_input
     state.output_tokens += usage.output
+    state.cache_read_tokens += usage.cache_read
+    state.cache_write_tokens += usage.cache_write_5m + usage.cache_write_1h
     state.spent += cost_accumulator.turn_cost_usd(
         model,
         input_tokens=usage.input,
@@ -327,13 +333,24 @@ async def run(
     # so a live change of provider or model applies from the next answer.
     definition = service.current_definition()
     sends_search_results = definition.provider in models.SEARCH_RESULT_PROVIDERS
+    # The prefix every answer shares, which the provider caches: the tools, then the system
+    # block of instructions alone. What differs per caller or question follows it, so the
+    # asker line opens the question.
+    asked = history[-1]
     messages: list[dict[str, Any]] = [
-        {"role": "system", "content": definition.instructions + "\nCaller context: " + asker},
-        *history,
+        {"role": "system", "content": definition.instructions},
+        *history[:-1],
+        {**asked, "content": f"Caller context: {asker}\n\n{asked['content']}"},
     ]
     plan = context.initial([m["content"] for m in history if m["role"] == "user"])
-    descriptors = tools.descriptors(context.relevant({op for op, _ in plan}))
+    # Built once and sent unchanged on every turn: the same tools in the same order.
+    descriptors = tools.descriptors(context.ROSTER)
     offered = {t["function"]["name"] for t in descriptors}
+    digest = prompt_cache.prefix_digest(
+        f"{definition.provider}:{definition.model}", descriptors, definition.instructions
+    )
+    # The marker a route that takes markers puts on the prefix, None with caching off.
+    marker = models.cache_marker(definition.model)
     call_ids = {f"host-context-{index}" for index in range(len(plan))}
     # Host-owned retrieval happens before the first model request. No model must
     # choose to load context, and no secondary model is invoked to make the plan.
@@ -353,13 +370,22 @@ async def run(
             origin=receipt.origin,
             duration_ms=receipt.duration_ms,
         )
-    for _ in range(settings.assistant_max_steps):
+    for step in range(settings.assistant_max_steps):
         turn = models.Turn()
-        async with contextlib.aclosing(
-            _model(state, messages, descriptors, turn, definition)
-        ) as output:
-            async for frame in output:
-                yield frame
+        # The first model call writes the prefix or waits for the answer writing it; the
+        # host's reads above never wait.
+        gate = (
+            prompt_cache.turn(digest, prompt_cache.lifetime_s(definition.provider, marker))
+            if step == 0 and marker is not None
+            else contextlib.nullcontext(None)
+        )
+        async with gate as started:
+            turn.on_stream = started
+            async with contextlib.aclosing(
+                _model(state, messages, descriptors, turn, definition)
+            ) as output:
+                async for frame in output:
+                    yield frame
         if not turn.calls:
             yield _event(
                 "chat.completion.chunk",
