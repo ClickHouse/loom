@@ -4,10 +4,16 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from importlib import resources
+from typing import Any
 
+import httpx
 import pytest
 import yaml
+from adapters.second import SecondPlatform
 from loom_chat_app import inventory
+from loom_chat_app.adapters.base import Target
+from loom_chat_app.adapters.slack import SlackAdapter
+from loom_chat_app.adapters.slack.calls import WebApi
 from loom_chat_app.adapters.testing import MemoryPlatform
 from loom_chat_app.inventory import InventoryError
 from loom_chat_app.renderer import ir
@@ -107,15 +113,18 @@ def test_an_unknown_entry_or_a_missing_var_is_refused() -> None:
         inventory.render(MemoryPlatform(), "lost_answer", {"answer": "x"})
 
 
+ANSWER = {"answer": "Deploys freeze on Fridays [1].", "omitted": "", "sources": "[1] Calendar"}
+
+
 def test_render_seals_the_payload_the_adapter_returned() -> None:
     adapter = Recording()
-    rendered = inventory.render(adapter, "answer", {"answer": "Deploys freeze on Fridays."})
+    rendered = inventory.render(adapter, "answer", ANSWER)
     [(doc, payload)] = adapter.rendered
     assert doc == ir.Document(
         "answer",
         "thread",
-        (ir.Markdown("Deploys freeze on Fridays."),),
-        {"answer": "Deploys freeze on Fridays."},
+        (ir.Markdown("Deploys freeze on Fridays [1]."), ir.Text(""), ir.Context("[1] Calendar")),
+        ANSWER,
     )
     assert isinstance(rendered, ir.Rendered)
     assert (rendered.body, rendered.text, rendered.omitted) == (
@@ -124,3 +133,49 @@ def test_render_seals_the_payload_the_adapter_returned() -> None:
         payload.omitted,
     )
     assert (rendered.entry, rendered.place, rendered.vars) == (doc.entry, doc.place, doc.vars)
+
+
+def _adapters() -> list[Any]:
+    client = httpx.AsyncClient(transport=httpx.MockTransport(lambda r: httpx.Response(500)))
+    return [MemoryPlatform(), SecondPlatform(), SlackAdapter(WebApi("b", "a", client=client))]
+
+
+@pytest.mark.parametrize("platform", _adapters(), ids=lambda a: str(a.name))
+def test_every_entry_renders_its_example_as_its_preview_shows_it(platform: Any) -> None:
+    for entry in inventory.load().values():
+        rendered = inventory.render(platform, entry.id, entry.example)
+        assert isinstance(platform.render(inventory.document(entry.id, entry.example)), ir.Payload)
+        assert inventory.preview(platform.name, entry.id) == dict(rendered.body)
+
+
+def test_a_preview_takes_vars_in_place_of_the_example_and_refuses_unknown_ones() -> None:
+    shown = inventory.preview("testing", "unmapped", {"help": ""})
+    assert shown == {"text": "I can't tell who you are, so I can't answer."}
+    with pytest.raises(InventoryError, match="has no var colour"):
+        inventory.preview("testing", "unmapped", {"colour": "red"})
+
+
+@pytest.mark.parametrize(
+    ("pointer", "text"),
+    [
+        ("#help", "I can't tell who you are, so I can't answer. For help: #help."),
+        ("", "I can't tell who you are, so I can't answer."),
+    ],
+)
+def test_the_unmapped_note_names_the_help_pointer_only_when_set(pointer: str, text: str) -> None:
+    rendered = inventory.render(
+        MemoryPlatform(), "unmapped", {"help": inventory.help_text(pointer)}
+    )
+    assert (rendered.text, rendered.place) == (text, "private")
+
+
+@pytest.mark.parametrize("platform", _adapters(), ids=lambda a: str(a.name))
+async def test_a_post_of_an_entry_the_inventory_lacks_is_refused(
+    platform: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    stray = inventory.parse(ENTRY)["greeting"]
+    monkeypatch.setattr(inventory, "_entry", lambda entry_id: stray)
+    payload = inventory.render(platform, "greeting", {"name": "Ada"})
+    metadata = {"type": "loom_answer", "run_id": "", "turn_id": "turn-1", "part": "note"}
+    with pytest.raises(TypeError):
+        await platform.post(Target("channel-1", ""), payload, metadata=metadata)

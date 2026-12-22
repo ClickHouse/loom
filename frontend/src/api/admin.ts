@@ -1623,10 +1623,13 @@ export interface ClickHouseFloor {
   admitted: boolean | null;
 }
 
-/** Mirrors `SettingsListOutput`. `clickhouse` is absent from a server that does not report it. */
+/** Mirrors `SettingsListOutput`. `clickhouse` and `notices` are absent from a server that
+ *  does not report them. */
 export interface SettingsList {
   settings: SettingRow[];
   clickhouse?: ClickHouseFloor | null;
+  /** What holds for a value in force, by setting, whoever set it. */
+  notices?: SettingWarning[];
 }
 
 /** POST /v1/admin/settings.list — every setting's value in force on the replica that answers. */
@@ -1643,9 +1646,10 @@ export interface SettingWarningSource {
   gap_seconds: number;
 }
 
-/** Mirrors `SettingWarning`: what a stored change means for sources already there. */
+/** Mirrors `SettingWarning`: what a stored change means, or what holds while a value is in force. */
 export interface SettingWarning {
-  /** bound_shorter_than_turns · interval_reaches_bound · advice_unavailable. */
+  /** bound_shorter_than_turns · interval_reaches_bound · advice_unavailable ·
+   *  receipts_refused_while_replica_down · fleet_not_ready. */
   code: string;
   setting: string;
   previous?: unknown;
@@ -1654,6 +1658,8 @@ export interface SettingWarning {
   sources?: SettingWarningSource[];
   /** Sources outside the bound beyond the ones named. */
   more?: number;
+  /** The server's sentence for the warning; empty or absent where the code says it. */
+  text?: string;
 }
 
 /** A stored change: the setting's row after it (null after the reset of a setting the

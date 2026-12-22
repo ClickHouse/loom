@@ -187,6 +187,18 @@ def test_a_short_token_is_renewed_halfway(monkeypatch) -> None:
     assert login._expires_at - login._renew_at == pytest.approx(120, abs=2)
 
 
+@pytest.mark.parametrize(("renew_before_s", "renewed_at_s"), [(None, 3_300), (960, 2_640)])
+def test_an_hour_token_is_renewed_renew_before_s_before_it_runs_out(
+    token_endpoint, monkeypatch, renew_before_s: int | None, renewed_at_s: int
+) -> None:
+    monkeypatch.setenv("LOOM_WORKLOAD_TOKEN", "ci")
+    given = {} if renew_before_s is None else {"renew_before_s": renew_before_s}
+    login = machine.MachineLogin("https://loom.example", "deploy", **given)
+    issued = machine.time.time()
+    assert login.token() == "t1"
+    assert login._renew_at - issued == pytest.approx(renewed_at_s, abs=2)
+
+
 def test_the_cli_reads_a_bots_claims_before_its_first_request(token_endpoint, monkeypatch) -> None:
     monkeypatch.setenv("LOOM_WORKLOAD_TOKEN", "ci")
     login = machine.MachineLogin("https://loom.example", "deploy")

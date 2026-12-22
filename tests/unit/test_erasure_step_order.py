@@ -676,6 +676,8 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
         ),
     ),
     ("grants.revoke", ((D, "loom.namespace_grants"),)),
+    # No consent names the user: the step writes nothing.
+    ("delegation_consents.delete", _SILENT),
     ("stewardship.scrub", ((U, "loom.stewardship_events"),)),
     ("decision_reviews.scrub", ((U, "loom.decision_reviews"),)),
     ("verified_by.scrub", ((U, "loom.memory"), (U, "loom.memory_versions"))),
@@ -905,6 +907,8 @@ async def test_namespace_saga_trace(
         ("media_jobs.cut", _SILENT),
         _ARCHIVE_IMPORTS_NS,
         _push_delete(1 if scope_type == "namespace" else 2),
+        # No consent names the namespace: the step writes nothing.
+        ("delegation_consents.delete", _SILENT),
         (
             "query_history_sources.delete",
             (

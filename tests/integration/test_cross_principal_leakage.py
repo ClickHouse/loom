@@ -40,7 +40,7 @@ from typing import Any
 import httpx
 import pytest
 
-from tests.integration import _in_process, _knowledge_reports
+from tests.integration import _in_process, _knowledge_reports, _live_targets
 from tests.integration._eventually import (
     ACL_OPS,
     acl_change_adopted,
@@ -1829,7 +1829,7 @@ def test_a_document_set_by_the_canary_text_holds_no_document_of_namespace_a(
 
 
 @pytest.mark.lite_differs(_ANALYST_DIFFERS)
-def test_a_document_set_holds_a_mirrored_copy_only_for_a_reader_it_admits(
+async def test_a_document_set_holds_a_mirrored_copy_only_for_a_reader_it_admits(
     control_plane_url, mint_test_token
 ) -> None:
     """Fails when a document set holds, counts or reports a mirrored copy for a caller
@@ -1839,8 +1839,8 @@ def test_a_document_set_holds_a_mirrored_copy_only_for_a_reader_it_admits(
     mirror-only member under the address readers name, on a server that requires auth."""
     org, ns = unique_org("leak-doc-set-mirror"), f"team-{uuid.uuid4().hex[:6]}"
     nonce = _canary()
-    copy = asyncio.run(
-        _two_mirrored_copies(control_plane_url, org, ns, f"{nonce} minutes of the harbour board")
+    copy = await _two_mirrored_copies(
+        control_plane_url, org, ns, f"{nonce} minutes of the harbour board"
     )
     owner = mint_test_token(
         org=org,
@@ -7294,6 +7294,113 @@ def test_set_pr_decisions_needs_admin_on_the_trunk(
     kept = _post(base, admin, "code.repo.set_pr_decisions", {**body, "offers": True})
     assert kept.status_code == 200, kept.text[:200]
     assert (kept.json()["offers"], kept.json()["previous_offers"]) == (True, True)
+
+
+# ---- set_access_inheritance: a branch's trunk readers, asked by a caller without rights ----
+
+
+def test_set_access_inheritance_answers_a_caller_without_rights_as_an_unknown_namespace(
+    control_plane_url: str, mint_test_token
+) -> None:
+    """`code.repo.set_access` turning a restricted branch's trunk readers on, as a dry run
+    and as a confirm, answers an admin of another namespace of the org, a reader of the
+    trunk and an admin of another org with the body a namespace the org does not have
+    draws, the name aside. An org admin with a direct admin grant on the branch is shown
+    the preview (the positive control), and no call writes the branch's value."""
+    from server.code.app.index import repo_registry
+    from server.code.app.index.registry import insert_first_row
+    from server.code.domain import inheritance
+    from server.code.store.index import CodeRepo
+    from server.core.ch import get_client
+
+    tag = uuid.uuid4().hex[:8]
+    org, name = unique_org("leak-inherit"), f"acme/inherit-{tag}"
+    trunk, branch = f"code-inherit-{tag}", f"code-inherit-{tag}-1-0"
+    ghost = f"code-ghost-{tag}"
+    alice, bob = f"alice-{tag}@example.com", f"bob-{tag}@example.com"
+
+    async def register() -> None:
+        for namespace, ref, value in (
+            (trunk, "main", inheritance.UNDECIDED),
+            (branch, "release/1.0", inheritance.NO),
+        ):
+            await repo_registry.insert_entry(
+                org=org,
+                namespace=namespace,
+                repo=name,
+                git_remote=f"https://example.com/{name}.git",
+                branch=ref,
+                classification="restricted",
+                join_policy="approval",
+                github_token="",
+                path_prefixes=[],
+                exclude=[],
+                created_by="leakage-suite",
+                inherits_trunk_access=value,
+            )
+            await insert_first_row(
+                get_client(),
+                org=org,
+                namespace=namespace,
+                description=f"{name} @ {ref}",
+                restricted=True,
+                join_policy="approval",
+            )
+        await grant_rows(
+            get_client(),
+            [
+                _grant_row(org, trunk, alice, "admin", by=alice),
+                _grant_row(org, trunk, bob, "viewer", by=alice),
+                _grant_row(org, branch, alice, "admin", by=alice),
+            ],
+        )
+
+    async def stored() -> int:
+        row = await CodeRepo().code_repo_row(org, branch)
+        assert row is not None
+        return int(row["inherits_trunk_access"])
+
+    async def unregister() -> None:
+        for namespace in (trunk, branch):
+            await CodeRepo().deactivate_code_repo(org, namespace)
+
+    def call(token: str, namespace: str, **body: Any) -> httpx.Response:
+        payload = {"org": org, "namespace": namespace, "inherits_trunk_access": True, **body}
+        return _post(control_plane_url, token, "code.repo.set_access", payload)
+
+    _in_process.run(register)
+    registry_change_adopted(time.monotonic())
+    try:
+        admin = mint_test_token(
+            org=org, namespaces=[branch], roles=["admin", "org_admin"], subject=alice
+        )
+        shown = call(admin, branch, dry_run=True)
+        assert shown.status_code == 200, shown.text[:300]
+        assert shown.json()["preview"]["trunk"] == trunk, shown.text[:300]
+
+        strangers = {
+            "admin elsewhere": mint_test_token(
+                org=org, namespaces=[f"team-{tag}"], roles=["admin"], subject=f"sam-{tag}"
+            ),
+            "trunk reader": mint_test_token(
+                org=org, namespaces=[trunk], roles=["viewer"], subject=bob
+            ),
+            "other org": mint_test_token(
+                org=unique_org("leak-inherit-other"),
+                namespaces=["*"],
+                roles=["admin"],
+                subject=f"mallory-{tag}",
+            ),
+        }
+        for who, token in strangers.items():
+            for body in ({"dry_run": True}, {"preview_sha256": "0" * 64}):
+                hidden, unknown = call(token, branch, **body), call(token, ghost, **body)
+                assert hidden.status_code == unknown.status_code, (who, body, hidden.text[:300])
+                assert hidden.text.replace(branch, ghost) == unknown.text, (who, body)
+                assert trunk not in hidden.text, (who, body)
+        assert _in_process.run(stored) == inheritance.NO
+    finally:
+        _in_process.run(unregister)
 
 
 # ---- a vocabulary term's code refs: told only to the readers of their repository ----
@@ -15712,6 +15819,116 @@ async def test_knowledge_catalog_spend_out_of_reach_answers_as_missing(
         assert trace not in refused.text, trace
 
 
+# A live source's cases run the real router in this process (`served`) over a database and
+# users of their own on the test's ClickHouse (`live_targets`).
+live_targets, served, store = _live_targets.live_targets, _live_targets.served, _live_targets.store
+_LIVE_TARGETS_DIFFER = "creates ClickHouse users; chDB runs every statement as its one user"
+
+
+@pytest.mark.lite_differs(_LIVE_TARGETS_DIFFER)
+async def test_a_live_sources_cards_reach_no_reader_of_another_namespace(
+    served: Any, live_targets: _live_targets.LiveTargets, mint_test_token: Any
+) -> None:
+    """A viewer of another namespace names the live source's namespace in every read that
+    takes one: each is refused before it reads, or leaves the namespace out unnamed, so no
+    operation hit, schema card or `catalog://` address of the source reaches it. Its own
+    namespace's viewer finds each of them (the positive control)."""
+    from tests.integration.test_live_cards import CARD, NAME, NS, _approved, _card, _catalog, _get
+
+    org, _ = await _approved(served, mint_test_token, live_targets)
+    viewer = _live_targets.token(mint_test_token, org, NS, "viewer")
+    other = _live_targets.token(mint_test_token, org, "other", "viewer")
+    timings = _card(live_targets, "timings")
+    address = f"{NS}/{NAME}/errors_by_service"
+    hits = await _catalog(served, viewer, org, NS, "errors_by_service")
+    assert [h for h in hits if h["type"] == "operation" and h["name"] == address], hits
+    for uri in (timings, CARD):
+        assert (await _get(served, viewer, org, uri))["found"] is True, uri
+
+    for op, body in (
+        ("search.query", {"namespace": NS, "query": "errors_by_service"}),
+        ("knowledge.search", {"namespace": "other", "namespaces": [NS], "query": "latency_ms"}),
+        ("knowledge.get", {"namespace": NS, "source_uri": timings}),
+        ("knowledge.get", {"namespace": NS, "source_uri": CARD}),
+    ):
+        refused = await _live_targets.post(served, other, op, {"org": org, **body})
+        assert refused.status_code in (403, 404), (op, refused.text[:800])
+        assert "live-card:" not in refused.text and address not in refused.text, op
+    # The catalogue leaves out a namespace its reader cannot read, as one that does not
+    # exist: the source's card is not among the cards it lists.
+    theirs, absent = [
+        await _live_targets.post(
+            served,
+            other,
+            "knowledge.catalog",
+            {"org": org, "namespace": "other", "namespaces": [ns]},
+        )
+        for ns in (NS, "nobody")
+    ]
+    assert theirs.status_code == absent.status_code == 200, theirs.text[:800]
+    assert theirs.json() == absent.json() and "live-card:" not in theirs.text
+    # In the reader's own namespace, the addresses find nothing.
+    for uri in (timings, CARD):
+        assert (await _get(served, other, org, uri, ns="other"))["found"] is False
+
+
+@pytest.mark.lite_differs(_LIVE_TARGETS_DIFFER)
+async def test_a_live_operation_outside_the_readers_audience_is_no_hit(
+    served: Any, live_targets: _live_targets.LiveTargets, mint_test_token: Any
+) -> None:
+    """An operation only an admin may call is a hit for the admin and none for a viewer
+    of the same namespace, and the viewer's card does not list it."""
+    from tests.integration.test_live_cards import (
+        CARD,
+        NAME,
+        NS,
+        _added,
+        _approve,
+        _catalog,
+        _drained,
+        _get,
+    )
+    from tests.integration.test_live_registration_ready import _spec
+
+    org, admin = await _added(served, mint_test_token, live_targets)
+    await _drained()
+    raw = _spec(live_targets)
+    [recent] = [o for o in raw["operations"] if o["id"] == "recent"]
+    recent["audience"] = ["role:admin"]
+    await _approve(served, admin, org, raw)
+    viewer = _live_targets.token(mint_test_token, org, NS, "viewer")
+    address = f"{NS}/{NAME}/recent"
+
+    async def named(bearer: str) -> list[Any]:
+        hits = await _catalog(served, bearer, org, NS, "recent")
+        return [h for h in hits if h["type"] == "operation" and h["name"] == address]
+
+    assert len(await named(admin)) == 1
+    assert await named(viewer) == []
+    shown = str((await _get(served, viewer, org, CARD))["content"])
+    assert address not in shown and f"`{NS}/{NAME}/errors_by_service`" in shown
+
+
+@pytest.mark.lite_differs(_LIVE_TARGETS_DIFFER)
+async def test_a_live_search_operation_serves_no_row_outside_its_reach(
+    served: Any, live_targets: _live_targets.LiveTargets, mint_test_token: Any
+) -> None:
+    """A search operation only writers may call answers `search.query` with `live: true`
+    for a writer of its namespace (the positive control). A viewer of that namespace and a
+    writer of another get no row and no leg, and nothing of the source."""
+    from tests.integration.test_live_cards import NS, _live_legs, _live_search, _searchable
+
+    org = await _searchable(served, mint_test_token, live_targets, ["role:writer"])
+    writer = _live_targets.token(mint_test_token, org, NS, "writer")
+    rows = (await _live_search(served, writer, org, NS))["live"]["op_results"]
+    assert [r["id"] for r in rows] == ["1"], rows
+    for role, ns in (("viewer", NS), ("writer", "other")):
+        bearer = _live_targets.token(mint_test_token, org, ns, role)
+        out = await _live_search(served, bearer, org, ns)
+        assert not (out.get("live") or {}).get("op_results") and _live_legs(out) == {}, out
+        assert "errors.example.com" not in json.dumps(out), (role, ns)
+
+
 def test_knowledge_source_import_archive_out_of_reach_answers_as_missing(
     control_plane_url, mint_test_token
 ) -> None:
@@ -16130,6 +16347,67 @@ def test_a_qualification_turns_access_probe_is_read_by_no_principal(
         assert inspected.status_code == 200, (principal.name, inspected.text[:300])
         contract = inspected.json()["contract"]
         assert (contract["qualification"] is not None) is admits, (principal.name, contract)
+
+
+def test_a_bot_whose_label_maps_to_a_principal_a_copys_list_does_not_name_reads_nothing_of_it(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any, worker_source_org: Any
+) -> None:
+    """A registered bot reading on its own token, whose label the copy's source maps to a
+    service user the copy's list does not name: no read, listing or count of the bot
+    tells of the copy, as compared with an org whose mirror holds nothing. Mapped to the
+    person the list names, the bot finds it, so those reads ran through the mapping.
+    Fails when either differs."""
+    from tests.integration.fixtures.access import (
+        READER,
+        Principal,
+        assert_invisible,
+        leak_probe,
+    )
+
+    probe = leak_probe(control_plane_url, mint_test_token, ch_client, worker_source_org)
+    bot = Principal(f"desk{uuid.uuid4().hex[:8]}", bot=True)
+    operator = mint_test_token(
+        org="*",
+        namespaces=["*"],
+        roles=["platform_admin"],
+        subject="operator@example.com",
+        is_service_account=False,
+    )
+    made = _post(
+        control_plane_url,
+        operator,
+        "admin/bots.create",
+        {
+            "name": bot.name,
+            "org": probe.org,
+            "namespace_roles": [f"{probe.namespace}=viewer"],
+            "generate_key": True,
+            "reads_as": ["desk"],
+        },
+    )
+    assert made.status_code == 200, made.text[:300]
+    admin = mint_test_token(
+        org=probe.org,
+        namespaces=[probe.namespace],
+        roles=["admin"],
+        subject="ns-admin@example.com",
+    )
+
+    def mapped(principal: str) -> None:
+        body = {
+            "org": probe.org,
+            "namespace": probe.namespace,
+            "name": probe.source,
+            "reads_as": {"desk": [principal]},
+        }
+        r = _post(control_plane_url, admin, "knowledge.source.update", body)
+        assert r.status_code == 200 and r.json()["labels_without_bot"] == [], r.text[:300]
+
+    mapped("user:service-desk@example.com")
+    assert_invisible(probe, [bot])
+    mapped(f"user:{READER.email}")
+    found = probe.read(bot, "knowledge.search", {"query": f"{probe.word} beacon"})
+    assert found.status_code == 200 and probe.word in found.text, found.text[:300]
 
 
 async def _alias_accounts(ch: Any, org: str, emails: dict[str, str]) -> None:

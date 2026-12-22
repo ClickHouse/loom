@@ -5,10 +5,14 @@ are server.memory.domain.provenance."""
 
 from __future__ import annotations
 
+import contextlib
+from collections.abc import Iterator
+
 from server.auth.machines import fleet_at_cached
 from server.core.ifc import PROVENANCE_MIGRATION
 from server.memory.domain import trust
 from server.memory.domain.provenance import (
+    pipeline_actor,
     pipeline_actor_var,
     pipeline_capture_origin_var,
     pipeline_session_owner_var,
@@ -32,6 +36,21 @@ def writer_actor(fallback: str = "") -> str:
     if not subject:
         return pipeline_actor_var.get() or fallback or ""
     return trust.actor_for(subject, is_service_account=process_caller(auth))
+
+
+@contextlib.contextmanager
+def acting_as(actor: str) -> Iterator[None]:
+    """Writes in the block are `actor`'s own (`pipeline_actor`), and no caller's: a token
+    bound to the context, such as that of the request a pass or a removal runs in, would
+    otherwise author them."""
+    from server.auth.context import current_auth_var  # lazy, as in `writer_actor`
+
+    bound = current_auth_var.set(None)
+    try:
+        with pipeline_actor(actor):
+            yield
+    finally:
+        current_auth_var.reset(bound)
 
 
 def others_writer(actor: str) -> str:

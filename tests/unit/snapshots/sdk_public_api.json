@@ -168,7 +168,10 @@
           "namespace",
           "answer_chars",
           "turn_key",
-          "read_timeout_s"
+          "read_timeout_s",
+          "request_id",
+          "on_behalf_of",
+          "extra_headers"
         ],
         "stream": [
           "question",
@@ -176,7 +179,11 @@
           "namespace",
           "answer_chars",
           "turn_key",
-          "read_timeout_s"
+          "read_timeout_s",
+          "request_id",
+          "on_behalf_of",
+          "extra_headers",
+          "progress"
         ]
       }
     },
@@ -830,6 +837,15 @@
             ]
           }
         },
+        "credentials": {
+          "class": "CredentialsOps",
+          "methods": {
+            "list": [
+              "body",
+              "options"
+            ]
+          }
+        },
         "curator": {
           "class": "CuratorOps",
           "methods": {
@@ -1244,6 +1260,10 @@
               "options"
             ],
             "ingest_cancel": [
+              "body",
+              "options"
+            ],
+            "ingest_retry": [
               "body",
               "options"
             ],
@@ -3814,7 +3834,8 @@
           "turns_cursor",
           "draft",
           "draft_id",
-          "machine_authored"
+          "machine_authored",
+          "fields"
         ],
         "get_pages": [
           "source_uri",
@@ -3822,7 +3843,8 @@
           "lines",
           "reply_chars",
           "include_hidden",
-          "include_superseded"
+          "include_superseded",
+          "fields"
         ],
         "grep": [
           "pattern",
@@ -5323,8 +5345,10 @@
     "AssistantAnswer",
     "AssistantCitation",
     "AssistantCompletion",
+    "AssistantProgress",
     "AssistantStep",
     "AssistantText",
+    "AssistantTextRetry",
     "AssistantUsage",
     "AuthInsufficient",
     "AuthInvalid",

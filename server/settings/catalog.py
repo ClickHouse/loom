@@ -506,6 +506,10 @@ class AuthSettings(BaseModel):
     # Seconds between re-reads of loom.signing_keys in every process (at least
     # 1); `loom signing-key rotate` waits out two of the slowest process's.
     jwt_keyring_refresh_seconds: float = Field(default=30.0, ge=1.0)
+    # Days a stored credential may go unrotated before credentials.list and Users ->
+    # Credentials mark it overdue and LoomCredentialRotationDue fires; the age counts from
+    # the owning scope's last rotation, which a reseal keeps. 0 = no mark and no alert.
+    credential_max_age_days: Annotated[int, LIVE] = Field(default=0, ge=0, le=3650)
     # This cell's name (1 to 32 of a-z, 0-9, '-') behind a router, "" = not a cell; set,
     # the process serves only while its cell's rows accept it (docs/architecture/cells.md).
     cell: str = ""
@@ -3502,13 +3506,15 @@ class KnowledgeSettings(BaseModel):
     # asks; a larger ask is served this and named in `applied`. At most 600, the shipped
     # proxy's read timeout, which is also the wire bound of `live_deadline_ms`.
     knowledge_live_search_timeout_max_s: Annotated[float, LIVE] = Field(default=30.0, ge=1, le=600)
-    # Connected registrations one live search runs, each as its own leg in parallel; a
-    # further one reads `skipped: source_limit`. An admin limit: raise it only after every
+    # Connected registrations one live search runs, each as its own leg in parallel, and
+    # apart from them as many live sources whose search operations it runs; a further one
+    # of either reads `skipped: source_limit`. An admin limit: raise it only after every
     # replica runs a build without the old bound of 3.
     knowledge_live_search_max_sources: Annotated[int, LIVE] = Field(default=16, ge=1)
-    # Live hits across all registrations of one search, and the per-provider page bound.
-    # An admin limit: raise it only after every replica runs a build without the old bound
-    # of 10.
+    # Live hits across all connected registrations of one search, and the per-provider
+    # page bound; the rows of the live sources' search operations have a budget of their
+    # own of this size. An admin limit: raise it only after every replica runs a build
+    # without the old bound of 10.
     knowledge_live_search_max_hits: Annotated[int, LIVE] = Field(default=100, ge=1)
     # Bytes read from one live-search provider response; the document-source download
     # limit may shorten it. An admin limit: raise it only after every replica runs a build
@@ -3570,6 +3576,15 @@ class KnowledgeSettings(BaseModel):
     # and check answers reachable: false; on a crawl source each of them answers
     # BACKEND_UNAVAILABLE.
     knowledge_source_probe_timeout_s: Annotated[float, LIVE] = Field(default=20.0, gt=0, le=25.0)
+    # Seconds between two scheduled probes: of one approved operation of a ready live source
+    # (the live_registration_check worker), and of one document source whose last turn
+    # failed or whose upstream API is turned off (knowledge_source_probes). Both workers pass
+    # every 60 s and probe what this spacing makes due.
+    source_probe_interval_seconds: Annotated[int, LIVE] = Field(default=300, ge=60, le=86_400)
+    # Seconds one scheduled probe of a document source may take in all; past it the probe's
+    # status is timeout. A request's probe (add, update, check, rotate) keeps
+    # knowledge_source_probe_timeout_s.
+    source_probe_timeout_s: Annotated[float, LIVE] = Field(default=120.0, ge=1.0, le=600.0)
     # The knowledge_source_sync worker: pulls each registered document source's changed
     # files into its namespace's documents. Off by default: it needs each source's
     # credential, spends embedding calls on every changed document and model calls
@@ -3652,6 +3667,9 @@ class KnowledgeSettings(BaseModel):
     # Seconds between passes that found no source to sync; one idle sleep plus one
     # pass stays under three intervals, so the worker never reads as stalled.
     knowledge_source_sync_idle_interval_seconds: int = Field(default=1800, ge=60)
+    # Seconds between passes while an embedder or store outage holds the sync: the next
+    # pass asks again soon after the hold's backoff (at most 300 s) ends.
+    knowledge_source_sync_held_interval_seconds: int = Field(default=60, ge=10, le=300)
     # Seconds one sync pass may run before it is cancelled; it stops starting sources
     # at three quarters of it. At least 180: 90 for the sync, then 60 of read time for
     # one document's extraction and 30 for its writes before the deadline.
@@ -3939,8 +3957,9 @@ class LiveSettings(BaseModel):
     # Who may turn on a live source's ad hoc SQL: admin (a namespace admin) or org_admin.
     # Raised to org_admin, it turns off every switch a namespace admin turned on.
     live_sql_approval_role: Annotated[Literal["admin", "org_admin"], LIVE] = "admin"
-    # Run the live_registration_check worker, which runs each live source's checklist again.
-    # Off, no source is checked again, so each stops serving at its check's maximum age.
+    # Run the live_registration_check worker, which runs each live source's checklist again
+    # and probes its approved operations. Off, no source is checked again, so each stops
+    # serving at its check's maximum age, and no operation is probed.
     live_registration_check_enabled: bool = True
     # Seconds between two checklist runs of one live source; the worker passes every 60 s
     # and checks the sources this spacing makes due.
@@ -3949,6 +3968,9 @@ class LiveSettings(BaseModel):
     # read unavailable: registration_refused and live.source.list shows it stale. At least
     # live_registration_recheck_s.
     live_registration_check_max_age_s: Annotated[int, LIVE] = Field(default=7200, ge=60)
+    # Distinct values of one admin-selected column that join its table's schema card. A
+    # column with more is left out of the index. Zero turns the value index off.
+    live_value_index_max_values: Annotated[int, LIVE] = Field(default=1000, ge=0, le=100_000)
     # The operator's settings profile a live ClickHouse registration's user must have
     # enabled, else its checklist refuses it. Empty = none.
     ch_profile_live: OperatorProfile = ""
@@ -5428,9 +5450,15 @@ class MemorySearchSettings(BaseModel):
     memory_exposure_ledger_enabled: Annotated[bool, LIVE] = True
     # Read receipts in loom.read_receipts: one row per memory row, document chunk or
     # namespace's skill a read's answer carried, with the revision the read held (version
-    # and hash, never content or query text). Off stops new rows; stored ones expire by
-    # the table's TTL.
+    # and hash, never content or query text). Off stops new rows, except those of a read
+    # `audit_reads_required` covers; stored ones expire by the table's TTL.
     read_receipts_enabled: Annotated[bool, LIVE] = True
+    # Which reads commit their receipts before the reply, and are refused when they cannot:
+    # "off" (none), "bots" (a read a bot makes or is behind) or "all" (every read with a token).
+    audit_reads_required: Annotated[Literal["off", "bots", "all"], CaseFolded, LIVE] = "off"
+    # Milliseconds a covered read's receipts wait in ClickHouse's shared async-insert buffer:
+    # lower adds less latency and writes more parts (at most 1000 / this value a second).
+    audit_receipt_commit_ms: Annotated[int, LIVE] = Field(default=50, ge=10, le=500)
     # Cosine floor: hits below it are dropped as noise (ANN always returns
     # top_k). The backstop when rerank is bypassed or fails.
     memory_search_min_similarity: float = 0.22
@@ -5461,7 +5489,9 @@ class MemorySearchSettings(BaseModel):
     memory_search_excerpt_chars: Annotated[int, LIVE] = Field(default=200, ge=1)
     # Above this top_k a search that pinned no `bodies` serves excerpts, and
     # per-hit explanation / score_components ride only under `explain: true`.
-    # Keys, order and scores are unchanged. 0 = never.
+    # Keys, order and scores are unchanged. 0 = never. Deprecated: the next minor
+    # release removes this setting; a search that pins no `bodies` then serves the
+    # write-time clip at every `top_k`, and an unset `explain` is off at every `top_k`.
     memory_search_excerpt_bodies_k: Annotated[int, LIVE] = 15
     # Seconds loom_search's read of the scoped repository's decisions may take; a slower
     # read adds nothing and the memory section serves the home search alone.
@@ -8350,6 +8380,13 @@ def links_per_item_cap() -> int:
     return _upper_bound(KnowledgeSettings, "knowledge_links_per_item_max")
 
 
+def source_probe_timeout_cap_s() -> int:
+    """The longest one scheduled probe of a document source may take: the upper bound of
+    `source_probe_timeout_s`, whatever its value now. The probe worker's pass deadline
+    counts on it."""
+    return _upper_bound(KnowledgeSettings, "source_probe_timeout_s")
+
+
 # ===== Task ===================================================================
 
 
@@ -9084,6 +9121,11 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "cost.budget_status": 120,
     "cost.record_turns": 150,
     "cost.summary": 200,
+    # One keyed read per sealed-column entry, the org's active sources and their sync
+    # states, the read-service accounts, the bot registry, the live consents and the
+    # tracker sources' feed reports; a namespace admin's call adds one gate check per
+    # namespace its rows name.
+    "credentials.list": 1500,
     # One read of the cell's month of meters, about 5 s at a full cell, once a month.
     "usage.month": 10000,
     # Side by side, the eight prerequisites of a request; then the namespace's newest
@@ -9384,6 +9426,9 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "knowledge.grep": 3000,
     "knowledge.ingest": 60,
     "knowledge.ingest_cancel": 60,
+    # The job, its cancel, its stored original and the live document read, then one
+    # conditional write of the job.
+    "knowledge.ingest_retry": 120,
     "knowledge.ingest_status": 40,
     # Thirteen reads: eight of the documents, chunks and retired ingestions (one a join), one
     # of the extractions' coverage, three of the knowledge.ingest jobs (each a GROUP BY
@@ -9519,9 +9564,14 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # One head read, the checklist on the target within its 40 s bound, then the
     # namespace's claim, a second head read, the erasure ledger and one waited insert.
     "live.source.check": 45000,
-    # The namespace's claim, one head, the spec's operation count, and with `apply` the
-    # fleet read, the erasure ledger and one waited insert.
-    "live.source.remove": 1000,
+    # With `apply`: the fleet read, the registration's cards claim (waiting up to 20 s for
+    # a cards step) and the read of its cards owed to ClickHouse, then within its 150 s
+    # bound one head, the pages of stored cards and each card's delete and audit row, four
+    # at a time, the namespace's claim (waiting up to 5 s), a second head, the spec's
+    # operation count, the erasure ledger and one waited insert. A dry run is the
+    # namespace's claim, one head and the count, then up to four pages of stored cards and
+    # one read of their legal holds.
+    "live.source.remove": 170000,
     # The admin verdict, one page of the namespace's registrations and one read of their
     # approved operations.
     "live.source.list": 250,

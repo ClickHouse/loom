@@ -179,7 +179,7 @@ When a repository is indexed in Loom, the anchor worker resolves each section's 
 
 ### Can docs stay in Git and still get staleness tracking?
 
-Yes. Repository Markdown files indexed from Git remain edited in their repository files. When a section goes stale, `stale_note` tells the reader which file in the repository to update and commit, and `loom docs check --changed` verifies anchors on a branch before merge.
+Yes. Repository Markdown files indexed from Git remain edited in their repository files. When a section goes stale, `stale_note` tells the reader which file in the repository to update and commit (over MCP it names the file by its `text_owner.repo_path` field, and the reply serves the path fenced in that field), and `loom docs check --changed` verifies anchors on a branch before merge.
 
 ### What if a code change does not invalidate the doc?
 

@@ -1,15 +1,21 @@
-"""A chat platform held in memory: messages, posts with their payload and metadata, acks
-and an event queue. Tests drive it through `emit`, `messages` and `posts`."""
+"""A chat platform held in memory: messages, people, posts with their payload and
+metadata, acks and an event queue. Tests drive it through `emit`, `messages`, `people`,
+`person_error` and `posts`."""
 
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 from collections.abc import AsyncIterator, Mapping
 from dataclasses import dataclass, field
+from typing import Any
 
+from loom_chat_app import inventory
 from loom_chat_app.adapters.base import (
     FoundPost,
     MessageRef,
+    Person,
+    PlatformError,
     PlatformEvent,
     Posted,
     Target,
@@ -18,9 +24,16 @@ from loom_chat_app.adapters.base import (
 from loom_chat_app.renderer import ir
 
 
-def plain_payload(doc: ir.Document) -> ir.Payload:
-    """The document as plain text, one line per node: how the test platforms render."""
-    text = "\n".join(node.text for node in doc.nodes)
+def member(user_id: str, **changes: Any) -> Person:
+    """A person of the workspace with a verified email, with `changes` applied."""
+    person = Person(user_id, f"{user_id}@example.com", True, False, "", False, False, False, "")
+    return dataclasses.replace(person, **changes)
+
+
+def render(doc: ir.Document) -> ir.Payload:
+    """The document as plain text, one line per node with text: how the test platforms
+    render."""
+    text = "\n".join(node.text for node in doc.nodes if node.text)
     return ir.Payload({"text": text}, text)
 
 
@@ -40,6 +53,9 @@ class MemoryPost:
 class MemoryPlatform:
     name: str = "testing"
     messages: dict[MessageRef, ThreadMessage] = field(default_factory=dict)
+    # A person not listed is a `member` of the workspace.
+    people: dict[str, Person] = field(default_factory=dict)
+    person_error: PlatformError | None = None  # raised by every person lookup when set
     posts: list[MemoryPost] = field(default_factory=list)
     acks: list[PlatformEvent] = field(default_factory=list)
     _queue: asyncio.Queue[PlatformEvent] = field(default_factory=asyncio.Queue)
@@ -60,13 +76,18 @@ class MemoryPlatform:
     async def message(self, ref: MessageRef) -> ThreadMessage | None:
         return self.messages.get(ref)
 
+    async def person(self, user_id: str) -> Person:
+        if self.person_error is not None:
+            raise self.person_error
+        return self.people.get(user_id) or member(user_id)
+
     def render(self, doc: ir.Document) -> ir.Payload:
-        return plain_payload(doc)
+        return render(doc)
 
     async def post(
         self, target: Target, payload: ir.Rendered, *, metadata: Mapping[str, str]
     ) -> Posted:
-        if not isinstance(payload, ir.Rendered):
+        if not isinstance(payload, ir.Rendered) or payload.entry not in inventory.ids():
             raise TypeError("post only inventory payloads")
         posted = Posted(target.conversation, f"post-{len(self.posts) + 1}")
         self.posts.append(MemoryPost(target, payload, dict(metadata), posted))

@@ -1,8 +1,9 @@
 """The stored documents a pipeline that keeps one document a file compares with its
 source: the documents of one address range, the pipeline's own documents under a
 wider range outside the prefix it keeps, which of them no legal hold covers and no
-erasure waits on, and the live documents at a file's addresses. Its caller is the code
-plane's repository documents leg (`server.code.app.index.repo_documents`).
+erasure waits on, and the live documents at a file's addresses. Its callers are the
+code plane's repository documents leg (`server.code.app.index.repo_documents`) and a
+live source's schema cards (`server.live.app.cards`).
 
 Every read is sequentially consistent: a replica behind the pipeline's own write would
 answer that the address is free, and the pipeline would write the document again.
@@ -20,6 +21,9 @@ from server.knowledge.domain.legal_holds import HoldsUnreadable
 from server.knowledge.store import documents
 from server.knowledge.store.documents import DocumentRow, StoredCopy
 
+# Re-exported: a `fields_page` row, which a caller outside the knowledge plane names.
+from server.knowledge.store.documents import StoredFields as StoredFields
+
 log = logging.getLogger(__name__)
 
 
@@ -28,6 +32,15 @@ async def page(org: str, namespace: str, prefix: str, after: str, limit: int) ->
     order past `after` (`documents.copies_under`)."""
     with sequential_reads():
         return await documents.copies_under(org, namespace, prefix, after, limit)
+
+
+async def fields_page(
+    org: str, namespace: str, prefix: str, after: str, limit: int
+) -> list[StoredFields]:
+    """`page`, with each document's title, description, tags and metadata
+    (`documents.fields_under`)."""
+    with sequential_reads():
+        return await documents.fields_under(org, namespace, prefix, after, limit)
 
 
 async def outside(

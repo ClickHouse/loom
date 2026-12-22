@@ -2056,6 +2056,24 @@ impl crate::Client {
         self.call("knowledge.ingest_cancel", &request, options)
             .await
     }
+    /// Call `knowledge.ingest_retry`.
+    pub async fn knowledge_ingest_retry(
+        &self,
+        request: crate::KnowledgeIngestRetryInput,
+    ) -> Result<crate::KnowledgeIngestRetryOutput, crate::Error> {
+        self.knowledge_ingest_retry_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `knowledge.ingest_retry` with per-request options and metadata.
+    pub async fn knowledge_ingest_retry_with_options(
+        &self,
+        request: crate::KnowledgeIngestRetryInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::KnowledgeIngestRetryOutput>, crate::CallFailure> {
+        self.call("knowledge.ingest_retry", &request, options).await
+    }
     /// Call `knowledge.formats`.
     pub async fn knowledge_formats(
         &self,
@@ -6630,6 +6648,24 @@ impl crate::Client {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<crate::OrgDomainRemoveOutput>, crate::CallFailure> {
         self.call("org.domain.remove", &request, options).await
+    }
+    /// Call `credentials.list`.
+    pub async fn credentials_list(
+        &self,
+        request: crate::CredentialsListInput,
+    ) -> Result<crate::CredentialsListOutput, crate::Error> {
+        self.credentials_list_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `credentials.list` with per-request options and metadata.
+    pub async fn credentials_list_with_options(
+        &self,
+        request: crate::CredentialsListInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::CredentialsListOutput>, crate::CallFailure> {
+        self.call("credentials.list", &request, options).await
     }
     /// Call `person.alias_add`.
     pub async fn person_alias_add(

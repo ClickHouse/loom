@@ -471,6 +471,9 @@ _INSTEAD: dict[str, str] = {
     "knowledge.source.list_org": operator_read(
         "on the dashboard's Health → Sources page", "the CLI's `loom call` with this operation"
     ),
+    "credentials.list": operator_read(
+        "on the dashboard's Users → Credentials", "the CLI's `loom call` with this operation"
+    ),
     "erasure.suppressions_remove": (
         "a namespace admin removes a words-kept-out entry on the Erasures tab of Holds and "
         "erasures, under Words kept out after erasures, or with `loom erasure suppressions "
@@ -500,18 +503,19 @@ _INSTEAD: dict[str, str] = {
     # The command reads the credential from a file, standard input or a variable, never
     # from an argument.
     "live.source.add": _credential_instead(
-        "a namespace admin registers the source through the API, an SDK or "
-        "`loom live source add --namespace <namespace> --name <name>` with --credential-file "
-        "(a path, or - for standard input) or --credential-env"
+        "a namespace admin registers the source with Add on the dashboard's Live tab under "
+        "Library → Sources, or with `loom live source add --namespace <namespace> --name "
+        "<name>` with --credential-file (a path, or - for standard input) or --credential-env"
     ),
     "live.source.rotate": _credential_instead(
-        "a namespace admin replaces it through the API, an SDK or "
-        "`loom live source rotate --namespace <namespace> --name <name>` with "
-        "--credential-file (a path, or - for standard input) or --credential-env"
+        "a namespace admin replaces it with Rotate on the source in the dashboard's Live tab "
+        "under Library → Sources, or with `loom live source rotate --namespace <namespace> "
+        "--name <name>` with --credential-file (a path, or - for standard input) or "
+        "--credential-env"
     ),
     "live.source.remove": person_decision(
-        "over HTTP or an SDK, where a namespace admin removes a live source and its stored "
-        "credential",
+        "the dashboard's Live tab under Library → Sources, where a namespace admin removes a "
+        "live source and its stored credential",
         "`loom live source remove --namespace <namespace> --name <name> --confirm <name>`",
     ),
     "live.source.approve": person_decision(APPROVE_PLACE, APPROVE_COMMAND),
@@ -655,6 +659,12 @@ _PERSON_FIELD_INSTEAD = {
     "secret_policy": _SECRET_POLICY,
     "secret_allow_patterns": _SECRET_POLICY,
     "exclude_authors": _EXCLUDE_AUTHORS,
+    "reads_as": (
+        "A namespace admin maps a bot's identity labels to source principals with `loom call "
+        "knowledge.source.update org=<org> namespace=<ns> name=<source> "
+        'reads_as:=\'{"<label>": ["group:<name>"]}\'` on their own sign-in (the SDK '
+        f"CLI). Tell the user which labels and principals to map. {_NO_WORKAROUND}"
+    ),
     "attribution_opt_out_add": _ATTRIBUTION_OPT_OUT,
     "attribution_opt_out_remove": _ATTRIBUTION_OPT_OUT,
     "confirm_channels": (

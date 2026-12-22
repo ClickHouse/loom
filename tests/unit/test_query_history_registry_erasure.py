@@ -252,7 +252,7 @@ async def test_source_projection_preserves_identity_and_refuses_credentials(
     assert selected.model_dump()["sources"] == [
         {"name": "sales", "source_id": registry.rows[0]["source_id"], "host": "db.example"}
     ]
-    with pytest.raises(ValidationError, match="unknown output field"):
+    with pytest.raises(ValidationError, match="unknown field"):
         await sources.handle_list(
             QueryHistoryListInput(org="o", namespace="n", fields=["password_enc"])
         )

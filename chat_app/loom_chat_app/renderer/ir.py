@@ -21,7 +21,7 @@ Place = Literal["thread", "private", "dm", "owner"]
 
 @dataclass(frozen=True)
 class Text:
-    """Plain text; the adapter escapes it."""
+    """Plain text, shown as written: the adapter never lets the platform parse it."""
 
     text: str
 

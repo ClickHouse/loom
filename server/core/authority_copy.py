@@ -23,6 +23,7 @@ from clickhouse_connect.driver.exceptions import DatabaseError
 from server.core import governance_journal, pg
 from server.core.cell_ch import WHOLE_SETTINGS
 from server.core.ch_errors import error_code
+from server.core.ch_writes import sequential_quorum_insert_settings
 from server.settings import settings
 
 # Every table the Postgres migrations create, by what the mover does with it
@@ -224,7 +225,7 @@ async def mark(ch: Any, copy: Marker) -> None:
     await ch.insert(
         MARKER,
         [{"deployment_id": copy.deployment_id, "copy_id": copy.copy_id}],
-        settings={"async_insert": 0, "insert_quorum": "auto", "insert_quorum_parallel": 0},
+        settings=sequential_quorum_insert_settings(),
     )
 
 
