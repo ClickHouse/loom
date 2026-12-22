@@ -1777,9 +1777,12 @@
         "object": "loom.step",
         "steps": [
           {
+            "duration_ms": 0,
+            "label": "Searching memories",
             "ok": true,
             "op": "memory.search",
-            "text": "Searched memories"
+            "origin": "host_context",
+            "phase": "searching"
           }
         ]
       },
@@ -1797,14 +1800,20 @@
         "object": "loom.step",
         "steps": [
           {
+            "duration_ms": 0,
+            "label": "Searching memories",
             "ok": true,
             "op": "memory.search",
-            "text": "Searched memories"
+            "origin": "host_context",
+            "phase": "searching"
           },
           {
+            "duration_ms": 0,
+            "label": "Searching documents",
             "ok": true,
             "op": "knowledge.search",
-            "text": "Searched documents"
+            "origin": "host_context",
+            "phase": "searching"
           }
         ]
       },
@@ -1815,6 +1824,37 @@
         "object": "loom.context",
         "operation": "knowledge.search",
         "origin": "host_context"
+      },
+      {
+        "choices": [],
+        "id": "<run_id>",
+        "object": "loom.step",
+        "steps": [
+          {
+            "duration_ms": 0,
+            "label": "Searching memories",
+            "ok": true,
+            "op": "memory.search",
+            "origin": "host_context",
+            "phase": "searching"
+          },
+          {
+            "duration_ms": 0,
+            "label": "Searching documents",
+            "ok": true,
+            "op": "knowledge.search",
+            "origin": "host_context",
+            "phase": "searching"
+          },
+          {
+            "duration_ms": 0,
+            "label": "Writing the answer",
+            "ok": true,
+            "op": "",
+            "origin": "host",
+            "phase": "answering"
+          }
+        ]
       },
       {
         "choices": [
@@ -1900,14 +1940,28 @@
         ],
         "steps": [
           {
+            "duration_ms": 0,
+            "label": "Searching memories",
             "ok": true,
             "op": "memory.search",
-            "text": "Searched memories"
+            "origin": "host_context",
+            "phase": "searching"
           },
           {
+            "duration_ms": 0,
+            "label": "Searching documents",
             "ok": true,
             "op": "knowledge.search",
-            "text": "Searched documents"
+            "origin": "host_context",
+            "phase": "searching"
+          },
+          {
+            "duration_ms": 0,
+            "label": "Writing the answer",
+            "ok": true,
+            "op": "",
+            "origin": "host",
+            "phase": "answering"
           }
         ],
         "support": "none",
@@ -1945,9 +1999,12 @@
         "object": "loom.step",
         "steps": [
           {
+            "duration_ms": 0,
+            "label": "Searching memories",
             "ok": true,
             "op": "memory.search",
-            "text": "Searched memories"
+            "origin": "host_context",
+            "phase": "searching"
           }
         ]
       },
@@ -1965,14 +2022,20 @@
         "object": "loom.step",
         "steps": [
           {
+            "duration_ms": 0,
+            "label": "Searching memories",
             "ok": true,
             "op": "memory.search",
-            "text": "Searched memories"
+            "origin": "host_context",
+            "phase": "searching"
           },
           {
+            "duration_ms": 0,
+            "label": "Searching documents",
             "ok": true,
             "op": "knowledge.search",
-            "text": "Searched documents"
+            "origin": "host_context",
+            "phase": "searching"
           }
         ]
       },
@@ -2000,19 +2063,28 @@
         "object": "loom.step",
         "steps": [
           {
+            "duration_ms": 0,
+            "label": "Searching memories",
             "ok": true,
             "op": "memory.search",
-            "text": "Searched memories"
+            "origin": "host_context",
+            "phase": "searching"
           },
           {
+            "duration_ms": 0,
+            "label": "Searching documents",
             "ok": true,
             "op": "knowledge.search",
-            "text": "Searched documents"
+            "origin": "host_context",
+            "phase": "searching"
           },
           {
+            "duration_ms": 0,
+            "label": "Searching team-wiki",
             "ok": true,
             "op": "knowledge.search",
-            "text": "Searched documents"
+            "origin": "model_tool",
+            "phase": "searching"
           }
         ]
       },
@@ -2023,6 +2095,45 @@
         "object": "loom.tool",
         "operation": "knowledge.search",
         "origin": "model_tool"
+      },
+      {
+        "choices": [],
+        "id": "<run_id>",
+        "object": "loom.step",
+        "steps": [
+          {
+            "duration_ms": 0,
+            "label": "Searching memories",
+            "ok": true,
+            "op": "memory.search",
+            "origin": "host_context",
+            "phase": "searching"
+          },
+          {
+            "duration_ms": 0,
+            "label": "Searching documents",
+            "ok": true,
+            "op": "knowledge.search",
+            "origin": "host_context",
+            "phase": "searching"
+          },
+          {
+            "duration_ms": 0,
+            "label": "Searching team-wiki",
+            "ok": true,
+            "op": "knowledge.search",
+            "origin": "model_tool",
+            "phase": "searching"
+          },
+          {
+            "duration_ms": 0,
+            "label": "Writing the answer",
+            "ok": true,
+            "op": "",
+            "origin": "host",
+            "phase": "answering"
+          }
+        ]
       },
       {
         "choices": [
@@ -2133,19 +2244,36 @@
         ],
         "steps": [
           {
+            "duration_ms": 0,
+            "label": "Searching memories",
             "ok": true,
             "op": "memory.search",
-            "text": "Searched memories"
+            "origin": "host_context",
+            "phase": "searching"
           },
           {
+            "duration_ms": 0,
+            "label": "Searching documents",
             "ok": true,
             "op": "knowledge.search",
-            "text": "Searched documents"
+            "origin": "host_context",
+            "phase": "searching"
           },
           {
+            "duration_ms": 0,
+            "label": "Searching team-wiki",
             "ok": true,
             "op": "knowledge.search",
-            "text": "Searched documents"
+            "origin": "model_tool",
+            "phase": "searching"
+          },
+          {
+            "duration_ms": 0,
+            "label": "Writing the answer",
+            "ok": true,
+            "op": "",
+            "origin": "host",
+            "phase": "answering"
           }
         ],
         "support": "supported",
@@ -2183,9 +2311,12 @@
         "object": "loom.step",
         "steps": [
           {
+            "duration_ms": 0,
+            "label": "Searching memories",
             "ok": true,
             "op": "memory.search",
-            "text": "Searched memories"
+            "origin": "host_context",
+            "phase": "searching"
           }
         ]
       },
@@ -2203,14 +2334,20 @@
         "object": "loom.step",
         "steps": [
           {
+            "duration_ms": 0,
+            "label": "Searching memories",
             "ok": true,
             "op": "memory.search",
-            "text": "Searched memories"
+            "origin": "host_context",
+            "phase": "searching"
           },
           {
+            "duration_ms": 0,
+            "label": "Searching documents",
             "ok": true,
             "op": "knowledge.search",
-            "text": "Searched documents"
+            "origin": "host_context",
+            "phase": "searching"
           }
         ]
       },
@@ -2243,9 +2380,12 @@
         "object": "loom.step",
         "steps": [
           {
+            "duration_ms": 0,
+            "label": "Searching memories",
             "ok": true,
             "op": "memory.search",
-            "text": "Searched memories"
+            "origin": "host_context",
+            "phase": "searching"
           }
         ]
       },
@@ -2263,14 +2403,20 @@
         "object": "loom.step",
         "steps": [
           {
+            "duration_ms": 0,
+            "label": "Searching memories",
             "ok": true,
             "op": "memory.search",
-            "text": "Searched memories"
+            "origin": "host_context",
+            "phase": "searching"
           },
           {
+            "duration_ms": 0,
+            "label": "Searching documents",
             "ok": true,
             "op": "knowledge.search",
-            "text": "Searched documents"
+            "origin": "host_context",
+            "phase": "searching"
           }
         ]
       },

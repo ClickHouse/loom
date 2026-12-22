@@ -136,6 +136,7 @@ _worker_pass_duration: Any = None
 _auth_refusals: Any = None
 _assistant_refusals: Any = None
 _assistant_cost_status: Any = None
+_assistant_first_step: Any = None
 _agents_provisioned: Any = None
 _orgs_signed_up: Any = None
 _jit_orgs_created: Any = None
@@ -1239,7 +1240,7 @@ def _init_live_instruments(meter: Any) -> None:
 
 def _init_assistant_instruments(meter: Any) -> None:
     """The native assistant's instruments."""
-    global _assistant_refusals, _assistant_cost_status
+    global _assistant_refusals, _assistant_cost_status, _assistant_first_step
     # Every error the assistant answers, on assistant.ask and on its chat route, before
     # its answer or inside its stream: a rise of one reason names what to fix (a bound,
     # a provider, a grant) without reading the ledger.
@@ -1262,6 +1263,14 @@ def _init_assistant_instruments(meter: Any) -> None:
             " (reported, estimated or unknown)"
         ),
         unit="1",
+    )
+    # How long a person watching a streamed answer waits for its first progress line.
+    _assistant_first_step = meter.create_histogram(
+        name="loom.assistant.first_step_ms",
+        description=(
+            "Milliseconds from a streamed native assistant answer's opening to its first step"
+        ),
+        unit="ms",
     )
 
 
@@ -1351,6 +1360,17 @@ def record_assistant_cost_status(status: str) -> None:
         return
     try:
         _assistant_cost_status.add(1, attributes={"status": status})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_assistant_first_step(ms: int) -> None:
+    """One reading of `loom.assistant.first_step_ms`. Never raises."""
+    if _assistant_first_step is None:
+        return
+    try:
+        _assistant_first_step.record(ms)
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 

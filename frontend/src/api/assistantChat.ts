@@ -87,23 +87,38 @@ export function scopeOf(searched: unknown, legs: unknown): AnswerScope {
   };
 }
 
-/** One tool call the answer made, as its ledger row shows it (server/assistant/domain/steps.py):
- *  its op, the words for it ("Read the audit", "Couldn't search memories") and whether it
- *  succeeded. */
+/** One step of the answer (server/assistant/domain/steps.py): the op it called ("" for the
+ *  server's own, such as starting the text), whether it succeeded, who started it, how long
+ *  it took, its phase and its one-line label ("Searching Issues, Wiki", "A read failed"). */
 export interface Step {
   op: string;
-  text: string;
   ok: boolean;
+  origin: string;
+  durationMs: number;
+  phase: string;
+  label: string;
 }
+
+const textOf = (v: unknown) => (typeof v === "string" ? v : "");
 
 /** The steps of an event, whether the run held more than it lists, and whether the event
  *  carries a list at all (`listed`: an answer's last event leaves it out when its run could
- *  not be read, and a server that sends no steps never sends one). */
+ *  not be read, and a server that sends no steps never sends one). A step with no label, as
+ *  an older server sends, is left out. */
 export function stepsOf(chunk: Record<string, unknown>): { steps: Step[]; cut: boolean; listed: boolean } {
   const raw = Array.isArray(chunk.steps) ? chunk.steps : [];
   const steps = raw.flatMap((s) =>
-    isRecord(s) && typeof s.text === "string"
-      ? [{ op: typeof s.op === "string" ? s.op : "", text: s.text, ok: s.ok === true }]
+    isRecord(s) && typeof s.label === "string"
+      ? [
+          {
+            op: textOf(s.op),
+            ok: s.ok === true,
+            origin: textOf(s.origin),
+            durationMs: amountOf(s.duration_ms) ?? 0,
+            phase: textOf(s.phase),
+            label: s.label,
+          },
+        ]
       : [],
   );
   return { steps, cut: chunk.steps_cut === true, listed: Array.isArray(chunk.steps) };

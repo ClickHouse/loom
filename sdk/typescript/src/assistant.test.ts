@@ -145,10 +145,13 @@ describe("loom.assistant.stream", () => {
   });
 
   it("carries the steps on the answer and yields nothing for a step or end-of-text event", async () => {
-    const step = { op: "namespace.audit", text: "Read the audit", ok: true };
-    const failed = { op: "memory.search", text: "Couldn't search memories", ok: false };
+    const step = { op: "namespace.audit", ok: true, origin: "host_context", duration_ms: 12, phase: "reading" };
+    const failed = { op: "memory.search", ok: false, origin: "model_tool", duration_ms: 4, phase: "searching" };
+    const read = { ...step, label: "Reading the audit" };
+    // A step as an older server sends it, with no label, is left out.
+    const older = { op: "help.get", text: "Read a page of Loom's docs", ok: true };
     const stream = sse(
-      { object: "loom.step", id: "", choices: [], steps: [step] },
+      { object: "loom.step", id: "", choices: [], steps: [read] },
       chunk("Seven."),
       // The end of the text, before the checks: no choices, so no text.
       { object: "loom.text_done", id: "chatcmpl-1", choices: [] },
@@ -156,7 +159,7 @@ describe("loom.assistant.stream", () => {
         object: "loom.citations",
         id: "chatcmpl-1",
         citations: [],
-        steps: [step, failed],
+        steps: [read, { ...failed, label: "A search failed" }, older],
         steps_cut: true,
       },
     );
@@ -164,7 +167,24 @@ describe("loom.assistant.stream", () => {
     const out = await collect(loom);
     expect(out).toHaveLength(2);
     const last = out.at(-1);
-    expect(last?.type === "answer" && last.answer.steps).toEqual([step, failed]);
+    expect(last?.type === "answer" && last.answer.steps).toEqual([
+      {
+        op: "namespace.audit",
+        ok: true,
+        origin: "host_context",
+        durationMs: 12,
+        phase: "reading",
+        label: "Reading the audit",
+      },
+      {
+        op: "memory.search",
+        ok: false,
+        origin: "model_tool",
+        durationMs: 4,
+        phase: "searching",
+        label: "A search failed",
+      },
+    ]);
     expect(last?.type === "answer" && last.answer.stepsCut).toBe(true);
     expect(last?.type === "answer" && last.answer.runId).toBe("chatcmpl-1");
   });

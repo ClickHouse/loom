@@ -2386,15 +2386,16 @@ confirmed" with why, linking nowhere, and a label for the answer's
 such as a greeting or an abstention. An abstention lists, before any sources, what it
 searched ("Searched: Wiki; all sources") and each part it did not search, with its state and
 any reason ("Not searched: conversations (cut off: ran out of time)"), by
-[one rule](../architecture/assistant.md#what-an-abstention-lists). While it answers, its working line names the latest call
-it made ("Read the audit"), or "Answering…" before the first; a call that failed or was refused
-reads "Couldn't read …", muted. Under the finished answer the disclosure **What it read (n)**
-opens with a muted line that says what the answer cost and how long it took, "Cost $0.0123 ·
-Took 4s": "(estimated)" follows a cost that holds an estimate, and "Cost unknown" stands in
-for a cost Loom could not price
-([how an answer ran](../architecture/assistant.md#how-an-answer-ran)). Every call follows it
-(see [steps](../architecture/assistant.md#steps)). An answer that read nothing shows the
-same line in its actions row. **Stop** ends an answer;
+[one rule](../architecture/assistant.md#what-an-abstention-lists). While it answers, its working line shows the label of its
+latest step ("Searching Issues, Wiki", "Reading Release checklist", then "Writing the answer"
+once its text starts), or "Answering…" before the first. Under the finished answer the
+disclosure **What it read (n)** opens with a muted line that says what the answer cost and
+how long it took, "Cost $0.0123 · Took 4s": "(estimated)" follows a cost that holds an
+estimate, and "Cost unknown" stands in for a cost Loom could not price
+([how an answer ran](../architecture/assistant.md#how-an-answer-ran)). The label of every
+call follows it, a call that failed muted ("A read failed") (see
+[steps](../architecture/assistant.md#steps)). An answer that read nothing shows the same line
+in its actions row. **Stop** ends an answer;
 closing the panel or leaving the page does not. Once the text is complete Stop goes, and the
 answer shows "Checking sources…" until its check ends; the next question waits for that check.
 An answer whose check never came back (the connection was lost, or the page was left) reads

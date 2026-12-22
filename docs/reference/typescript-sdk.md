@@ -293,10 +293,11 @@ display fields of the item it matched: `title`, `link`, `date`, `dateKind`,
 ([citation fields](../architecture/assistant.md#citation-fields); empty from an older
 server)), and its `support` (`AssistantSupport`:
 [support](../architecture/assistant.md#support); a value the SDK does not know, or none
-from an older server, reads as `"unchecked"`), and its `steps`: what it read, one `{ op,
-text, ok }` per tool call ([steps](../architecture/assistant.md#steps); `[]` from an older
-server, and when the server could not read the run (a run that made no call has none
-either)), with `stepsCut` when the run held more than 200 ledger rows, so `steps` lists
+from an older server, reads as `"unchecked"`), and its `steps`: what it did, one
+`AssistantStep` (`op`, `ok`, `origin`, `durationMs`, `phase`, `label`) per tool call and
+per step the server took itself, such as starting the text
+([steps](../architecture/assistant.md#steps); a step with no `label`, as an older server
+sends, is left out), with `stepsCut` when the run held more than 200 ledger rows, so `steps` lists
 its first ones, and what its searches covered: `searched`, one entry per distinct set of
 filters such as `"all sources"`, and `coverage`, the union of their coverage blocks with
 the server's keys, or `null` when no search reported one
