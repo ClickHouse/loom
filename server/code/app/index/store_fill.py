@@ -52,7 +52,7 @@ from server.code.store.index.base import _fenced
 from server.code.store.index.prefix_twin import fill_twin, is_prefix_twin
 from server.code.store.index.rows import version_now
 from server.core.datetimes import naive_utc_now
-from server.core.vectors.code_tables import code_vector_table, mapping
+from server.core.vectors.code_tables import mapping
 
 logger = logging.getLogger("loom.code_index.store_fill")
 
@@ -96,9 +96,7 @@ async def fill_when_owed(cfg: Any, repo: Any, budget: PassBudget) -> None:
         return
     org, ns = cfg.org, cfg.namespace
     twins = [label for label in mapping() if is_prefix_twin(label)]
-    tables = [
-        t for t in content_store.chunk_tables() if t not in {code_vector_table(x) for x in twins}
-    ]
+    tables = content_store.own_tables()
     try:
         # A hint, never an input: the copy starts from what the claim reads.
         if not await repo.get_state(org, ns, "git_head") or int(
@@ -259,8 +257,8 @@ async def _page(
             " toString(indexed_commit) AS indexed_commit, embedding_dim, embed_last_error"
             f" FROM {table} FINAL WHERE org = {{org:String}}"
             " AND namespace = {ns:String} AND path IN {paths:Array(String)}"
-            " AND tombstoned_at IS NULL",
-            {"org": org, "ns": ns, "paths": paths},
+            " AND embedding_model NOT IN {twins:Array(String)} AND tombstoned_at IS NULL",
+            {"org": org, "ns": ns, "paths": paths, "twins": content_store.twin_labels()},
         )
         ids = _store_ids(store, ns, rows)
         for r in rows:

@@ -16,7 +16,7 @@ from server.code.store.index import CodeRepo
 from server.code.store.index.content_store import write_chunk_rows
 from server.code.store.index.rows import build_row, version_now
 from server.core.errors import ValidationError
-from tests.integration.test_code_content_store_live import IDS, MODEL, ORG, _row
+from tests.integration.test_code_content_store_live import IDS, MODEL, ORG, _row, chunk_clone
 from tests.unit.code_fixtures import repo_config
 
 TAG = os.urandom(4).hex()
@@ -200,6 +200,46 @@ async def test_every_prefix_width_of_a_shared_table_is_filled_again(
         assert sorted(r["embedding_model"] for r in rows) == sorted(labels)
     finally:
         code_tables.reset()
+
+
+async def test_a_second_model_in_a_table_with_a_prefix_twin_keeps_its_rows(
+    pin_env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A second model and a prefix twin of the served model share one three-wide table: the pin
+    copies the second model's rows and fills the twin."""
+    import json
+
+    from server.core.vectors import code_tables
+    from server.settings import settings
+
+    repo, cfg, _written, mp = pin_env
+    ns = cfg.namespace
+    mp.setattr(reg, "live_row", AsyncMock(return_value=_live(ns)))
+    twin = f"prefix:3:{MODEL}"
+    name = f"loom.code_chunks_mixed_{TAG}"
+    table = {"table": name, "dim": 3}
+    await chunk_clone(repo._ch, name, coded=False)
+    mp.setattr(settings, "code_vector_tables", json.dumps({"small": table, twin: table}))
+    code_tables.reset()
+    try:
+        small = {
+            **_row(ns, 1, "a.py", 1, "one"),
+            "embedding_model": "small",
+            "embedding": [1.0, 0.0, 0.0],
+            "embedding_dim": 3,
+        }
+        await write_chunk_rows(repo, ORG, ns, new=[_row(ns, 0, "a.py", 1, "zero"), small])
+        await store_pin.pin(cfg)
+        rows = await repo._ch.query_all(
+            f"SELECT embedding_model, count() AS n FROM {name} FINAL"
+            " WHERE org = {o:String} AND namespace = {n:String} AND tombstoned_at IS NULL"
+            " GROUP BY embedding_model",
+            {"o": ORG, "n": ns},
+        )
+        assert {r["embedding_model"]: r["n"] for r in rows} == {"small": 1, twin: 1}
+    finally:
+        code_tables.reset()
+        await repo._ch.execute(f"DROP TABLE IF EXISTS {name}")
 
 
 async def test_an_index_with_rows_of_its_own_is_pinned_without_copying(pin_env: Any) -> None:

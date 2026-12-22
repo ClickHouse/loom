@@ -166,14 +166,36 @@ def chunk_tables() -> list[str]:
     return tables
 
 
+def twin_labels() -> list[str]:
+    """The configured prefix twins' labels: their rows are the served rows' projection, filled
+    again from the copy, not copied."""
+    from server.core.vectors.code_tables import mapping
+    from server.core.vectors.prefix import parse_prefix_label
+
+    return [label for label in mapping() if parse_prefix_label(label) is not None]
+
+
+def own_tables() -> list[str]:
+    """The chunk tables that hold rows of a label that is no prefix twin: a table of twins
+    alone has nothing to copy, one it shares with another model has that model's rows."""
+    from server.core.vectors.code_tables import DEFAULT_TABLE, mapping
+
+    twins = set(twin_labels())
+    tables = [DEFAULT_TABLE]
+    for label, (table, _dim) in mapping().items():
+        if label not in twins and table not in tables:
+            tables.append(table)
+    return tables
+
+
 async def own_chunk_rows(repo: Any, org: str, ns: str, table: str, store: str) -> int:
     """Write the rows of `ns`'s view of `store` in `table` as rows of its own, versions
     included (the member's, so that a head the branch finished stays finished); the rows
     copied."""
     sql, params = ChunkSource(org, ns, store).bind(
         f"SELECT * FROM {table} FINAL WHERE org = {{org:String}} AND namespace = {{ns:String}}"
-        " AND tombstoned_at IS NULL",
-        {"org": org, "ns": ns},
+        " AND embedding_model NOT IN {twins:Array(String)} AND tombstoned_at IS NULL",
+        {"org": org, "ns": ns, "twins": twin_labels()},
     )
     from server.code.store.index.base import _fenced
 

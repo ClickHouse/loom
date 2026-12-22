@@ -32,7 +32,7 @@ from server.core import ch as ch_core
 from server.core import governance_journal
 from server.core.errors import ValidationError
 from server.core.listed_names import quoted_name
-from server.core.vectors.code_tables import code_vector_table, mapping
+from server.core.vectors.code_tables import mapping
 
 
 class NotBuilt(Exception):
@@ -51,7 +51,6 @@ async def pin(cfg: Any, *, ch: Any | None = None) -> int:
     if not await repo.get_state(org, ns, "git_head"):
         raise NotBuilt(ns)
     twins = [label for label in mapping() if is_prefix_twin(label)]
-    twin_tables = {code_vector_table(label) for label in twins}
     copied = 0
     # The ingest pass of the entry holds `code_refresh` where a pass is leased: a pass that
     # wrote through the old rows would not find its writes in the branch's own. A ClickHouse
@@ -79,9 +78,8 @@ async def pin(cfg: Any, *, ch: Any | None = None) -> int:
             with governance_journal.not_journalled("code.reindex"):
                 for table in content_store.chunk_tables():
                     await content_store.drop_chunk_rows(repo, org, ns, table)
-            for table in content_store.chunk_tables():
-                if table not in twin_tables:
-                    copied += await content_store.own_chunk_rows(repo, org, ns, table, store)
+            for table in content_store.own_tables():
+                copied += await content_store.own_chunk_rows(repo, org, ns, table, store)
             await content_store.own_tombstones(repo, org, ns)
             for label in twins:  # widths of one model may share a physical table
                 await fill_twin(ch, org, ns, label)
