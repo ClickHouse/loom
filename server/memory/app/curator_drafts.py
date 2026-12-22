@@ -178,7 +178,7 @@ async def _ask(
         capture_level=capture,
     )
     texts = [str(p.content) for p in material.passages]
-    # Built before the count: a client `none` refuses sends no call.
+    # Built before the count, so a build that `none` refuses counts no call.
     llm = llm_client.get_llm_client()
     started = time.monotonic()
     spend = cost_accumulator.begin_op()

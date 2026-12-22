@@ -341,7 +341,7 @@ async def _ask(
         operation=OPERATION,
         capture_level=capture,
     )
-    # Built before the count: a client `none` refuses sends no call.
+    # Built before the count, so a build that `none` refuses counts no call.
     llm = llm_client.get_llm_client()
     started = time.monotonic()
     spend = cost_accumulator.begin_op()
