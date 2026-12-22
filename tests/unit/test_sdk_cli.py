@@ -787,6 +787,117 @@ def test_token_takes_its_options_after_the_action(wire) -> None:
     assert wire.seen[0][1] == "/v1/me/service_accounts.create"
 
 
+def test_token_create_sends_the_toolset_and_prints_the_setups_that_mount_it(wire, capsys) -> None:
+    """Fails when `--toolset` is not sent as typed, or a mint whose answer echoes it as the
+    listing names it is not printed whole with exit 0."""
+    wire.body = {
+        "token": "jwt",
+        "toolset": "coding+context",
+        "mcp_url": "http://x/mcp?toolset=coding+context",
+    }
+    assert cli.main(["token", "create", "--toolset", "Coding context", "--namespace", "docs"]) == 0
+    assert wire.seen[0][1:] == (
+        "/v1/me/service_accounts.create",
+        {"namespaces": ["docs"], "ttl_days": None, "toolset": "Coding context"},
+    )
+    assert json.loads(capsys.readouterr().out) == wire.body
+
+
+def test_token_create_personal_posts_to_the_personal_route(wire) -> None:
+    argv = ["token", "create", "--personal", "--namespace", "app", "--namespace", "app-notes"]
+    assert cli.main(argv) == 0
+    assert wire.seen[0][1:] == (
+        "/v1/me/personal_tokens.create",
+        {"namespaces": ["app", "app-notes"], "ttl_days": None},
+    )
+
+
+def test_a_mint_that_drops_the_toolset_prints_the_token_then_says_so(wire, capsys) -> None:
+    """Fails when the token a server a release behind minted without `toolset` is not
+    printed, when the line that says so comes first or tells the person to try again, or
+    when the command exits 0."""
+    wire.body = {"token": "jwt", "name": "reader", "mcp_url": "http://x/mcp"}
+    assert cli.main(["token", "create", "--toolset", "context"]) == 1
+    out, err = capsys.readouterr()
+    assert json.loads(out) == wire.body
+    assert err == (
+        "not applied by this server: toolset; the token was made without it; "
+        "add ?toolset=<name> to the MCP URL above\n"
+    )
+    assert "try again" not in err
+
+
+def test_create_token_raises_not_applied_with_the_minted_answer(wire) -> None:
+    """Fails when an answer without the toolset echo returns as if applied, or when the
+    error loses the token, which no later call shows again."""
+    from loom.account import TOKEN_NOT_APPLIED
+    from loom.errors import NotAppliedError
+
+    wire.body = {"token": "jwt", "toolset": None}
+
+    async def go() -> NotAppliedError:
+        agent = Agent("acme", "support", "t", base_url="http://loom.test", api_key="k")
+        try:
+            with pytest.raises(NotAppliedError) as e:
+                await agent.account.create_token(["docs"], toolset="context", personal=True)
+            # The literal sdk/typescript/src/account.test.ts asserts too.
+            assert TOKEN_NOT_APPLIED == (
+                "token create: this server does not support toolset; it stored the write without it"
+            )
+            return e.value
+        finally:
+            await agent.close()
+
+    err = asyncio.run(go())
+    assert str(err) == TOKEN_NOT_APPLIED
+    assert (err.fields, err.stored, err.answer) == (("toolset",), True, wire.body)
+    assert not err.retryable
+    assert wire.seen[0][1] == "/v1/me/personal_tokens.create"
+
+
+def test_token_create_personal_refused_for_its_sign_in_names_loom_login(wire, capsys) -> None:
+    refused = {
+        "code": "AUTH_INSUFFICIENT",
+        "reason": "sign_in_required",
+        "message": "sign in with your password or SSO to connect your own agent",
+    }
+    wire.status, wire.body = 403, {"detail": refused}
+    assert cli.main(["token", "create", "--personal"]) == 1
+    err = capsys.readouterr().err.splitlines()
+    assert err[0].startswith("loom token: ") and "sign in with your password" in err[0]
+    assert err[-1] == (
+        "loom token create: --personal needs the session `loom login` stores, not a token "
+        "from LOOM_API_KEY or a file"
+    )
+    # Any other refusal is the command's one line, with no word of `loom login`.
+    wire.body = {"detail": {"code": "AUTH_INSUFFICIENT", "message": "no grant on docs"}}
+    assert cli.main(["token", "create", "--personal", "--namespace", "docs"]) == 1
+    assert "--personal needs" not in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("toolset", ["", " ", "c" * 65])
+def test_a_toolset_flag_blank_or_too_long_exits_2_and_sends_nothing(
+    wire, capsys, toolset: str
+) -> None:
+    with pytest.raises(SystemExit) as e:
+        cli.main(["token", "create", "--toolset", toolset])
+    assert e.value.code == 2 and wire.seen == []
+    assert "toolset name of 1 to 64 characters" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "value", ["context", "Coding Context", "core+context,core", "coding  +context", "nope", ""]
+)
+def test_the_sdk_names_a_toolset_as_the_server_does(value: str) -> None:
+    from loom._toolsets import TOOLSET_MAX_CHARS, canonical_toolset
+
+    from server.identity.app.me_service_accounts import TOOLSET_MAX_CHARS as SERVER_MAX
+    from server.operations import toolsets
+
+    assert canonical_toolset(value) == toolsets.canonical_toolset(value)
+    assert TOOLSET_MAX_CHARS == SERVER_MAX
+
+
 def _sent(wire: _Wire, *argv: str) -> Any:
     """The body the last request carried for `loom call <argv>`, which the server answered."""
     assert cli.main(["call", *argv]) == 0

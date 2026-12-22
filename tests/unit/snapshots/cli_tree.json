@@ -582,7 +582,7 @@
     "token": {
      "prog": "loom token",
      "usage": null,
-     "description": "Your tokens for agents, scripts and CI, as the dashboard's Settings make\nthem. With no --namespace a token reads every namespace you belong to, now and\nlater; with some, it reads only those, in the order you name them (first =\nsearched first), at a role no higher than your sign-in can give. The answer\nholds the token once, each MCP client's setup, and where calls that name no\nnamespace save (`saves_to`).\n\n  loom token create                                  # everything you belong to\n  loom token create --name ci --namespace-role support=writer --namespace docs\n  loom token create --name nightly --namespace support --ttl-days 0   # never expires\n  loom token create --name notes --namespace handbook --namespace mine --saves-to mine\n  loom token list\n  loom token revoke --name ci\n",
+     "description": "Your tokens for agents, scripts and CI, as the dashboard's Settings make\nthem. With no --namespace a token reads every namespace you belong to, now and\nlater; with some, it reads only those, in the order you name them (first =\nsearched first), at a role no higher than your sign-in can give. The answer\nholds the token once, each MCP client's setup, and where calls that name no\nnamespace save (`saves_to`).\n\n  loom token create                                  # everything you belong to\n  loom token create --name ci --namespace-role support=writer --namespace docs\n  loom token create --name nightly --namespace support --ttl-days 0   # never expires\n  loom token create --name notes --namespace handbook --namespace mine --saves-to mine\n  loom token create --name reader --toolset context --namespace docs\n  loom token create --personal --toolset coding+context --namespace app --namespace app-notes\n  loom token list\n  loom token revoke --name ci\n",
      "epilog": null,
      "formatter_class": "argparse:RawDescriptionHelpFormatter",
      "add_help": true,
@@ -661,7 +661,9 @@
             "entries",
             "entries",
             "saves_to",
-            "ttl_days"
+            "ttl_days",
+            "toolset",
+            "personal"
            ]
           }
          ],
@@ -786,6 +788,36 @@
            "type": "builtins:int",
            "required": false,
            "help": "days it lives (default 90; 0: never expires)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--toolset"
+           ],
+           "dest": "toolset",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": "loom.cli:_toolset_name",
+           "required": false,
+           "help": "the MCP listing the printed setups mount, such as context, core+context or coding+context (default: coding for coding agents, the server's for other clients); a setup, never a grant",
+           "metavar": "NAME"
+          },
+          {
+           "option_strings": [
+            "--personal"
+           ],
+           "dest": "personal",
+           "action": "_StoreTrueAction",
+           "default": false,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "a My coding agent token that acts as you; needs the session `loom login` stores",
            "metavar": null
           }
          ]

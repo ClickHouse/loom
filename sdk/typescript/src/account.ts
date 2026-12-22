@@ -5,10 +5,17 @@
  *
  *     const t = await loom.account.createToken();  // reads everything you belong to
  *     const ci = await loom.account.createToken(["support", { namespace: "docs", role: "viewer" }], { name: "ci" });
+ *     const me = await loom.account.createToken(["app"], { toolset: "coding+context", personal: true });
  *     // ci.token is shown once; loom.account.revokeToken("ci") ends it
  */
 
+import { NotAppliedError } from "./errors.js";
+import { canonicalToolset } from "./toolsets.js";
 import type { CallOptions, Transport } from "./transport.js";
+
+/** A server a release behind mints the token and leaves `toolset` out of its answer. The
+ *  token stands, so the words are those of a write stored without a field. */
+export const TOKEN_NOT_APPLIED = "token create: this server does not support toolset; it stored the write without it";
 
 /** The role a token is granted on a namespace. */
 export type GrantRole = "viewer" | "writer" | "admin";
@@ -28,6 +35,14 @@ export interface CreateTokenOptions {
    *  the parent token's when it may write there, else the first.
    *  With `"*"`, name the namespace before `"*"` instead. */
   savesTo?: string;
+  /** The MCP listing the answer's setups mount, such as `"context"`, `"core+context"` or
+   *  `"coding+context"`; default: the coding toolset for a coding agent, the server's for any
+   *  other client. A setup, never a grant. An answer that does not echo it throws
+   *  `NotAppliedError` whose `answer` holds the token. */
+  toolset?: string;
+  /** A "My coding agent" token that acts as you, made from a sign-in session (a token from
+   *  elsewhere is refused). */
+  personal?: boolean;
 }
 
 /** One MCP client's setup for a new token. */
@@ -63,6 +78,9 @@ export interface TokenCreated {
   expires_at: string | null;
   /** The restricted namespaces the token was granted directly. */
   restricted_namespaces: string[];
+  /** The listing the setups mount, as the server names the `toolset` asked for; `null` when
+   *  none was asked. */
+  toolset?: string | null;
   mcp_url: string;
   /** Each supported MCP client's setup, by client id. */
   clients: Record<string, TokenClientSetup>;
@@ -115,7 +133,7 @@ export class AccountClient {
    * without `"*"` reads exactly those, in read order. A live token holding the name is
    * a `PreconditionFailed` with code `TOKEN_NAME_TAKEN`.
    */
-  createToken(
+  async createToken(
     namespaces: "*" | TokenNamespace[] = "*",
     options: CreateTokenOptions = {},
     opts?: CallOptions,
@@ -127,7 +145,13 @@ export class AccountClient {
     if (options.name !== undefined) body.name = options.name;
     if (options.role !== undefined) body.role = options.role;
     if (options.savesTo !== undefined) body.saves_to = options.savesTo;
-    return this.transport.post<TokenCreated>("me/service_accounts.create", body, opts);
+    if (options.toolset !== undefined) body.toolset = options.toolset;
+    const route = options.personal ? "me/personal_tokens.create" : "me/service_accounts.create";
+    const answer = await this.transport.post<TokenCreated>(route, body, opts);
+    if (options.toolset !== undefined && answer.toolset !== canonicalToolset(options.toolset)) {
+      throw new NotAppliedError(TOKEN_NOT_APPLIED, ["toolset"], true, { answer: { ...answer } });
+    }
+    return answer;
   }
 
   /** Revoke a token by name: it stops authenticating, and its own grants go with it. */
