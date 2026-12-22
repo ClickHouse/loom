@@ -1217,12 +1217,13 @@ CHECKS_HELD_SHOWN = 20  # not a setting: a wire bound the status's readers rely 
 # writes it, so the repair reaches no other retirement.
 REMOVAL_MARK = "removal"
 
-# The parts of a stored sync state a reader sees, with their types. The rest
-# (`full`, `full_listed_at`, `file_waits`, `waits_reset_for`, `retry_granted_for`,
+# The parts of a stored sync state a reader sees, with their types. The rest (`full`,
+# `full_listed_at`, `file_waits`, `waits_reset_for`, `retry_granted_for`,
 # `request_idle_at`, `push_delivered_at`, `cut_at`, and a page store's `child_pages`) is
-# the worker's own bookkeeping, and an assigned source's `rate_budget` its admin's
-# declared rate, which inspect answers to an admin. `checks_held` and
-# `checks_held_total` are derived from the stored record of held files (`sync_of`).
+# the worker's own bookkeeping, a removed source's `removal` the governance pass's
+# (`REMOVAL_MARK`), and an assigned source's `rate_budget` its admin's declared rate,
+# which inspect answers to an admin. `checks_held` and `checks_held_total` are derived
+# from the stored record of held files (`sync_of`).
 SYNC_FIELDS: dict[str, type] = {
     "requested_at": str,
     "last_synced_at": str,

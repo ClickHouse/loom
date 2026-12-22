@@ -1064,7 +1064,7 @@ async def catch_up(src: KnowledgeSource, uris: Sequence[str], exhausted: Callabl
                 derived += await _caught_up(src.org, namespace, list(wave))
             except ClaimNested:
                 raise
-            except Exception as e:
+            except Exception as e:  # re-raised if a retry may pass; else only this wave is deferred
                 if retry_may_pass(e):
                     raise
                 record_links_deferred(len(wave))

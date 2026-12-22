@@ -499,15 +499,18 @@ A derive reads each written source item's stored row, never a fetch: its contrib
 (`Contributor`) read the stored text, tags and fields, and a text step over 16,384
 characters runs off the event loop (`anchoring.off_loop`). No contributor is registered
 yet, so a derive writes the item's lookup alias and its derivation record. The lookup
-alias maps the canonical form of the item's address to its stored address, so a link that
-names the canonical form finds a mirrored copy. A derive never fails the document write
-it follows: a failed wave is logged and counted (`loom.links.derive_deferred`), and its
-items' records read `pending`. The next sync turn of the source that wrote an item takes
-its `pending` record up again (`catch_up`, below): it derives a live item from its stored
-text and retracts a deleted one by its record. A document no source wrote gets its lookup
-alias and record at its next write; one deleted in a failed wave, like a deleted document
-whose `pending` mark failed too, keeps its rows until its address is written again or
-purged.
+alias maps the canonical form of the item's address to its stored address, so a link
+that names the canonical form finds a mirrored copy. A derive never fails the document
+write it follows: a failed wave is logged and counted (`loom.links.derive_deferred`),
+and its items' records read `pending`. The next sync turn the server runs for the source
+that wrote an item takes its `pending` record up again (`catch_up`, below): it derives a
+live item from its stored text and retracts a deleted one by its record. A source
+assigned to a worker subject has no such turn: its turns run through the worker's ops
+(`source_worker_turns`), which take up no `pending` record: its live item is derived
+again at its next write, and a deleted one keeps its rows until its address is written
+again or purged. A document no source wrote gets its lookup alias and record at its next
+write; one deleted in a failed wave, like a deleted document whose `pending` mark failed
+too, keeps its rows until its address is written again or purged.
 
 A written document that no source sync wrote takes the unsourced route: it owns its
 lookup alias and loses every link and alias a derive wrote. When it has a derivation
@@ -633,9 +636,12 @@ retracts, by the row before it, each one whose head was deleted or is absent. A 
 that fails once its heads are read marks its copies `pending`, as a failed document wave
 does. A failure no retry would pass, such as a contributor's error on one item's text or
 a refused insert, fails that wave alone, and the waves after it run, since it would fail
-the same way at every turn; any other failure stops the turn's waves. A `slack` or
-`linear` source, a mirrored source and a worker source mark no copy behind, so their
-catch-up takes up only their `pending` records.
+the same way at every turn; the wave's other copies stay `pending` with the failing one
+and take a wave slot at every turn until that item changes or is removed. Any other
+failure stops the turn's waves. A `slack` or `linear` source, a mirrored source and a
+worker source mark no copy behind, so their catch-up takes up only their `pending`
+records. A source assigned to a worker subject runs no catch-up: its `pending` records
+wait for each item's next write.
 
 Every write counts the rows it stored and tombstoned, the links refused as invalid (an
 attribute, an address, the validity, or an asserter outside the writer's classes or of no

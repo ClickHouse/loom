@@ -47,6 +47,7 @@ from server.code.app.index.pass_budget import PassBudget
 from server.core import governance_journal, leases
 from server.core.ch import sequential_reads
 from server.core.datetimes import utc_now
+from server.core.errors import OverloadedError
 from server.erasure.app import ledger_reads
 from server.erasure.domain.scopes import may_cover
 from server.knowledge.api.models_legal_holds import HoldConflicts
@@ -1530,20 +1531,23 @@ async def _retired_links(budget: PassBudget, tally: Tally, reads: PassReads) -> 
                 pipeline_actor(SYNC_WORKER_ACTOR),
             ):
                 set_worker_identity(WORKER, org=src.org, namespace=src.namespace)
-                if await _repair_removed(src, since, budget):
-                    tally.retired_links += 1
+                await _repair_removed(src, since, budget, tally)
         except (leases.LeaseBusy, TimeoutError):
             tally.behind = True  # a turn of it still runs, or the budget cut the retraction
         except Exception as e:  # noqa: BLE001 — one source's failure must not stop the others
             pass_context.note_failure(e, "retired source links")
 
 
-async def _repair_removed(src: KnowledgeSource, since: datetime, budget: PassBudget) -> bool:
+async def _repair_removed(
+    src: KnowledgeSource, since: datetime, budget: PassBudget, tally: Tally
+) -> None:
     """Under the removed source's turn lease, so no turn of it still writes: once no
     active source holds the name, the removal's mark since `since` stands and is not
     done, and no erasure that may cover the namespace has opened (its first step waits
-    for this lease), `retract_source` when it holds any item, cut at the budget's end;
-    then the mark records done (`source_ops.mark_removal_done`). Whether it retracted.
+    for this lease), `retract_source` when it holds any item, cut at the budget's end and
+    counted once it returns; then the mark records done (`source_ops.mark_removal_done`).
+    A busy sources lease leaves the mark open and the pass behind: the next pass finds
+    the source holding nothing and records it then.
 
     A cut or failed retraction lets the lease expire by its TTL rather than release it:
     a cut statement runs on to its class deadline, within the TTL, and an erasure's first
@@ -1553,13 +1557,13 @@ async def _repair_removed(src: KnowledgeSource, since: datetime, budget: PassBud
     ) as lease:
         with sequential_reads():
             if await store.get_source(src.org, src.namespace, src.name) is not None:
-                return False  # added again under the name: the new source's turns own it
+                return  # added again under the name: the new source's turns own it
             if not await _marks(src.org, src.namespace, [src], since):
-                return False  # the state no longer carries an open mark of this source
+                return  # the state no longer carries an open mark of this source
             if _erasure_may_cover(
                 await ledger_reads.open_namespace_erasures(src.org), src.namespace
             ):
-                return False
+                return
             holds = await item_links_write.holds_items(src)
         if holds:
             try:
@@ -1568,8 +1572,11 @@ async def _repair_removed(src: KnowledgeSource, since: datetime, budget: PassBud
             except BaseException:  # re-raised: a statement it sent may still land
                 lease.let_expire()
                 raise
-        await source_ops.mark_removal_done(src, utc_now())
-    return holds
+            tally.retired_links += 1
+        try:
+            await source_ops.mark_removal_done(src, utc_now())
+        except OverloadedError:
+            tally.behind = True  # the namespace's sources lease is busy
 
 
 async def _open_removals(

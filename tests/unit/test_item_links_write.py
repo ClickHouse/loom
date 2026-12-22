@@ -1613,12 +1613,14 @@ WIKI = KnowledgeSource(
 
 class _States:
     """Sync states as `store.write_state` writes them and `store.read_states` reads them
-    back, a state written for another source id being none; `reads` holds the namespace
-    of each read. The namespace's sources lease is always free."""
+    back, a state written for another source id being none as in Postgres, or with
+    `by_id` off read by name alone as on ClickHouse; `reads` holds the namespace of each
+    read. The namespace's sources lease is always free."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         self.rows: dict[tuple[str, str, str], dict[str, str]] = {}
         self.reads: list[str] = []
+        self.by_id = True
 
         @asynccontextmanager
         async def free(*_: Any, **__: Any) -> AsyncIterator[None]:
@@ -1635,7 +1637,8 @@ class _States:
         return {
             name: {"state_value": row["state_value"], "detail": row["detail"]}
             for name, sid in sources.items()
-            if (row := self.rows.get((org, namespace, name))) and row["source_id"] == sid
+            if (row := self.rows.get((org, namespace, name)))
+            and (row["source_id"] == sid or not self.by_id)
         }
 
     async def write(
@@ -1884,6 +1887,64 @@ async def test_a_failed_retraction_lets_its_turn_lease_expire(
     assert (mark := states.removal(_source())) is not None and not mark.done
 
 
+async def test_a_busy_done_write_counts_the_retraction_and_leaves_the_pass_behind(
+    links: Store, contributing: None, monkeypatch: pytest.MonkeyPatch, states: _States
+) -> None:
+    """A retraction is counted once it returns. A sources lease too busy for the done
+    write leaves the mark open and the pass behind, with no failure noted: the next pass
+    finds the source holding nothing and records it done then."""
+    row = doc("kb://docs/d.md", refs=["kb://docs/x.md"])
+    await on_wave([stored(row)])
+    taken = await _retired(monkeypatch, states, _source())
+    free = source_ops.sources_lease
+
+    @asynccontextmanager
+    async def busy(org: str, namespace: str, **_: Any) -> AsyncIterator[None]:
+        raise OverloadedError(f"another change to the document sources of {namespace!r}")
+        yield
+
+    noted: list[str] = []
+    monkeypatch.setattr(
+        source_governance.pass_context, "note_failure", lambda e, what: noted.append(what)
+    )
+    monkeypatch.setattr(source_ops, "sources_lease", busy)
+    tally = await _governance_pass()
+    assert (links.live(row.source_uri), tally.retired_links, tally.behind, noted) == (
+        {},
+        1,
+        True,
+        [],
+    )
+    assert (mark := states.removal(_source())) is not None and not mark.done
+    monkeypatch.setattr(source_ops, "sources_lease", free)
+    probed = _probes(monkeypatch)
+    again = await _governance_pass()
+    assert (again.retired_links, again.behind, probed, len(taken)) == (0, False, ["docs"], 2)
+    assert (mark := states.removal(_source())) is not None and mark.done
+
+
+@pytest.mark.parametrize("by_id", [True, False], ids=["read by id", "read by name"])
+async def test_a_done_write_leaves_a_state_without_the_removals_mark(
+    states: _States, by_id: bool
+) -> None:
+    """A name added again between the probe and the done write starts a fresh state under
+    a new id, without the mark: the write leaves it as it is, whether the state store
+    reads a state by its source id (Postgres) or by name alone (ClickHouse)."""
+    states.by_id = by_id
+    await source_ops._mark_removed(_source(), datetime.now(UTC))
+    added = KnowledgeSource(
+        org=ORG,
+        namespace=NS,
+        name="docs",
+        kind="web",
+        source_id="9e8d7c6b-5a4f-4e3d-8c2b-1a0f9e8d7c6b",
+    )
+    await states.write(ORG, NS, "docs", source_id=added.source_id, state_value="", detail={})
+    before = dict(states.rows)
+    await source_ops.mark_removal_done(_source(), datetime.now(UTC))
+    assert states.rows == before
+
+
 async def test_a_name_added_again_is_left_to_the_new_sources_turns(
     links: Store, contributing: None, monkeypatch: pytest.MonkeyPatch, states: _States
 ) -> None:
@@ -2059,12 +2120,20 @@ async def test_the_sources_leg_retracts_the_removed_sources_links_within_its_sha
     async def holds(src: KnowledgeSource) -> bool:
         return True
 
+    given: list[PassBudget] = []
+    repair = source_governance._retired_links
+
+    async def watched(budget: PassBudget, tally: source_governance.Tally, reads: Any) -> None:
+        given.append(budget)
+        await repair(budget, tally, reads)
+
     await _retired(monkeypatch, states, _source())  # removed again: its mark open
     monkeypatch.setattr(item_links_write, "retract_source", slow)
     monkeypatch.setattr(item_links_write, "holds_items", holds)
-    started = time.monotonic()
-    cut = await source_governance.run_once(stop_at=started + 2.0, reads=PassReads())
-    assert time.monotonic() - started < 1.0  # cut at a tenth of the leg's 2 seconds
+    monkeypatch.setattr(source_governance, "_retired_links", watched)
+    cut = await source_governance.run_once(stop_at=time.monotonic() + 2.0, reads=PassReads())
+    (budget,) = given
+    assert budget.seconds == pytest.approx(0.2, abs=0.05)  # a tenth of the leg's 2 seconds
     assert (cut.retired_links, cut.behind) == (0, True)
 
 
