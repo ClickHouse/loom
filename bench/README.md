@@ -359,10 +359,14 @@ External harnesses with loom plugged in live in their own folders:
   document an identifier names and none whose identifier only contains it: `build`
   writes a target, a case variant and two decoys for each of 30 identifiers
   (`fixtures/assistant_corpus/`), `run --set identifiers` asks each question through
-  `assistant.ask` and judges its citations, and `clean` deletes the documents. It needs
-  a namespace whose catalogue holds a document source, else it stops with `withheld`,
-  and reads each answer's ledger row through ClickHouse (`--ch-url`) to withhold a line
-  whose answer ran outside corpus mode. Spends model money.
+  `assistant.ask` and judges its citations, and `clean` deletes the documents.
+  `run --set time_scoped --source <name>` asks 20 questions about a relative time, some
+  about the named source, and passes a line when one of the answer's `searched` entries
+  names its sources and the window relative to the moment it was asked, each bound
+  within an hour (18 of 20 pass by default). It needs a namespace whose catalogue holds a
+  document source, else it stops with `withheld`, and reads each answer's ledger row
+  through ClickHouse (`--ch-url`) to withhold a line whose answer ran outside corpus
+  mode. Spends model money.
 - **`session_ab.py`** — cost per session on a consumer's own traffic, paired
   by PR / issue, from the agent's invocation ledger. `--metric` reads a series
   ledger instead (the Harbor corrections study): per-arm means, the paired

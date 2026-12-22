@@ -51,8 +51,8 @@ async def _approvals(
             ch=ch,
         )
 
-    # Every envelope of the name already under the current seal root: nothing to move, so
-    # no lease is taken.
+    # Every envelope of the name already under the sealing root: nothing to move, so no
+    # lease is taken.
     if all(under_target(PURPOSE, str(row["approval_enc"])) for row in await values()):
         return 0, False
     async with source_ops.sources_lease(org, namespace):

@@ -186,7 +186,9 @@ def run_answer(
 
     async def answer() -> tuple[runtime.Answer, list[Any]]:
         answered = runtime.Answer()
-        admitted = ticket or runtime.Ticket(ORG, NAMESPACE, "answer-token", 1, "viewer")
+        admitted = ticket or runtime.Ticket(
+            ORG, NAMESPACE, "answer-token", 1, "viewer", reader_digest="reader"
+        )
         events: list[Any] = []
         loop = asyncio.get_running_loop()
         with idle_time(loop, clock) if clock else contextlib.nullcontext():

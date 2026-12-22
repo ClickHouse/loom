@@ -432,12 +432,14 @@ async def _step_delete_archive_imports_by_ns(org: str, namespace: _NS) -> int:
     return await archive_steps.delete_by_namespace(org, namespace)
 
 
-async def _step_delete_documents_by_ns(org: str, namespace: _NS) -> int:
+async def _step_delete_documents_by_ns(org: str, namespace: _NS, *, rows_only: bool = False) -> int:
     """Erase the namespace's uploaded originals, then delete its
     whole-document rows. The originals go first, while
     the rows their erasure is stamped on still exist. One step owns both, so
-    the census rows for loom.documents and loom.document_blobs re-open it."""
-    await _step_erase_blobs_by_ns(org, namespace)
+    the census rows for loom.documents and loom.document_blobs re-open it.
+    `rows_only`, which a replay after a ClickHouse restore sets (`replay.replay`): the
+    originals step deletes no object of the bucket (`_step_erase_blobs_by_ns`)."""
+    await _step_erase_blobs_by_ns(org, namespace, rows_only=rows_only)
     await memory_steps.delete_ingestions_by_namespace(org, namespace)
     return await memory_steps.delete_documents_by_namespace(org, namespace)
 
@@ -901,6 +903,9 @@ async def _forget_owner(
 
 
 _Sleep = Callable[[float], Awaitable[None]]
+# The user and namespace sagas' step that erases the scope's originals and deletes its
+# documents: the one a replay after a ClickHouse restore keeps to the restored rows.
+DOCUMENTS_TOMBSTONE_STEP = "documents.tombstone"
 # The user saga's step that rewrites the user's name on other writers' documents. The
 # ledger's `steps_completed` stores the name: renaming it makes a resumed saga's
 # checkpoint name a step no build runs.
@@ -991,11 +996,13 @@ async def _scrub_document_people(org: str, spellings: Sequence[str], sleep: _Sle
     )
 
 
-async def _step_delete_documents_by_user(org: str, user_id: str) -> int:
+async def _step_delete_documents_by_user(org: str, user_id: str, *, rows_only: bool = False) -> int:
     """The user's originals first, as `_step_delete_documents_by_ns`, then the documents
     they wrote. Their name on the documents of other writers is
-    `_step_scrub_document_people_by_user`'s."""
-    await memory_steps.erase_blobs_by_user(org, user_id)
+    `_step_scrub_document_people_by_user`'s. `rows_only`, which a replay after a
+    ClickHouse restore sets (`replay.replay`): the originals step runs on the restored
+    ClickHouse rows alone (`steps_memory.erase_blobs_by_user`)."""
+    await memory_steps.erase_blobs_by_user(org, user_id, rows_only=rows_only)
     await memory_steps.delete_ingestions_by_user(org, user_id)
     return await memory_steps.delete_documents_by_user(org, user_id)
 
@@ -1149,11 +1156,13 @@ async def _step_delete_decision_sources_by_ns(org: str, namespace: _NS) -> int:
     return deleted + await lineage_steps.scrub_cross_edges(org, namespace)
 
 
-async def _step_erase_blobs_by_ns(org: str, namespace: _NS) -> int:
+async def _step_erase_blobs_by_ns(org: str, namespace: _NS, *, rows_only: bool = False) -> int:
     """Delete the uploaded originals of the namespace(s), stamp
     `blob_erased_at` on their documents, then delete the record of who
-    uploaded them. Returns the originals deleted."""
-    n = await memory_steps.delete_document_blobs_by_namespace(org, namespace)
+    uploaded them. Returns the originals deleted. With `rows_only` the originals'
+    ClickHouse rows go and no object of the bucket
+    (`steps_memory.delete_document_blobs_by_namespace`)."""
+    n = await memory_steps.delete_document_blobs_by_namespace(org, namespace, rows_only=rows_only)
     await memory_steps.stamp_blobs_erased(org, namespace)
     await memory_steps.delete_blob_uploads_by_namespace(org, namespace)
     return n
@@ -1347,7 +1356,7 @@ DOCUMENT_STEPS: frozenset[str] = frozenset(
         "chunks.supersede",
         "chunk_terms.erase",
         "chunk_vectors.drop",
-        "documents.tombstone",
+        DOCUMENTS_TOMBSTONE_STEP,
         DOCUMENT_PEOPLE_STEP,
         "pg_document_catalog.delete",
         "living_documents.delete",
@@ -1705,7 +1714,7 @@ CH_AUTHORITY_STEPS = frozenset({"authority_copy.forget"})
 # delete the jobs it counts. Run after one of those, the count reads none: a saga resumed
 # past one (started by a build without the count) records no count, not a false 0.
 MEDIA_JOBS_CUT = "media_jobs.cut"
-JOB_DELETE_STEPS = frozenset({"pg_knowledge.delete", "documents.tombstone"})
+JOB_DELETE_STEPS = frozenset({"pg_knowledge.delete", DOCUMENTS_TOMBSTONE_STEP})
 
 
 def authority_steps[StepT: tuple[str, Any]](steps: tuple[StepT, ...]) -> list[StepT]:
@@ -1811,7 +1820,7 @@ USER_STEPS: tuple[UserStep, ...] = (
     ("decision_sources.scrub", _step_scrub_decision_sources_by_user),
     # The proposals quoting the user's documents, found as the edges are.
     ("decision_proposals.delete_by_user", _step_delete_decision_proposals_by_user),
-    ("documents.tombstone", _step_delete_documents_by_user),
+    (DOCUMENTS_TOMBSTONE_STEP, _step_delete_documents_by_user),
     # The upload records Postgres holds, once `documents.tombstone` has read them to erase
     # the user's originals.
     ("pg_document_catalog.delete", _step_delete_pg_document_catalog_by_user),
@@ -1987,7 +1996,7 @@ NAMESPACE_STEPS: tuple[NamespaceStep, ...] = (
     # After the drop, as on ClickHouse: the index's state under the Postgres authority.
     ("pg_vector_state.delete", pg_steps.delete_pg_vector_state_by_namespace),
     ("memory_vectors.drop", _step_drop_memory_vectors_by_ns),
-    ("documents.tombstone", _step_delete_documents_by_ns),
+    (DOCUMENTS_TOMBSTONE_STEP, _step_delete_documents_by_ns),
     ("pg_document_catalog.delete", _step_delete_pg_document_catalog_by_ns),
     ("document_drafts.delete", _step_delete_document_drafts_by_ns),
     ("living_documents.delete", _step_delete_living_documents_by_ns),

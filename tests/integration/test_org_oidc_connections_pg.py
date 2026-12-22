@@ -191,8 +191,8 @@ async def test_reseal_seals_the_secret_again_under_the_new_root(
 ) -> None:
     written = await _write()
     assert isinstance(written, org_connections.Connection)
-    monkeypatch.setattr(settings, "jwt_secret_previous", settings.jwt_secret)
-    monkeypatch.setattr(settings, "jwt_secret", "replacement-root-sealing-secret-long-enough")
+    monkeypatch.setattr(settings, "sealing_secret_previous", settings.sealing_secret)
+    monkeypatch.setattr(settings, "sealing_secret", "replacement-sealing-root-long-enough-0123")
     key = "loom.org_oidc_connections.client_secret_sealed"
     # None of the others in this database.
     others = dict.fromkeys(
@@ -205,7 +205,7 @@ async def test_reseal_seals_the_secret_again_under_the_new_root(
         0,
     )
     assert await secrets.reseal_postgres(dry_run=False) == ({**others, key: 1}, {})
-    monkeypatch.setattr(settings, "jwt_secret_previous", "")
+    monkeypatch.setattr(settings, "sealing_secret_previous", "")
     sealed = await pg.fetchval(
         "SELECT client_secret_sealed FROM loom.org_oidc_connections WHERE org = $1", "acme"
     )

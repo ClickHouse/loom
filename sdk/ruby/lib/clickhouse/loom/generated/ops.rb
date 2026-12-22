@@ -2945,7 +2945,7 @@ module ClickHouse
         end
 
         # `live.source.add` (admin, experimental).
-        # Register a ClickHouse database for live reads, or re-add one to change it. Loom runs
+        # Register a ClickHouse or Postgres database for live reads, or re-add one to change
         # Required: org, namespace, name.
         def source_add(body = nil, request_options: nil, **fields)
           call_op("live.source.add", body, fields, request_options)

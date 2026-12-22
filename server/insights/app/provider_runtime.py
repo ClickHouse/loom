@@ -14,7 +14,7 @@ from server.core.provider_keys import install_provider_keys
 from server.core.secrets_at_rest import SealingUnavailable
 from server.embedding import embedder
 from server.insights.api.models_provider_setup import ProviderSetupInput
-from server.insights.app.provider_credentials import open_configuration
+from server.insights.app.provider_credentials import open_configuration, unopened_refusal
 from server.insights.domain.provider_rebuild_manifest import RebuildManifest
 from server.insights.domain.provider_serving_policy import serving_vector_settings
 from server.insights.domain.provider_setup import (
@@ -185,10 +185,7 @@ def _active_setup(active: dict[str, Any]) -> ProviderSetupInput | None:
     try:
         return open_configuration(active["envelope"])
     except ValueError:
-        raise RuntimeError(
-            "Saved model configuration cannot be decrypted; restore the signing secret "
-            "used to save it before starting Loom."
-        ) from None
+        raise RuntimeError(f"{unopened_refusal()} before starting Loom.") from None
 
 
 def _hold_admission(config_id: str, refusal: str = "") -> None:

@@ -68,8 +68,8 @@ class KeyTable:
 @pytest.fixture(autouse=True)
 def unloaded(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(keyed_hash, "_label_keys", {})
-    monkeypatch.setattr(settings, "jwt_secret", "unit-test-root")
-    monkeypatch.setattr(settings, "jwt_secret_previous", "")
+    monkeypatch.setattr(settings, "sealing_secret", "unit-test-root")
+    monkeypatch.setattr(settings, "sealing_secret_previous", "")
 
 
 async def test_the_first_caller_draws_the_key_under_its_lease_and_the_next_one_reuses_it(
@@ -121,13 +121,13 @@ async def test_a_key_sealed_under_another_root_is_refused_and_never_redrawn(
 async def test_a_row_sealed_under_the_previous_root_loads_and_its_reseal_keeps_the_key(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A root rotation: the row opens with LOOM_JWT_SECRET_PREVIOUS only, the reseal's
+    """A root rotation: the row opens with LOOM_SEALING_SECRET_PREVIOUS only, the reseal's
     rewrite of the row (its `STORED` entry) opens with the new root alone, and the key,
     and so every hash, is the same before and after."""
-    monkeypatch.setattr(settings, "jwt_secret", "old-root")
+    monkeypatch.setattr(settings, "sealing_secret", "old-root")
     old_row = seal(PURPOSE, "cd" * 32)
-    monkeypatch.setattr(settings, "jwt_secret", "new-root")
-    monkeypatch.setattr(settings, "jwt_secret_previous", "old-root")
+    monkeypatch.setattr(settings, "sealing_secret", "new-root")
+    monkeypatch.setattr(settings, "sealing_secret_previous", "old-root")
     table = KeyTable(monkeypatch, old_row)
     await entity_key.ensure()
     before = keyed_hash.match_key("acme", "ticket", "BILL")
@@ -137,7 +137,7 @@ async def test_a_row_sealed_under_the_previous_root_loads_and_its_reseal_keeps_t
     ]
     resealed, opens = cli_secrets._resealed_value(old_row, path, purpose)
     assert column == "sealed" and opens and resealed is not None
-    monkeypatch.setattr(settings, "jwt_secret_previous", "")
+    monkeypatch.setattr(settings, "sealing_secret_previous", "")
     table.sealed = resealed
     monkeypatch.setattr(keyed_hash, "_label_keys", {})
     await entity_key.ensure()
