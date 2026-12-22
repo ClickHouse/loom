@@ -7,9 +7,11 @@ from __future__ import annotations
 
 import pytest
 
+from server.operations.base import MCP_HIDDEN
 from server.operations.registry import OPERATIONS_BY_NAME
-from server.transport import mcp_call, mcp_op
+from server.transport import arg_feedback, mcp_call, mcp_op
 from tests.unit.test_hidden_op_says_why import _source_call
+from tests.unit.test_mcp_listing_budget import _listing
 
 ORG = "acme"
 NS = "team"
@@ -86,3 +88,17 @@ def test_a_wider_never_save_pattern_reaches_no_handler_by_tool_name_or_loom_op(
     own = {"pattern": "card number"}
     _, reached = _source_call(monkeypatch, "blacklist.add", own, loom_op=loom_op)
     assert [r.scope for r in reached] == ["namespace"]
+
+
+def test_mcp_offers_no_scope_for_a_never_save_pattern() -> None:
+    """Fails when the listed `loom_blacklist_add`, the `loom_op` help row or the argument
+    feedback of `blacklist.add` names `scope`: the namespace's pattern, the default, is the
+    one MCP serves."""
+    op = OPERATIONS_BY_NAME["blacklist.add"]
+    listed = {t["name"]: t for t in _listing("core", True)}
+
+    shown = listed[op.mcp_tool_name]["inputSchema"]["properties"]
+
+    assert "pattern" in shown and "scope" not in shown
+    assert "scope" not in arg_feedback.optional_args(op)
+    assert op.input_model.model_fields["scope"].json_schema_extra == MCP_HIDDEN

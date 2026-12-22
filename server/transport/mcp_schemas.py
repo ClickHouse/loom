@@ -263,8 +263,6 @@ _HIDDEN_OP_PROPS: dict[str, frozenset[str]] = {
     "agents.connected": frozenset({"count_only"}),
     # memory.pin forces pinned on and takes no proposal; memory.set shares the model
     "memory.pin": frozenset({"pinned", "citations"}),
-    # MCP serves the namespace's pattern, the default, and refuses a wider scope
-    "blacklist.add": frozenset({"scope"}),
 }
 
 
