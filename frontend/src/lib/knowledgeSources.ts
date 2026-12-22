@@ -1411,6 +1411,7 @@ export function evidenceWords(
  *  label, since stored ones may predate the Zoom-only provider. */
 const KIND_LABEL: Record<string, string> = {
   ...PROVIDER_LABELS,
+  github: "GitHub issues",
   recording: "meeting transcripts",
   slack: "Slack channels",
   mcp: "worker source",
@@ -1457,6 +1458,7 @@ export function sourceItemText(item: Record<string, unknown>): string {
 /** The credential field's label for a kind, in the add and rotate forms. */
 const CREDENTIAL_LABEL: Record<string, string> = {
   gdrive: "Service account key (JSON; stored encrypted, never shown again)",
+  github: "GitHub App credential (JSON: app_id, installation_id, private_key; stored encrypted, never shown again)",
   linear: "Read-only API key (stored encrypted, never shown again)",
   notion: "Integration token (stored encrypted, never shown again)",
   recording: "Read-only credential (JSON; stored encrypted, never shown again)",
@@ -1590,6 +1592,7 @@ export const RETENTION_KINDS: readonly string[] = ["recording", "gdrive", "notio
 
 /** Each kind by its product's name, as the server's refusals name it. */
 const PRODUCT_NAMES: Record<string, string> = {
+  github: "GitHub",
   recording: "Zoom",
   slack: "Slack",
   gdrive: "Google Drive",
@@ -1620,6 +1623,7 @@ export const PRIVACY_AND_RETENTION = "Privacy and retention…";
 /** How long a source with no retention of its own keeps its documents, after "kept",
  *  by kind; the SDK's `loom sources show` prints the same (`cli_sources.KEPT_WHILE`, tests/unit/test_source_retention_words.py). */
 export const KEPT_WHILE: Record<string, string> = {
+  github: "until someone deletes them in Loom",
   recording: "until someone deletes them in Loom",
   gdrive: "while Drive has them",
   slack: "while Slack has them",

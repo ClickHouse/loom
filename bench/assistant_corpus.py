@@ -1,8 +1,10 @@
-"""Whether the answer loop cites the document an identifier names and never one whose
-identifier only contains it, in a namespace with documents.
+"""Whether the answer loop, in a namespace with documents, cites the document an
+identifier names and never one whose identifier only contains it (`identifiers`), and
+turns a relative date and a named source into a search's window and source filter
+(`time_scoped`).
 
 Run it only on the owner's request: `run` spends model money, one answer a line of the
-set (30 for `identifiers`), on the deployment's assistant route.
+set (30 for `identifiers`, 20 for `time_scoped`), on the deployment's assistant route.
 
 Protocol. `build` writes the set's synthetic documents into `--namespace` through
 `knowledge.upsert`, under `bench/assistant-corpus/`. For each line of
@@ -31,10 +33,25 @@ reads that table once before its first answer, so a wrong address, credential or
 database stops it before it spends. `clean` deletes the documents `build` wrote, by
 address.
 
-Verdict: `pass` when at least `--min-share` (by default every line) of the lines pass;
-`fail` otherwise; `withheld` when the catalogue holds no corpus, a question errored or
-an answer ran outside corpus mode. Exit code 0 on `pass`, 1 on `fail`, 3 on `withheld`.
-The answers, their cited refs and each line's result go to `--out`, by default
+`run --set time_scoped` writes nothing. Each line of
+`bench/fixtures/assistant_corpus/time_scoped.jsonl` asks about a relative time ("last
+week", "since Monday"), some about one source, written `{source}` and replaced by
+`--source`, a source the namespace registers. The server's clock cannot be set, so each
+line's window is written relative to the moment it is asked: `since` and `until` are an
+anchor (`now`, `today`, `week` for this Monday, `month` for its first day, each at 00:00
+UTC but `now`) with an optional offset in days, weeks or months (`week-1w`, `today-3d`,
+`month-1m`), or null for a bound left open. The harness records when it asks
+(`asked_at`), resolves the window against it and judges the answer's `searched` entries,
+which name each search's sources and its window as UTC dates: a line passes when one
+entry names exactly the expected sources (none: all sources) and each bound falls on the
+date of the expected instant within an hour either way. An open `until` also passes a
+bound on or after the day asked; `date: "created"` asks for a window on creation dates.
+
+Verdict: `pass` when at least `--min-share` of the lines pass (by default every line of
+`identifiers` and 18 of 20 of `time_scoped`); `fail` otherwise; `withheld` when the
+catalogue holds no corpus, a question errored or an answer ran outside corpus mode. Exit
+code 0 on `pass`, 1 on `fail`, 3 on `withheld`. The answers, their cited refs or
+searches, and each line's result go to `--out`, by default
 `bench/results/assistant_corpus_<set>.json`.
 
 Run:
@@ -44,17 +61,23 @@ Run:
     PYTHONPATH=$PWD .venv/bin/python bench/assistant_corpus.py run --set identifiers \\
         --url "$LOOM_BASE_URL" --token-file <token file> --org <org> --namespace <ns> \\
         --ch-url https://<clickhouse>:8443
+    PYTHONPATH=$PWD .venv/bin/python bench/assistant_corpus.py run --set time_scoped \\
+        --source <source name> --url "$LOOM_BASE_URL" --token-file <token file> \\
+        --org <org> --namespace <ns> --ch-url https://<clickhouse>:8443
 """
 
 from __future__ import annotations
 
 import argparse
+import calendar
 import json
 import os
+import re
 import sys
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass, replace
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any, Final, Literal, NamedTuple
 
@@ -66,7 +89,11 @@ from server.assistant.domain.corpus import CORPUS_CARDS
 
 FIXTURE: Final = Path(__file__).resolve().parent / "fixtures" / "assistant_corpus"
 RESULTS: Final = Path(__file__).resolve().parent / "results"
-SETS: Final = ("identifiers",)
+SETS: Final = ("identifiers", "time_scoped")
+# The share of a set's lines that must pass, unless `--min-share` names one.
+MIN_SHARE: Final = {"identifiers": 1.0, "time_scoped": 0.9}
+# A window's bound passes on the date of any instant this close to the expected one.
+TOLERANCE: Final = timedelta(hours=1)
 # How long the run waits for the ledger rows of its answers to be written.
 LEDGER_WAIT_S: Final = 120.0
 # Why a line is withheld, by its answer's mode on the ledger (`corpus_modes`); any mode
@@ -163,7 +190,9 @@ def judge(line: Line, answer: Mapping[str, Any]) -> Judged:
     return Judged(line.id, target and not cited_decoys, target, cited_decoys, refs, run_id)
 
 
-def in_corpus_mode(judged: Sequence[Judged], modes: Mapping[str, str]) -> list[Judged]:
+def in_corpus_mode(
+    judged: Sequence[Judged | TimeJudged], modes: Mapping[str, str]
+) -> list[Judged | TimeJudged]:
     """`judged`, each line whose answer's ledger row does not say it ran in corpus mode
     (`modes`: each answer's mode by its run id, `corpus_modes`) withheld."""
     return [
@@ -176,7 +205,7 @@ def in_corpus_mode(judged: Sequence[Judged], modes: Mapping[str, str]) -> list[J
     ]
 
 
-def verdict(judged: Sequence[Judged], *, min_share: float = 1.0) -> Verdict:
+def verdict(judged: Sequence[Judged | TimeJudged], *, min_share: float = 1.0) -> Verdict:
     """`withheld` when a line is withheld or none ran; `pass` when at least `min_share` of
     the lines passed; `fail` otherwise."""
     if not judged or any(j.withheld for j in judged):
@@ -184,9 +213,162 @@ def verdict(judged: Sequence[Judged], *, min_share: float = 1.0) -> Verdict:
     return "pass" if sum(j.passed for j in judged) >= min_share * len(judged) else "fail"
 
 
+@dataclass(frozen=True)
+class TimeLine:
+    id: str
+    question: str
+    # The window, each bound an anchor and offset (`resolve`) or None for an open bound;
+    # the sources a search names, [] for all; "created" when the window is on creation.
+    since: str | None
+    until: str | None
+    sources: tuple[str, ...]
+    date: str = ""
+
+
+@dataclass(frozen=True)
+class Searched:
+    """One entry of an answer's `searched`: its sources ([] for all) and window."""
+
+    sources: tuple[str, ...]
+    basis: str = ""
+    since: date | None = None
+    until: date | None = None
+
+
+@dataclass(frozen=True)
+class TimeJudged:
+    id: str
+    passed: bool
+    asked_at: str
+    searched: tuple[str, ...]
+    run_id: str = ""
+    # As `Judged.withheld`.
+    withheld: str = ""
+
+
+_BOUND = re.compile(r"^(now|today|week|month)(?:([+-]\d+)([dwm]))?$")
+_WINDOW = re.compile(
+    r"^(?P<basis>modified|created) (?:(?P<since>\S+) to (?P<until>\S+)"
+    r"|since (?P<from>\S+)|until (?P<to>\S+))$"
+)
+
+
+def load_time_scoped(source: str = "", root: Path = FIXTURE) -> list[TimeLine]:
+    """The `time_scoped` set, `{source}` replaced by `source` in each question and
+    source list."""
+    lines = []
+    for row in (json.loads(x) for x in (root / "time_scoped.jsonl").read_text().splitlines() if x):
+        expect = row["expect"]
+        lines.append(
+            TimeLine(
+                id=row["id"],
+                question=row["question"].replace("{source}", source),
+                since=expect["since"],
+                until=expect["until"],
+                sources=tuple(s.replace("{source}", source) for s in expect["sources"]),
+                date=expect.get("date", ""),
+            )
+        )
+    return lines
+
+
+def resolve(bound: str, asked_at: datetime) -> datetime:
+    """The instant `bound` names at `asked_at`: its anchor (`now`; `today`, `week` and
+    `month` at 00:00 UTC of the day, its week's Monday and its month's first day) moved
+    by its offset in days, weeks or calendar months."""
+    match = _BOUND.match(bound)
+    if match is None:
+        raise ValueError(f"not a bound: {bound!r}")
+    anchor, n, unit = match.group(1), int(match.group(2) or 0), match.group(3)
+    now = asked_at.astimezone(UTC)
+    day = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    at = {
+        "now": now,
+        "today": day,
+        "week": day - timedelta(days=day.weekday()),
+        "month": day.replace(day=1),
+    }[anchor]
+    if unit == "m":
+        month = at.month - 1 + n
+        year, month = at.year + month // 12, month % 12 + 1
+        return at.replace(
+            year=year, month=month, day=min(at.day, calendar.monthrange(year, month)[1])
+        )
+    return at + timedelta(days=n * (7 if unit == "w" else 1))
+
+
+def parse_searched(entry: str) -> Searched:
+    """`entry` as `server.assistant.domain.searched` writes it: its sources, else "all
+    sources", then its qualifiers in one pair of parentheses, the window among them."""
+    base, _, rest = entry.partition(" (")
+    sources = () if base == "all sources" else tuple(base.split(", "))
+    for qualifier in rest.removesuffix(")").split("; ") if rest else ():
+        if window := _WINDOW.match(qualifier):
+            since, until = window["since"] or window["from"], window["until"] or window["to"]
+            return Searched(
+                sources,
+                window["basis"],
+                date.fromisoformat(since) if since else None,
+                date.fromisoformat(until) if until else None,
+            )
+    return Searched(sources)
+
+
+def _on(got: date | None, expected: datetime) -> bool:
+    return got is not None and (expected - TOLERANCE).date() <= got <= (expected + TOLERANCE).date()
+
+
+def matches(line: TimeLine, entry: Searched, asked_at: datetime) -> bool:
+    """Whether a search `entry` names exactly `line`'s sources and its window."""
+    if sorted(entry.sources) != sorted(line.sources) or (line.date and entry.basis != line.date):
+        return False
+    if line.since is None:
+        since_ok = entry.since is None
+    else:
+        since_ok = _on(entry.since, resolve(line.since, asked_at))
+    if line.until is None:
+        # An open bound, or one on or after the day asked: both read up to now.
+        until_ok = entry.until is None or entry.until >= (asked_at - TOLERANCE).date()
+    else:
+        until_ok = _on(entry.until, resolve(line.until, asked_at))
+    return since_ok and until_ok
+
+
+def judge_time(line: TimeLine, answer: Mapping[str, Any], asked_at: datetime) -> TimeJudged:
+    """`line`'s result from `answer`: one of its searches names the expected sources and
+    window."""
+    searched = tuple(str(e) for e in answer.get("searched") or [])
+    passed = any(matches(line, parse_searched(e), asked_at) for e in searched)
+    run_id = str(answer.get("run_id", ""))
+    return TimeJudged(line.id, passed, asked_at.isoformat(), searched, run_id)
+
+
+def run_time_scoped(
+    post: Post,
+    org: str,
+    namespace: str,
+    lines: Sequence[TimeLine],
+    clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+) -> list[TimeJudged]:
+    judged: list[TimeJudged] = []
+    for line in lines:
+        body = {"org": org, "namespace": namespace, "question": line.question}
+        asked_at = clock()
+        try:
+            answer = post("/v1/assistant.ask", body)
+        except httpx.HTTPError as e:
+            judged.append(
+                TimeJudged(line.id, False, asked_at.isoformat(), (), withheld=str(e)[:200])
+            )
+            continue
+        judged.append(judge_time(line, answer, asked_at))
+        print(f"{line.id}: {'pass' if judged[-1].passed else 'fail'}", file=sys.stderr)
+    return judged
+
+
 def holds_corpus(post: Post, org: str, namespace: str) -> bool:
     """Whether `namespace`'s catalogue holds a document source or repository set card,
-    read as an answer reads it."""
+    read with the card part an answer reads, its items counted and not listed."""
     body = {"org": org, "namespace": namespace, "include_items": False, "fields": ["items"]}
     out = post("/v1/knowledge.catalog", body)
     cards = [*(out.get("sources") or []), *(out.get("repository_sets") or [])]
@@ -265,7 +447,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--token-file", type=Path, help="a file holding a token for the namespace")
     ap.add_argument("--org", required=True)
     ap.add_argument("--namespace", required=True)
-    ap.add_argument("--min-share", type=float, default=1.0)
+    ap.add_argument("--source", default="", help="the source `time_scoped` lines name")
+    ap.add_argument("--min-share", type=float, help="by default the set's (MIN_SHARE)")
     ap.add_argument("--out", type=Path, help="the result file of `run`")
     ap.add_argument("--ch-url", default=os.environ.get("LOOM_CH_URL", ""))
     ap.add_argument("--ch-user", default=os.environ.get("LOOM_CH_USER", "default"))
@@ -278,7 +461,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     password = os.environ.get("LOOM_CH_PASSWORD", "")
     ledger = Ledger(args.ch_url, args.ch_user, password, args.ch_database)
     token = args.token_file.read_text().strip() if args.token_file else ""
-    lines = load(args.set_name)
+    timed = args.set_name == "time_scoped"
+    if timed and args.command != "run":
+        ap.error("the time_scoped set writes no documents: only `run` reads it")
+    if timed and not args.source:
+        ap.error("--source names the source the time_scoped questions ask about")
+    lines = [] if timed else load(args.set_name)
     with httpx.Client() as client:
 
         def post(path: str, body: dict[str, Any]) -> Any:
@@ -296,10 +484,15 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _EXIT["withheld"]
         # A read that finds nothing: a refusal exits here, before any answer is paid for.
         corpus_modes(ledger, args.org, args.namespace, [])
-        judged = run(post, args.org, args.namespace, lines)
+        judged: Sequence[Judged | TimeJudged] = (
+            run_time_scoped(post, args.org, args.namespace, load_time_scoped(args.source))
+            if timed
+            else run(post, args.org, args.namespace, lines)
+        )
     ran = [j.run_id for j in judged if j.run_id]
     judged = in_corpus_mode(judged, corpus_modes(ledger, args.org, args.namespace, ran))
-    result = verdict(judged, min_share=args.min_share)
+    min_share = MIN_SHARE[args.set_name] if args.min_share is None else args.min_share
+    result = verdict(judged, min_share=min_share)
     out = args.out or RESULTS / f"assistant_corpus_{args.set_name}.json"
     out.parent.mkdir(parents=True, exist_ok=True)
     report = {"set": args.set_name, "verdict": result, "lines": [asdict(j) for j in judged]}

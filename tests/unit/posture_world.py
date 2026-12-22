@@ -214,7 +214,16 @@ def assistant(sent, monkeypatch: pytest.MonkeyPatch) -> Callable[..., Awaitable[
     async def answer(question: str, *, reads_mirrors: bool = False) -> None:
         asked = [{"role": "user", "content": question}]
         state = agent.State()
-        frames = agent.run(ORG, "open", "t", "viewer", asked, state, reads_mirrors=reads_mirrors)
+        frames = agent.run(
+            ORG,
+            "open",
+            "t",
+            "viewer",
+            asked,
+            state,
+            reads_mirrors=reads_mirrors,
+            reader_digest="reader",
+        )
         with customer.for_org(ORG, namespace="open"):
             async for _ in frames:
                 pass

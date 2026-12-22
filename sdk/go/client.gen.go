@@ -2885,6 +2885,12 @@ type KnowledgeSourceRemoveInput = wire.KnowledgeSourceRemoveInput
 // KnowledgeSourceRemoveOutput is the response from knowledge.source.remove.
 type KnowledgeSourceRemoveOutput = wire.KnowledgeSourceRemoveOutput
 
+// KnowledgeSourceRepository is a model used by Loom operations.
+type KnowledgeSourceRepository = wire.KnowledgeSourceRepository
+
+// KnowledgeSourceRepositoryState is a model used by Loom operations.
+type KnowledgeSourceRepositoryState = wire.KnowledgeSourceRepositoryState
+
 // KnowledgeSourceRotateInput is the request to knowledge.source.rotate.
 type KnowledgeSourceRotateInput = wire.KnowledgeSourceRotateInput
 

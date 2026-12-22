@@ -25,6 +25,7 @@ from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta
 from typing import Any, Literal, NamedTuple
 
+from server.core import github_values
 from server.core.errors import BadConfigError, ValidationError
 from server.core.principals import READS_AS_LABEL, READS_AS_LABEL_RULE, READS_AS_MAX_LABELS
 from server.knowledge.domain import failures, recording_scope, source_probe_state
@@ -36,7 +37,7 @@ from server.tracker.domain.sources import SOURCE_NAME_RE
 
 # The kinds a source may be. Each has a config parser here and a probe in
 # `server.knowledge.app.source_probes`.
-KINDS = ("gdrive", "linear", "notion", "recording", "slack")
+KINDS = ("gdrive", "github", "linear", "notion", "recording", "slack")
 
 # The shared-folder store's type of a folder: a folder, never a file the sync reads.
 _FOLDER_MIME = "application/vnd.google-apps.folder"
@@ -146,11 +147,20 @@ GDRIVE_ROLLING_MIGRATION = 328
 # a claim lists the word only once every live process runs it, since an older build
 # refuses the commit, and the turn's ending is lost until its claim lapses.
 UPSTREAM_DISABLED_MIGRATION = 343
+# The migration whose build first knows the `github` kind: its `repository` items, its
+# App credential and its `private_repositories_attested` option. A `github` source is
+# added or changed only once every live process runs it, since an older build would list
+# the row with a kind it does not know and drop its items on an update.
+GITHUB_SOURCE_MIGRATION = 345
 # A follow item's patterns: a channel name's characters, `*` and `?`, and no class.
 MAX_FOLLOW_GLOBS = 20  # not a setting: the add and update ops' wire contract
 MAX_GLOB_CHARS = 100  # not a setting: the add and update ops' wire contract
 MAX_CONFIRM_CHANNELS = 100  # not a setting: the update op's wire contract
 _GLOB_RE = re.compile(rf"[a-z0-9_*?-]{{1,{MAX_GLOB_CHARS}}}")
+# A GitHub repository item's ignore lists: labels and logins, each matched without case.
+MAX_IGNORE_ENTRIES = 50  # not a setting: the add and update ops' wire contract
+MAX_IGNORE_CHARS = 256  # not a setting: the add and update ops' wire contract
+IGNORE_LISTS = ("ignore_labels", "ignore_issue_authors", "ignore_comment_authors")
 
 # A source's items, at most.
 MAX_ITEMS = 300  # not a setting: the add and update ops' wire contract
@@ -170,6 +180,7 @@ ITEM_FIELDS: dict[str, dict[str, frozenset[str]]] = {
         "shared_drive": frozenset({"id"}),
         "filter": frozenset({"name_contains", "kinds", "modified_after", "in"}),
     },
+    "github": {"repository": frozenset({"id", "owner", "name", *IGNORE_LISTS})},
     "notion": {"page": frozenset({"id"}), "database": frozenset({"id"})},
     "linear": {"project": frozenset({"id", "slug_id"})},
     # `read_from` is accepted as list answers it and dropped: the server stamps it.
@@ -502,6 +513,8 @@ def parse_config(kind: str, config: dict[str, Any]) -> dict[str, Any]:
             "a slack source takes channel items or links, not config; backfill_days is its "
             "own field"
         )
+    if kind == "github":
+        raise BadConfigError("a github source takes repository items, not config")
     raise BadConfigError(f"no config rule for kind {shown(kind)}")
 
 
@@ -673,6 +686,8 @@ def _item(kind: str, raw: Any, where: str, *, private: bool = False) -> dict[str
         return _channel_item(raw, where, private=private)
     if item_type == "follow":
         return _follow_item(raw, where)
+    if item_type == "repository":
+        return _repository_item(raw, where)
     item_id = raw.get("id")
     if item_type in ("page", "database"):
         normal = _page_store_id(item_id) if isinstance(item_id, str) else ""
@@ -748,6 +763,42 @@ def _follow_item(raw: dict[str, Any], where: str) -> dict[str, Any]:
             )
         item[key] = list(dict.fromkeys(g.strip().lower() for g in globs))
     return item
+
+
+def _repository_item(raw: dict[str, Any], where: str) -> dict[str, Any]:
+    """A GitHub repository by its owner and name, its `id` the two lower-cased as
+    `<owner>/<name>`; an item that names neither takes them from its `id`. A sent `id`
+    must name the same repository. Each ignore list is stripped, each entry once whatever
+    its case, and stored lower-cased: GitHub compares labels and logins without case."""
+    owner, name, sent = raw.get("owner"), raw.get("name"), raw.get("id")
+    if owner is None and name is None and isinstance(sent, str) and sent.count("/") == 1:
+        owner, name = sent.split("/")
+    full = f"{owner}/{name}" if isinstance(owner, str) and isinstance(name, str) else ""
+    try:
+        github_values.repository(full)
+    except github_values.FeedInputError:
+        raise BadConfigError(f"{where}: owner and name of a GitHub repository") from None
+    key = full.lower()
+    if sent is not None and (not isinstance(sent, str) or sent.lower() != key):
+        raise BadConfigError(f"{where}.id: {shown(sent)} is not {owner}/{name}")
+    item: dict[str, Any] = {"type": "repository", "id": key, "owner": owner, "name": name}
+    for listed in IGNORE_LISTS:
+        if listed in raw:
+            item[listed] = _ignore_list(raw[listed], f"{where}.{listed}")
+    return item
+
+
+def _ignore_list(raw: Any, where: str) -> list[str]:
+    """An ignore list as stored: stripped, lower-cased, each entry once, in the order
+    given."""
+    if not isinstance(raw, list) or len(raw) > MAX_IGNORE_ENTRIES:
+        raise BadConfigError(f"{where}: a list of at most {MAX_IGNORE_ENTRIES} entries")
+    if not all(isinstance(e, str) for e in raw):
+        raise BadConfigError(f"{where}: each entry a string of 1 to {MAX_IGNORE_CHARS} characters")
+    entries = [e.strip().lower() for e in raw]
+    if not all(0 < len(e) <= MAX_IGNORE_CHARS for e in entries):
+        raise BadConfigError(f"{where}: each entry 1 to {MAX_IGNORE_CHARS} characters")
+    return list(dict.fromkeys(entries))
 
 
 def channel_items(items: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
@@ -1515,6 +1566,8 @@ def sync_of_state(state: dict[str, Any]) -> dict[str, Any]:
     if not of_last_turn or shown.get("cut_reason") not in CUT_REASONS:
         shown.pop("cut_reason", None)
     shown.update(checks_held_shown(state))
+    if repositories := repositories_shown(state):
+        shown["repositories"] = repositories
     # Governed state Loom could not read blocks the source whatever its last turn did:
     # governance can block a source whose sync is off.
     blocked = state.get("blocked")
@@ -1555,6 +1608,43 @@ def disabled_record(state: Mapping[str, Any]) -> dict[str, str] | None:
         "action": str(off.get("action") or "")[:200],
         "at": str(off.get("at") or ""),
     }
+
+
+# A github repository's status in its source's sync state: read, not readable (a refusal,
+# a private repository with no attestation), or paused by a rate limit.
+REPOSITORY_STATUSES = ("ok", "no_access", "rate_limited")
+
+
+def repositories_shown(state: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """A github source's repositories as its sync block serves them, by name: each one's
+    status and why, when a rate limit lets its reads go on, when its last listing that
+    reached its end started, the stamp its next listing starts from and its stored
+    copies. Ids, times and counts only; [] for any other source."""
+    found = state.get("github_repositories")
+    if not isinstance(found, Mapping):
+        return []
+
+    def text(entry: Mapping[str, Any], key: str) -> str:
+        value = entry.get(key)
+        return value if isinstance(value, str) else ""
+
+    out = []
+    for name, entry in sorted(found.items()):
+        if not isinstance(entry, Mapping):
+            continue
+        status, documents = text(entry, "status"), entry.get("documents")
+        out.append(
+            {
+                "repository": name,
+                "status": status if status in REPOSITORY_STATUSES else "",
+                "reason": text(entry, "status_reason"),
+                "reset_at": text(entry, "reset_at"),
+                "last_synced_at": text(entry, "listed_at"),
+                "stamp": text(entry, "stamp"),
+                "documents": documents if type(documents) is int else 0,
+            }
+        )
+    return out
 
 
 def checks_held_shown(state: dict[str, Any]) -> dict[str, Any]:
@@ -1718,6 +1808,8 @@ __all__ = [
     "GDRIVE_FORMATS_MIGRATION",
     "GDRIVE_ROLLING_MIGRATION",
     "GDRIVE_MIME_TYPES",
+    "GITHUB_SOURCE_MIGRATION",
+    "IGNORE_LISTS",
     "ITEM_FIELDS",
     "KINDS",
     "KIND_OPTIONS_MIGRATION",
@@ -1730,6 +1822,8 @@ __all__ = [
     "MAX_DOCUMENTS_MIGRATION",
     "MAX_FOLDERS",
     "MAX_BACKFILL_DAYS",
+    "MAX_IGNORE_CHARS",
+    "MAX_IGNORE_ENTRIES",
     "MAX_ITEMS",
     "MAX_PAGE_STORE_IDS",
     "MAX_PROJECTS",
@@ -1752,6 +1846,7 @@ __all__ = [
     "REASON_MIRRORED_SOURCES_OFF",
     "REASON_WORKER_COPIES_OFF",
     "REASON_WORKER_PAUSED",
+    "REPOSITORY_STATUSES",
     "REVOKED_CLOCK_KEYS",
     "REVOKED_PURGE_MIGRATION",
     "SAMPLE_ITEMS",
@@ -1810,6 +1905,7 @@ __all__ = [
     "private_access",
     "private_slack",
     "prompt_not_before",
+    "repositories_shown",
     "revoked_clock_cleared",
     "revoked_purge_at",
     "same_address_copies",

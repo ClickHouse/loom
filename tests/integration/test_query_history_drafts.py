@@ -687,8 +687,8 @@ async def test_a_reseal_keeps_a_registration_opening_once_the_previous_root_is_r
         return [key for key in await scan(ch=ch) if key["org"] == org]
 
     monkeypatch.setattr(sources, "sealed_keys", own_org)
-    monkeypatch.setattr(settings, "jwt_secret_previous", settings.jwt_secret)
-    monkeypatch.setattr(settings, "jwt_secret", secrets.token_urlsafe(48))
+    monkeypatch.setattr(settings, "sealing_secret_previous", settings.sealing_secret)
+    monkeypatch.setattr(settings, "sealing_secret", secrets.token_urlsafe(48))
     assert await reseal_registry(dry_run=True, ch=history_store) == (1, [])
     assert await sources.find(org, namespace, "rotated") == before
     assert await reseal_registry(dry_run=False, ch=history_store) == (1, [])
@@ -699,23 +699,21 @@ async def test_a_reseal_keeps_a_registration_opening_once_the_previous_root_is_r
         "password_enc": after["password_enc"],
         "version": before["version"] + 1,
     }
-    monkeypatch.setattr(settings, "jwt_secret_previous", "")
+    monkeypatch.setattr(settings, "sealing_secret_previous", "")
     assert unseal(PASSWORD_PURPOSE, after["password_enc"]) == body["password"]
     await probe(after)
     assert await reseal_registry(dry_run=True, ch=history_store) == (0, [])
 
 
 @pytest.mark.asyncio
-async def test_a_registration_resealed_under_the_sealing_root_outlives_a_new_signing_root(
+async def test_a_registration_under_the_sealing_root_outlives_a_new_signing_root(
     history_store: Any, two_accounts: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A registration added under the signing root is moved to the sealing root by the
-    reseal once one is set and every replica opens it; with nothing left under the signing
-    root, `LOOM_JWT_SECRET` is replaced with no previous one, and the password still opens
-    and the account still connects. The scan is narrowed to this test's org."""
+    """A registration is sealed under the sealing root when it is added: with
+    `LOOM_JWT_SECRET` replaced, the password still opens, the account still connects, and
+    the reseal finds nothing to move. The scan is narrowed to this test's org."""
     import secrets
 
-    from server.core import secrets_at_rest
     from server.core.secrets_at_rest import sealed_root, unseal
     from server.knowledge.api.models_query_history import QueryHistoryAddInput
     from server.knowledge.app.query_history_sources import handle_add, probe, reseal_registry
@@ -726,25 +724,16 @@ async def test_a_registration_resealed_under_the_sealing_root_outlives_a_new_sig
     org, namespace = unique_org("query-history-sealing"), "metrics"
     body = two_accounts.registration("sealed", two_accounts.checker, query_log=False)
     await handle_add(QueryHistoryAddInput(org=org, namespace=namespace, **body))
-    before = await sources.find(org, namespace, "sealed")
-    assert before is not None
-    assert sealed_root(PASSWORD_PURPOSE, before["password_enc"]) == "jwt"
+    added = await sources.find(org, namespace, "sealed")
+    assert added is not None
+    assert sealed_root(PASSWORD_PURPOSE, added["password_enc"]) == "sealing"
     scan = sources.sealed_keys
 
     async def own_org(*, ch: Any = None) -> list[dict[str, Any]]:
         return [key for key in await scan(ch=ch) if key["org"] == org]
 
     monkeypatch.setattr(sources, "sealed_keys", own_org)
-    monkeypatch.setattr(settings, "sealing_secret", secrets.token_urlsafe(48))
-    # Every replica opens the sealing root, as the reseal's fleet read finds.
-    monkeypatch.setattr(secrets_at_rest, "_seal_under_root", True)
-    assert await reseal_registry(dry_run=False, ch=history_store) == (1, [])
-    after = await sources.find(org, namespace, "sealed")
-    assert after is not None
-    assert sealed_root(PASSWORD_PURPOSE, after["password_enc"]) == "sealing"
-    # What `loom secrets reseal --check` reads of it: nothing left under another root.
-    assert await reseal_registry(dry_run=True, ch=history_store) == (0, [])
     monkeypatch.setattr(settings, "jwt_secret", secrets.token_urlsafe(48))
-    monkeypatch.setattr(settings, "jwt_secret_previous", "")
-    assert unseal(PASSWORD_PURPOSE, after["password_enc"]) == body["password"]
-    await probe(after)
+    assert await reseal_registry(dry_run=True, ch=history_store) == (0, [])
+    assert unseal(PASSWORD_PURPOSE, added["password_enc"]) == body["password"]
+    await probe(added)
