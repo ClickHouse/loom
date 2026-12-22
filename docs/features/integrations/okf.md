@@ -196,14 +196,18 @@ already live, and counts and skips a self link (both ends one key), which `memor
 refuses (422 `SELF_LINK`). Concepts that land on the same row (with `--agent`, one key
 exported for several writers) are written once: the most recently updated wins.
 Re-sending an identical row would count as a reinforcement, so importing the same bundle
-twice sends no write the second time, except a concept with `sources:`, which
-is written on every run because the reads the import makes do not return its source, a
-concept the target merges into another key, which is sent again on every run and
-reinforces that row (counted as merged), and a concept whose
-[text was deleted at the target](#a-text-deleted-at-the-target), which is sent again on
-every run and refused. The last line counts the target rows written, unchanged, merged
-and failed, and the concepts refused by a previous deletion. A concept the target refuses
-because a [required regression
+twice sends no concept or edge the second time, except:
+
+- a concept with `sources:`, which is written on every run because the reads the import
+  makes do not return its source;
+- a concept the target merges into another key, which is sent again on every run and
+  reinforces that row (counted as merged);
+- a concept whose [text was deleted at the target](#a-text-deleted-at-the-target), which
+  is sent again on every run and refused.
+
+The last line counts the target rows written, unchanged, merged and failed, and the
+concepts refused by a previous deletion. A concept the target refuses because a
+[required regression
 suite](../../architecture/regression-suites.md#a-batch-write) covers its key prints its
 path, the suite and the content hash to record results under; it is counted as failed,
 and the last line adds how many were "refused by a required suite".
@@ -255,7 +259,8 @@ lists the removals that record it and how a later text is compared.
 The import does not count the refused concept as failed. It prints
 `skipped <path>: refused by a previous deletion`, counts it apart in the last line
 (`0 failed, 1 refused by a previous deletion`) and exits 0 when nothing else failed. Each
-run sends the write again, until the file leaves the bundle or its text changes.
+run sends the write again, until the file leaves the bundle or its text no longer holds
+the deleted one.
 
 A prune is such a deletion, so an import with `--prune` can meet the refusal when nobody
 deleted anything at the target:

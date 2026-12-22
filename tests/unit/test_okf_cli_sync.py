@@ -84,9 +84,8 @@ def _bundle(
 
 def _forgotten(op: str) -> cli_okf._OpRefused:
     """What the client raises for the server's refusal of a text deleted there."""
-    detail = refusals._refused().to_detail()
-    line = f"{op} → HTTP 422 {detail['code']}: {detail['message']}"
-    return cli_okf._OpRefused(line, json.dumps({"detail": detail}).encode())
+    raw = json.dumps({"detail": refusals._refused().to_detail()}).encode()
+    return cli_okf._OpRefused(f"{op} → {cli_okf.error_line(422, '', raw)}", raw)
 
 
 class _FakeLoom:
@@ -211,7 +210,7 @@ class _FakeLoom:
         if op == "memory.export_evidence":
             return self._edge_page(body)
         if op == "memory.set":
-            if body["value"] in self.refused:
+            if isinstance(body["value"], str) and body["value"] in self.refused:
                 raise _forgotten(op)
             # A target that labels the value adds its tag, as memory.set does.
             labels = (
@@ -269,7 +268,7 @@ class _FakeLoom:
             if str(row["version"]) != body["version"]:
                 return {"tombstoned": False, "reason": "version_changed"}
             del self.rows[ident]
-            if "value" in row:
+            if isinstance(row.get("value"), str):
                 self.refused.add(row["value"])
             return {"tombstoned": True}
         raise AssertionError(op)
@@ -1745,9 +1744,9 @@ def test_a_key_renamed_in_the_source_with_its_text_unchanged_is_pruned_and_refus
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     """Fails when a pruning import writes a renamed key before it prunes the old copy (the
-    write would merge into that copy), when the write the prune then gets refused is not
-    named, is counted as failed or written, gets a row, or makes the run exit 1, or when
-    the dry run before it lists anything but the delete and the write."""
+    write would merge into that copy), when the refused write under the new key is not
+    named, is counted as failed or written, gets a row or makes the run exit 1, or when
+    the dry run before it does not list the old copy to delete and the new key to write."""
     serve = loom.post
 
     async def merges_into_a_live_copy(op: str, body: dict[str, Any]) -> dict[str, Any]:

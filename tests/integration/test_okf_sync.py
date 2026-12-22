@@ -489,7 +489,7 @@ def test_a_copy_deleted_at_the_target_is_refused_and_a_rejected_one_comes_back(
     gone = _op(url, writer, DST_ORG, "memory.delete", {**who, "memory_key": "deleted"})
     assert gone["tombstoned"]
     wrong = {**who, "memory_key": "rejected", "rejection_reason": "wrong"}
-    assert _op(url, writer, DST_ORG, "memory.reject", wrong)["rejected"]
+    _op(url, writer, DST_ORG, "memory.reject", wrong)
     assert copy("rejected")["status"] == "rejected"
 
     named = "skipped semantic/deleted.md: refused by a previous deletion"

@@ -56,9 +56,8 @@ record passing results under; the next sync then writes it.
 A concept whose text was deleted at the public Loom is not written and is not one of the
 failed: the run prints `skipped <path>: refused by a previous deletion`, the line counts
 it apart, `0 failed, 1 refused by a previous deletion`, and with nothing else wrong the
-run exits 0. A prune leads to it too, for a concept that returns or a key renamed at the
-source:
-[a text deleted at the target](../features/integrations/okf.md#a-text-deleted-at-the-target).
+run exits 0
+([a text deleted at the target](../features/integrations/okf.md#a-text-deleted-at-the-target)).
 When an answer names fields the server did not apply, or a part it could not read, the
 export and the import each end with one line for each distinct list of fields and one
 for each part on standard error, with the number of calls that carried it:
