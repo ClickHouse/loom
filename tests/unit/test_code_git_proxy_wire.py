@@ -30,7 +30,7 @@ from server.code.app.index.git_proxy import NetworkGit
 from server.code.app.index.tier_health import ToolOutputError
 from server.code.domain.index import tier_health
 from server.code.domain.index.remote import remote_host
-from server.code.domain.index.state import GIT_PROXY_REFUSED
+from server.code.domain.index.state import GIT_PROXY_REFUSED, UNREAD_REMOTE_REFUSAL
 from server.settings import settings
 from tests.unit.code_fixtures import repo_config
 from tests.unit.git_repo import git
@@ -398,6 +398,30 @@ _USER_INFO_FORMS = [
 ]
 
 
+async def _asked_of_the_proxy(remote: str, tmp_path: Path) -> set[str]:
+    """The first line of each request `git ls-remote <remote>` sends a proxy the test
+    starts. git reads no configuration but the proxy and is handed no ssh command."""
+    env = {
+        "PATH": os.environ.get("PATH", ""),
+        "HOME": str(tmp_path),
+        "GIT_CONFIG_GLOBAL": os.devnull,
+        "GIT_CONFIG_SYSTEM": os.devnull,
+        "GIT_TERMINAL_PROMPT": "0",
+        "GIT_SSH_COMMAND": "false",
+    }
+    async with _Proxy() as proxy:
+        argv = ["git", "-c", f"http.proxy={proxy.url}", "ls-remote", "--", remote]
+        await asyncio.to_thread(
+            subprocess.run, argv, env=env, cwd=tmp_path, capture_output=True, timeout=60
+        )
+    return {head[0] for head in proxy.heads}
+
+
+def _refusal(remote: str) -> str:
+    job: Any = {"env": {}, "timeout_s": 5, **gitrepo.remote_access(remote)}
+    return sandbox._unread_remote_refusal(job)
+
+
 @pytest.mark.parametrize("remote", _USER_INFO_FORMS)
 async def test_git_asks_for_the_host_and_port_read_from_an_https_remote_with_user_info(
     remote: str, tmp_path: Path
@@ -406,21 +430,23 @@ async def test_git_asks_for_the_host_and_port_read_from_an_https_remote_with_use
     given that remote, asks the proxy for another host or port than `remote_host` and
     `remote_port` read from it: the outbound host check and the port a job may reach
     are read from the same text. Only the proxy the test starts is contacted."""
-    job: Any = {"env": {}, "timeout_s": 5, **gitrepo.remote_access(remote)}
-    assert sandbox._unread_remote_refusal(job) == ""
-    env = {
-        "PATH": os.environ.get("PATH", ""),
-        "HOME": str(tmp_path),
-        "GIT_CONFIG_GLOBAL": os.devnull,
-        "GIT_CONFIG_SYSTEM": os.devnull,
-        "GIT_TERMINAL_PROMPT": "0",
-    }
-    async with _Proxy() as proxy:
-        argv = ["git", "-c", f"http.proxy={proxy.url}", "ls-remote", "--", remote]
-        await asyncio.to_thread(
-            subprocess.run, argv, env=env, cwd=tmp_path, capture_output=True, timeout=60
-        )
+    assert _refusal(remote) == ""
     host = remote_host(remote)
     authority = f"[{host}]" if ":" in host else host
-    asked = {head[0] for head in proxy.heads}
-    assert asked == {f"CONNECT {authority}:{gitrepo.remote_port(remote)} HTTP/1.1"}
+    assert await _asked_of_the_proxy(remote, tmp_path) == {
+        f"CONNECT {authority}:{gitrepo.remote_port(remote)} HTTP/1.1"
+    }
+
+
+@pytest.mark.parametrize(
+    "remote", ["HTTPS://ci@git.example/acme/api.git", " https://ci@git.example/acme/api.git"]
+)
+async def test_git_reads_no_https_url_from_a_scheme_in_upper_case_or_after_white_space(
+    remote: str, tmp_path: Path
+) -> None:
+    """Fails when a job starts for a remote with user info whose `https://` is written in
+    upper case or stands after white space, or when git, given that remote, asks the
+    proxy for a host: git names its transport by the scheme as written, so the refusal
+    stops no clone or fetch that would connect."""
+    assert _refusal(remote) == UNREAD_REMOTE_REFUSAL
+    assert await _asked_of_the_proxy(remote, tmp_path) == set()

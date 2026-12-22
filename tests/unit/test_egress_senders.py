@@ -293,10 +293,11 @@ async def test_a_plain_git_job_to_an_unlisted_remote_is_refused_before_it_starts
     assert len(spawned) == 1
 
 
-# Network remotes `code.repo.add` does not take. The last seven hold user info: two
+# Network remotes `code.repo.add` does not take. The last nine hold user info: two
 # `https://` URLs the parser also refuses for a query or for their path, four whose user
-# info holds, written or percent-encoded, a character no job starts for, and an SSH URL
-# with a password.
+# info holds, written or percent-encoded, a character no job starts for, two whose
+# scheme is written in upper case or stands after white space, and an SSH URL with a
+# password.
 NOT_TAKEN = [
     "ssh://v1.made-up%2Fteam@git.example/acme/api.git",
     "ssh://[git.example]@v1.made-up:2222/acme/api.git",
@@ -311,6 +312,8 @@ NOT_TAKEN = [
     "https://ci%40v1.made-up@git.example/acme/api.git",
     "https://ci@v1.made-up@git.example/acme/api.git",
     "https://ci:made%20up@git.example/acme/api.git",
+    "HTTPS://ci@git.example/acme/api.git",
+    " https://ci@git.example/acme/api.git",
     "ssh://git:made-up@git.example/acme/api.git",
 ]
 # `https://` URLs `code.repo.add` refuses for their user info alone, which an operator's
