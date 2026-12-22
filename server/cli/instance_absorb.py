@@ -31,6 +31,7 @@ from typing import Any
 
 from server.cli import absorb_objects
 from server.cli._apply import add_apply_flags
+from server.core import absorbs_here
 from server.core.lite_command import lite_flags
 from server.identity.domain import deployment_versions as rules
 from server.identity.domain.deployment_shapes import CLICKHOUSE, POSTGRES
@@ -392,12 +393,9 @@ def record_key(deployment_id: str, orgs: list[str], held_there: list[str]) -> st
     return f"{_key_prefix(deployment_id)}{'*' if whole else ','.join(orgs)}"
 
 
-_ABSORB_PREFIX = "absorb:"  # the start of every absorb's record key
-
-
 def _key_prefix(deployment_id: str) -> str:
     """The start of the record key of every absorb from the source `deployment_id`."""
-    return f"{_ABSORB_PREFIX}{deployment_id}:"
+    return f"{absorbs_here.ABSORB_PREFIX}{deployment_id}:"
 
 
 def _absorb_key(checked: _Checked, orgs: list[str]) -> str:
@@ -534,29 +532,40 @@ def _refuse_beside_named(checked: _Checked, orgs: list[str]) -> None:
     )
 
 
-def _refuse_begun_elsewhere(checked: _Checked, orgs: list[str]) -> None:
+def _refuse_begun_elsewhere(here: tuple[Any, Any], deployment_id: str, orgs: list[str]) -> None:
     """Refuse orgs new to the absorb that an absorb from another deployment names in its
     record here and has not landed. That absorb records an org before the org's first rows
     land, and until it lands each of its passes deletes the org's rows here, in every unit
     it copies, as its own copies: those of an org of the same name this absorb would land
     meanwhile. Once it landed it deletes nothing, and the org's rows are held here
-    (`_target_checks`)."""
+    (`_target_checks`). The refusal names each such absorb's source, and leads with the
+    merge under other names, which keeps two teams' orgs of one name apart."""
     from server.cli import consolidate_ch as cc
 
-    dst, target = checked.here
-    database, ours = target.database, _key_prefix(checked.deployment_id)
-    begun = {
-        key.removeprefix(_ABSORB_PREFIX).partition(":")[0]: sorted(set(named) & set(orgs))
-        for key, named in cc.begun_absorbs(dst, database, _ABSORB_PREFIX).items()
-        if not key.startswith(ours) and set(named) & set(orgs) and not _landed(dst, database, key)
-    }
-    if begun:
-        which = "; ".join(f"{', '.join(o)} from deployment {d}" for d, o in sorted(begun.items()))
-        raise AbsorbRefused(
-            f"an absorb begun here and not landed names {which}: each of its passes deletes "
-            "the rows of its orgs here as its own copies. Let it land, then bring these "
-            "with `loom instance merge`, which adds to them"
-        )
+    dst, target = here
+    database, ours = target.database, _key_prefix(deployment_id)
+    begun: dict[tuple[str, str], set[str]] = {}
+    for key, named in cc.begun_absorbs(dst, database, absorbs_here.ABSORB_PREFIX).items():
+        if key.startswith(ours) or not (taken := set(named) & set(orgs)):
+            continue
+        row = _move_row(dst, database, key, "target")
+        if row is not None and row["state"] == "moved":
+            continue
+        where = absorbs_here.deployment_of(key), str(row["source"]) if row else ""
+        begun.setdefault(where, set()).update(taken)
+    if not begun:
+        return
+    which = "; ".join(
+        f"{', '.join(sorted(o))} from deployment {d}" + (f" ({s})" if s else "")
+        for (d, s), o in sorted(begun.items())
+    )
+    renamed = " ".join(f"--org {o}=<another name>" for o in sorted(set().union(*begun.values())))
+    raise AbsorbRefused(
+        f"an absorb begun here and not landed names {which}: each of its passes deletes the "
+        "rows of its orgs here as its own copies. Bring these under other names with "
+        f"`loom instance merge {renamed}`; to add them to that absorb's orgs instead, let "
+        "it land first"
+    )
 
 
 def _landed(dst: Any, database: str, key: str) -> bool:
@@ -651,11 +660,11 @@ def _preflight(
     if resuming and fresh:
         _refuse_beside_named(checked, fresh)
     # Before the rows held here, whose refusal advises a merge that absorb would delete.
-    _refuse_begun_elsewhere(checked, fresh)
+    _refuse_begun_elsewhere(checked.here, checked.deployment_id, fresh)
     _target_checks(dst, target.database, checked.telemetry.here, fresh)
     _refuse_custom_retention(src, source.database, orgs, side)
     _refuse_unrevoked(checked, orgs)
-    found = {"ClickHouse": _bucket_objects(src, source.database, orgs)}
+    found = {"ClickHouse": _bucket_objects(src, source.database, orgs, catalog=side is None)}
     if side is not None:
         found["Postgres"] = side.check(orgs, fresh)
     _check_bucket_objects(found, say)
@@ -726,6 +735,7 @@ class _Landing:
             progress=say,
             stop=stop,
             relocation=absorb_objects.here(),
+            catalog=self.side is None,
             committed=committed,
         )
         if (side := self.side) is not None:
@@ -817,8 +827,16 @@ class _Landing:
         (dst, target), orgs = self.here, self.orgs
         before = cc.recorded_orgs(done)
         left = self.orgs_left(done, committed)
-        if set(orgs) - set(before):
+        if new := sorted(set(orgs) - set(before)):
             cc.record_orgs(dst, target.database, self.absorb_id, [*before, *orgs])
+            # Again once the record names them: an absorb from another deployment that
+            # recorded one between this pass's check and this record is seen here, so of
+            # two such absorbs the later to record refuses, or both do, and neither copies.
+            try:
+                _refuse_begun_elsewhere(self.here, absorbs_here.deployment_of(self.absorb_id), new)
+            except AbsorbRefused:
+                cc.record_orgs(dst, target.database, self.absorb_id, before)
+                raise
         if not left:
             return
         # The objects first: a run that stops after them finds the rows naming them again.
@@ -1258,11 +1276,15 @@ def _refuse_custom_retention(
         )
 
 
-def _bucket_objects(src: Any, database: str, orgs: list[str]) -> tuple[int, dict[str, str]]:
-    """How many rows of the source's ClickHouse name originals it keeps as objects in its
-    bucket (document_object_store=s3), and one object under each root. A table whose
-    merges collapse a key's rows is read with FINAL, as the copy reads its objects: a
-    re-upload names a new object, and the sweep deletes the one a replaced row named."""
+def _bucket_objects(
+    src: Any, database: str, orgs: list[str], *, catalog: bool = True
+) -> tuple[int, dict[str, str]]:
+    """How many rows of the source's ClickHouse name objects it keeps in its bucket
+    (document_object_store=s3), and the roots they sit under, each with one object a pass
+    copies ('' for none). Only the catalog's rows (`absorb_objects.CH_COPIED`) name objects
+    a pass copies, under the ClickHouse authority (`catalog`), each key's latest version
+    read with FINAL as the copy reads it; an upload record can name an object the source
+    deleted since, and is counted alone."""
     from server.cli import move_ch
 
     engines = dict(
@@ -1274,27 +1296,32 @@ def _bucket_objects(src: Any, database: str, orgs: list[str]) -> tuple[int, dict
     )
     count, roots = 0, dict[str, str]()
     for table in absorb_objects.CH_TABLES:
-        final = " FINAL" if move_ch.collapses(str(engines.get(table, ""))) else ""
+        copied = catalog and table in absorb_objects.CH_COPIED
+        final = " FINAL" if copied and move_ch.collapses(str(engines.get(table, ""))) else ""
         for root, n, sample in src.query(
             f"SELECT {absorb_objects.CH_ROOT} AS root, count(), any(location) "
             f"FROM `{database}`.`{table}`{final} WHERE org IN {{orgs:Array(String)}} "
             "AND location != '' GROUP BY root",
             parameters={"orgs": orgs},
         ).result_rows:
-            count, roots = count + int(n), {**roots, str(root): str(sample)}
+            count += int(n)
+            absorb_objects.sampled(roots, str(root), str(sample) if copied else "")
     return count, roots
 
 
 def _check_bucket_objects(found: dict[str, tuple[int, dict[str, str]]], say: Say) -> None:
     """Refuse the objects the source keeps in its bucket that this deployment cannot copy
-    (`absorb_objects`), or whose bucket its credentials do not read (one object of each
-    root); else say where they go. `found` holds `_bucket_objects` per source store: under
-    the Postgres authority its Postgres rows name the originals its ClickHouse rows name,
-    and its context offloads too."""
+    (`absorb_objects`), or whose bucket its credentials do not read (one object a pass
+    copies under each root); else say where they go. `found` holds `_bucket_objects` per
+    source store: under the Postgres authority its Postgres rows name the originals a pass
+    copies, and its context offloads."""
     from server.core import object_store as objects
 
     count = max((n for n, _ in found.values()), default=0)
-    roots = {r: sample for _, held in found.values() for r, sample in held.items()}
+    roots: dict[str, str] = {}
+    for _, held in found.values():
+        for root, sample in held.items():
+            absorb_objects.sampled(roots, root, sample)
     if not count:
         return
     here = absorb_objects.here()
@@ -1302,7 +1329,7 @@ def _check_bucket_objects(found: dict[str, tuple[int, dict[str, str]]], say: Say
         raise AbsorbRefused(refused)
     assert here is not None
     unread = sorted(
-        r for r, uri in roots.items() if not objects.readable(objects.Location.parse(uri))
+        r for r, uri in roots.items() if uri and not objects.readable(objects.Location.parse(uri))
     )
     if unread:
         raise AbsorbRefused(
@@ -1311,8 +1338,9 @@ def _check_bucket_objects(found: dict[str, tuple[int, dict[str, str]]], say: Say
             "`loom instance merge`, which carries their bytes"
         )
     say(
-        f"  {count:,} rows name objects under {', '.join(sorted(roots))}: each object is "
-        f"copied into this deployment's bucket ({here.root}) before its row lands"
+        f"  {count:,} rows name objects under {', '.join(sorted(roots))}: each object the "
+        f"catalog or the offloads name is copied into this deployment's bucket ({here.root}) "
+        "before its row lands, and every row names its place there"
     )
 
 

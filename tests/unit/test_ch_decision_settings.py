@@ -47,7 +47,7 @@ from server.code.app import repo_admin
 from server.code.app.index import mirrors, repo_registry, retire
 from server.code.app.index import registry as code_registry
 from server.code.store.index import code_repo_audience
-from server.core import ch, control_state, grant_cache, idempotency, lease_writes
+from server.core import absorbs_here, ch, control_state, grant_cache, idempotency, lease_writes
 from server.core.ch_params import chunks
 from server.erasure.app import org_delete, speaker_entries, speaker_saga
 from server.erasure.domain.held_scope import HeldScope, include
@@ -1066,6 +1066,9 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "control state prefix read": lambda c: control_state.KeeperControlState(c).read_prefix("f:"),
     # A reconcile after a Postgres restore ends a transfer by this read.
     "transfer org index": lambda c: instance_transfers.indexed_orgs(["t-1"], ch=c),  # type: ignore[arg-type]
+    # Whether an absorb not landed brings an org, which refuses an import into it and an
+    # org created under its name.
+    "unlanded absorbs": lambda c: absorbs_here.unlanded(c, ["acme"]),
     "archive import job": lambda c: archive_imports.job("acme", "docs", "chat", _JOB, ch=c),  # type: ignore[arg-type]
     "archive import jobs of a source": lambda c: archive_imports.jobs_of(
         "acme",

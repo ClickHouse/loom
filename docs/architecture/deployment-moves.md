@@ -260,7 +260,12 @@ instead of replacing:
   (`_refuse_begun_elsewhere`): that absorb records an org before its first rows land, and
   until it lands each of its passes deletes the org's rows here, those of an org of the
   same name another absorb landed meanwhile included. Once it landed, the org's rows are
-  held here, refused as above. So their
+  held here, refused as above. The refusal names that absorb's source and offers
+  `loom instance merge --org <org>=<another name>`, which keeps two teams' orgs of one
+  name apart. A pass checks again once its record names the orgs, and on finding another
+  absorb's record writes its own back and refuses, so of two absorbs that checked at once
+  at most one copies. An import or a merge into such an org, and an org created under its
+  name, are refused as well (`server/core/absorbs_here.py`). So their
   rows collide with none: ids are random, every content key starts with `org`, and
   accounts are rows of their org. Each source partition's rows of the orgs are read
   into a staging copy of this deployment's table, checked there against the source's by
@@ -375,7 +380,8 @@ instead of replacing:
   absorb takes the whole source once, and such an org comes by a merge. A later run copies
   again only a partition whose parts or tally changed, after deleting the orgs' rows the
   earlier pass attached there (an org held nothing here when it joined, and no other
-  absorb takes it while the record names it, so those rows are the absorb's own). Under the ClickHouse authority an org with no directory row
+  absorb, import, merge or org create takes it while the record names it, so those rows
+  are the absorb's own). Under the ClickHouse authority an org with no directory row
   here serves as its tokens claim, so a token for the orgs used here between passes would
   write rows that the next copy of their unit deletes: the plan of a pass while the source
   serves says to use none until the last run lands. A pass while the source serves
@@ -504,20 +510,27 @@ instead of replacing:
   in the transfer's org index before a row of them lands, so an erasure of one finds the
   absorb; they are read once the source passed the checks a pass runs first, so a source
   of another version is refused for it before a table it may lack is read. An org held
-  back here (suspended) holds back no absorb, as it holds an export of it: the worker's
-  scan takes the absorb (`instance_transfers.open_transfers`), and its own check refuses
-  an org held here in any state. No replica
+  back here (suspended) holds back no absorb, though it holds back an export of it: the
+  worker's scan takes the absorb (`instance_transfers.open_transfers`), and its own check
+  refuses an org held here in any state. No replica
   serves or runs an absorb until every replica runs the migration that adds the two
   columns (`ABSORB_MIGRATION`): an older worker would read one as an upload. The CLI's
   last pass refuses while a live replica runs below that migration or no heartbeat is
   read, since it lands the orgs' bots with their flags, which a build before the flags
   leaves out of a bot's tokens (`instance_absorb._refuse_before_rollout`); a pass with
   `--live` or `--dry-run` lands no bot and reads no fleet.
-- **Originals and offloads in a bucket.** An original the source keeps as an object is
-  copied, inside the store, into this deployment's bucket under its own prefix, keeping
-  the key's last four segments (`<org>/<namespace>/<sha256>/<write id>`), before the row
-  naming it lands; the row's `location` names the copy (`server/cli/absorb_objects.py`,
-  one expression in ClickHouse and one in Postgres, the same mapping as the Python one).
+- **Originals and offloads in a bucket.** An original the source's catalog names as an
+  object (`document_blobs` under the ClickHouse authority, `document_catalog` under the
+  Postgres one) is copied, inside the store, into this deployment's bucket under its own
+  prefix, keeping the key's last four segments (`<org>/<namespace>/<sha256>/<write id>`),
+  before the row naming it lands; every row's `location` names the copy
+  (`server/cli/absorb_objects.py`, one expression in ClickHouse and one in Postgres, the
+  same mapping as the Python one). An upload record (`blob_uploads`, `document_uploaders`)
+  keeps naming its upload's object after the source's bucket walk deleted it (a write that
+  failed, or the first of two uploads of the same bytes), as do the ClickHouse catalog's
+  rows under the Postgres authority, which stopped changing at its switch: those rows land
+  naming the place here, and no object of theirs is copied. The refusals below count
+  every row that names an object.
   Under the Postgres authority a context offload's object goes the same way, under this
   deployment's offloads root beside its originals' (`<prefix>-offloads`, keeping
   `<org>/<namespace>/<user_id>/<write id>`); an offload whose bytes are a ClickHouse row
@@ -527,8 +540,9 @@ instead of replacing:
   `document_blob_min_age_seconds` to land is copied again, since the blob GC deletes an
   original no row names once it is that old. The copy, and the check that this
   deployment's credentials read the source's objects, take each original's latest version
-  (`FINAL` on `document_blobs`): a re-upload names a new object, and the source's sweep
-  deletes the one a replaced row named, which an unmerged part may still hold. That row
+  (`FINAL` on `document_blobs`): a re-upload names a new object, and once a merge drops
+  the replaced row the source's bucket walk deletes the object it named, which a `--live`
+  pass that listed it first would fail to copy. A replaced row still in an unmerged part
   lands naming a place here that no read serves, as a read takes a key's newest row.
 - **What it refuses.** Two deployments of different types or versions, a source whose
   switch to Postgres has begun and not finished (`migrating`), an org name that names no

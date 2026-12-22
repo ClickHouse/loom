@@ -22,7 +22,7 @@ from typing import Any, Literal
 
 from server.cli import absorb_objects, move_ch
 from server.cli.move_ch import Endpoint, Table
-from server.core import ch, ch_errors, ch_params
+from server.core import absorbs_here, ch, ch_errors, ch_params
 from server.core.ch_names import SCHEMA, TELEMETRY
 
 # The tables an absorb does not copy, and why: those a move does not copy
@@ -73,9 +73,8 @@ IDENTITY_LAST: tuple[str, ...] = (
     "namespaces",
     "org_directory",
 )
-# The row of an absorb's record in `move_partitions` that lists, as JSON in `source_parts`,
-# the orgs its passes copied rows of here: table '' names no table.
-ORGS_RECORD = ("", "orgs")
+# The row of an absorb's record that lists the orgs its passes copied rows of here.
+ORGS_RECORD = absorbs_here.ORGS_RECORD
 # The crawl approval names the source's scope and signing authority: the source is
 # approved again here, so the value is cleared.
 CLEARED: Mapping[tuple[str, str], str] = {
@@ -291,6 +290,11 @@ class Absorb:
     # Where the originals the source keeps as objects are copied to here; None when this
     # deployment has no bucket, which the absorb refuses before a pass if any such is held.
     relocation: absorb_objects.Relocation | None = None
+    # Whether the source's ClickHouse holds its catalog of originals (the ClickHouse
+    # authority), whose objects the units copy (`absorb_objects.CH_COPIED`). Under the
+    # Postgres authority the Postgres copy brings the objects its catalog names, and the
+    # ClickHouse rows, unchanged since the switch, land naming their place here alone.
+    catalog: bool = True
     # The database of this deployment that holds the absorb's records ('' for `target`'s),
     # and the alias `target`'s tables go by in them: the SLI roll-up's database is recorded
     # in the schema's records (`absorb_telemetry`).
@@ -764,8 +768,9 @@ class _Unit:
     def _stage(self, pid: str | None, staging: str) -> int:
         """The orgs' rows of one source unit, written to staging, and how many: sealed
         values sealed again under this deployment's root, cleared ones emptied, reset ones
-        set (`RESET`), and each original the source keeps as an object copied into this
-        deployment's bucket first, its row naming the copy."""
+        set (`RESET`), and each original the source's catalog names as an object copied
+        into this deployment's bucket first; every row naming an object names its place
+        here."""
         cols = [c.name for c in self.table.stored]
         where, params = _where(self.a.orgs, pid, self.extra)
         source = f"{move_ch.quoted(self.a.source.database)}.{move_ch.quoted(self.table.name)}"
@@ -780,15 +785,19 @@ class _Unit:
         ]
         if self.relocated:
             assert self.a.relocation is not None
-            # Each key's latest version's object: a re-upload names a new one, and the sweep
-            # deletes a replaced row's. A replaced row copied with its part names a place
-            # here that no read serves (blobs reads a key's newest row) until a merge.
-            final = " FINAL" if self.table.collapsing else ""
-            for (uri,) in self.src.query(
-                f"SELECT DISTINCT location FROM {source}{final} WHERE {where} AND location != ''",
-                parameters=params,
-            ).result_rows:
-                self.a.relocation.copy(str(uri))
+            if self.a.catalog and self.table.name in absorb_objects.CH_COPIED:
+                # Each key's latest version's object, the one a read serves: a re-upload
+                # names a new object, and once a merge drops the replaced row the source's
+                # bucket walk deletes the object it named, which a pass that listed it
+                # before would then fail to copy. A replaced row copied with its part names
+                # a place here that no read serves (blobs reads a key's newest row).
+                final = " FINAL" if self.table.collapsing else ""
+                for (uri,) in self.src.query(
+                    f"SELECT DISTINCT location FROM {source}{final} WHERE {where} "
+                    "AND location != ''",
+                    parameters=params,
+                ).result_rows:
+                    self.a.relocation.copy(str(uri))
             params = {**params, "root": self.a.relocation.root}
         select = f"SELECT {', '.join(exprs)} FROM {source} AS t WHERE {where}"
         db = self.a.source.database

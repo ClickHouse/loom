@@ -11,7 +11,7 @@ from typing import Any
 
 import pytest
 
-from server.cli import absorb_objects, instance_absorb, move_ch
+from server.cli import absorb_objects, instance_absorb, move_ch, move_pg
 from server.cli import consolidate_ch as cc
 from server.cli import consolidate_pg as cp
 from server.cli.secrets import PG_SEALED, SEALED
@@ -77,6 +77,54 @@ def test_the_job_kinds_left_behind_are_the_ones_whose_bytes_stay_at_the_source()
 def test_the_tables_whose_rows_name_a_bucket_object_are_the_ones_that_can() -> None:
     named = {t for t, body in _pg_org_tables().items() if re.search(r"^\s*location ", body, re.M)}
     assert named == set(absorb_objects.PG_TABLES)
+
+
+class _Objects:
+    """A source Postgres whose catalog, uploads and offloads each name one object of acme,
+    each under a deployment root of its own."""
+
+    ROOTS = {
+        "document_catalog": "s3://team/loom",
+        "document_uploaders": "s3://gone/loom",
+        "context_offloads": "s3://old/loom",
+    }
+
+    def __init__(self) -> None:
+        self.sql: list[str] = []
+
+    def _named(self, sql: str) -> list[str]:
+        return [t for t in absorb_objects.PG_TABLES if move_pg._qualified(t) in sql]
+
+    async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
+        self.sql.append(sql)
+        rows = []
+        for t in self._named(sql):
+            kind = absorb_objects.PG_TABLES[t]
+            uri = f"{self.ROOTS[t]}{kind}/acme/docs/{t}/w1"
+            rows.append({"location": uri, "kind": kind, "root": self.ROOTS[t] + kind})
+        if "UNION" in sql:
+            return rows
+        return [{"root": r["root"], "n": 1, "sample": r["location"]} for r in rows]
+
+
+async def test_an_upload_record_s_object_is_counted_and_neither_copied_nor_read() -> None:
+    """An upload record keeps naming its upload's object after the source's bucket walk
+    deleted it: the copy takes the objects the catalog and the offloads name, the probe
+    reads one of theirs under each root, and the refusals count the upload's row and its
+    root."""
+    src = _Objects()
+    located = await cp._located(src, ["acme"])
+    assert located == [
+        ("s3://old/loom-offloads/acme/docs/context_offloads/w1", "-offloads"),
+        ("s3://team/loom/acme/docs/document_catalog/w1", ""),
+    ]
+    count, roots = await cp.bucket_objects(src, ["acme"])
+    assert count == 3
+    assert roots == {
+        "s3://team/loom": "s3://team/loom/acme/docs/document_catalog/w1",
+        "s3://gone/loom": "",
+        "s3://old/loom": "s3://old/loom-offloads/acme/docs/context_offloads/w1",
+    }
 
 
 def test_the_state_this_deployment_s_workers_write_is_carried_over_by_its_key() -> None:

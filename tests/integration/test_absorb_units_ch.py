@@ -539,12 +539,12 @@ def test_a_first_pass_refuses_orgs_with_rows_here_in_any_table_it_copies(
     """A pass deletes the orgs' rows in each unit it copies until the Postgres copy commits,
     so a first pass refuses an org with rows here in any table it copies, not only an
     account, namespace or memory: a ledger row of a token minted here for it, say. A later
-    pass of the same absorb reads its own copies there."""
+    pass of the same absorb checks only the orgs new to it, so its own copies there pass."""
     from server.cli import instance_absorb as ia
 
     there, here = stores
     dst = move_ch.connect(here)
-    ia._target_checks(dst, here.database, None, ORGS, False)
+    ia._target_checks(dst, here.database, None, ORGS)
     _insert(here, "memory_events", ("acme", "k1", 1), ("globex", "k2", 1))
     _insert(here, "retained", ("acme", "k1", 1), ("acme", "k2", 1))
     assert cc.held_orgs(dst, here.database, ORGS) == {}
@@ -555,15 +555,15 @@ def test_a_first_pass_refuses_orgs_with_rows_here_in_any_table_it_copies(
     with pytest.raises(
         ia.AbsorbRefused, match=r"holds rows of acme \(memory_events 1, retained 2\), though"
     ):
-        ia._target_checks(dst, here.database, None, ORGS, False)
-    ia._target_checks(dst, here.database, None, ORGS, True)
+        ia._target_checks(dst, here.database, None, ORGS)
+    ia._target_checks(dst, here.database, None, [])
     # The SLI roll-up's database beside this deployment's: a first pass deletes there too.
     move_ch.connect(here).command(f"TRUNCATE TABLE `{here.database}`.memory_events")
     move_ch.connect(here).command(f"TRUNCATE TABLE `{here.database}`.retained")
-    ia._target_checks(dst, here.database, there.database, ORGS, False)
+    ia._target_checks(dst, here.database, there.database, ORGS)
     _insert(there, "sso_links", ("acme", "k1", 1))
     with pytest.raises(ia.AbsorbRefused, match=rf"acme \({there.database}\.sso_links 1\)"):
-        ia._target_checks(dst, here.database, there.database, ORGS, False)
+        ia._target_checks(dst, here.database, there.database, ORGS)
 
 
 def test_the_absorbs_begun_from_a_source_are_read_by_their_record_key(

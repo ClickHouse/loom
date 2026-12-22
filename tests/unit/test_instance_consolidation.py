@@ -299,6 +299,29 @@ def test_bundle_round_trip_and_tamper(tmp_path: Path) -> None:
     assert discarded_in and discarded_in[0] is not threading.main_thread()
 
 
+def test_an_org_an_absorb_not_landed_brings_takes_no_import_until_it_lands() -> None:
+    """Each pass of that absorb deletes the org's rows on the target as its own copies, an
+    import's among them: the plan refuses the org under that name and names the absorb's
+    source, and lands it under another."""
+    rows = [_ns("acme", "team", "alice")]
+    absorbing = TargetOrg({}, frozenset(), absorbing=("d2", "http://team-b:8123/loom"))
+    dropped: dict[str, Any] = {"subjects": {"acme/alice": "drop"}}
+    p = _plan(rows, subjects={"alice"}, target=absorbing, rules=dropped)
+    assert p.problems == [
+        "acme: orgs.acme: an absorb begun on the target and not landed brings 'acme', from "
+        "deployment d2 (http://team-b:8123/loom), and each of its passes deletes that org's "
+        "rows there as its own copies: map this org to another name, or let that absorb land "
+        "first"
+    ]
+    renamed = _plan(
+        rows,
+        subjects={"alice"},
+        targets={"acme": absorbing, "acme-b": EMPTY},
+        rules={**dropped, "orgs": {"acme": "acme-b"}},
+    )
+    assert renamed.problems == [] and renamed.orgs == {"acme": "acme-b"}
+
+
 def test_same_handle_two_people_lands_under_the_map_handle_only() -> None:
     """The target's alice is someone else: the source's alice and her grants land on the
     handle the map names, never on the target's alice, a grant spelled `Alice` too, which
@@ -1560,6 +1583,8 @@ async def test_a_map_names_only_a_live_account_or_owner_of_the_target(
         ddl("audit_log"),
         ddl("revoked_tokens"),
         ddl("scim_users"),
+        ddl("move_partitions"),
+        ddl("deployment_moves"),
     )
     await ch.execute(
         "INSERT INTO loom.revoked_tokens (jti, expires_at) VALUES ('Mallory', now() + 3600), "
@@ -1606,10 +1631,22 @@ async def test_a_map_names_only_a_live_account_or_owner_of_the_target(
             yield r
 
     monkeypatch.setattr(imp, "stream_rows", stream_rows)
+    # An absorb from d2 not landed brings u, and one from d3 that landed brought t.
+    await ch.execute(
+        "INSERT INTO loom.move_partitions (move_id, table_name, partition_id, source_parts) "
+        """VALUES ('absorb:d2:u', '', 'orgs', '["u"]'), ('absorb:d3:t', '', 'orgs', '["t"]')"""
+    )
+    await ch.execute(
+        "INSERT INTO loom.deployment_moves (move_id, role, source, state) VALUES "
+        "('absorb:d2:u', 'target', 'http://team-b:8123/loom', 'copying'), "
+        "('absorb:d3:t', 'target', 'http://team-c:8123/loom', 'moved')"
+    )
     targets, _ = await imp.load_target(ch, ["t", "u"])
     assert targets["t"].subjects == {"alice", "dave", "eve@x"}
     assert targets["u"].subjects == {"zed", "yan"}
     assert targets["t"].revoked == {"cy"} and targets["u"].revoked == frozenset()
+    assert targets["t"].absorbing is None
+    assert targets["u"].absorbing == ("d2", "http://team-b:8123/loom")
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
@@ -1623,7 +1660,15 @@ async def test_the_target_rows_carry_the_join_policy_a_resume_narrows(
     from server.identity.domain.join_policy import OPEN, effective_join_policy
     from tests.unit.clickhouse_local import KeptCH
 
-    tables = ("namespaces", "namespace_grants", "audit_log", "revoked_tokens", "scim_users")
+    tables = (
+        "namespaces",
+        "namespace_grants",
+        "audit_log",
+        "revoked_tokens",
+        "scim_users",
+        "move_partitions",
+        "deployment_moves",
+    )
     ch = KeptCH(tmp_path, *(ddl(t) for t in tables))
     await ch.execute(
         "INSERT INTO loom.namespaces (org, namespace, kind, active, owner_email, visibility, "

@@ -182,16 +182,23 @@ def test_a_partition_s_originals_are_copied_before_its_rows_and_its_rows_name_th
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
 @pytest.mark.parametrize(
-    ("name", "engine"),
-    [("document_blobs", "ReplacingMergeTree(created_at)"), ("blob_uploads", "MergeTree")],
+    ("name", "engine", "catalog", "copies"),
+    [
+        ("document_blobs", "ReplacingMergeTree(created_at)", True, True),
+        ("blob_uploads", "MergeTree", True, False),
+        ("document_blobs", "ReplacingMergeTree(created_at)", False, False),
+    ],
 )
 def test_a_partition_s_copy_takes_the_object_of_each_original_s_latest_version(
-    monkeypatch: pytest.MonkeyPatch, name: str, engine: str
+    monkeypatch: pytest.MonkeyPatch, name: str, engine: str, catalog: bool, copies: bool
 ) -> None:
-    """A re-upload names a new object, and the sweep deletes the one the replaced row
-    named, which an unmerged part still holds: the copy takes the latest version's object,
-    where a copy of the deleted one would fail the pass. Each upload record is a row of
-    its own, and the copy takes the object of each."""
+    """A re-upload names a new object, and once a merge drops the replaced row the
+    source's bucket walk deletes the object it named: the copy takes the catalog's latest
+    version's object, the one a read serves. An upload record keeps naming the object of
+    each upload, the first of two of the same bytes once the walk deleted it, and the
+    ClickHouse catalog under the Postgres authority (`catalog` false) stopped changing at
+    the switch: their rows land naming the place here, and the copy takes no object of
+    theirs, which would fail the pass on one the source deleted."""
     replaced, latest = (f"s3://team/loom/originals/acme/docs/{SHA}/{w}" for w in ("w1", "w2"))
     setup = [
         ddl(name),
@@ -222,9 +229,13 @@ def test_a_partition_s_copy_takes_the_object_of_each_original_s_latest_version(
     copied: list[str] = []
     monkeypatch.setattr(reloc, "copy", copied.append)
     endpoint = move_ch.Endpoint("x", "loom", lambda: None, "server")
-    a = cc.Absorb(endpoint, endpoint, ["acme"], "r", "absorb:d:acme", None, relocation=reloc)
-    cc._Unit(a, Src(), Dst(), table, table, None)._stage("all", "staging")
-    assert sorted(copied) == ([latest] if table.collapsing else [replaced, latest])
+    a = cc.Absorb(
+        endpoint, endpoint, ["acme"], "r", "absorb:d:acme", None, relocation=reloc, catalog=catalog
+    )
+    unit = cc._Unit(a, Src(), Dst(), table, table, None)
+    assert unit.relocated == {"location"}
+    unit._stage("all", "staging")
+    assert copied == ([latest] if copies else [])
 
 
 def test_the_postgres_copy_names_each_copy_in_place_of_the_source_s_object() -> None:

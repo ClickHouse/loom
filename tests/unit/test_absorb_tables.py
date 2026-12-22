@@ -940,6 +940,11 @@ class _Recorder:
         assert table == "loom.move_partitions" and rows[0][1:3] == ["", "orgs"]
         self.records.append(json.loads(rows[0][3]))
 
+    def query(self, sql: str, parameters: Any = None) -> Any:
+        """No absorb from another deployment is recorded here."""
+        assert "startsWith(move_id" in sql
+        return argparse.Namespace(result_rows=[])
+
 
 @pytest.mark.parametrize("committed", [False, True])
 def test_an_org_that_left_the_source_between_passes_takes_what_was_copied_of_it(
@@ -1113,23 +1118,53 @@ def _found(src: _Located) -> dict[str, tuple[int, dict[str, str]]]:
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
-def test_the_object_probe_counts_and_reads_each_original_s_latest_version() -> None:
-    """A re-upload names a new object, and the sweep deletes the one the replaced row
-    named, which an unmerged part still holds: the probe counts the original once and
-    reads the latest version's object, which the copy takes."""
-    root, sha = "s3://team/loom/originals", "a" * 64
+@pytest.mark.parametrize("catalog", [True, False])
+def test_the_object_probe_counts_every_row_and_reads_the_catalog_s_latest_version(
+    catalog: bool,
+) -> None:
+    """A re-upload names a new object, and once a merge drops the replaced row the source's
+    bucket walk deletes the object it named: the probe reads the latest version's object,
+    which the copy takes, and counts the original once. Each upload record counts and
+    offers no object to read, as one can name an object the walk deleted, under a root of
+    its own too. Under the Postgres authority (`catalog` false) the ClickHouse rows only
+    count: they stopped changing at the switch."""
+    root, other, sha = "s3://team/loom/originals", "s3://old/loom/originals", "a" * 64
     replaced, latest = (f"{root}/globex/team/{sha}/{w}" for w in ("w1", "w2"))
-    inserts = (
-        "INSERT INTO loom.document_blobs (org, namespace, sha256, created_at, location) "
+    rows = ((1, replaced), (2, latest))
+    inserts = [
+        f"INSERT INTO loom.{table} (org, namespace, sha256, created_at, location) "
         f"VALUES ('globex', 'team', '{sha}', '2030-01-0{day} 00:00:00', '{location}')"
-        for day, location in ((1, replaced), (2, latest))
-    )
+        for table, extra in (
+            ("document_blobs", ()),
+            ("blob_uploads", ((3, f"{other}/globex/team/{sha}/w3"),)),
+        )
+        for day, location in (*rows, *extra)
+    ]
     stopped = "SYSTEM STOP MERGES loom.document_blobs"
     local = LocalCH(ddl("document_blobs"), ddl("blob_uploads"), stopped, *inserts)
-    assert instance_absorb._bucket_objects(migration_client(local), "loom", ["globex"]) == (
-        1,
-        {root: latest},
+    got = instance_absorb._bucket_objects(
+        migration_client(local), "loom", ["globex"], catalog=catalog
     )
+    assert got == ((4, {root: latest, other: ""}) if catalog else (5, {root: "", other: ""}))
+
+
+def test_a_root_whose_rows_name_no_object_a_pass_copies_is_planned_and_not_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.core import object_store
+
+    monkeypatch.setattr(
+        absorb_objects, "here", lambda: absorb_objects.Relocation("s3://central/loom/originals")
+    )
+    monkeypatch.setattr(object_store, "readable", lambda loc: pytest.fail(loc.uri()))
+    said: list[str] = []
+    found = {"ClickHouse": (2, {"s3://old/loom/originals": ""})}
+    instance_absorb._check_bucket_objects(found, said.append)
+    assert said == [
+        "  2 rows name objects under s3://old/loom/originals: each object the catalog or "
+        "the offloads name is copied into this deployment's bucket (s3://central/loom/originals) "
+        "before its row lands, and every row names its place there"
+    ]
 
 
 def test_originals_in_the_source_s_bucket_refuse_a_deployment_with_none_to_copy_them_into(
@@ -1165,8 +1200,9 @@ def test_originals_this_deployment_reads_are_planned_into_its_bucket_and_others_
     instance_absorb._check_bucket_objects(_found(_Located(3)), said.append)
     assert probed == [f"s3://team/loom/originals/globex/team/{'a' * 64}/w1"]
     assert said == [
-        "  3 rows name objects under s3://team/loom/originals: each object is copied into "
-        "this deployment's bucket (s3://central/loom/originals) before its row lands"
+        "  3 rows name objects under s3://team/loom/originals: each object the catalog or "
+        "the offloads name is copied into this deployment's bucket (s3://central/loom/originals) "
+        "before its row lands, and every row names its place there"
     ]
     monkeypatch.setattr(object_store, "readable", lambda loc: False)
     with pytest.raises(instance_absorb.AbsorbRefused, match="credentials do not read"):
@@ -1191,8 +1227,9 @@ def test_originals_both_stores_name_are_planned_once_and_each_root_is_probed_onc
     instance_absorb._check_bucket_objects(found, said.append)
     assert probed == ["s3://team/loom/originals/globex/x/w2"]
     assert said == [
-        "  4 rows name objects under s3://team/loom/originals: each object is copied into "
-        "this deployment's bucket (s3://central/loom/originals) before its row lands"
+        "  4 rows name objects under s3://team/loom/originals: each object the catalog or "
+        "the offloads name is copied into this deployment's bucket (s3://central/loom/originals) "
+        "before its row lands, and every row names its place there"
     ]
 
 

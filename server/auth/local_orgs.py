@@ -21,7 +21,16 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from server.auth.directory import directory
-from server.core import cell, instances, leases, org_admins, org_names, org_registry, pg
+from server.core import (
+    absorbs_here,
+    cell,
+    instances,
+    leases,
+    org_admins,
+    org_names,
+    org_registry,
+    pg,
+)
 from server.core.ch import get_client, sequential_reads
 from server.core.datetimes import as_aware_utc
 from server.core.errors import (
@@ -200,7 +209,9 @@ async def create(
 ) -> dict[str, Any]:
     """Create org `name`'s row, with an owner claim at claim version 1. The same request
     answers the row it made, at any age; a name with another row answers 409 `ORG_EXISTS`,
-    as a name in use does unless a platform admin creates it."""
+    as a name in use does unless a platform admin creates it, and a name an absorb begun
+    here and not landed brings does for anyone: each of its passes deletes the org's rows
+    here as its own copies, and its directory row lands last (`server.core.absorbs_here`)."""
     digest = org_names.request_hash(name, display_name, origin, nonce).hex()
     taken = org_names.reserved()
     if reason := org_names.chosen_refusal(name, taken, reserved_ok=origin == "admin"):
@@ -216,6 +227,12 @@ async def create(
             )
         if origin != "admin" and await in_use(name):
             raise OrgExistsError(f"org {quoted_name(name)} exists: it is in use", name)
+        if absorbed := await absorbs_here.unlanded(get_client(), [name]):
+            raise OrgExistsError(
+                f"org {quoted_name(name)} exists: an absorb from deployment "
+                f"{absorbed[name][0]} brings it here and has not landed",
+                name,
+            )
         now = _now()
         new = {
             "org": name,

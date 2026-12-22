@@ -2414,6 +2414,35 @@ async def test_with_no_router_the_org_directory_takes_the_lease_the_admin_rows_t
             pass
 
 
+async def test_with_no_router_an_org_an_absorb_not_landed_brings_is_created_by_no_one(
+    admin_table: _AdminTable, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each pass of that absorb deletes the org's rows here as its own copies until it
+    lands, and its directory row lands last: a create under its name answers 409
+    `ORG_EXISTS`, a platform admin's too, and writes no row."""
+    from server.auth import local_orgs
+
+    class _Absorbing:
+        async def query_one(self, *_a: Any, **_k: Any) -> None:
+            return None
+
+        async def query_all(self, sql: str, *_a: Any, **_k: Any) -> list[dict[str, Any]]:
+            assert "loom.move_partitions" in sql and "loom.deployment_moves" in sql
+            return [{"move_id": "absorb:d2:acme", "orgs": '["acme"]', "source": "http://b"}]
+
+        async def insert(self, *_a: Any, **_k: Any) -> None:
+            raise AssertionError("no directory row is written")
+
+    monkeypatch.setattr(local_orgs, "get_client", lambda: _Absorbing())
+    with pytest.raises(OrgExistsError) as refused:
+        await local_orgs.create(
+            "acme", "Acme", "admin", "root", nonce="", claim_hash=b"h" * 32, claim_ttl_s=60
+        )
+    assert refused.value.message == (
+        "org 'acme' exists: an absorb from deployment d2 brings it here and has not landed"
+    )
+
+
 async def test_on_a_cell_an_admin_write_is_one_postgres_statement_and_takes_no_lease(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

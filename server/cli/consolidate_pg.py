@@ -334,9 +334,12 @@ async def owed(conn: Any, orgs: list[str]) -> dict[str, int]:
 
 async def bucket_objects(conn: Any, orgs: list[str]) -> tuple[int, dict[str, str]]:
     """How many rows of the orgs name an object, and the deployment roots
-    (`s3://<bucket>/<prefix>`) those objects sit at or beside, each with one object."""
+    (`s3://<bucket>/<prefix>`) those objects sit at or beside, each with one object a pass
+    copies ('' for none): an upload record can name an object the source deleted since
+    (`absorb_objects.PG_COPIED`)."""
     total, roots = 0, dict[str, str]()
     for table, kind in absorb_objects.PG_TABLES.items():
+        copied = table in absorb_objects.PG_COPIED
         for r in await conn.fetch(
             f"SELECT {absorb_objects.PG_ROOT} AS root, count(*) AS n, min(location) AS sample "
             f"FROM {move_pg._qualified(table)} WHERE org = ANY($1) AND {absorb_objects.OBJECT} "
@@ -344,17 +347,18 @@ async def bucket_objects(conn: Any, orgs: list[str]) -> tuple[int, dict[str, str
             orgs,
         ):
             total += int(r["n"])
-            roots[str(r["root"]).removesuffix(kind)] = str(r["sample"])
+            root = str(r["root"]).removesuffix(kind)
+            absorb_objects.sampled(roots, root, str(r["sample"]) if copied else "")
     return total, roots
 
 
 async def _located(conn: Any, orgs: list[str]) -> list[tuple[str, str]]:
-    """Each object a row of the orgs names, once, with what its root adds to the
-    deployment's."""
+    """Each object a row of the catalog or the offloads names for the orgs, once, with what
+    its root adds to the deployment's (`absorb_objects.PG_COPIED`)."""
     union = " UNION ".join(
-        f"SELECT location, '{kind}' AS kind FROM {move_pg._qualified(t)} "
-        f"WHERE org = ANY($1) AND {absorb_objects.OBJECT}"
-        for t, kind in absorb_objects.PG_TABLES.items()
+        f"SELECT location, '{absorb_objects.PG_TABLES[t]}' AS kind "
+        f"FROM {move_pg._qualified(t)} WHERE org = ANY($1) AND {absorb_objects.OBJECT}"
+        for t in absorb_objects.PG_COPIED
     )
     return sorted((str(r["location"]), str(r["kind"])) for r in await conn.fetch(union, orgs))
 
@@ -740,9 +744,10 @@ async def _preflight(
     orgs: list[str],
     relocation: absorb_objects.Relocation | None,
 ) -> int:
-    """Refuse schemas that differ, work the source owes and originals this deployment cannot
-    hold; then copy those originals' objects here, before the rows that name them, so no
-    reader finds a row whose object is not in this deployment's bucket. How many."""
+    """Refuse schemas that differ, work the source owes and objects this deployment cannot
+    hold; then copy the objects the catalog and the offloads name here, before the rows that
+    name them, so no reader finds a row whose object is not in this deployment's bucket.
+    How many."""
     problems = move_pg.check_columns({n: source[n] for n in names}, target)
     if problems:
         raise MoveRefused(
@@ -751,10 +756,10 @@ async def _preflight(
         )
     if left := await owed(src, orgs):
         raise MoveRefused(owed_text(left))
-    located = await _located(src, orgs)
-    roots = (absorb_objects.root_of(uri).removesuffix(kind) for uri, kind in located)
-    if refused := absorb_objects.refusal(len(located), roots, relocation):
+    count, roots = await bucket_objects(src, orgs)
+    if refused := absorb_objects.refusal(count, roots, relocation):
         raise MoveRefused(refused)
+    located = await _located(src, orgs)
     for uri, kind in located:
         assert relocation is not None
         await asyncio.to_thread(relocation.copy, uri, kind)

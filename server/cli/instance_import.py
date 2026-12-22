@@ -62,7 +62,14 @@ from server.cli.instance_plan import (
     revoked_subject,
     takes_approval,
 )
-from server.core import governance_journal, pg, pg_grants, pg_namespace_types, pg_registry
+from server.core import (
+    absorbs_here,
+    governance_journal,
+    pg,
+    pg_grants,
+    pg_namespace_types,
+    pg_registry,
+)
 from server.core.ascii_case import ascii_lower
 from server.core.ch_stream import stream_rows
 from server.core.datetimes import (
@@ -186,6 +193,7 @@ async def load_target(
     landed = {
         (str(r["org"]), str(r["name"]).lower()) for r in landings if r["event_type"] == LANDED
     }
+    absorbing = await absorbs_here.unlanded(ch, orgs)
     # By org, each live account handle, grant subject and owner.
     named: dict[str, set[str]] = {org: set() for org in orgs}
     for r in rows:
@@ -238,6 +246,7 @@ async def load_target(
             merged=pairs(MERGED),
             done=pairs(DONE),
             revoked=frozenset(n for o, n in landed if o == org and revoked_subject(barred, org, n)),
+            absorbing=absorbing.get(org),
         )
     signs_in: dict[str, list[tuple[str, str]]] = {}
     if pg.enabled():

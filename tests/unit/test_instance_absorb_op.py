@@ -4,6 +4,7 @@ in-memory ledger of `test_instance_transfers`."""
 
 from __future__ import annotations
 
+import argparse
 import asyncio
 import dataclasses
 import json
@@ -1061,9 +1062,10 @@ def _resumed_preflight(
         lambda client, database, prefix: {k: v for k, v in begun.items() if k.startswith(prefix)},
     )
     monkeypatch.setattr(ia, "_landed", lambda dst, database, key: False)
+    monkeypatch.setattr(ia, "_move_row", lambda client, database, key, role: None)
     for name in ("_refuse_custom_retention", "_refuse_unrevoked", "_check_bucket_objects"):
         monkeypatch.setattr(ia, name, lambda *args: None)
-    monkeypatch.setattr(ia, "_bucket_objects", lambda *args: {})
+    monkeypatch.setattr(ia, "_bucket_objects", lambda *args, **kwargs: {})
     monkeypatch.setattr(ia, "_serving", lambda src, database: [])
     monkeypatch.setattr(ia, "_plan", lambda *args, **kw: None)
     return asked
@@ -1101,29 +1103,80 @@ def test_an_org_another_deployment_s_absorb_names_here_waits_until_that_absorb_l
     """Two deployments each hold an org named sandbox. The absorb from d2 recorded sandbox
     here and has not landed: until it lands each of its passes deletes sandbox's rows here
     as its own copies, so a pass from d that brings sandbox, first or resumed, is refused,
-    before the rows held here, whose refusal advises a merge that absorb would delete. Once
-    it landed, sandbox is checked as any org new here."""
+    before the rows held here, whose refusal advises a merge that absorb would delete. The
+    refusal names d2's source and every org its absorbs name, and leads with a merge under
+    other names. Once it landed, sandbox is checked as any org new here."""
     done = {cc.ORGS_RECORD: cc.Done(json.dumps(["acme"]), 1, 0)} if resuming else {}
-    other = "absorb:d2:sandbox,zeta"
+    other, more = "absorb:d2:sandbox,zeta", "absorb:d2:beta"
     asked = _resumed_preflight(
-        monkeypatch, {"sandbox"}, {"absorb:d:*": ["acme"], other: ["sandbox", "zeta"]}
+        monkeypatch,
+        {"sandbox"},
+        {"absorb:d:*": ["acme"], other: ["sandbox", "zeta"], more: ["beta"]},
+    )
+    rows = {other: "copying", more: "copying"}
+    monkeypatch.setattr(
+        ia,
+        "_move_row",
+        lambda client, database, key, role: (
+            {"state": rows[key], "source": "http://team-b:8123/loom"} if key in rows else None
+        ),
     )
     request = ia.Request(clickhouse="http://source:8123", live=True)
+    brought = ["acme", "beta", "sandbox"]
     with pytest.raises(ia.AbsorbRefused) as refused:
-        ia._preflight(request, _checked(), ["acme", "sandbox"], done, False, lambda line: None)
+        ia._preflight(request, _checked(), brought, done, False, lambda line: None)
     assert str(refused.value) == (
-        "an absorb begun here and not landed names sandbox from deployment d2: each of its "
-        "passes deletes the rows of its orgs here as its own copies. Let it land, then bring "
-        "these with `loom instance merge`, which adds to them"
+        "an absorb begun here and not landed names beta, sandbox from deployment d2 "
+        "(http://team-b:8123/loom): each of its passes deletes the rows of its orgs here as "
+        "its own copies. Bring these under other names with `loom instance merge --org "
+        "beta=<another name> --org sandbox=<another name>`; to add them to that absorb's "
+        "orgs instead, let it land first"
     )
     assert asked == []
-    monkeypatch.setattr(ia, "_landed", lambda dst, database, key: key == other)
+    rows.update({other: "moved", more: "moved"})
     with pytest.raises(ia.AbsorbRefused, match="this deployment already holds sandbox"):
-        ia._preflight(request, _checked(), ["acme", "sandbox"], done, False, lambda line: None)
+        ia._preflight(request, _checked(), brought, done, False, lambda line: None)
     # An org of the same deployment's absorb is that absorb's, never another deployment's.
     asked = _resumed_preflight(monkeypatch, set(), {"absorb:d:*": ["acme"]})
     assert ia._preflight(request, _checked(), ["acme"], {}, False, lambda line: None) == {}
     assert asked == [["acme"]]
+
+
+def test_a_pass_whose_record_meets_another_deployment_s_lets_the_orgs_go_and_refuses(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Two absorbs of sandbox from two deployments both pass their checks, then record it:
+    the pass that sees the other's record once its own is written writes its record back
+    without sandbox and refuses, before a unit copies a row."""
+    recorded: list[list[str]] = []
+    begun = {"absorb:d2:sandbox": ["sandbox"]}
+    monkeypatch.setattr(
+        cc, "record_orgs", lambda dst, database, key, orgs: recorded.append(sorted(set(orgs)))
+    )
+    monkeypatch.setattr(
+        cc,
+        "begun_absorbs",
+        lambda client, database, prefix: {k: v for k, v in begun.items() if k.startswith(prefix)},
+    )
+    monkeypatch.setattr(ia, "_move_row", lambda client, database, key, role: None)
+    landing = ia._Landing(
+        (None, None),
+        (None, argparse.Namespace(database="loom")),
+        ["acme", "sandbox"],
+        "absorb:d:acme,sandbox",
+        None,
+        None,
+        None,  # type: ignore[arg-type]
+        None,  # type: ignore[arg-type]
+    )
+    done = {cc.ORGS_RECORD: cc.Done(json.dumps(["acme"]), 1, 0)}
+    with pytest.raises(ia.AbsorbRefused, match="names sandbox from deployment d2"):
+        landing._track_orgs(done, False, lambda line: None)
+    assert recorded == [["acme", "sandbox"], ["acme"]]
+    begun.clear()
+    recorded.clear()
+    landing._track_orgs(done, False, lambda line: None)
+    assert recorded == [["acme", "sandbox"]]
 
 
 def test_a_resumed_pass_checks_this_postgres_for_the_orgs_new_to_the_absorb(
@@ -1169,7 +1222,7 @@ def test_a_pass_refuses_while_a_process_of_the_source_beats_in_its_postgres(
     checks = ("_target_checks", "_refuse_begun_elsewhere", "_refuse_custom_retention")
     for name in (*checks, "_check_bucket_objects"):
         monkeypatch.setattr(ia, name, lambda *args: None)
-    monkeypatch.setattr(ia, "_bucket_objects", lambda *args: {})
+    monkeypatch.setattr(ia, "_bucket_objects", lambda *args, **kwargs: {})
     monkeypatch.setattr(ia, "_serving", lambda src, database: [])
     request = ia.Request(clickhouse="http://source:8123", dry_run=True)
     with pytest.raises(ia.AbsorbRefused, match=r"the source still serves \(h1 \(blue\)\)"):

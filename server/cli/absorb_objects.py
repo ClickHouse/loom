@@ -1,9 +1,10 @@
 """The objects an absorb brings that the source keeps in its document bucket
 (`document_object_store: s3`), originals and, under the Postgres authority, context
-offloads: each is copied inside the store into this deployment's bucket, under this
-deployment's prefix, before the row naming it lands, and the row's `location` names the
-copy. This deployment then reads and erases its own objects alone, and the source deleting
-its copy of an org deletes none of them.
+offloads: each one the source's catalog or offloads name is copied inside the store into
+this deployment's bucket, under this deployment's prefix, before the row naming it lands,
+and every row's `location` names the copy (`CH_COPIED`, `PG_COPIED`). This deployment then
+reads and erases its own objects alone, and the source deleting its copy of an org deletes
+none of them.
 
 Below a deployment's prefix an original's key is `<org>/<namespace>/<sha256>/<write id>`
 (`server.core.object_store.new_location`), and an offload's, below the offloads' root
@@ -32,6 +33,15 @@ PG_TABLES: Mapping[str, str] = {
     "document_uploaders": "",
     "context_offloads": OFFLOADS,
 }
+# Of those, the tables whose rows name only objects the source keeps, whose objects an
+# absorb copies: the catalog of originals under each authority, a key's latest version, and
+# the context offloads. An upload record keeps naming the object it stored after the
+# source's bucket walk deleted it (a write that failed, or the first of two uploads of the
+# same bytes once the catalog names the second), as do the ClickHouse catalog's rows under
+# the Postgres authority, which stopped changing at its switch. Their rows land naming the
+# place here and copy nothing: the catalog's rows bring every object a read serves.
+CH_COPIED = ("document_blobs",)
+PG_COPIED = ("document_catalog", "context_offloads")
 # A Postgres row's location that names an object.
 OBJECT = "location LIKE 's3://%'"
 # `Relocation.target` over the column `location` in ClickHouse, for the root bound as
@@ -119,6 +129,13 @@ def here() -> Relocation | None:
         return None
     # The originals' root, less the '/' it ends in: the settings refuse a prefix with one.
     return Relocation(f"s3://{settings.document_s3_bucket}/{objects.root_prefix()[:-1]}")
+
+
+def sampled(roots: dict[str, str], root: str, sample: str) -> None:
+    """Add `root` to `roots`, keeping an object a pass copies under it ('' for none) over
+    none: the probe reads that object."""
+    if sample or root not in roots:
+        roots[root] = sample
 
 
 def refusal(count: int, roots: Iterable[str], reloc: Relocation | None) -> str | None:
