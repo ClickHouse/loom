@@ -108,9 +108,10 @@ from server.knowledge.domain.legal_holds import HeldSet
 from server.knowledge.domain.list_order import Position
 from server.knowledge.domain.mark_notes import ServedReplacer
 from server.knowledge.domain.sources import json_object
-from server.knowledge.domain.text_owner import text_owner
+from server.knowledge.domain.text_owner import as_noted, text_owner
 from server.knowledge.store import document_parses
 from server.memory.app.read_receipts import note_document
+from server.memory.domain import prompt_fence
 from server.memory.domain.read_receipts import ReceiptedDocument
 from server.observability import degradations
 from server.observability.budget_shape import note_budget_shape
@@ -1430,7 +1431,9 @@ def _living(
     verdict = document_rules.reader_verdict(reader, rules, actor=document_rules.review_actor())
     mode = mark_notes.write_mode(owner, verdict)
     output.text_owner = owner
-    output.write_note = mark_notes.get_line(owner, mode, revision=row.revision)
+    # Over MCP the notes name a copied path by its field, which the reply fences.
+    noted = as_noted(owner, row.source_class, fenced=current_budget().fences_copied_text)
+    output.write_note = mark_notes.get_line(noted, mode, revision=row.revision)
     if page is None:
         return
     key = (row.namespace, row.source_uri)
@@ -1442,7 +1445,7 @@ def _living(
     )
     lines = marks_read.section_lines(row.content, index, hidden=output._hidden_cuts)
     output.stale_sections = marks_read.mark_outs(
-        doc, owner=owner, mode=mode, draft_clears=lambda m: m.mark_id in cleared, lines=lines
+        doc, owner=noted, mode=mode, draft_clears=lambda m: m.mark_id in cleared, lines=lines
     )
     if page.rests_on is not None and index is not None:  # read from a record of this text
         decided = next((r.mark for r in raw if r.mark.cause == "decision" and r.mark.open), None)
@@ -1665,7 +1668,8 @@ def _planned(
     if budget.chars is None:
         return fetch_page.plan_page(text, req, None)
     assert budget.bound_by is not None  # a budget that holds chars names what set it
-    room = budget.chars - _without_text(output, input, req) - fetch_page.PAGE_MARGIN_CHARS
+    without = _without_text(output, input, req, fenced=budget.fences_copied_text)
+    room = budget.chars - without - fetch_page.PAGE_MARGIN_CHARS
     try:
         return fetch_page.plan_page(text, req, room)
     except fetch_page.PageTooSmall:
@@ -1705,19 +1709,32 @@ def _served_range(text: str, page: fetch_page.Page) -> TextRange:
     )
 
 
+# The one character the skeleton of a page holds for its text (`_without_text`): a blank
+# text is not fenced, and this one is, as the page's text will be.
+_TEXT_STAND_IN = "x"
+
+
 def _without_text(
-    output: KnowledgeGetOutput, input: KnowledgeGetInput, req: fetch_page.PageRequest
+    output: KnowledgeGetOutput,
+    input: KnowledgeGetInput,
+    req: fetch_page.PageRequest,
+    *,
+    fenced: bool,
 ) -> int:
     """What the answer takes without its text, as `units.reply_chars` measures a reply:
     with every passage of the span at its offset in the text, and the longest `range`,
-    count of controls and `cut` the read can name."""
+    count of controls and `cut` the read can name. When the transport sends it `fenced`
+    (`ReplyBudget.fences_copied_text`, MCP), a document copied from outside Loom is
+    measured as the reply fences it (`prompt_fence.fence_untrusted`): its fields fenced,
+    the fence its text sits in, and the line before the text block that says what the
+    markers mean."""
     total = output.body_total or 0
     lines = max(output.line_count or 0, 1)
     served = output._served
     passages = served.passages if served is not None else ()
     skeleton = output.model_copy(
         update={
-            "content": "",
+            "content": _TEXT_STAND_IN,
             "hidden_passages": _passages_out(
                 [p for p in passages if p.end > req.start and p.start < req.end]
             ),
@@ -1734,7 +1751,12 @@ def _without_text(
             ),
         }
     )
-    return units.reply_chars(skeleton.model_dump(mode="json"))
+    sent, note = skeleton.model_dump(mode="json"), 0
+    if fenced:
+        nonce = prompt_fence.new_nonce()  # a fence is as long under any nonce
+        sent, count = prompt_fence.fence_untrusted(sent, nonce)
+        note = len(prompt_fence.UNTRUSTED_NOTE) + 1 if count else 0
+    return units.reply_chars(sent) - len(_TEXT_STAND_IN) + note
 
 
 def _next_call(

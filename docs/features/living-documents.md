@@ -254,6 +254,14 @@ its state and reason alone.
   edit docs/billing.md in code-billing and commit; if you are not working in that repository, tell the user
   ```
 
+  Over MCP the file of a repository's document, which Loom mirrors as copied text, is
+  named by its field instead, and the reply serves the path fenced in
+  `text_owner.repo_path` ([copied text](./provenance.md#copied-text-reaching-a-model)):
+
+  ```text
+  edit the file `text_owner.repo_path` names in code-billing and commit; if you are not working in that repository, tell the user
+  ```
+
 - `stale_sections`, every open mark of the document, the document level first, then in
   section order. Each names its `section` and `section_path`, its `state`, whether it
   ranks the section lower (`demotes`), its `parts` (each as in `stale_anchors`), the
@@ -697,7 +705,9 @@ Decision superseded: this document rests on "Retry delay for failed upload parts
 
 The fix follows where the text is changed ([where the text is fixed](#where-the-text-is-fixed)):
 `fix docs/upload.md in acme/shop: in decisions:, replace ... and commit` for a
-repository's document, `fix it in <source>: in decisions:, replace ...` for a synced one.
+repository's document (over MCP ``fix the file `text_owner.repo_path` names in acme/shop: ...``,
+the path served fenced in that field), `fix it in <source>: in decisions:, replace ...` for
+a synced one.
 An outcome is quoted up to 100 characters, and a decision Loom holds no text for is named
 by its key alone. With several changed decisions the note leads with two, counts the rest
 (`+2 more decisions changed`) and ends with one fix listing every swap and deletion.

@@ -505,7 +505,7 @@ def copy_step(ch: Any, past_batches: Callable[[], Awaitable[frozenset[str]]]) ->
 
     A ClickHouse table that is already the mirror (a Postgres restored to before the step
     passed) is copied too, with no token: a row the head lacks then comes back from the
-    mirror, and an active entry's key is logged, so its token is entered again."""
+    mirror, and an active entry's key is logged, so the entry is added again with its token."""
     columns: list[str] = []
     deleting: set[str] = set()
 
@@ -571,7 +571,8 @@ async def _copy_page(conn: Any, rows: list[dict[str, Any]], *, tokens: bool) -> 
         if not tokens and head.get("active") and head.get("row_kind") != "access":
             log.warning(
                 "the repository registry copy took %s from its mirror, which holds no fetch "
-                "token: if the repository is private, enter its token again",
+                "token: if the repository is private, remove the entry and add it again "
+                "with its token",
                 key,
             )
     return copied

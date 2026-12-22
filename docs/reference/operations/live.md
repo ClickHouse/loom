@@ -101,6 +101,12 @@ Register a ClickHouse database for live reads, or re-add one to change it.
 | `required_filters` | `dict[str, str] \| None` |  |
 | `ad_hoc_sql_stored` | `bool \| None` | Whether the source's own ad hoc SQL switch is on at the role this deployment asks, whatever live_sql_enabled says. |
 | `ad_hoc_sql_off` | `Literal['deployment', 'role'] \| None` | Why the caller cannot turn the switch on: deployment (live_sql_enabled is off) or role (it needs an org admin); null when the caller can. |
+| `pending` | `LivePendingSpec \| None` | The spec waiting for approval and what approving it changes, filled only in `live.source.list` for a namespace admin; null elsewhere and with none. |
+| `breaker` | `Literal['closed', 'open', 'half_open'] \| None` | The source's live legs across the deployment, filled only in `live.source.list` for a namespace admin: open when any live process's breaker is open, half_open when any is probing; null elsewhere and when unread. |
+| `opened_at` | `datetime \| None` | When the earliest open breaker opened, filled only in `live.source.list` for a namespace admin; null elsewhere and unless one is open. |
+| `outcomes_24h` | `dict[str, int] \| None` | Legs over the last 24 hours by outcome, "<state>" or "<state>:<reason>", filled only in `live.source.list` for a namespace admin; null elsewhere and when unread. |
+| `org_cap` | `int \| None` | Live legs the org may run at once across the deployment (live_legs_in_flight_per_org), filled only in `live.source.list` for a namespace admin; null elsewhere. |
+| `rate` | `KnowledgeSourceRate \| None` | The upstream budget the source's legs draw on, filled only in `live.source.list` for a namespace admin; null elsewhere and when the budget store did not answer. |
 
 ## `live.source.approve`
 
@@ -147,6 +153,12 @@ Approve a live source's pending spec by its digest.
 | `required_filters` | `dict[str, str] \| None` |  |
 | `ad_hoc_sql_stored` | `bool \| None` | Whether the source's own ad hoc SQL switch is on at the role this deployment asks, whatever live_sql_enabled says. |
 | `ad_hoc_sql_off` | `Literal['deployment', 'role'] \| None` | Why the caller cannot turn the switch on: deployment (live_sql_enabled is off) or role (it needs an org admin); null when the caller can. |
+| `pending` | `LivePendingSpec \| None` | The spec waiting for approval and what approving it changes, filled only in `live.source.list` for a namespace admin; null elsewhere and with none. |
+| `breaker` | `Literal['closed', 'open', 'half_open'] \| None` | The source's live legs across the deployment, filled only in `live.source.list` for a namespace admin: open when any live process's breaker is open, half_open when any is probing; null elsewhere and when unread. |
+| `opened_at` | `datetime \| None` | When the earliest open breaker opened, filled only in `live.source.list` for a namespace admin; null elsewhere and unless one is open. |
+| `outcomes_24h` | `dict[str, int] \| None` | Legs over the last 24 hours by outcome, "<state>" or "<state>:<reason>", filled only in `live.source.list` for a namespace admin; null elsewhere and when unread. |
+| `org_cap` | `int \| None` | Live legs the org may run at once across the deployment (live_legs_in_flight_per_org), filled only in `live.source.list` for a namespace admin; null elsewhere. |
+| `rate` | `KnowledgeSourceRate \| None` | The upstream budget the source's legs draw on, filled only in `live.source.list` for a namespace admin; null elsewhere and when the budget store did not answer. |
 
 ## `live.source.check`
 
@@ -192,6 +204,12 @@ Run a live source's checklist again with its stored credential, and store what i
 | `required_filters` | `dict[str, str] \| None` |  |
 | `ad_hoc_sql_stored` | `bool \| None` | Whether the source's own ad hoc SQL switch is on at the role this deployment asks, whatever live_sql_enabled says. |
 | `ad_hoc_sql_off` | `Literal['deployment', 'role'] \| None` | Why the caller cannot turn the switch on: deployment (live_sql_enabled is off) or role (it needs an org admin); null when the caller can. |
+| `pending` | `LivePendingSpec \| None` | The spec waiting for approval and what approving it changes, filled only in `live.source.list` for a namespace admin; null elsewhere and with none. |
+| `breaker` | `Literal['closed', 'open', 'half_open'] \| None` | The source's live legs across the deployment, filled only in `live.source.list` for a namespace admin: open when any live process's breaker is open, half_open when any is probing; null elsewhere and when unread. |
+| `opened_at` | `datetime \| None` | When the earliest open breaker opened, filled only in `live.source.list` for a namespace admin; null elsewhere and unless one is open. |
+| `outcomes_24h` | `dict[str, int] \| None` | Legs over the last 24 hours by outcome, "<state>" or "<state>:<reason>", filled only in `live.source.list` for a namespace admin; null elsewhere and when unread. |
+| `org_cap` | `int \| None` | Live legs the org may run at once across the deployment (live_legs_in_flight_per_org), filled only in `live.source.list` for a namespace admin; null elsewhere. |
+| `rate` | `KnowledgeSourceRate \| None` | The upstream budget the source's legs draw on, filled only in `live.source.list` for a namespace admin; null elsewhere and when the budget store did not answer. |
 
 ## `live.source.list`
 
@@ -284,6 +302,12 @@ Replace a live source's credential.
 | `required_filters` | `dict[str, str] \| None` |  |
 | `ad_hoc_sql_stored` | `bool \| None` | Whether the source's own ad hoc SQL switch is on at the role this deployment asks, whatever live_sql_enabled says. |
 | `ad_hoc_sql_off` | `Literal['deployment', 'role'] \| None` | Why the caller cannot turn the switch on: deployment (live_sql_enabled is off) or role (it needs an org admin); null when the caller can. |
+| `pending` | `LivePendingSpec \| None` | The spec waiting for approval and what approving it changes, filled only in `live.source.list` for a namespace admin; null elsewhere and with none. |
+| `breaker` | `Literal['closed', 'open', 'half_open'] \| None` | The source's live legs across the deployment, filled only in `live.source.list` for a namespace admin: open when any live process's breaker is open, half_open when any is probing; null elsewhere and when unread. |
+| `opened_at` | `datetime \| None` | When the earliest open breaker opened, filled only in `live.source.list` for a namespace admin; null elsewhere and unless one is open. |
+| `outcomes_24h` | `dict[str, int] \| None` | Legs over the last 24 hours by outcome, "<state>" or "<state>:<reason>", filled only in `live.source.list` for a namespace admin; null elsewhere and when unread. |
+| `org_cap` | `int \| None` | Live legs the org may run at once across the deployment (live_legs_in_flight_per_org), filled only in `live.source.list` for a namespace admin; null elsewhere. |
+| `rate` | `KnowledgeSourceRate \| None` | The upstream budget the source's legs draw on, filled only in `live.source.list` for a namespace admin; null elsewhere and when the budget store did not answer. |
 
 ## `live.source.set_spec`
 

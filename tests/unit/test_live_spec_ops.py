@@ -112,13 +112,15 @@ class SpecCH:
         live = [r for r in _final(self.rows) if r["org"] == params["org"]]
         if "keys" in params:
             keys = {tuple(k) for k in params["keys"]}
+            # A read of the headers, of the operations, or of whole specs.
             header = "operation = ''" in sql
+            whole = not header and "operation != ''" not in sql
             found = [
                 r
                 for r in live
                 if r["namespace"] in params["nss"]
                 and (r["namespace"], r["source_name"], r["spec_digest"]) in keys
-                and (r["operation"] == "") is header
+                and (whole or (r["operation"] == "") is header)
             ]
         else:
             found = [
@@ -800,7 +802,8 @@ def test_approve_refusal_names_the_place_and_the_command() -> None:
     op = OPERATIONS_BY_NAME["live.source.approve"]
     assert op.refused_instead == APPROVE_INSTEAD
     assert APPROVE_INSTEAD == (
-        "A namespace admin approves the spec by its digest over HTTP or an SDK, or through "
+        "A namespace admin approves the spec by its digest on the dashboard's Live tab under "
+        "Library → Sources, or through "
         "`loom live source approve --namespace <namespace> --name <name> --digest <digest>`."
     )
     assert mcp_op._INSTEAD["live.source.approve"].startswith(f"{mcp_op.PERSON_DECISION}: ")
