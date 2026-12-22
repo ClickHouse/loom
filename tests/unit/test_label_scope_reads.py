@@ -792,8 +792,8 @@ PLAIN_SCOPE: dict[str, str] = {
         "record never reopens a decision a person deleted"
     ),
     "server.memory.domain.search_sql:label_of": (
-        "a query whose search loaded no scope (`retrieval.label.labelled` loads it once a "
-        "search): what `label_scope.scope` gives with no loader installed"
+        "only with no loader installed (unit tests, the CLI), where `label_scope.scope` gives "
+        "the same; a search query whose scope was never loaded is refused otherwise"
     ),
     "server.knowledge.store.session_lexical:_label": (
         "only with no loader installed (unit tests, the CLI), where `label_scope.scope` gives "

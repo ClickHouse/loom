@@ -23,7 +23,7 @@ from datetime import datetime
 from typing import Any, NamedTuple
 from uuid import UUID
 
-from server.core import governance_journal, jobs, pg
+from server.core import governance_journal, jobs, label_scope, pg
 from server.core.datetimes import as_aware_utc, naive_utc_now_seconds, to_naive_utc
 from server.memory.domain.record_kinds import KINDS, NON_DECISION_KINDS
 from server.memory.domain.temporal_sql import LIVE_STATUSES
@@ -441,6 +441,26 @@ _LIVE_WRITER = (
     "$2::text AS namespace, $3::text AS memory_key, $4::text AS identity_agent, "
     "$5::text AS user_id, $6::text AS session_id) r"
 )
+# Whether the memory head of head `r`'s writer at its key is one the condition `{admits}`
+# leaves out.
+_WRITER_HIDDEN = (
+    "EXISTS (SELECT 1 FROM loom.memory_current m WHERE m.org = r.org "
+    "AND m.namespace = r.namespace AND m.agent = r.identity_agent AND m.user_id = r.user_id "
+    "AND m.session_id = r.session_id AND m.memory_key = r.memory_key AND NOT {admits})"
+)
+
+
+async def _served(org: str, namespace: str, args: list[Any]) -> str:
+    """The term that keeps a read of `namespace`'s heads (`r`) to those the request may
+    read, its values appended to `args`. A head holds no label column: its record is a
+    typed copy of its writer's memory row at the key, so it is left out when that row's
+    head carries a removal the request's label scope leaves out
+    (`label_scope.pg_namespaces`). '' when the scope leaves out no row of the namespace."""
+    scope = await label_scope.scope(org, [namespace])
+    if not scope.narrows:
+        return ""
+    admits = label_scope.pg_namespaces(scope, args, alias="m")
+    return " AND NOT " + _WRITER_HIDDEN.format(admits=admits)
 
 
 def head_key(row: Mapping[str, Any]) -> tuple[str, ...]:
@@ -793,20 +813,20 @@ async def writer_records(
     org: str, namespace: str, schema_name: str, writers: Sequence[tuple[str, str, str, str]]
 ) -> list[dict[str, Any]]:
     """The heads of `schema_name` of `writers`, as (memory_key, agent, user_id,
-    session_id); a writer with none, or one Postgres cannot store, is absent."""
+    session_id), of those the request may read (`_served`); a writer with none, or one
+    Postgres cannot store, is absent."""
     wanted = sorted({w for w in writers if not pg.unstorable(list(w))})
     if not wanted or not _storable(org, namespace, schema_name):
         return []
+    args: list[Any] = [org, namespace, schema_name, *([w[i] for w in wanted] for i in range(4))]
+    served = await _served(org, namespace, args)
     rows = await pg.fetch(
-        "SELECT memory_key, identity_agent, user_id, session_id, record_id::text AS rid, "
-        "record_json, created_at FROM loom.records "
-        "WHERE org = $1 AND namespace = $2 AND schema_name = $3 "
-        "AND (memory_key, identity_agent, user_id, session_id) IN "
-        "(SELECT * FROM unnest($4::text[], $5::text[], $6::text[], $7::text[]))",
-        org,
-        namespace,
-        schema_name,
-        *([w[i] for w in wanted] for i in range(4)),
+        "SELECT r.memory_key, r.identity_agent, r.user_id, r.session_id, "
+        "r.record_id::text AS rid, r.record_json, r.created_at FROM loom.records r "
+        "WHERE r.org = $1 AND r.namespace = $2 AND r.schema_name = $3 "
+        "AND (r.memory_key, r.identity_agent, r.user_id, r.session_id) IN "
+        f"(SELECT * FROM unnest($4::text[], $5::text[], $6::text[], $7::text[])){served}",
+        *args,
     )
     return [_times(r) for r in rows]
 
@@ -852,22 +872,20 @@ async def live_writer_head(
 async def kind_heads(
     org: str, namespace: str, schema_name: str, keys: Sequence[str], *, tag: str
 ) -> list[dict[str, Any]]:
-    """The heads of `keys`, each with whether its writer's live row of the schema's kind
-    carries `tag` (`proposed`)."""
+    """The heads of `keys` the request may read (`_served`), each with whether its
+    writer's live row of the schema's kind carries `tag` (`proposed`)."""
     keys = _storable_only(keys)
     if not keys or not _storable(org, namespace, schema_name):
         return []
     tagged = _HEAD_WRITER_LIVE.format(kind="$3", also=" AND m.row->'tags' ? $5")
+    args: list[Any] = [org, namespace, schema_name, keys, tag]
+    served = await _served(org, namespace, args)
     rows = await pg.fetch(
         "SELECT r.memory_key, r.record_id::text AS rid, r.record_json, r.valid_at, "
         f"r.created_at, r.identity_agent, r.user_id, r.session_id, {tagged} AS proposed "
         "FROM loom.records r WHERE r.org = $1 AND r.namespace = $2 AND r.schema_name = $3 "
-        "AND r.memory_key = ANY($4::text[])",
-        org,
-        namespace,
-        schema_name,
-        keys,
-        tag,
+        f"AND r.memory_key = ANY($4::text[]){served}",
+        *args,
     )
     return [_times(r) for r in rows]
 
@@ -907,18 +925,18 @@ async def heads_of_pairs(
     org: str, namespace: str, schema_name: str, pairs: Iterable[tuple[str, str]]
 ) -> list[dict[str, Any]]:
     """The heads of the (memory_key, record_id) pairs whose key holds that record as a
-    head: one read on the primary key."""
+    head, of those the request may read (`_served`): one read on the primary key."""
     wanted = {(k, r) for k, r in pairs if not pg.unstorable(k)}
     if not wanted or not _storable(org, namespace, schema_name):
         return []
+    args: list[Any] = [org, namespace, schema_name, sorted({k for k, _ in wanted})]
+    served = await _served(org, namespace, args)
     rows = await pg.fetch(
-        "SELECT record_id::text AS rid, memory_key, record_json, valid_at, created_at, "
-        "identity_agent, user_id, session_id FROM loom.records "
-        "WHERE org = $1 AND namespace = $2 AND schema_name = $3 AND memory_key = ANY($4::text[])",
-        org,
-        namespace,
-        schema_name,
-        sorted({k for k, _ in wanted}),
+        "SELECT r.record_id::text AS rid, r.memory_key, r.record_json, r.valid_at, "
+        "r.created_at, r.identity_agent, r.user_id, r.session_id FROM loom.records r "
+        "WHERE r.org = $1 AND r.namespace = $2 AND r.schema_name = $3 "
+        f"AND r.memory_key = ANY($4::text[]){served}",
+        *args,
     )
     return [_times(r) for r in rows if (r["memory_key"], r["rid"]) in wanted]
 

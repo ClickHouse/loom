@@ -177,7 +177,7 @@ def _judge(bounds: KeyBounds | None, head: Head | None, **kw: Any) -> past_time.
         window=kw.pop("window", None),
         fence=kw.pop("fence", past_time.Fence()),
         label=kw.pop("label", LabelScope(targets=("ns",))),
-        stated_dates_only=False,
+        stated_dates_only=kw.pop("stated_dates_only", False),
         now=NOW,
     )
 
@@ -223,6 +223,37 @@ def test_a_version_the_scope_leaves_out_hides_the_key_where_it_decides(deleted: 
     exact = at(4, version=v2)
     assert not exact.found and exact.decision == never(4, version=v2).decision
     assert at(4, LabelScope(targets=("ns",)), version=v2).found is not deleted
+
+
+def test_a_hidden_version_withheld_for_its_unstated_start_reads_as_missing() -> None:
+    """A read about a world time that asks for stated starts withholds a deciding version
+    whose start is not stated. When the scope hides that version, the key answers as one
+    that never existed and is not counted as a key whose date is not stated. Fails when the
+    withheld version escapes the label check because no row decided."""
+    v1, v2, v3 = (_ns(NOW - timedelta(hours=h)) for h in (5, 4, 3))
+    stated = (NOW - timedelta(days=3)).replace(tzinfo=None)
+    rows = [
+        _row(v3, value="C", valid_at=(NOW - timedelta(hours=1)).replace(tzinfo=None)),
+        _row(v2, value="B", reach_removed=[_ENTRY]),
+        _row(v1, value="A", valid_at=stated),
+    ]
+    instants = Instants(clock="both", record_ns=v3, world=NOW - timedelta(hours=2))
+
+    def at(label: LabelScope) -> past_time.KeyAnswer:
+        return _judge(
+            _bounds(v3),
+            _head(v3),
+            rows=rows,
+            instants=instants,
+            label=label,
+            stated_dates_only=True,
+        )
+
+    held = at(LabelScope(targets=("ns",)))
+    assert held.row is None and held.decision.date_not_stated
+    hidden = at(_HIDING)
+    assert hidden == _judge(None, None, instants=instants)
+    assert not hidden.decision.date_not_stated
 
 
 def test_coverage_is_the_same_for_an_absent_and_a_dropped_key() -> None:

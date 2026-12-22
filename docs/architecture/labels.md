@@ -337,7 +337,14 @@ The other labelled tables follow the same placement:
   live and verbatim.
 - A record query takes the condition on each record after `FINAL`, and reads its field
   rows by the names alone. A query at a past record bound applies it to the version at
-  the bound, so a hidden one is absent, and a record history to each version.
+  the bound, so a hidden one is absent, and a record history to each version. About a
+  world time it applies to the record that applied, once it is chosen, so a hidden record
+  hides its key instead of bringing back the record it superseded.
+- A Postgres record head holds no label column. Its record is a typed copy of its
+  writer's memory row at the key, so the head reads that serve (`pg_records.kind_heads`,
+  `writer_records`, `heads_of_pairs`) leave out a head whose writer's `memory_current`
+  head carries an entry the request does not hold. A write reads every head
+  (`live_writer_head`).
 - The session brief listing takes each brief's newest version, then the condition on it;
   a get, a delete and a close read a hidden brief as missing. A save reads the newest
   version whatever the caller may see (`held_current`), so it continues the revision
@@ -345,7 +352,9 @@ The other labelled tables follow the same placement:
 - The skill reads that serve read a skill's acts by the names alone and, before they fold
   them, leave out every act of a skill one act of which the condition hides, so such a
   skill reads as missing: leaving out only a hidden delete or a hidden newest publish
-  would let an older version serve. A save, a decision and a delete read every act
+  would let an older version serve. The read of each skill's last acts, which reads a few
+  acts of each skill, leaves out in its statement each skill that holds a hidden act,
+  whichever act that is. A save, a decision and a delete read every act
   (`held_namespace_acts`, `held_skill_acts`), since a skill's next act number counts them
   all.
 - The ClickHouse report reads that serve take the condition after `FINAL`. `latest` is
@@ -358,10 +367,11 @@ The other labelled tables follow the same placement:
   hidden block reads as missing and takes a place of the read's limit.
 - A read at a past record time, the change feed and the upstream reads judge the version
   that decides by its own label columns, so a hidden version reads as absent where it
-  decides: a hidden tombstone hides the key rather than bringing back the version before
-  it. A read at a bound reads a key's versions by the names alone, with their label
-  columns, and judges the version at the bound (`app.past_time.judge`); a holder's version
-  at the bound is judged where it is resolved, so another identity's version answers. The
+  decides, one withheld for its unstated start too. A hidden delete answers as the delete
+  it is, with no value: neither brings back the version before it. A read at a bound
+  reads a key's versions by the names alone, with their label columns, and judges the
+  version at the bound (`app.past_time.judge`); a holder's version at the bound is judged
+  where it is resolved, so another identity's version answers. The
   change feed judges the two versions a change compares and counts only the versions the
   condition admits. The upstream ladder ends a key's list above its first hidden version,
   which then reads as cut. A statement that only names keys or versions, or reads a fact

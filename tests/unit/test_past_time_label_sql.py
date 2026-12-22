@@ -98,7 +98,9 @@ async def test_a_read_at_a_bound_holds_the_hidden_version_for_its_caller_to_judg
     assert [v for _, v, _ in ladder[KEY]] == [V3, V2, V1] and cut == {}
 
 
-async def test_a_wildcard_read_widens_to_an_identity_it_may_read(hiding: None) -> None:
+async def test_a_wildcard_read_widens_to_an_identity_it_may_read(
+    hiding: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Fails when the holder a wildcard read widens to is one whose version at the bound
     the reader may not read, while another identity holds one it may: the key would answer
     as missing."""
@@ -108,7 +110,7 @@ async def test_a_wildcard_read_widens_to_an_identity_it_may_read(hiding: None) -
         ORG, NS, [KEY], at, user_id=None, scope=WHOLE_NAMESPACE, ch=ch
     )
     assert hidden == {KEY: ("b", "-", "-", KEY)}
-    label_scope._loader = None
+    monkeypatch.setattr(label_scope, "_loader", None)
     held = await past_time.holders_at(
         ORG, NS, [KEY], at, user_id=None, scope=WHOLE_NAMESPACE, ch=ch
     )

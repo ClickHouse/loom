@@ -225,24 +225,31 @@ _AS_OF_SOURCE = """
     GROUP BY namespace, memory_key, record_id
     HAVING first_version <= {k:UInt64}"""
 
-# The label condition applies to the row at the bound: a hidden one is absent.
-_AT_K = f"""
+# Each record's row at the bound, with its label columns.
+_ROWS_AT_K = f"""
     SELECT namespace, memory_key, record_id, s.1 AS memory_id, s.2 AS record_json,
            s.3 AS status, s.4 AS valid_at, s.5 AS valid_to, s.6 AS tombstoned_at,
            s.7 AS created_at, s.8 AS version, s.9 AS user_id, s.10 AS reach_removed,
            s.11 AS label_set_id, latest_hash, first_version, next_version, retired_now
-    FROM ({_AS_OF_SOURCE})
+    FROM ({_AS_OF_SOURCE})"""
+
+# The label condition applies to the row at the bound: a hidden one is absent.
+_AT_K = f"""{_ROWS_AT_K}
     WHERE /*names*/"""
 
 # The record that applied at the world time `as_of`, one a logical key: among the records
 # counted at the bound that had started by then, the one first written last. A record
-# with no key is its own logical key.
+# with no key is its own logical key. The label condition applies to that record, so a
+# hidden one hides its key and never gives its place to the record it superseded.
 _DECIDERS = f"""
-    SELECT * FROM ({_AT_K}) AS a
-    WHERE coalesce(a.valid_at, a.created_at) <= {{as_of:DateTime}}
-    ORDER BY a.first_version DESC, a.record_id DESC
-    LIMIT 1 BY a.namespace, a.memory_key,
-               if(a.memory_key = '', a.record_id, toUUID('00000000-0000-0000-0000-000000000000'))"""
+    SELECT * FROM (
+        SELECT * FROM ({_ROWS_AT_K}) AS a
+        WHERE coalesce(a.valid_at, a.created_at) <= {{as_of:DateTime}}
+        ORDER BY a.first_version DESC, a.record_id DESC
+        LIMIT 1 BY a.namespace, a.memory_key, if(a.memory_key = '', a.record_id,
+                                                 toUUID('00000000-0000-0000-0000-000000000000'))
+    )
+    WHERE /*names*/"""
 
 # What `_live_record` serves, at the bound.
 _SERVED_AT_K = _live_record("r.")
