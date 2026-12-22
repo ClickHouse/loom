@@ -4152,6 +4152,11 @@ settings:
   # BACKEND_UNAVAILABLE. [live]
   # knowledge_source_probe_timeout_s: 20.0
 
+  # Seconds between two golden-parameter probes of one approved operation of a ready
+  # live source; the live_registration_check worker passes every 60 s and probes the
+  # operations this spacing makes due. [live]
+  # source_probe_interval_seconds: 300
+
   # The knowledge_source_sync worker: pulls each registered document source's changed
   # files into its namespace's documents. Off by default: it needs each source's
   # credential, spends embedding calls on every changed document and model calls mining
@@ -4265,6 +4270,10 @@ settings:
   # Seconds between passes that found no source to sync; one idle sleep plus one pass
   # stays under three intervals, so the worker never reads as stalled. [restart]
   # knowledge_source_sync_idle_interval_seconds: 1800
+
+  # Seconds between passes while an embedder or store outage holds the sync: the next
+  # pass asks again soon after the hold's backoff (at most 300 s) ends. [restart]
+  # knowledge_source_sync_held_interval_seconds: 60
 
   # Seconds one sync pass may run before it is cancelled; it stops starting sources at
   # three quarters of it. At least 180: 90 for the sync, then 60 of read time for one
@@ -4492,8 +4501,8 @@ settings:
   # live_sql_approval_role: "admin"
 
   # Run the live_registration_check worker, which runs each live source's checklist
-  # again. Off, no source is checked again, so each stops serving at its check's maximum
-  # age. [restart]
+  # again and probes its approved operations. Off, no source is checked again, so each
+  # stops serving at its check's maximum age, and no operation is probed. [restart]
   # live_registration_check_enabled: true
 
   # Seconds between two checklist runs of one live source; the worker passes every 60 s
@@ -4504,6 +4513,10 @@ settings:
   # calls read unavailable: registration_refused and live.source.list shows it stale. At
   # least live_registration_recheck_s. [live]
   # live_registration_check_max_age_s: 7200
+
+  # Distinct values of one admin-selected column that join its table's schema card. A
+  # column with more is left out of the index. Zero turns the value index off. [live]
+  # live_value_index_max_values: 1000
 
   # The operator's settings profile a live ClickHouse registration's user must have
   # enabled, else its checklist refuses it. Empty = none. [restart]
@@ -6195,9 +6208,19 @@ settings:
 
   # Read receipts in loom.read_receipts: one row per memory row, document chunk or
   # namespace's skill a read's answer carried, with the revision the read held (version
-  # and hash, never content or query text). Off stops new rows; stored ones expire by
-  # the table's TTL. [live]
+  # and hash, never content or query text). Off stops new rows, except those of a read
+  # `audit_reads_required` covers; stored ones expire by the table's TTL. [live]
   # read_receipts_enabled: true
+
+  # Which reads commit their receipts before the reply, and are refused when they
+  # cannot: "off" (none), "bots" (a read a bot makes or is behind) or "all" (every read
+  # with a token). [live]
+  # audit_reads_required: "off"
+
+  # Milliseconds a covered read's receipts wait in ClickHouse's shared async-insert
+  # buffer: lower adds less latency and writes more parts (at most 1000 / this value a
+  # second). [live]
+  # audit_receipt_commit_ms: 50
 
   # Cosine floor: hits below it are dropped as noise (ANN always returns top_k). The
   # backstop when rerank is bypassed or fails. [restart]

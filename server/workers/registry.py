@@ -869,6 +869,8 @@ _WORKERS: tuple[_Worker, ...] = (
         "knowledge_source_sync_enabled",
         "knowledge_source_sync_interval_seconds",
         idle_interval="knowledge_source_sync_idle_interval_seconds",
+        # a pass a dependency outage held marks itself behind
+        behind_interval="knowledge_source_sync_held_interval_seconds",
         # the pass stops starting sources at three quarters of it
         max_pass_setting="knowledge_source_sync_max_pass_seconds",
     ),
@@ -1604,7 +1606,10 @@ ORG_PICKS: dict[str, OrgPicks] = {
         "server.code.app.watches.notify_once",
     ),
     "code_coverage_import": _picks("server.code.workers.coverage_import.run_pass"),
-    "live_registration_check": _picks("server.live.workers.checks.run_pass"),
+    "live_registration_check": _picks(
+        ("server.live.workers.checks.run_pass", "server.live.store.specs.probes_due"),
+        ("server.live.workers.checks.run_pass", "server.live.workers.checks._probe_registration"),
+    ),
 }
 
 # The publication lanes (server/memory/app/pg_lanes.py) follow the same rule: their claim

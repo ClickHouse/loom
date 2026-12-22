@@ -1082,11 +1082,12 @@ async def admin_tenant_inflight_set(
 async def admin_settings_list(input: SettingsListInput) -> SettingsListOutput:
     """Every setting with its value in force in this process, its default, where
     the value came from (override, dashboard, env, env_file, settings_file,
-    inferred, default) and whether it is live; and the oldest ClickHouse replica's
-    version against Loom's floor."""
+    inferred, default) and whether it is live; the oldest ClickHouse replica's
+    version against Loom's floor; and the notices that hold while a value is in force."""
     from server.core import settings_overrides
     from server.core.ch import get_client
     from server.core.schema import preflight
+    from server.insights.app import setting_notices
 
     rows = settings_overrides.rows(prefix=input.prefix, changed=input.changed)
     set_query_tag("admin.settings_list")
@@ -1102,7 +1103,12 @@ async def admin_settings_list(input: SettingsListInput) -> SettingsListOutput:
         floor=preflight.floor_of(version or ""),
         admitted=None if version is None else preflight.admitted(version),
     )
-    return SettingsListOutput(settings=[SettingRow(**r) for r in rows], clickhouse=clickhouse)
+    notices = await setting_notices.standing_within(settings.readiness_check_timeout_s)
+    return SettingsListOutput(
+        settings=[SettingRow(**r) for r in rows],
+        clickhouse=clickhouse,
+        notices=[SettingWarning(**n) for n in notices],
+    )
 
 
 @admin_router.post("/v1/admin/settings.set")

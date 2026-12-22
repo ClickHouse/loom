@@ -294,8 +294,22 @@ async def test_an_access_change_on_a_current_row_changes_its_access_fields_in_pl
     (update, args), (owe, _) = _marked(head["sent"])
     assert update.startswith("UPDATE loom.code_repos AS c SET classification = $3")
     assert "github_token_enc" not in update  # a token resealed since the read stays
-    assert args == (ORG, "code-a", "restricted", "closed", "ann")
+    # No inheritance value given: the row keeps its own.
+    assert "inherits_trunk_access = coalesce($6, c.inherits_trunk_access)" in update
+    assert args == (ORG, "code-a", "restricted", "closed", "ann", None)
     assert "mirror_deliveries" in owe and head["landed"] == []
+    head["sent"].clear()
+    await repo_registry.upsert_access(
+        cfg,
+        classification="standard",
+        join_policy="open",
+        created_by="ann",
+        current=current,
+        inherits_trunk_access=0,
+        ch=_RefusingClickHouse(),
+    )
+    (_update, args), _ = _marked(head["sent"])
+    assert args == (ORG, "code-a", "standard", "open", "ann", 0)
 
 
 async def test_an_access_change_with_no_row_to_change_writes_the_configured_one(

@@ -76,8 +76,17 @@ def test_a_derive_index_surface_gets_no_twin():
     assert derived == set(vector_index_ddl.INDEX_TABLES)
     assert not derived & set(REBUILD_TABLES)
     assert not derived & set(REEMBED_TABLES)
-    # every other inventoried table but the preserved history still gets its twin
-    assert set(REBUILD_TABLES) == {s.table for s in EMBEDDING_SURFACES} - derived - {"events"}
+    assert set(REBUILD_TABLES) == {s.table for s in EMBEDDING_SURFACES} - derived - {
+        "events",
+        "knowledge_catalog_index",
+    }
+
+
+def test_catalogue_needs_publication_even_when_it_holds_the_only_vectors():
+    table = "knowledge_catalog_index"
+    assert EmbeddingSurface(table, "embedding", "refresh_catalog") in EMBEDDING_SURFACES
+    assert table in REEMBED_TABLES
+    assert table not in REBUILD_TABLES
 
 
 TABLES = vector_index_ddl.INDEX_TABLES
@@ -92,7 +101,10 @@ class _IndexCH:
 
     async def query_one(self, sql: str, params=None):
         if sql.startswith("SELECT count()"):
-            assert sql.removeprefix("SELECT count() AS rows FROM loom.") in TABLES
+            assert sql.removeprefix("SELECT count() AS rows FROM loom.") in (
+                *TABLES,
+                "knowledge_catalog_index",
+            )
             return {"rows": self.rows}
         assert params["table"] in TABLES and params["name"] == "embedding_hnsw"
         return None if self.declared is None else {"type_full": self.declared}
@@ -117,7 +129,7 @@ async def test_publication_truncates_and_redeclares_every_index_at_the_new_width
             "TYPE vector_similarity('hnsw', 'cosineDistance', 1024, 'i8', 32, 128) "
             "GRANULARITY 100000000",
         )
-    ]
+    ] + [truncate("knowledge_catalog_index")]
     assert TABLES == ("chunk_vectors", "memory_vectors")
 
 
@@ -129,10 +141,11 @@ async def test_an_empty_index_table_at_the_new_width_gets_no_statement():
 
 
 @pytest.mark.asyncio
-async def test_a_same_width_model_change_empties_the_tables_and_keeps_the_index():
+async def test_a_same_width_model_change_empties_the_tables_and_keeps_the_index(census_guard):
     ch = _IndexCH(rows=2, declared=vector_index_ddl.index_type(3072))
+    census_guard(ch)
     await reset_derived_index(3072, ch=ch)
-    assert ch.executed == [truncate(table) for table in TABLES]
+    assert ch.executed == [truncate(table) for table in (*TABLES, "knowledge_catalog_index")]
 
 
 @pytest.mark.asyncio

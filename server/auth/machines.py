@@ -153,16 +153,21 @@ FLEET_CACHE_S = 30.0  # not a setting: how long a process may lag the end of a r
 _fleet: TtlCache[int, bool] = TtlCache(FLEET_CACHE_S, name="auth.fleet_at", maxsize=64)
 
 
-async def fleet_at_cached(migration: int) -> bool:
-    """`fleet_at`, kept `FLEET_CACHE_S` per migration in this process. A fleet that cannot
-    be read answers False and is kept for no later call."""
+async def fleet_state_cached(migration: int) -> bool | None:
+    """`fleet_state`, a True or False answer kept `FLEET_CACHE_S` per migration in this
+    process; None, a fleet that cannot be read, is kept for no later call."""
     ready = _fleet.get(migration, MISS)
     if ready is MISS:
         ready = await fleet_state(get_client(), migration)
-        if ready is None:
-            return False
-        _fleet.put(migration, ready)
-    return bool(ready)
+        if ready is not None:
+            _fleet.put(migration, ready)
+    return ready
+
+
+async def fleet_at_cached(migration: int) -> bool:
+    """`fleet_at`, kept `FLEET_CACHE_S` per migration in this process. A fleet that cannot
+    be read answers False and is kept for no later call."""
+    return await fleet_state_cached(migration) is True
 
 
 async def require_fleet(ch: Any, migration: int) -> None:

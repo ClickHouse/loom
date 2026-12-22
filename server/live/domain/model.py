@@ -30,6 +30,8 @@ CheckState = Literal["pending", "ready", "refused"]
 # Whether a registration answers: its check state, or `stale` for a ready one whose last
 # passing check is past its maximum age.
 ServingState = Literal["ready", "pending", "refused", "stale"]
+# What an approved operation's last golden-parameter probe found; unknown before one runs.
+ProbeState = Literal["ok", "failing", "unknown"]
 Engine = Literal["native", "clickhouse", "mapped", "promql", "postgres", "composite"]
 LegKind = Literal["search", "op", "verify", "sql", "promql"]
 OpKind = Literal["query", "get", "status", "search"]

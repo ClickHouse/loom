@@ -536,6 +536,9 @@ class EntryIndex:
     # `several_trunks` (`_repository_trunk` found more than one, so it has none) or
     # `newer_trunk` (`registered_before`).
     kept_own: Mapping[tuple[str, str], Blocked]
+    # Each repository's trunk (`_repository_trunk`), with branches or none: another entry
+    # on `master` or `main` is neither its trunk nor a branch of it.
+    trunks: frozenset[tuple[str, str]]
 
 
 # The last index built, with what it was built from (`entry_index`).
@@ -574,8 +577,11 @@ def _indexed(entries: Sequence[RepoConfig]) -> EntryIndex:
     pairs: dict[tuple[str, str], tuple[RepoConfig, RepoConfig | None]] = {}
     branches: dict[tuple[str, str], list[RepoConfig]] = {}
     kept_own: dict[tuple[str, str], Blocked] = {}
+    trunks: set[tuple[str, str]] = set()
     for members in repositories.values():
         trunk, several = _repository_trunk(members)
+        if trunk is not None:
+            trunks.add((trunk.org, trunk.namespace))
         for c in members:
             key = (c.org, c.namespace)
             of = None if trunk is None or is_trunk(c) else trunk
@@ -587,7 +593,9 @@ def _indexed(entries: Sequence[RepoConfig]) -> EntryIndex:
             pairs.setdefault(key, (c, of))
             if of is not None:
                 branches.setdefault((of.org, of.namespace), []).append(c)
-    return EntryIndex(pairs, {key: tuple(found) for key, found in branches.items()}, kept_own)
+    return EntryIndex(
+        pairs, {key: tuple(found) for key, found in branches.items()}, kept_own, frozenset(trunks)
+    )
 
 
 def _repository_trunk(members: Sequence[RepoConfig]) -> tuple[RepoConfig | None, bool]:

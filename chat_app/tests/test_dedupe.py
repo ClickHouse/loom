@@ -57,9 +57,9 @@ async def test_a_redelivered_event_after_the_answer_asks_nothing(
 async def test_a_post_delivered_as_a_mention_and_as_a_direct_message_is_one_turn(
     store: Store, platform: MemoryPlatform, fake_loom: FakeLoom, make_runner: Callable[..., Runner]
 ) -> None:
-    mention = ask(platform, "m1")
-    await intake.take(mention, store, platform, lambda: None)
-    await intake.take(replace(mention, kind="direct"), store, platform, lambda: None)
+    direct = ask(platform, "m1")
+    await intake.take(direct, store, platform, lambda: None)
+    await intake.take(replace(direct, kind="mention"), store, platform, lambda: None)
     await answer_all(store, make_runner())
     assert len(fake_loom.requests) == 1 and len(platform.posts) == 1
 
@@ -106,7 +106,7 @@ async def test_a_turn_key_lets_one_replica_answer_after_its_lease_lapsed(
     await answer_all(store, b)
     assert fake_loom.refused["running"] == 1
     held = await store.turn(tid)
-    assert held is not None and (held.state, held.reason) == ("admitted", "loom_running")
+    assert held is not None and (held.state, held.reason) == ("stored", "running")
     # A's answer ends: its fence takes the released lease back, and A posts once.
     fake_loom.gate.set()
     await running

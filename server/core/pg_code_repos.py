@@ -388,10 +388,17 @@ async def put(row: Mapping[str, Any]) -> None:
 
 
 async def change_access(
-    org: str, namespace: str, *, classification: str, join_policy: str, created_by: str
+    org: str,
+    namespace: str,
+    *,
+    classification: str,
+    join_policy: str,
+    created_by: str,
+    inherits_trunk_access: int | None = None,
 ) -> bool:
-    """Set the active row's access fields in place, so every other column (a token a reseal
-    rewrote since it was read included) stays as stored; False when the key has no row."""
+    """Set the active row's access fields in place, `inherits_trunk_access` where given
+    (None keeps the row's), so every other column (a token a reseal rewrote since it was
+    read included) stays as stored; False when the key has no row."""
     await _copied()
     refuse_access(
         org,
@@ -403,13 +410,15 @@ async def change_access(
     async with pg.transaction() as conn:
         changed = await conn.fetchval(
             "UPDATE loom.code_repos AS c SET classification = $3, join_policy = $4, "
-            f"created_by = $5, active = true, updated_at = now(), version = {_NEXT_VERSION} "
+            "created_by = $5, inherits_trunk_access = coalesce($6, c.inherits_trunk_access), "
+            f"active = true, updated_at = now(), version = {_NEXT_VERSION} "
             "WHERE org = $1 AND namespace = $2 RETURNING true",
             org,
             namespace,
             classification,
             join_policy,
             created_by,
+            inherits_trunk_access,
         )
         if not changed:
             return False

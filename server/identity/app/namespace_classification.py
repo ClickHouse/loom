@@ -138,6 +138,16 @@ def note_restricted(org: str, namespace: str) -> None:
     _cache[org] = (hit[0], hit[1] | {namespace})
 
 
+def note_code_join(org: str, namespace: str, policy: str) -> None:
+    """Set a code namespace's join rule in the org's snapshot right away — called by the
+    writer that changes it beside `note_restricted`, so this process's branch rules read
+    the new rule without waiting out the TTL. Under Postgres `note_restricted` has the
+    snapshot read again at its next use."""
+    held = _code_join.get(org)
+    if held is not None:
+        held[namespace] = policy
+
+
 def config_classification(org: str, namespace: str) -> str:
     """Classification from the code-plane repo config, `standard` when the
     namespace is not a configured code entry. No I/O."""
@@ -419,6 +429,7 @@ __all__ = [
     "is_restricted_cached",
     "may_administer",
     "may_be_closed",
+    "note_code_join",
     "note_restricted",
     "reset",
     "restricted_set",

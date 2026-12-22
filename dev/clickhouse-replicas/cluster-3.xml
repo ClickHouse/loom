@@ -1,0 +1,29 @@
+<clickhouse>
+    <!-- `default`, the cluster Loom reads every replica through (LOOM_CH_CLUSTER), holds
+         the one shard's replicas. -->
+    <remote_servers replace="replace">
+        <default>
+            <shard>
+                <internal_replication>true</internal_replication>
+                <replica>
+                    <host>ch-1</host>
+                    <port>9000</port>
+                    <user>loom</user>
+                    <password>loomdev</password>
+                </replica>
+                <replica>
+                    <host>ch-2</host>
+                    <port>9000</port>
+                    <user>loom</user>
+                    <password>loomdev</password>
+                </replica>
+                <replica>
+                    <host>ch-3</host>
+                    <port>9000</port>
+                    <user>loom</user>
+                    <password>loomdev</password>
+                </replica>
+            </shard>
+        </default>
+    </remote_servers>
+</clickhouse>

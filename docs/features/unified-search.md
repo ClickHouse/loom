@@ -288,7 +288,7 @@ through their address, among the first 20 it is shown after those the query name
 the card's start: a later page of it, or a `chars` or `lines` span that starts further in, is not counted. A card's
 score rises by up to the weight times the best card's score, in proportion to its reads of the last 30 days over
 those of the card read most. A card the query names exactly stays first at any weight, and a card past the first 20
-keeps its place.
+keeps its place. An item's hit counts its source's card's reads, and an operation's its live source's card's.
 
 - Only the caller's own reads count: the `catalog_card` [read receipts](../architecture/read-receipts.md#kinds) of
   the org it searches that name its token's subject and no end user, person, audience or bot. Another caller's reads,

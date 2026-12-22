@@ -105,6 +105,36 @@ First step: the server log's `read_receipts` lines (`rows dropped past the queue
 column a migration has not added, a full disk); a slow one points at the ClickHouse server
 that ran it. Rows already lost do not come back.
 
+## LoomReadReceiptsRefused
+
+Reads were refused in the last 10 minutes because their read receipts could not be
+committed before the reply (`loom.read_receipts.commit_refused` rose).
+`audit_reads_required` covers these reads (`bots`: a bot's reads, and the reads a bot makes
+for a person; `all`: every read with a caller's token), and a covered read never drops its
+receipts: it answers 503 `BACKEND_UNAVAILABLE` with reason `read_receipts_unavailable` and
+serves nothing. A commit waits for a majority of the receipt table's replicas, so on a
+two-replica self-hosted ClickHouse one replica down refuses every covered read
+([required receipts](../architecture/read-receipts.md#required-receipts)).
+
+First step: `/v1/health` and `system.replicas` (`active_replicas` below `total_replicas` for
+`read_receipts` or `read_receipts_private`), then the server log, which has a line for
+each cause but one, at most once a minute:
+
+- `read receipts not committed to <table>`: no quorum or the store did not confirm the
+  insert, with the ClickHouse error;
+- `read receipts not written: … (the read was refused)`: a live replica is older than
+  the receipts' migration, or the list of live replicas was not read;
+- `read receipts of <op> not recorded (the read was refused`: the rows could not be built.
+
+A read refused because too many of the process's receipts already waited on their commit
+logs no line: `loom.read_receipts.commit_wait` shows the commits that hold them, running
+near their 5-second quorum wait.
+
+Bring the stopped replica back. To keep serving through one replica's loss, add a third
+replica in a third zone or move to shared storage; until then, `audit_reads_required` set
+to `off` serves the reads with their receipts queued after the answer (`loom settings set
+audit_reads_required off`).
+
 ## LoomRateLimiterAdmittedOnError
 
 Calls were admitted in the last 15 minutes while the rate limiter raised
@@ -1272,9 +1302,10 @@ More than a quarter of one kind's live legs over 15 minutes, with at least 20 le
 `unavailable: upstream_error`: the upstream of that kind answers with errors, or cannot be
 reached. A leg's `kind` is its registration's engine, or for a fresh read's `verify` leg
 its source's kind ([fresh reads](../architecture/live-broker.md#fresh-reads)). The live
-metrics count only legs run outside private work; a connected source's search runs under
-it and leaves only audit rows that name the source, with no outcome
-([live broker](../architecture/live-broker.md#private-work)).
+metrics count only callers' legs run outside private work; a connected source's search runs
+under it and leaves only audit rows that name the source, with no outcome
+([live broker](../architecture/live-broker.md#private-work)), and a scheduled probe is
+Loom's own leg, which [`LoomLiveProbeFailing`](#loomliveprobefailing) reports instead.
 
 First step: list the failing legs with `audit.list` for `event_type` `live.leg`; each row
 names the registration (`source_id`, `source_name`), its state and reason, and the request.
@@ -1335,6 +1366,39 @@ the source, which answers the new verdict. A source that stays `stale` while its
 never finish within 40 seconds has a slow target or too many objects; the
 `loom.live.check_failures` counter reads `reason="timeout"` for it. Remove a source that
 should not serve any more with `live.source.remove`.
+
+## LoomLiveProbeFailing
+
+For 30 minutes, at least one approved operation of a ready live source failed its
+golden-parameter probe. The `live_registration_check` worker probes each operation with
+the golden parameters of its approved spec every `source_probe_interval_seconds` (300 s
+by default), and sets the gauge on the workers-lease holder each pass. The other
+operations of the source keep serving.
+
+First step: run `live.source.list` in each namespace that registers live sources; a
+failing operation reads `probe_state` `failing` with its `probed_at` and `probe_reason`.
+The `live.probe` audit rows (`audit.list` with `event_type` `live.probe`) name each
+operation whose probe changed state. A `live.source.notice` row with `state`
+`probe_failing` is written on a pass in which an operation of the source turned failing,
+and names every operation that pass stored failing. The owners' inbox keeps the first
+notice of each source and UTC day, so an operation that turns failing later in the day is
+named in the next day's notice. The reason says what to fix:
+
+- `upstream_error:unknown_identifier`: a table, view or column the operation reads was
+  renamed or dropped on the target;
+- `upstream_error:columns_mismatch`: the operation answers other columns or types than its
+  spec declares;
+- `upstream_error:access_denied`: the source's user lost a grant;
+- `upstream_error:limit` or `estimate_over_budget`: the golden call now reads more than a
+  limit allows;
+- `param_invalid`: the golden parameters no longer bind to the operation's parameters;
+- `deadline`: the golden call ran past the probe's 60-second bound, or the source's
+  `max_execution_s`;
+- `upstream_error:timeout` or `upstream_error:other`: the target timed out or failed.
+
+Restore the column, view or grant on the target, or set a spec that matches the target
+and approve it; the next probe reads `ok`. Golden parameters should answer well inside 60
+seconds.
 
 ## LoomUpstreamThrottled
 

@@ -1658,6 +1658,9 @@ type DelegationRow = wire.DelegationRow
 // DemonstrationRow is a model used by Loom operations.
 type DemonstrationRow = wire.DemonstrationRow
 
+// DependencyHoldOut is a model used by Loom operations.
+type DependencyHoldOut = wire.DependencyHoldOut
+
 // DerivedFromIn is a model used by Loom operations.
 type DerivedFromIn = wire.DerivedFromIn
 
@@ -1928,6 +1931,9 @@ type FactsTraverseInput = wire.FactsTraverseInput
 // FactsTraverseOutput is the response from facts.traverse.
 type FactsTraverseOutput = wire.FactsTraverseOutput
 
+// FailedCountsOut is a model used by Loom operations.
+type FailedCountsOut = wire.FailedCountsOut
+
 // FindingEvidence is a model used by Loom operations.
 type FindingEvidence = wire.FindingEvidence
 
@@ -2143,6 +2149,9 @@ type IngestJob = wire.IngestJob
 
 // IngestionTotals is a model used by Loom operations.
 type IngestionTotals = wire.IngestionTotals
+
+// InheritancePreview is a model used by Loom operations.
+type InheritancePreview = wire.InheritancePreview
 
 // InsightsCatalogInput is the request to insights.catalog.
 type InsightsCatalogInput = wire.InsightsCatalogInput
@@ -2494,6 +2503,12 @@ type KnowledgeIngestOptions = wire.KnowledgeIngestOptions
 
 // KnowledgeIngestOutput is the response from knowledge.ingest.
 type KnowledgeIngestOutput = wire.KnowledgeIngestOutput
+
+// KnowledgeIngestRetryInput is the request to knowledge.ingest_retry.
+type KnowledgeIngestRetryInput = wire.KnowledgeIngestRetryInput
+
+// KnowledgeIngestRetryOutput is the response from knowledge.ingest_retry.
+type KnowledgeIngestRetryOutput = wire.KnowledgeIngestRetryOutput
 
 // KnowledgeIngestStatusInput is the request to knowledge.ingest_status.
 type KnowledgeIngestStatusInput = wire.KnowledgeIngestStatusInput
@@ -3179,6 +3194,9 @@ type LiveCallSource = wire.LiveCallSource
 // LiveCallStats is a model used by Loom operations.
 type LiveCallStats = wire.LiveCallStats
 
+// LiveCardView is a model used by Loom operations.
+type LiveCardView = wire.LiveCardView
+
 // LiveCheckItem is a model used by Loom operations.
 type LiveCheckItem = wire.LiveCheckItem
 
@@ -3200,8 +3218,14 @@ type LiveOpChange = wire.LiveOpChange
 // LiveOperationCard is a model used by Loom operations.
 type LiveOperationCard = wire.LiveOperationCard
 
+// LiveOperationView is a model used by Loom operations.
+type LiveOperationView = wire.LiveOperationView
+
 // LiveParamIn is a model used by Loom operations.
 type LiveParamIn = wire.LiveParamIn
+
+// LiveParamView is a model used by Loom operations.
+type LiveParamView = wire.LiveParamView
 
 // LiveQueryInput is the request to live.query.
 type LiveQueryInput = wire.LiveQueryInput
@@ -7659,7 +7683,9 @@ func (s CodeService) RepoRemoveAll(ctx context.Context, in CodeRepoRemoveAllInpu
 }
 
 // RepoSetAccess calls code.repo.set_access.
-func (s CodeService) RepoSetAccess(ctx context.Context, in CodeRepoSetAccessInput) (*CodeRepoSetAccessOutput, error) {
+// Use WithInput to supply additional request fields.
+func (s CodeService) RepoSetAccess(ctx context.Context, opts ...Option[CodeRepoSetAccessInput]) (*CodeRepoSetAccessOutput, error) {
+	in := applyOptions(opts)
 	if in.Namespace == "" {
 		in.Namespace = s.client.identity.Namespace
 	}
@@ -9618,6 +9644,20 @@ func (s KnowledgeService) IngestCancel(ctx context.Context, ingestionID string, 
 		in.Org = s.client.identity.Org
 	}
 	return callOperation[KnowledgeIngestCancelOutput](s.client, ctx, "knowledge.ingest_cancel", in)
+}
+
+// IngestRetry calls knowledge.ingest_retry.
+// Use WithInput to supply additional request fields.
+func (s KnowledgeService) IngestRetry(ctx context.Context, ingestionID string, opts ...Option[KnowledgeIngestRetryInput]) (*KnowledgeIngestRetryOutput, error) {
+	in := applyOptions(opts)
+	in.IngestionID = ingestionID
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[KnowledgeIngestRetryOutput](s.client, ctx, "knowledge.ingest_retry", in)
 }
 
 // IngestStatus calls knowledge.ingest_status.
@@ -14735,6 +14775,7 @@ var operationPolicies = map[string]operationPolicy{
 	"knowledge.grep":                         {idempotent: true, readOnly: true, replays: true},
 	"knowledge.ingest":                       {idempotent: false, readOnly: false, replays: true},
 	"knowledge.ingest_cancel":                {idempotent: true, readOnly: false, replays: true},
+	"knowledge.ingest_retry":                 {idempotent: true, readOnly: false, replays: true},
 	"knowledge.ingest_status":                {idempotent: true, readOnly: true, replays: true},
 	"knowledge.inspect":                      {idempotent: true, readOnly: true, replays: true},
 	"knowledge.legal_hold.get":               {idempotent: true, readOnly: false, replays: true},
