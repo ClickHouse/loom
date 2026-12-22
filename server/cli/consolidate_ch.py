@@ -106,8 +106,8 @@ class Sealed:
 
 def sealed_columns() -> dict[str, Sealed]:
     """The tables whose rows hold sealed values (`server/cli/secrets.py` SEALED), the
-    deployment's own key tables, which have no `org` column, included: a caller keeps the
-    tables it copies."""
+    deployment's own tables with no `org` column (its keys, provider configuration and
+    assistant service) included: a caller keeps the tables it copies."""
     from server.cli.secrets import SEALED
 
     out: dict[str, Sealed] = {}
