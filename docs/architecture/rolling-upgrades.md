@@ -13905,7 +13905,7 @@ in ClickHouse as before.
      `tests/unit/test_account_admin.py` and `tests/unit/test_delegation_page.py` check N's
      side; the mixed-version gate does not check this rule.
 
-621. **Named namespaces, the knowledge options and documents at a record time on
+622. **Named namespaces, the knowledge options and documents at a record time on
      `search.query`** (no migration; wire change). N's `search.query` takes
      `namespaces`, answers `namespaces_unread_count` beside it, and takes
      `knowledge.search`'s `search_mode`, `lexical_weight`, `narrow_spans`,
@@ -14095,7 +14095,7 @@ third process of this build with a changed dashboard bundle and one no-op migrat
 - `search.query` over a named set with the document filters is served by this build,
   which counts the name the caller cannot read in `namespaces_unread_count`; a base
   build that does not know them names them in `ignored_args`, on which the Python SDK
-  raises `NotAppliedError`, and answers no count (`named_namespaces_across`, rule 621);
+  raises `NotAppliedError`, and answers no count (`named_namespaces_across`, rule 622);
 - `cost.summary` grouped by `model` on this build books the ledger row of an op each
   build served, which called no model, under `''`, and splits a row stored with
   `cost_by_model` into one row per model whose costs sum to the op's, counting the op,
