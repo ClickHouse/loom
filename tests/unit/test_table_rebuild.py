@@ -263,11 +263,18 @@ def test_a_table_with_rows_fails_before_any_change_and_names_the_tool() -> None:
     ch = _CH({"t": ("path, k", "", 7)})
     with pytest.raises(
         tr.RebuildBlocked,
-        match=r"loom.t \(7 rows\).*scripts/ops/table_rebuild.py.*--dry-run`, then .*`--yes`",
+        match=r"loom.t \(7 rows\)\. For each, run scripts/ops/table_rebuild.py with `python -P "
+        r"-m scripts\.ops\.table_rebuild --table <t> --dry-run`, then again with `--yes`",
     ):
         tr.preflight(ch, FILE)
-    with pytest.raises(tr.RebuildBlocked, match=r"--dry-run, then --yes"):
+    # Both name the module run, which works in the image, where the file has no execute bit.
+    with pytest.raises(tr.RebuildBlocked) as refused:
         tr.apply(ch, "t", TARGET)
+    assert str(refused.value) == (
+        "loom.t holds rows: first, run scripts/ops/table_rebuild.py with `python -P -m "
+        "scripts.ops.table_rebuild --table t --dry-run`, then again with `--yes` in place "
+        "of `--dry-run`"
+    )
     assert ch.commands == []
 
 

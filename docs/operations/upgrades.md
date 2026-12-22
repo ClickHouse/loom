@@ -1712,12 +1712,14 @@ upgrade to v1.4.2 first with the [upgrade procedure](#upgrade-procedure), which 
    needs the table migration 199 creates. After step 5, clear each with step 2's
    `loom migrate --target` from the new build, then run the dry run again until it passes.
    Size the stop first: past a million turns, which this counts as migration 200's check
-   does (name the database `LOOM_CH_DATABASE` sets), the stop also lasts
-   `loom lexical-stats-rebuild --backfill`, about 180 minutes per 100 million turns:
+   does, the stop also lasts `loom lexical-stats-rebuild --backfill`, about 180 minutes
+   per 100 million turns. Put the database `LOOM_CH_DATABASE` sets in place of
+   `<LOOM_CH_DATABASE>`:
 
    ```sql
    SELECT sum(rows) FROM system.parts
-   WHERE active AND database = 'loom' AND table IN ('conversations', 'memory_evidence')
+   WHERE active AND database = '<LOOM_CH_DATABASE>'
+     AND table IN ('conversations', 'memory_evidence')
    ```
 
    Under the Postgres authority, also list the unfinished erasures whose scope is a

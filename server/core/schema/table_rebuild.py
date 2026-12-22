@@ -357,11 +357,18 @@ def preflight(ch: Any, sql: str) -> dict[str, tuple[str, int]]:
         raise RebuildBlocked(
             "these tables hold rows in the old layout: "
             + ", ".join(f"loom.{t} ({n} rows)" for t, n in blocked.items())
-            + f". For each, run {TOOL} with `python -P -m scripts.ops.table_rebuild "
-            "--table <t> --dry-run`, then again with `--yes` in place of `--dry-run`; "
-            "then boot again"
+            + f". For each, {_run_tool('<t>')}; then boot again"
         )
     return states
+
+
+def _run_tool(table: str) -> str:
+    """How a refusal names the operator tool's run for `table`: as a module, which runs in
+    the image, where the file has no execute bit."""
+    return (
+        f"run {TOOL} with `python -P -m scripts.ops.table_rebuild --table {table} "
+        "--dry-run`, then again with `--yes` in place of `--dry-run`"
+    )
 
 
 _STATE_TEXT = {
@@ -402,9 +409,7 @@ def apply(ch: Any, table: str, stmt: str) -> None:
         ch.command(stmt)
         return
     if kind == "blocked" and not copies:
-        raise RebuildBlocked(
-            f"loom.{table} holds rows; run {TOOL} --table {table} --dry-run, then --yes, first"
-        )
+        raise RebuildBlocked(f"loom.{table} holds rows: first, {_run_tool(table)}")
     create, settings = twin_ddl(ch, table, stmt)
     exchange_twin(ch, table, create, settings, copy_rows=kind == "blocked")
 
