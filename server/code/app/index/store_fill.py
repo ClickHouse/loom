@@ -20,7 +20,9 @@ pass of the index copies it in batches of files (`fill_when_owed`):
    store row says so (`content_store.ranked_version`).
 3. The claim is renewed and the batch copied, in groups of whole files, one `_page` each. A batch
    that finishes moves the marker to its newest version, kept in `loom.code_index_state`, and
-   the size stays. The writes are fenced by the claim, which stops them half its TTL after the
+   the size stays; a batch with a chunk that has no id in the store (its ordinal is none its
+   file's rows give) copies the rest and leaves the marker, which never passes a row that was
+   not copied. The writes are fenced by the claim, which stops them half its TTL after the
    last renewal: a batch that runs out sets the size to 80% of the files its groups got done, at
    least one, and the same claim, which a renewal still takes, copies again from the marker;
    a file copied twice gives the same rows. A refused renewal, a first group that runs out, or any
@@ -159,14 +161,25 @@ async def _copy(
     while batch := await _next_batch(repo, org, ns, tables, marker, size):
         if not await lease.renew():
             return  # refused: the next pass claims the index again
-        paths, done, chunks, started = [p for p, _v in batch], 0, 0, time.monotonic()
+        paths, done, chunks, left, started = [p for p, _v in batch], 0, 0, 0, time.monotonic()
         try:
             with fenced(lease):
                 for i in range(0, len(paths), _GROUP):
-                    chunks += await _page(repo, org, ns, store, tables, paths[i : i + _GROUP])
-                    done = min(i + _GROUP, len(paths))
+                    copied, unmatched = await _page(
+                        repo, org, ns, store, tables, paths[i : i + _GROUP]
+                    )
+                    chunks, left, done = (
+                        chunks + copied,
+                        left + unmatched,
+                        min(i + _GROUP, len(paths)),
+                    )
                 for label in twins:  # before the marker moves: it is never ahead of them
                     await fill_twin(repo._ch, org, store, label)
+                if left:  # the marker never passes a row that was not copied: the copy waits
+                    logger.warning(
+                        "%s/%s: the copy waits at its marker for %d chunk(s)", org, ns, left
+                    )
+                    return
                 marker = max(v for _p, v in batch)
                 await repo.set_state(org, ns, MARKER_KEY, str(marker))
             logger.info(
@@ -243,8 +256,9 @@ def _store_ids(
 
 async def _page(
     repo: Any, org: str, ns: str, store: str, tables: list[str], paths: list[str]
-) -> int:
-    """One batch of files: the member rows, then the store rows; the chunks copied."""
+) -> tuple[int, int]:
+    """One group of files: the member rows, then the store rows; the chunks copied, and the
+    chunks that have no id in the store, which are not copied."""
     ch = repo._ch
     wanted: dict[tuple[str, str, str], dict[str, Any]] = {}
     copies: dict[tuple[str, str], list[tuple[str, str]]] = {}
@@ -298,7 +312,7 @@ async def _page(
     copied = 0
     for (table, model), items in copies.items():
         copied += await _copy_rows(repo, org, ns, store, table, model, paths, items)
-    return copied
+    return copied, unmatched
 
 
 async def _copy_rows(

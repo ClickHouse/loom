@@ -194,20 +194,23 @@ async def _free(ch: Any, org: str, store: str, candidates: list[str]) -> int:
 
 async def _free_claimed(ch: Any, org: str, store: str, dropped: list[str]) -> int:
     params = {"org": org, "store": store, "dropped": dropped}
+    held = await ch.query_all(
+        "SELECT DISTINCT namespace FROM loom.code_chunk_members"
+        " WHERE org = {org:String} AND namespace IN {dropped:Array(String)}",
+        params,
+    )
+    names = [str(r["namespace"]) for r in held]
+    # First, before any row goes: a branch held in the store again is copied from the start, also
+    # when this is stopped between the deletes.
+    for name in names:
+        await CodeRepo(ch).set_state(org, name, content_stores.COPY_MARKER_KEY, "0")
     freed = 0
     for table in await store_tables(ch):
         row = await ch.query_one(f"SELECT count() AS n FROM {table} WHERE {_UNNAMED}", params)
         if n := int(row["n"]) if row else 0:
             await ch.execute(f"DELETE FROM {table} WHERE {_UNNAMED}", params)
             freed += n
-    if held := await ch.query_all(
-        "SELECT DISTINCT namespace FROM loom.code_chunk_members"
-        " WHERE org = {org:String} AND namespace IN {dropped:Array(String)}",
-        {"org": org, "dropped": dropped},
-    ):
-        names = [str(r["namespace"]) for r in held]
-        for name in names:  # first: a branch held in the store again is copied from the start
-            await CodeRepo(ch).set_state(org, name, content_stores.COPY_MARKER_KEY, "0")
+    if names:
         await ch.execute(
             "DELETE FROM loom.code_chunk_members WHERE org = {org:String}"
             " AND namespace IN {held:Array(String)}",

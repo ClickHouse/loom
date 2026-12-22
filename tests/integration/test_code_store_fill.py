@@ -1002,3 +1002,159 @@ async def test_a_worker_pass_reads_the_registry_under_the_claim_of_a_shared_bran
     await ingest_pass._run(result)
     assert ran == ["own", "shared"], "a registry that cannot be read serves nothing"
     assert any("registry unread" in e for e in result.errors)
+
+
+async def test_a_worker_pass_stops_an_entry_whose_claim_is_lost(
+    env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The claim a worker pass serves a shared branch under fences the branch's writes: once it
+    is lost, a write of the branch fails and the pass goes on with the others."""
+    from server.code.app.index import entry_lock, ingest_pass
+    from server.code.app.index.entry_lock import EntryLockLost, copy_lease_name
+    from server.code.app.index.pass_budget import CodeIngestResult
+
+    repo, org, store, own, entries = env
+    other = repo_config(org=org, namespace="shared2", repo=REPO, content_store=store)
+    monkeypatch.setitem(repos._content_stores, (org, "shared2"), store)
+    ran = _worker_pass(monkeypatch, [*entries, other])
+    stopped: list[str] = []
+
+    async def serving(cfg: Any, *_: Any) -> None:
+        if cfg.namespace != "shared":
+            ran.append(cfg.namespace)
+            return
+        lease = entry_lock._current.get()
+        assert lease is not None and lease.name == copy_lease_name(org, "shared"), "fenced by it"
+        lease.lost = True
+        with pytest.raises(EntryLockLost):  # a write of the branch is refused
+            await repo.insert_rows("code_chunks", [_own(org, "a.py", "f", "alpha", ns="shared")])
+        stopped.append(cfg.namespace)
+        raise EntryLockLost(cfg.namespace)
+
+    monkeypatch.setattr(ingest_pass, "_run_repo", serving)
+    result = CodeIngestResult()
+    await ingest_pass._run(result)
+
+    assert stopped == ["shared"]
+    assert ran == ["own", "shared2"], "the other entries are served"
+    assert any(e.startswith(f"{org}/shared") or "EntryLockLost" in e for e in result.errors)
+
+
+async def test_a_restriction_cleanup_stopped_after_the_store_delete_is_finished_by_the_next(
+    env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The marker is reset before any store row goes: a cleanup stopped between its deletes
+    leaves the member rows with a marker that copies the index again once it is widened."""
+    repo, org, store, own, _entries = env
+    await repo.insert_rows("code_chunks", [_own(org, "a.py", "f", "alpha")])
+    await store_fill.fill_when_owed(own, repo, pass_budget())
+    assert await repo.get_state(org, "own", store_fill.MARKER_KEY) not in ("", "0")
+    _registry_of(monkeypatch, org, {"classification": "restricted"})
+    ch = repo._ch
+    execute, query_one, query_all = ch.execute, ch.query_one, ch.query_all
+    armed: list[bool] = []
+
+    async def deleting(sql: str, *a: Any, **kw: Any) -> Any:
+        out = await execute(sql, *a, **kw)
+        if sql.startswith("DELETE FROM loom.code_chunks WHERE"):
+            armed.append(True)  # the store row is gone: the next statement never runs
+        return out
+
+    def stopping(read: Any) -> Any:
+        async def run(*a: Any, **kw: Any) -> Any:
+            if armed:
+                armed.clear()
+                raise RuntimeError("stopped")
+            return await read(*a, **kw)
+
+        return run
+
+    with monkeypatch.context() as stopped:
+        stopped.setattr(ch, "execute", deleting)
+        stopped.setattr(ch, "query_one", stopping(query_one))
+        stopped.setattr(ch, "query_all", stopping(query_all))
+        with pytest.raises(RuntimeError, match="stopped"):
+            await store_sweep.free_store(org, store)
+    assert await _store_rows(repo, org, store) == {}
+    assert await repo.get_state(org, "own", store_fill.MARKER_KEY) == "0"
+
+    _registry_of(monkeypatch, org, {})
+    await store_fill.fill_when_owed(own, repo, pass_budget())  # no file was edited
+
+    assert await _store_rows(repo, org, store) == {"alpha": 3072}
+    assert await _members(repo, org, "own") == await _own_live(repo, org) != set()
+
+
+async def test_a_stub_the_store_held_first_has_its_prefix_refreshed_by_the_copy(
+    env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import json
+
+    from server.core.vectors import code_tables
+    from server.settings import settings
+
+    repo, org, store, own, _entries = env
+    label = f"prefix:3:{MODEL}"
+    with monkeypatch.context() as widths:
+        widths.setattr(
+            settings,
+            "code_vector_tables",
+            json.dumps({label: {"table": "loom.code_chunks_prefix", "dim": 3}}),
+        )
+        code_tables.reset()
+        try:
+            # another branch wrote the chunk as a stub: its prefix is the placeholder
+            await repo.insert_rows(
+                "code_chunks", [_own(org, "a.py", "f", "alpha", ns=store, stub=True)]
+            )
+            await repo.insert_rows("code_chunks", [_own(org, "a.py", "f", "alpha", vec=3.0)])
+
+            await store_fill.fill_when_owed(own, repo, pass_budget())
+
+            rows = await repo._ch.query_all(
+                "SELECT embedding, embedding_dim FROM loom.code_chunks_prefix FINAL"
+                " WHERE org = {o:String} AND namespace = {s:String} AND tombstoned_at IS NULL"
+                " AND embedding_model = {m:String}",
+                {"o": org, "s": store, "m": label},
+            )
+        finally:
+            code_tables.reset()
+
+    assert await _store_rows(repo, org, store) == {"alpha": 3072}
+    assert [r["embedding_dim"] for r in rows] == [3]
+    head = [float(x) for x in rows[0]["embedding"]]
+    assert head == pytest.approx([3 / 10**0.5, 0.0, 1 / 10**0.5], abs=0.01), "the winning vector's"
+
+
+async def test_the_marker_never_passes_a_chunk_the_copy_could_not_place(
+    env: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A repeated chunk whose ordinal is outside the range its rows give (the one between is
+    not there) has no id in the store: the rest of the batch is copied and the marker stays, so
+    that no later pass skips the row; once the file's rows are whole it is copied."""
+    repo, org, store, own, _entries = env
+    await repo.insert_rows(
+        "code_chunks",
+        [
+            _own(org, "a.py", "f", "same", ordinal=0),
+            _own(org, "a.py", "f", "same", start=9, ordinal=2),
+            _own(org, "b.py", "g", "beta", start=5),
+        ],
+    )
+
+    await store_fill.fill_when_owed(own, repo, pass_budget())
+
+    assert "chunk(s) have no id in the store" in caplog.text
+    assert await repo.get_state(org, "own", store_fill.MARKER_KEY) == "", "the marker did not move"
+    assert set(await _store_rows(repo, org, store)) == {"same", "beta"}, "the rest was copied"
+
+    await repo.insert_rows("code_chunks", [_own(org, "a.py", "f", "same", start=5, ordinal=1)])
+    await store_fill.fill_when_owed(own, repo, pass_budget())
+
+    assert await repo.get_state(org, "own", store_fill.MARKER_KEY) != ""
+    rows = await repo._ch.query_all(
+        "SELECT chunk_id FROM loom.code_chunks FINAL WHERE org = {o:String} AND namespace = {s:String}"
+        " AND content = 'same'",
+        {"o": org, "s": store},
+    )
+    assert len(rows) == 3

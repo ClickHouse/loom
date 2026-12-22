@@ -12,7 +12,9 @@ from server.core.vectors.prefix import parse_prefix_label
 
 def fill_sql(table: str, dim: int) -> str:
     """The one-statement fill of a namespace's twin from its served rows:
-    live, embedded rows not yet in the twin, projected inside ClickHouse.
+    live, embedded rows whose twin is not yet there at their version (the placeholder a stub
+    left is an older version of the row, which the row with its vector replaces), projected
+    inside ClickHouse.
     The column list and the select list have the same arity; no select
     expression is aliased to a column name (a `... AS embedding_model` would
     shadow the column in WHERE and select nothing)."""
@@ -29,8 +31,8 @@ FROM (
     WHERE org = {{org:String}} AND namespace = {{ns:String}}
       AND embedding_model = {{base:String}} AND embedding_dim > 0
       AND tombstoned_at IS NULL
-      AND (path, chunk_id) NOT IN (
-          SELECT path, chunk_id FROM {table} FINAL
+      AND (path, chunk_id, version) NOT IN (
+          SELECT path, chunk_id, version FROM {table} FINAL
           WHERE org = {{org:String}} AND namespace = {{ns:String}}
             AND embedding_model = {{label:String}} AND tombstoned_at IS NULL
       )

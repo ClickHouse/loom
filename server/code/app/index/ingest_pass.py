@@ -283,6 +283,8 @@ class _Claims:
     def __init__(self, result: CodeIngestResult) -> None:
         self._result = result
         self._held: dict[tuple[str, str], contextlib.AsyncExitStack] = {}
+        # The lease of each claim held, which fences the branch's writes (`entry_lock.fencing`).
+        self.fences: dict[tuple[str, str], leases.Lease] = {}
 
     async def take(self, cfg: Any) -> bool:
         """False when the branch must wait for the next pass: its claim is held, or its
@@ -297,7 +299,7 @@ class _Claims:
             return True
         stack = contextlib.AsyncExitStack()
         try:
-            await stack.enter_async_context(
+            grant = await stack.enter_async_context(
                 grants.granted(
                     cfg.org,
                     cfg.namespace,
@@ -313,9 +315,11 @@ class _Claims:
             _unread(cfg, self._result, e)
             return False
         self._held[(cfg.org, cfg.namespace)] = stack
+        self.fences[(cfg.org, cfg.namespace)] = grant.lease
         return True
 
     async def release(self, org: str, namespace: str) -> None:
+        self.fences.pop((org, namespace), None)
         stack = self._held.pop((org, namespace), None)
         if stack is not None:
             await stack.aclose()
@@ -383,7 +387,9 @@ async def _serve(
     the last leg, outside the legs' budget."""
     held: dict[tuple[str, str], leases.Lease] = {} if leased is None else leased
     repos = [c for c in entries if leased is None or (c.org, c.namespace) in leased]
-    with fencing(held):
+    # Each unit of an entry is fenced by the lease it is served under: the refresh lease, or the
+    # copy claim of a shared branch of a worker pass; a lost one stops that entry.
+    with fencing(held if claims is None else claims.fences):
         commit_budget = budget.phase(settings.code_ingest_walk_budget_share)
         await prefetch_mirrors(repos, result)  # One fetch per mirror
         plans = await _plan_commits(repos, result, budget, commit_budget, claims)
