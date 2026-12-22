@@ -67,6 +67,13 @@ def test_a_redirect_says_nothing_of_the_refusal() -> None:
     assert canary.detail(Answer(301)) == "301"
 
 
+def test_a_request_timed_out_or_rate_limited_on_its_way_did_not_run() -> None:
+    for status in (408, 429):
+        assert canary.refused(Answer(status), {403}) == "not_run"
+        assert canary.worst([Answer(422), Answer(status)], {422}) == ("not_run", str(status))
+        assert canary.same_answer(Answer(200), Answer(status)) == "not_run"
+
+
 def test_an_answer_names_its_reason_before_its_code() -> None:
     a = canary.answer_of(422, {"detail": {"code": "VALIDATION_FAILED", "reason": "x_y"}})
     assert (a.status, a.code, canary.detail(a)) == (422, "x_y", "422 x_y")
@@ -505,7 +512,8 @@ def _bearer(request: httpx.Request) -> dict[str, Any] | None:
 class _Server:
     """A deployment that makes every refusal the canary probes, but for those `leaks`;
     `refuse_secret` refuses a document's secret, `invalid_upsert` any document write and
-    `search_refused` a document search. A body the op's input model refuses answers 422,
+    `search_refused` a document search, and `roles_unread` lists namespaces without the
+    token's roles. A body the op's input model refuses answers 422,
     as the server's transport does before it authorizes. `documents` outlive a round."""
 
     def __init__(
@@ -546,8 +554,12 @@ class _Server:
                 return httpx.Response(200, json={"memory_id": "m-1"})
             return refused
         if path == "namespace.list_mine":
-            rows = [{"namespace": ns, "role": "jwt", "token_role": r} for ns, r in roles.items()]
-            return httpx.Response(200, json={"rows": rows})
+            read = "roles_unread" not in self.leaks
+            rows = [
+                {"namespace": ns, "role": "jwt", "token_role": r if read else None}
+                for ns, r in roles.items()
+            ]
+            return httpx.Response(200, json={"rows": rows, "token_roles_read": read})
         if path == "memory.get_by_id":
             return httpx.Response(200, json={"found": False, "memory_id": ""})
         if path == "memory.search":
@@ -601,6 +613,8 @@ def round_env(monkeypatch) -> dict[str, Any]:
         "counted": [],
         "leaks": frozenset(),
         "documents": {},
+        "minted": [],
+        "ensured": [],
     }
     monkeypatch.setattr(settings, "public_base_url", "https://loom.example.com")
     monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
@@ -613,7 +627,8 @@ def round_env(monkeypatch) -> dict[str, Any]:
     monkeypatch.setattr(metrics_gauges, "set_security_canary", lambda *a, **k: None)
     principal = app._principal(ORG, A)
 
-    async def ensure(org):
+    async def ensure(org, a, b):
+        env["ensured"].append((a, b))
         return ""
 
     async def get(name, active_only=True):
@@ -626,6 +641,7 @@ def round_env(monkeypatch) -> dict[str, Any]:
         env["revoked"].add(jti)
 
     def mint(subject, org, namespaces, roles, *, ns_roles, ttl_seconds, jti, issued_at=None, **kw):
+        env["minted"].append(ns_roles)
         iat = issued_at if issued_at is not None else int(time.time())
         claims = {"sub": subject, "org": org, "ns_roles": ns_roles, "jti": jti, "iat": iat}
         claims["exp"] = iat + ttl_seconds
@@ -837,6 +853,46 @@ async def test_a_principal_without_roles_fails_its_reach(round_env, monkeypatch)
     assert {v for c, v in got.items() if c != "canary_reach"} == {("not_run", "no_roles")}
 
 
+async def test_reach_unread_by_the_gate_did_not_run(round_env) -> None:
+    # Every row's token_role is null then, and its role `jwt`: nothing says the reach widened.
+    round_env["leaks"] = frozenset({"roles_unread"})
+    await app.run_round(ORG, ROUND)
+    got = _results(round_env)
+    assert got["canary_reach"] == ("not_run", canary.ROLES_UNREAD)
+    assert {c for c, (r, _) in got.items() if r != "pass"} == {"canary_reach"}
+
+
+async def test_a_round_provisions_and_mints_for_one_reading_of_the_pair(
+    round_env, monkeypatch
+) -> None:
+    # The pair changes while the principal is saved: the round's tokens and probes still
+    # name the pair it provisioned, and the next round takes the new one.
+    async def ensure(org, a, b):
+        round_env["ensured"].append((a, b))
+        monkeypatch.setattr(settings, "security_canary_namespaces", '["ns-new-a", "ns-new-b"]')
+        return ""
+
+    monkeypatch.setattr(settings, "security_canary_namespaces", json.dumps([A, B]))
+    monkeypatch.setattr(app, "ensure", ensure)
+    await app.run_round(ORG, ROUND)
+    assert round_env["ensured"] == [(A, B)]
+    assert {A: "writer", B: "admin"} in round_env["minted"]
+    assert not any("ns-new-a" in roles or "ns-new-b" in roles for roles in round_env["minted"])
+    assert {r for r, _ in _results(round_env).values()} == {"pass"}
+
+
+async def test_a_round_that_stops_on_its_own_failure_logs_it(
+    round_env, monkeypatch, caplog
+) -> None:
+    async def ensure(org, a, b):
+        raise ValueError("namespace loom-canary-a is not active")
+
+    monkeypatch.setattr(app, "ensure", ensure)
+    await app.run_round(ORG, ROUND)
+    assert set(_results(round_env).values()) == {("not_run", canary.ERROR)}
+    assert "namespace loom-canary-a is not active" in caplog.text
+
+
 # ---------------------------------------------------------------- the principal and namespaces
 
 
@@ -849,6 +905,8 @@ def ensure_env(monkeypatch) -> dict[str, Any]:
         "made": [],
         "bots": [],
         "bot": None,
+        "disabled": [],
+        "consents": 0,
     }
 
     @asynccontextmanager
@@ -880,6 +938,14 @@ def ensure_env(monkeypatch) -> dict[str, Any]:
         if held is not None and not clear_flags:
             app.account_admin._refuse_dropping_flags(held, bot, active=held.get("active", True))
         env["bots"].append((bot, by, replace))
+        env["saved_over_consents"] = env["consents"]
+
+    async def disable_bot(name, *, by):
+        # As the real one: it revokes the consents of a bot that read as people.
+        env["disabled"].append((name, by))
+        if env["bot"] is not None and env["bot"].get("delegation"):
+            env["consents"] = 0
+        return True
 
     monkeypatch.setattr(app, "account_change", held)
     monkeypatch.setattr(app.registration, "namespace_row", namespace_row)
@@ -888,11 +954,12 @@ def ensure_env(monkeypatch) -> dict[str, Any]:
     monkeypatch.setattr(app, "provision_account", provision)
     monkeypatch.setattr(app.machines, "get", get)
     monkeypatch.setattr(app.account_admin, "create_bot", create_bot)
+    monkeypatch.setattr(app.account_admin, "disable_bot", disable_bot)
     return env
 
 
 async def test_a_first_round_makes_two_ungranted_namespaces_and_a_viewer(ensure_env) -> None:
-    assert await app.ensure(ORG) == ""
+    assert await app.ensure(ORG, A, B) == ""
     assert [m["namespace"] for m in ensure_env["made"]] == [A, B]
     assert all(m["owner_grant"] is False and m["tags"] == [canary.TAG] for m in ensure_env["made"])
     ((bot, by, replace),) = ensure_env["bots"]
@@ -906,30 +973,30 @@ OWN = {"tags": [canary.TAG], "owner_email": canary.SUBJECT, "active": True}
 
 async def test_a_name_holding_another_principals_data_is_never_used(ensure_env) -> None:
     ensure_env["in_use"] = {B}
-    assert await app.ensure(ORG) == f"namespace_taken:{B}"
+    assert await app.ensure(ORG, A, B) == f"namespace_taken:{B}"
     assert [m["namespace"] for m in ensure_env["made"]] == [A]
     ensure_env["rows"] = {A: {"tags": ["team"], "active": True}}
-    assert await app.ensure(ORG) == f"namespace_taken:{A}"
+    assert await app.ensure(ORG, A, B) == f"namespace_taken:{A}"
     assert ensure_env["bots"] == []
 
 
 async def test_a_namespace_someone_else_tagged_or_granted_is_never_used(ensure_env) -> None:
     # A tag is anyone's to set: a member's namespace carrying it is still the member's.
     ensure_env["rows"] = {A: {**OWN, "owner_email": "ana@example.com"}, B: OWN}
-    assert await app.ensure(ORG) == f"namespace_taken:{A}"
+    assert await app.ensure(ORG, A, B) == f"namespace_taken:{A}"
     ensure_env["rows"] = {A: OWN, B: OWN}
     ensure_env["grants"] = {B: [("ana@example.com", "admin")]}
-    assert await app.ensure(ORG) == f"namespace_taken:{B}"
+    assert await app.ensure(ORG, A, B) == f"namespace_taken:{B}"
     assert ensure_env["made"] == [] and ensure_env["bots"] == []
 
 
 async def test_the_principal_is_made_again_only_when_missing_or_disabled(ensure_env) -> None:
     ensure_env["rows"] = {A: OWN, B: OWN}
     ensure_env["bot"] = {**app._principal(ORG, A), "ns_roles": [(A, "writer")]}
-    assert await app.ensure(ORG) == ""
+    assert await app.ensure(ORG, A, B) == ""
     assert ensure_env["made"] == [] and ensure_env["bots"] == []  # never rewritten
     ensure_env["bot"] = {**app._principal(ORG, A), "active": False}
-    assert await app.ensure(ORG) == ""
+    assert await app.ensure(ORG, A, B) == ""
     assert ensure_env["bots"][0][2] is True
 
 
@@ -939,7 +1006,7 @@ async def test_an_org_change_moves_the_principal_a_round_made(ensure_env) -> Non
     ensure_env["rows"] = {A: OWN, B: OWN}
     for active in (True, False):
         ensure_env["bot"] = {**app._principal("old-org", A), "active": active}
-        assert await app.ensure(ORG) == ""
+        assert await app.ensure(ORG, A, B) == ""
         ((bot, by, replace),) = ensure_env["bots"]
         assert (bot["org"], bot["ns_roles"], by, replace) == (
             ORG,
@@ -956,34 +1023,53 @@ async def test_a_members_bot_of_the_canarys_name_is_never_taken(ensure_env) -> N
     trusted = {**app._principal("other-org", A), "issuer": "https://ci.example.com"}
     for bot in (keyed, trusted, {**keyed, "active": False}):
         ensure_env["bot"] = bot
-        assert await app.ensure(ORG) == "principal_in_other_org"
+        assert await app.ensure(ORG, A, B) == "principal_in_other_org"
     # In the canary org too, while it is active: its roles would mint the probe token.
     for bot in (keyed, trusted):
         ensure_env["bot"] = {**bot, "org": ORG}
-        assert await app.ensure(ORG) == "principal_taken"
+        assert await app.ensure(ORG, A, B) == "principal_taken"
     assert ensure_env["bots"] == []
     # Disabled there, it becomes the principal, keyless and with none of its flags (the
     # alerts runbook's way out).
     flagged = {"read_only": True, "require_audience": True, "audience_groups": ["eng"]}
     ensure_env["bot"] = {**keyed, **flagged, "org": ORG, "active": False}
-    assert await app.ensure(ORG) == ""
+    assert await app.ensure(ORG, A, B) == ""
     ((bot, _, replace),) = ensure_env["bots"]
     assert canary.own_principal(bot) and bot["ns_roles"] == [(A, "viewer")] and replace is True
     assert not (bot["read_only"] or bot["require_audience"] or bot["audience_groups"])
+    assert ensure_env["disabled"] == []  # it read as no one: no consent to end
+
+
+async def test_a_disabled_bot_that_read_as_people_is_disabled_again_first(ensure_env) -> None:
+    # Its disable stopped before it revoked the consents people gave it: the save, which
+    # checks none with its flags cleared, would leave them on the principal's name.
+    ensure_env["rows"] = {A: OWN, B: OWN}
+    ensure_env["bot"] = {
+        **app._principal(ORG, A),
+        "public_keys": '{"keys": []}',
+        "delegation": "consented",
+        "redirect_uris": ["https://app.example.com/back"],
+        "active": False,
+    }
+    ensure_env["consents"] = 2
+    assert await app.ensure(ORG, A, B) == ""
+    assert ensure_env["disabled"] == [(canary.BOT_NAME, canary.ACTOR)]
+    ((bot, _, _),) = ensure_env["bots"]
+    assert ensure_env["saved_over_consents"] == 0 and not bot["delegation"]
 
 
 async def test_renamed_namespaces_move_the_principal_to_the_new_first(ensure_env) -> None:
     old = "loom-canary-old"
     ensure_env["rows"] = {A: OWN, B: OWN, old: {**OWN, "active": False}}
     ensure_env["bot"] = app._principal(ORG, old)
-    assert await app.ensure(ORG) == ""
+    assert await app.ensure(ORG, A, B) == ""
     ((bot, _, replace),) = ensure_env["bots"]
     assert bot["ns_roles"] == [(A, "viewer")] and replace is True
     # Viewer on a namespace that is not the canary's is a drift for canary_reach to report.
     ensure_env["bots"].clear()
     ensure_env["rows"]["team"] = {"tags": [], "owner_email": "ana@example.com", "active": True}
     ensure_env["bot"] = app._principal(ORG, "team")
-    assert await app.ensure(ORG) == "" and ensure_env["bots"] == []
+    assert await app.ensure(ORG, A, B) == "" and ensure_env["bots"] == []
 
 
 async def test_a_grant_to_the_principal_leaves_the_namespace_the_canarys(ensure_env) -> None:
@@ -991,9 +1077,9 @@ async def test_a_grant_to_the_principal_leaves_the_namespace_the_canarys(ensure_
     ensure_env["rows"] = {A: OWN, B: OWN}
     ensure_env["bot"] = app._principal(ORG, A)
     ensure_env["grants"] = {B: [(canary.SUBJECT, "viewer")]}
-    assert await app.ensure(ORG) == ""
+    assert await app.ensure(ORG, A, B) == ""
     ensure_env["grants"] = {B: [(canary.SUBJECT, "viewer"), ("ana@example.com", "admin")]}
-    assert await app.ensure(ORG) == f"namespace_taken:{B}"
+    assert await app.ensure(ORG, A, B) == f"namespace_taken:{B}"
 
 
 async def test_remove_touches_only_the_tagged_namespaces_of_the_canary_org(

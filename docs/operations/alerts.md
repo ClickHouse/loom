@@ -864,26 +864,41 @@ of the newest round, with the answer's status and refusal code or why it did not
   the server), `auth_off`, `public_base_url_unset`, `namespace_taken:<name>` (a canary
   namespace name holds another principal's data or namespace; set
   `security_canary_namespaces`), `principal_in_other_org`, `principal_taken`, `no_roles`,
-  `request_cap`, `timeout`, `seed_pending` (the memory or document the round wrote could
-  not be read yet; the next round writes it again), `error` (the round stopped on a failure
-  of its own, such as a store read; the server log names it), a 5xx status, a 4xx status
-  with its code (`secret_document`'s write was refused for another reason than the secret,
-  such as `VALIDATION_FAILED`), or a 3xx status (`public_base_url` redirects, as an http
+  `token_roles_unread` (`namespace.list_mine` could not read the probe token's roles, so
+  `canary_reach` had none to judge), `request_cap`, `timeout`, `seed_pending` (the memory
+  or document the round wrote could not be read yet; the next round writes it again),
+  `error` (the round stopped on a failure of its own, such as a store read; the server log
+  names it), a 5xx status, a 408 or 429 status (the request timed out or was rate limited
+  before it reached the refusal it probes), another 4xx status with its code
+  (`secret_document`'s write was refused for another reason than the secret, such as
+  `VALIDATION_FAILED`), or a 3xx status (`public_base_url` redirects, as an http
   address behind a proxy that sends to https does; set it to the address the redirect
   names).
 - `principal_in_other_org`: a bot named `loom-canary` in another org has a key or a CI
   trust, so a member made it. Bot names are the deployment's and a bot is never deleted,
   and the canary never takes a bot someone made, so no round runs while it holds the name
-  (`loom bot list` shows it). Once its org no longer uses it, move it into
-  `security_canary_org` and disable it there (`loom bot create --name loom-canary --org
-<canary org> --namespace-role loom-canary-a=viewer --generate-key --replace
---clear-flags`, then `loom bot disable loom-canary`, discarding the key): the next round
-  makes the disabled bot the canary's principal. The principal a round made in an earlier
-  `security_canary_org` has no key and no trust, and moves to the current org by itself.
+  (`loom bot list` shows it). Once its org no longer uses it, disable it, which revokes
+  its tokens and the consents people gave it, move it into `security_canary_org` with a
+  key you discard, viewer on the first of `security_canary_namespaces`, and disable it
+  there:
+
+  ```bash
+  loom bot disable --name loom-canary
+  loom bot create --name loom-canary --org <canary org> \
+    --namespace-role loom-canary-a=viewer --generate-key ./loom-canary.pem --clear-flags
+  loom bot disable --name loom-canary
+  rm ./loom-canary.pem
+  ```
+
+  The next round makes the disabled bot the canary's principal. The principal a round
+  made in an earlier `security_canary_org` has no key and no trust, and moves to the
+  current org by itself.
+
 - `principal_taken`: an active bot named `loom-canary` in `security_canary_org` has a key
   or a CI trust, so a member made it; no round uses its roles, and `--remove` leaves it
-  alone. Once nothing uses it, disable it (`loom bot disable loom-canary`): the next round
-  makes the disabled bot the canary's principal.
+  alone. Once nothing uses it, disable it (`loom bot disable --name loom-canary`): the next
+  round makes the disabled bot the canary's principal, and when it read as people, first
+  disables it again, which revokes any consent its disable left.
 
 ## LoomRetentionRestampBehind
 

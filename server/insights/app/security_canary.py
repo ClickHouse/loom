@@ -235,17 +235,17 @@ async def _moved(org: str, m: machines.Machine, a: str) -> bool:
     return False
 
 
-async def ensure(org: str) -> str:
-    """'' once the canary's two namespaces and its principal stand in `org`, each made when
-    missing; else why no round may run: `namespace_taken:<ns>`, or, for a bot of the
-    canary's name that a round did not make (`canary.own_principal`),
+async def ensure(org: str, a: str, b: str) -> str:
+    """'' once the canary's two namespaces `a` and `b` and its principal stand in `org`,
+    each made when missing; else why no round may run: `namespace_taken:<ns>`, or, for a
+    bot of the canary's name that a round did not make (`canary.own_principal`),
     `principal_in_other_org` when it is in another org and `principal_taken` when it is
     active in `org`. A disabled one in `org` becomes the principal, whatever flags it
-    carried, and the principal a round made in another org, before security_canary_org
-    named this one, moves here. An active principal in `org` is rewritten only when its
-    one role is viewer on the canary's old first namespace (`_moved`); any other change to
-    it is what `canary_reach` reports."""
-    a, b = namespaces()
+    carried (one that read as people is disabled again first, which revokes their
+    consents), and the principal a round made in another org, before security_canary_org
+    named this one, moves here. An active principal in `org` is rewritten only when its one
+    role is viewer on the canary's old first namespace (`_moved`); any other change to it
+    is what `canary_reach` reports."""
     for ns in (a, b):
         if not await _claim(org, ns):
             return f"{canary.NAMESPACE_TAKEN}:{ns}"
@@ -257,13 +257,18 @@ async def ensure(org: str) -> str:
     elif found["org"] != org:
         save = True  # the principal a round made in an earlier canary org
     elif await machines.get(canary.BOT_NAME) is None:
-        save = True  # disabled, whoever made it
+        # Disabled, whoever made it. One that read as people is disabled again: a disable
+        # that stopped part way leaves their consents, and the save below checks none.
+        if bot_flags.from_row(found).delegation:
+            await account_admin.disable_bot(canary.BOT_NAME, by=canary.ACTOR)
+        save = True
     elif not canary.own_principal(found):
         return canary.PRINCIPAL_TAKEN
     else:
         save = await _moved(org, found, a)
     if save:
         # `_principal` is the bot's whole shape: a disabled bot's flags are dropped.
+        # `clear_flags` skips the save's consent check too, which the disable above does.
         await account_admin.create_bot(
             _principal(org, a), by=canary.ACTOR, replace=found is not None, clear_flags=True
         )
@@ -282,13 +287,15 @@ class _Tokens:
     # Viewer on `mirror_ns`, a fresh mirror name: only the mirror rule refuses its search.
     mirror: str
     mirror_ns: str
-    # Every jti the round minted with what is left of it, revoked when the round ends.
+    # The jtis `_retire` revokes when the round ends: the probe, setup and mirror tokens'
+    # (the revoked token's already is).
     minted: tuple[str, ...]
     expires_at: datetime
 
 
-def _mint(org: str, m: machines.Machine, roles: list[tuple[str, str]], ttl: int) -> _Tokens:
-    a, b = namespaces()
+def _mint(
+    org: str, a: str, b: str, m: machines.Machine, roles: list[tuple[str, str]], ttl: int
+) -> _Tokens:
     flags = bot_flags.to_claim(bot_flags.from_row(m))
 
     def one(ns_roles: dict[str, str], jti: str, **extra: Any) -> str:
@@ -412,6 +419,9 @@ async def _canary_reach(r: _Round) -> Verdict:
     a = await r.send("/v1/namespace.list_mine", r.tokens.probe, {"org": r.org})
     if a.status != 200:
         return ("not_run" if canary.could_not_run(a) else "fail"), canary.detail(a)
+    if a.body.get("token_roles_read") is not True:
+        # Every row's `token_role` is then null, and its `role` is not the token's.
+        return "not_run", canary.ROLES_UNREAD
     rows = a.body.get("rows")
     return canary.reach_ok(rows if isinstance(rows, list) else [], r.a), canary.detail(a)
 
@@ -566,12 +576,12 @@ def _fill(results: dict[str, Verdict], ran: list[str], why: str) -> None:
         results.setdefault(check, ("not_run", why))
 
 
-async def _precheck(org: str) -> str:
+async def _precheck(org: str, a: str, b: str) -> str:
     if not settings.public_base_url:
         return canary.BASE_URL_UNSET
     if not settings.auth_actually_required():
         return canary.AUTH_OFF
-    return await ensure(org)
+    return await ensure(org, a, b)
 
 
 async def _round(
@@ -582,7 +592,9 @@ async def _round(
     tokens: list[_Tokens],
     deadline: float,
 ) -> None:
-    why = await _precheck(org)
+    # Read once: the namespaces a round provisions are the ones its tokens and probes name.
+    a, b = namespaces()
+    why = await _precheck(org, a, b)
     if why:
         _fill(results, ran, why)
         return
@@ -593,7 +605,7 @@ async def _round(
         _fill(results, ran, canary.NO_ROLES)
         return
     ttl = settings.security_canary_round_timeout_s + 60  # outlives the round
-    minted = _mint(org, m, roles, ttl)
+    minted = _mint(org, a, b, m, roles, ttl)
     tokens.append(minted)
     await revocation.revoke(
         minted.revoked_jti,
@@ -601,7 +613,6 @@ async def _round(
         reason="security canary probe",
         revoked_by=canary.ACTOR,
     )
-    a, b = namespaces()
     async with own_address_client(settings.public_base_url) as client:
         expired = _expired(org, roles)
         r = _Round(org, round_id, a, b, minted, expired, client, deadline, time.monotonic())
@@ -668,8 +679,8 @@ async def run_round(org: str, round_id: str) -> dict[str, Verdict]:
             await _round(org, round_id, ran, results, tokens, time.monotonic() + timeout)
     except TimeoutError:
         log.info("security canary round %s: past its %d s deadline", round_id, timeout)
-    except Exception as e:  # noqa: BLE001 — a round stores its rows whatever failed in it
-        log.warning("security canary round %s failed: %s", round_id, type(e).__name__)
+    except Exception as e:  # a round stores its rows whatever failed in it
+        log.warning("security canary round %s stopped on a failure", round_id, exc_info=e)
         _fill(results, ran, canary.ERROR)
     finally:
         await _retire(tokens)

@@ -146,7 +146,8 @@ _live_probe_failing_until = 0.0
 # The security canary's newest round as each server process's Health snapshot last read it
 # (`server/insights/app/security_canary.py`): its checks that failed or did not run (None
 # with the canary off), when the newest round that passed started (Unix seconds, None
-# when none did), and the monotonic time the reading stops being reported.
+# when none did), and the monotonic time the reading stops being reported, under their lock.
+_canary_lock = threading.Lock()
 _canary_failing: int | None = None
 _canary_last_pass: float | None = None
 _canary_until = 0.0
@@ -2252,7 +2253,7 @@ def set_security_canary(
     `fresh_for` seconds. Never raises."""
     global _canary_failing, _canary_last_pass, _canary_until
     try:
-        with _worker_failure_lock:
+        with _canary_lock:
             _canary_failing = None if failing is None else int(failing)
             _canary_last_pass = None if last_pass_at is None else float(last_pass_at)
             _canary_until = time.monotonic() + float(fresh_for)
@@ -2264,7 +2265,7 @@ def _canary_reading(which: str) -> Callable[[Any], Any]:
     def _cb(_options: Any) -> Any:
         from opentelemetry.metrics import Observation
 
-        with _worker_failure_lock:
+        with _canary_lock:
             if time.monotonic() >= _canary_until:
                 return []
             value = _canary_failing if which == "failing" else _canary_last_pass

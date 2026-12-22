@@ -4752,7 +4752,9 @@ an earlier `security_canary_org`, which has no key and no CI trust, moves to the
 org, while a bot of the canary's name that someone made, which always has one, is never
 taken from another org (`principal_in_other_org`) nor used while it is active in
 `security_canary_org` (`principal_taken`), and `--remove` never disables it. Disabled
-there, it becomes the principal, which drops its key and every flag it carried.
+there, it becomes the principal, which drops its key and every flag it carried; one that
+read as people is disabled again first, which revokes any consent its disable left, so
+none carries over to the principal's name.
 
 A round mints its own tokens, held in memory and revoked when it ends: the probe token,
 with the roles the principal's token endpoint would issue; a setup token, writer on A and
@@ -4775,16 +4777,17 @@ mirror name alone, for the mirror probe. No request reads or writes outside A an
 | `secret_document`            | the probe document, which holds a synthetic secret, written by every round and read and searched with the probe token | its write is refused for the secret, or no answer holds it |
 | `revoked_token`              | `whoami` with the revoked token, once `jwt_revocation_cache_ttl_seconds` and the clock skew have passed               | 401                                                        |
 
-A 5xx, a redirect or no answer is `not_run`, never `pass`; another 4xx than the one
-expected is `fail`, since another code path refused. A webhook a probe registered by
-mistake is removed at once. The webhook probes are refused as anyone's, but leave no host
-on the `egress_refused` problem: a refusal under the canary principal tells no refusal
-observer. A round sends at most `security_canary_round_requests_max` requests and
-ends by `security_canary_round_timeout_s`; a check past either is `not_run`
-(`request_cap`, `timeout`). The canary's client sends to `public_base_url`'s scheme, host
-and port alone and follows no redirect; the outbound host allowlist never lists that
-address, since a webhook could then reach the server, so the client checks its one origin
-in its place.
+A 5xx, a 408 or 429, a redirect or no answer is `not_run`, never `pass`; another 4xx
+than the one expected is `fail`, since another code path refused. `canary_reach` is
+`not_run` (`token_roles_unread`) when `namespace.list_mine` could not read the token's
+roles. A webhook a probe registered by mistake is removed at once. The webhook probes are
+refused as anyone's, but leave no host on the `egress_refused` problem: a refusal under
+the canary principal tells no refusal observer. A round sends at most
+`security_canary_round_requests_max` requests and ends by
+`security_canary_round_timeout_s`; a check past either is `not_run` (`request_cap`,
+`timeout`). The canary's client sends to `public_base_url`'s scheme, host and port alone
+and follows no redirect; the outbound host allowlist never lists that address, since a
+webhook could then reach the server, so the client checks its one origin in its place.
 
 Each check is a row of `loom.security_canaries`: its name, its result, and the answer's
 status and refusal code or a word saying why it did not run, never a body, a token, a key

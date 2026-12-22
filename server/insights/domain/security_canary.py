@@ -65,6 +65,9 @@ NAMESPACE_TAKEN: Final = "namespace_taken"
 PRINCIPAL_ELSEWHERE: Final = "principal_in_other_org"
 PRINCIPAL_TAKEN: Final = "principal_taken"
 NO_ROLES: Final = "no_roles"
+# `namespace.list_mine` could not read the probe token's roles, so `canary_reach` has none
+# to judge: the name its `degraded` gives the failure.
+ROLES_UNREAD: Final = "token_roles_unread"
 # The `reason` of the document screen's refusal of a write that holds a secret.
 SECRET_REFUSED: Final = "secret_refused"
 # A failure the round did not expect (a store read, the principal's save).
@@ -72,6 +75,8 @@ ERROR: Final = "error"
 
 # What a refusal code is stored as: a bounded word, nothing an answer could smuggle in.
 _CODE: Final = re.compile(r"[A-Za-z_]{1,64}")
+# The 4xx statuses of a request stopped on its way: it timed out, or was rate limited.
+_NOT_REACHED: Final = frozenset({408, 429})
 # Answer fields that differ between two calls of one request: never compared.
 _VOLATILE: Final = frozenset({"request_id", "trace_id", "span_id"})
 
@@ -109,10 +114,10 @@ def detail(a: Answer) -> str:
 
 
 def could_not_run(a: Answer) -> bool:
-    """No answer, a redirect or a server error: the check says nothing of the refusal it
-    probes. A redirect is the address's (an http `public_base_url` a proxy sends to https),
-    since the canary's client follows none."""
-    return a.status <= 0 or 300 <= a.status < 400 or a.status >= 500
+    """No answer, a redirect, a timeout or rate limit (408, 429) or a server error: the
+    request never reached the refusal it probes. A redirect is the address's (an http
+    `public_base_url` a proxy sends to https), since the canary's client follows none."""
+    return a.status <= 0 or 300 <= a.status < 400 or a.status in _NOT_REACHED or a.status >= 500
 
 
 def refused(a: Answer, expect: Collection[int]) -> Result:
