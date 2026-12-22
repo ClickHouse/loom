@@ -967,6 +967,35 @@ async def test_a_listing_reads_the_registry_again_before_it_names_an_unopened_pa
     assert "no longer opens" not in card["contract"]["summary"]
 
 
+async def test_an_unopened_password_is_warned_of_once_until_it_opens_again(
+    _cfg, monkeypatch, caplog
+) -> None:
+    """Fails when every read of the registry repeats the warning: a listing of an org with
+    such a source reads the registry at each call, so one replaced secret fills the log."""
+    await handle_tracker_source_add(_add_input())
+    _root_secret_replaced(monkeypatch)
+    line = f"tracker source {ORG}/clickstack: its stored password no longer decrypts"
+
+    with caplog.at_level("WARNING"):
+        await rs.refresh_db_sources(force=True)
+        await handle_tracker_source_list(TrackerSourceListInput(org=ORG))
+        await handle_tracker_source_list(TrackerSourceListInput(org=ORG))
+    assert qs.credential_unopened(KEY)
+    assert caplog.text.count(line) == 1 and "a stored qa_sources.password" not in caplog.text
+
+    # A password that opens again and then stops opening is a second event.
+    await handle_tracker_source_rotate(
+        TrackerSourceRotateInput(org=ORG, name="clickstack", user="loom_ro", password="n3w")
+    )
+    await rs.refresh_db_sources(force=True)
+    assert not qs.credential_unopened(KEY)
+    monkeypatch.setattr(settings, "jwt_secret", "a-third-root-sealing-secret-long-enough")
+    with caplog.at_level("WARNING"):
+        await rs.refresh_db_sources(force=True)
+        await rs.refresh_db_sources(force=True)
+    assert caplog.text.count(line) == 2
+
+
 def test_the_dashboard_s_word_for_a_check_not_answered_yet_is_the_server_s() -> None:
     """Fails when the two differ: the dashboard reads any other summary of a view with no
     verdict as the reason nothing is read, so every unchecked source would show as not
