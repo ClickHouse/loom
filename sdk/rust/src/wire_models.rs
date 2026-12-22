@@ -7794,6 +7794,13 @@ pub struct LiveSourceRef {
     pub name: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeLiveHitSourceClass {
+    #[serde(rename = "external")]
+    External,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct KnowledgeLiveHit {
@@ -7804,6 +7811,8 @@ pub struct KnowledgeLiveHit {
     #[serde(default = "default_knowledge_live_hit_content")]
     pub content: String,
     pub source: LiveSourceRef,
+    #[serde(default = "default_knowledge_live_hit_source_class")]
+    pub source_class: KnowledgeLiveHitSourceClass,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -133581,6 +133590,9 @@ fn default_knowledge_search_output_next_cursor() -> Option<String> {
 }
 fn default_knowledge_live_hit_content() -> String {
     serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_live_hit_source_class() -> KnowledgeLiveHitSourceClass {
+    serde_json::from_str("\"external\"").expect("schema default")
 }
 fn default_knowledge_live_results_results() -> Vec<KnowledgeLiveHit> {
     serde_json::from_str("[]").expect("schema default")

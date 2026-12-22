@@ -4567,8 +4567,9 @@ loom call knowledge.search query="deploy window" \
 ```
 
 The answer gains a `live` section. Its `results` are the sources' hits (`id`, `title`,
-`url`, `provider`, an excerpt in `content` and the `source` the request named), and
-Loom stores none of them. Its `sources` hold one outcome per named source, in the
+`url`, `provider`, an excerpt in `content`, the `source` the request named and
+`source_class: "external"`, so an MCP reply fences each hit's title and excerpt as
+[copied text](provenance.md#copied-text-reaching-a-model)), and Loom stores none of them. Its `sources` hold one outcome per named source, in the
 request's order: `searched` with its count of `hits`, `skipped`, `cut_off`,
 `unavailable`, `rate_limited` or `not_found`, with a `reason` where one applies. A
 source that had nothing reads `searched` with `hits: 0`, one that ran out of time reads

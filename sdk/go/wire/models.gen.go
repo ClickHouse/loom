@@ -11201,12 +11201,13 @@ type KnowledgeListOutput struct {
 
 // KnowledgeLiveHit is a model used by Loom operations.
 type KnowledgeLiveHit struct {
-	ID       string        `json:"id"`
-	Title    string        `json:"title"`
-	URL      string        `json:"url"`
-	Provider string        `json:"provider"`
-	Content  *string       `json:"content,omitempty"`
-	Source   LiveSourceRef `json:"source"`
+	ID          string        `json:"id"`
+	Title       string        `json:"title"`
+	URL         string        `json:"url"`
+	Provider    string        `json:"provider"`
+	Content     *string       `json:"content,omitempty"`
+	Source      LiveSourceRef `json:"source"`
+	SourceClass *string       `json:"source_class,omitempty"`
 }
 
 // KnowledgeLiveResults is a model used by Loom operations.

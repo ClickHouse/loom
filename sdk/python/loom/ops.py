@@ -23924,6 +23924,7 @@ class KnowledgeLiveHit(TypedDict, total=False):
     provider: Required[Literal["gdrive", "notion", "linear"]]
     content: NotRequired[str]
     source: Required["LiveSourceRef"]
+    source_class: NotRequired[Literal["external"]]
 
 
 class LiveSourceOutcome(TypedDict, total=False):
