@@ -22,6 +22,7 @@ import pytest
 from fastapi import HTTPException
 
 from server.core import label_scope, naming, pg
+from server.core.hashing import sha256_value
 from server.core.label_scope import LabelScope
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_crud import MemorySetInput
@@ -34,7 +35,7 @@ from server.memory.store import reads as memory_reads
 from server.memory.store.rows import version_over
 from server.memory.store.sql import with_label
 from tests.unit.ch_fake import RecordingCH
-from tests.unit.memory_rows import projection_row
+from tests.unit.memory_rows import CONTENT_KEY, projection_row, sealed
 
 ORG, NS = "acme", "team"
 ENTRY = "finance#0:default_label"
@@ -573,7 +574,8 @@ async def _set_reads(
             if "?|" in sql:
                 return None
             typed = {col: head[col] for col in TYPED_HEAD_FIELDS}
-            return typed | {"row": pg_memory.encode_row(head)} | dict.fromkeys(_FOLDED)
+            stored = {"row": sealed(pg_memory.encode_row(head)), "content_key": CONTENT_KEY}
+            return typed | stored | dict.fromkeys(_FOLDED)
 
         monkeypatch.setattr(pg, "enabled", lambda: True)
         monkeypatch.setattr(pg, "fetchrow", fetchrow)
@@ -591,9 +593,9 @@ async def _set_reads(
 _FOLDED = ("folded_evidence", "folded_recall", "folded_recalled_at")
 
 
-def _set_input(**over: Any) -> MemorySetInput:
+def _set_input(value: str = "new", **over: Any) -> MemorySetInput:
     return MemorySetInput(
-        org=ORG, namespace=NS, agent="bot", memory_key="k", value="new", classify=False, **over
+        org=ORG, namespace=NS, agent="bot", memory_key="k", value=value, classify=False, **over
     )
 
 
@@ -722,13 +724,64 @@ async def test_a_hidden_heads_lock_and_pin_refuse_a_set(
     locked, _sql = await _set_reads(monkeypatch, authority, _hidden_head(lock_mode="read_only"))
     for over in ({}, {"pinned": True}):
         with pytest.raises(HTTPException) as refused:
-            _guard_existing_row(locked, _set_input(**over), "")
+            await _guard_existing_row(locked, _set_input(**over), "")
         assert refused.value.status_code == 423
     pinned, _sql = await _set_reads(monkeypatch, authority, _hidden_head(pinned=1))
     with pytest.raises(HTTPException) as refused:
-        _guard_existing_row(pinned, _set_input(), "")
+        await _guard_existing_row(pinned, _set_input(), "")
     assert refused.value.detail["code"] == "PINNED_CONFLICT"
-    assert _guard_existing_row(pinned, _set_input(pinned=True), "") == (False, None)
+    assert await _guard_existing_row(pinned, _set_input(pinned=True), "") == (False, None)
+
+
+_OWN = {"value": "old", "content_sha256": sha256_value("old")}
+_LOCK = {
+    "lock_mode": "read_only",
+    "lock_reason": "release freeze",
+    "locked_by": "human:alice",
+    "lock_until": datetime(2099, 1, 1),
+}
+
+
+@pytest.mark.parametrize("authority", ["clickhouse", "postgres"])
+async def test_a_hidden_heads_own_value_meets_its_lock_unnamed(
+    hiding: list[tuple[str, tuple[str, ...]]], monkeypatch: pytest.MonkeyPatch, authority: str
+) -> None:
+    """Fails when a set of the value a head the caller cannot read holds passes its lock,
+    which would confirm the hidden content, or when the 423 names the head's id or its
+    lock's reason, locker or expiry."""
+    from server.memory.app.write import _guard_existing_row
+
+    readable = _hidden_head(**_OWN, **_LOCK) | {"reach_removed": []}
+    head, _sql = await _set_reads(monkeypatch, authority, readable)
+    assert await _guard_existing_row(head, _set_input("old"), "") == (True, None)
+    locked, _sql = await _set_reads(monkeypatch, authority, _hidden_head(**_OWN, **_LOCK))
+    with pytest.raises(HTTPException) as refused:
+        await _guard_existing_row(locked, _set_input("old"), "")
+    detail = refused.value.detail
+    assert refused.value.status_code == 423 and detail["lock_mode"] == "read_only"
+    assert [detail[f] for f in ("memory_id", "lock_reason", "locked_by")] == ["", "", ""]
+    assert detail["lock_until"] is None
+    assert not any(s in detail["message"] for s in ("freeze", "alice", "2099"))
+
+
+@pytest.mark.parametrize("authority", ["clickhouse", "postgres"])
+async def test_a_hidden_heads_own_value_meets_its_pin_unnamed(
+    hiding: list[tuple[str, tuple[str, ...]]], monkeypatch: pytest.MonkeyPatch, authority: str
+) -> None:
+    """Fails when a set of the value a pinned head the caller cannot read holds passes its
+    pin, or when the refusal, raised or answered to a dry run, names the head's id."""
+    from server.memory.app.write import _guard_existing_row
+
+    pinned, _sql = await _set_reads(monkeypatch, authority, _hidden_head(**_OWN, pinned=1))
+    unpinned = _set_input("old")
+    with pytest.raises(HTTPException) as refused:
+        await _guard_existing_row(pinned, unpinned, "")
+    detail = refused.value.detail
+    assert detail["code"] == "PINNED_CONFLICT" and unpinned.pinned is False
+    assert (detail["pinned_blocker_id"], detail["peer_ids"]) == ("", [])
+    restated, answer = await _guard_existing_row(pinned, _set_input("old", dry_run=True), "")
+    assert restated is False and answer is not None
+    assert (answer.conflict_verdict, answer.memory_id) == ("rejected", "")
 
 
 async def test_a_plain_scope_selects_no_label_column() -> None:

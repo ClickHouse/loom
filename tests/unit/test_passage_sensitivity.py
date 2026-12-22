@@ -149,7 +149,7 @@ async def test_a_long_value_chunk_holding_a_key_is_stored_without_a_vector(
         org="o", namespace="n", agent="a", user_id="u", memory_key="notes/release", value=value
     )
     written = await set_chunks.write_set_chunks(
-        write, memory_type="semantic", limit=100, ch=ch, embedder=emb
+        write, head={}, memory_type="semantic", limit=100, ch=ch, embedder=emb
     )
     rows = ch.inserts["loom.memory_chunks"]
     assert written == len(rows)
@@ -184,7 +184,9 @@ async def test_a_chunk_holding_only_part_of_a_key_is_stored_without_a_vector(
     write = SimpleNamespace(
         org="o", namespace="n", agent="a", user_id="u", memory_key="notes/export", value=value
     )
-    await set_chunks.write_set_chunks(write, memory_type="semantic", limit=100, ch=ch, embedder=emb)
+    await set_chunks.write_set_chunks(
+        write, head={}, memory_type="semantic", limit=100, ch=ch, embedder=emb
+    )
     rows = ch.inserts["loom.memory_chunks"]
     assert [r["embedding_dim"] for r in rows] == [0, 0, 0, 2]
     fragments = {key[i : i + 8] for i in range(len(key) - 7)}
@@ -214,7 +216,9 @@ async def test_a_chunk_that_starts_inside_a_word_and_reads_as_a_key_is_held(
     write = SimpleNamespace(
         org="o", namespace="n", agent="a", user_id="u", memory_key="notes/risk", value=value
     )
-    await set_chunks.write_set_chunks(write, memory_type="semantic", limit=100, ch=ch, embedder=emb)
+    await set_chunks.write_set_chunks(
+        write, head={}, memory_type="semantic", limit=100, ch=ch, embedder=emb
+    )
     rows = ch.inserts["loom.memory_chunks"]
     held = [r for r in rows if r["content"].startswith("sk-assessment")]
     assert len(held) == 1 and held[0]["embedding_dim"] == 0

@@ -187,7 +187,7 @@ async def test_memory_set_over_a_labelled_key_keeps_the_label_on_its_dependents(
     harness._wire_set(monkeypatch, ch, harness._BatchEmbedder())
     monkeypatch.setattr(settings, "memory_set_chunk_max_chunks", 48, raising=False)
     monkeypatch.setattr(set_chunks, "_head_still_embedded", served)
-    monkeypatch.setattr("server.memory.store.get_by_key", stored_head)
+    monkeypatch.setattr("server.memory.store.get_by_key_for_write", stored_head)
     await write_app.handle_memory_set(harness._input(harness._NOTE_5KB))
     (row,) = ch.rows_for("loom.memory")
     assert _labels(row) == LABEL
@@ -209,7 +209,7 @@ async def test_set_chunks_of_a_new_key_take_the_defaults(monkeypatch: pytest.Mon
     monkeypatch.setattr(set_chunks, "_head_still_embedded", served)
     ch = harness._CH()
     await set_chunks.write_set_chunks(
-        harness._input(harness._NOTE_5KB), ch=ch, embedder=harness._BatchEmbedder()
+        harness._input(harness._NOTE_5KB), head={}, ch=ch, embedder=harness._BatchEmbedder()
     )
     chunks = ch.rows_for("loom.memory_chunks")
     assert chunks and all(_dependent(c) == UNLABELLED for c in chunks)

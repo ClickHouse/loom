@@ -3136,7 +3136,7 @@ async def head_by_key(
             if named(value, wildcard=True):
                 args.append(value)
                 where += f" AND {column} = ${len(args)}"
-    where += " AND " + label_scope.pg_namespaces(label, args)
+    where += " AND " + label_scope.pg_namespaces(label, label_scope.binder(args))
     where += pg_scope_and(scope, args) + _live_sql(include_tombstoned, include_expired)
     row = await pg.fetchrow(
         _counted_pick(
@@ -4185,7 +4185,7 @@ async def live_heads(org: str, ids: Sequence[str], label: LabelScope | None) -> 
         if not storable:
             return []
         sql += " FROM loom.memory_current WHERE org = $1 AND " + label_scope.pg_namespaces(
-            replace(label, targets=storable), args
+            replace(label, targets=storable), label_scope.binder(args)
         )
     rows = await pg.fetch(
         sql + " AND memory_id = ANY($2::uuid[]) ORDER BY namespace, memory_id", *args

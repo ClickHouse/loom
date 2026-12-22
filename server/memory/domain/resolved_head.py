@@ -37,19 +37,15 @@ def assert_head_at(head: Any, version: int) -> None:
         raise PreconditionFailedError(ROW_CHANGED)
 
 
-def stale_hash_refusal(head: Any, current_sha256: str, *, readable: bool = True) -> HTTPException:
+def stale_hash_refusal(head: Any, current_sha256: str) -> HTTPException:
     """The 409 of a write whose `if_match_sha256` names other content than `head` holds.
 
     `head` is the key's live head as the write read it, None when the caller's read scope
     holds no live row of the key; `current_sha256` is the hash the write compared against.
     A refusal leaves no audit row, so it carries no hash of a head graded `high`: that
-    hash comes with the value, from a read by key. Nor of a head the caller's label scope
-    leaves out (`readable` False), which a read by key answers as missing.
+    hash comes with the value, from a read by key.
     """
-    if not readable:
-        current_sha256 = ""
-        message = "if_match_sha256 does not match current row"
-    elif head is not None and head.sensitivity == "high":
+    if head is not None and head.sensitivity == "high":
         current_sha256 = ""
         message = (
             "if_match_sha256 does not match current row; the row is graded high: "

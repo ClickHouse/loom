@@ -535,12 +535,20 @@ async def where_pg(
 ) -> str:
     """`pg_namespaces` of the current request's `scope(org, targets)`, each value appended
     to `args` and named by its `$n`."""
+    return pg_namespaces(
+        await scope(org, targets), binder(args), column=column, row=row, alias=alias
+    )
+
+
+def binder(args: list[Any]) -> Callable[[Any], str]:
+    """The `bind` of `pg_namespaces` for a statement whose values are `args`: it appends
+    each value and names it by its `$n`."""
 
     def bind(value: Any) -> str:
         args.append(value)
         return f"${len(args)}"
 
-    return pg_namespaces(await scope(org, targets), bind, column=column, row=row, alias=alias)
+    return bind
 
 
 # --- Content tables that carry no label column, each with its reason ---------------------

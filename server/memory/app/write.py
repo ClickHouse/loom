@@ -101,7 +101,15 @@ def served_sha256(row: Any) -> str:
     return "" if row is None else served_content_sha256(row.value)
 
 
-def _guard_existing_row(
+async def _hidden(head: Any, input: MemorySetInput) -> bool:
+    """Whether the caller's label scope leaves out `head`, the key's head as a write read
+    it whatever its caller may read: a read by key answers such a head as missing."""
+    return head is not None and not label_scope.admits(
+        head, await label_scope.scope(input.org, [input.namespace])
+    )
+
+
+async def _guard_existing_row(
     existing: Any, input: MemorySetInput, retyped_from: str
 ) -> tuple[bool, MemorySetOutput | None]:
     """What the live row under this key permits a memory.set to do.
@@ -113,22 +121,27 @@ def _guard_existing_row(
     also to the same key the peer search excludes. memory.update (keeps the pin) and
     memory.set with pinned=true (re-pins) are the explicit ways to change a pinned value.
     A dry run answers the refusal as a verdict instead of raising.
+
+    A row the caller's label scope leaves out restates nothing, so a value that passes its
+    lock or pin confirms none of its content: its lock refuses every value and its pin every
+    write that does not pin, and neither refusal names its id or its lock's details.
     """
     assert_own_row(existing, op="memory.set")  # a code-namespace member's own rows
     if existing is None:
         return False, None
+    hidden = await _hidden(existing, input)
     existing_sha = getattr(existing, "content_sha256", "") or served_sha256(existing)
-    restated = _content_sha256(input.value) == existing_sha
+    restated = not hidden and _content_sha256(input.value) == existing_sha
     if not restated:
-        _lock.assert_unlocked(existing, "value", op="memory.set")
+        _lock.assert_unlocked(existing, "value", op="memory.set", hidden=hidden)
     if input.clear_expiry or input.ttl_seconds is not None:
-        _lock.assert_unlocked(existing, "expire", op="memory.set")
+        _lock.assert_unlocked(existing, "expire", op="memory.set", hidden=hidden)
     if not getattr(existing, "pinned", False) or input.pinned:
         return restated, None
     if restated:
         input.pinned = True
         return restated, None
-    blocker = str(getattr(existing, "memory_id", "") or "")
+    blocker = "" if hidden else str(getattr(existing, "memory_id", "") or "")
     if input.dry_run:
         return restated, _pinned_dry_run_output(input, blocker, retyped_from)
     raise HTTPException(
@@ -141,7 +154,7 @@ def _guard_existing_row(
                 "or memory.set with pinned=true (re-pins), or store the new fact under its own key."
             ),
             "pinned_blocker_id": blocker,
-            "peer_ids": [blocker],
+            "peer_ids": [blocker] if blocker else [],
             "memory_key": input.memory_key,
         },
     )
@@ -510,7 +523,8 @@ async def _set_check_if_match(w: _SetWrite) -> None:
     commit holds the write to (`commit_set_rows`); on ClickHouse it re-reads strongly under
     the key lock. Absence uses the head the guards checked, keeping an expired physical row
     for exact commit admission. A live head the caller's label scope leaves out meets no
-    precondition, since the write would go above it, and its refusal names no hash.
+    precondition, since the write would go above it: it is refused with the answer a key
+    that holds no row gives a hash.
     """
     input, existing = w.input, w.existing
     if not input.if_match_sha256:
@@ -538,10 +552,8 @@ async def _set_check_if_match(w: _SetWrite) -> None:
             strong=True,
             scope=request_scope(),
         )
-    if existing is not None and not label_scope.admits(
-        existing, await label_scope.scope(input.org, [input.namespace])
-    ):
-        raise stale_hash_refusal(existing, "", readable=False)
+    if await _hidden(existing, input):
+        raise stale_hash_refusal(None, "")
     current_sha = served_sha256(existing)
     if current_sha != input.if_match_sha256:
         raise stale_hash_refusal(existing, current_sha)
@@ -802,7 +814,7 @@ async def _memory_set_once(input: MemorySetInput, *, embedder: Any = None) -> Me
 
     # Same key, same bytes → a reinforcement. A lock or a pin refuses a changed value before
     # anything is embedded.
-    _restated, _pin_refusal = _guard_existing_row(existing, input, retyped_from)
+    _restated, _pin_refusal = await _guard_existing_row(existing, input, retyped_from)
     if _pin_refusal is not None:
         _pin_refusal.advisories = [*_pin_refusal.advisories, *advice]
         return _pin_refusal
