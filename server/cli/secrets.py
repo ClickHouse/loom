@@ -366,6 +366,13 @@ async def _reseal_pg_table(
                     changes.append((*key, new, str(row[column])))
             if changes and not dry_run:
                 await conn.executemany(update, changes)
+                if table == "loom.code_repos":
+                    # A process reads a registry row again only once its org is marked,
+                    # and until then registers a branch with the token it read before.
+                    from server.core import pg_code_repos
+
+                    for org in sorted({change[0] for change in changes}):
+                        await pg_code_repos.mark(conn, org)
         count += len(changes)
         if len(rows) < _PG_BATCH:
             return count, unopened
