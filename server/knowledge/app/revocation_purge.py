@@ -841,19 +841,18 @@ async def _delete_receipts(entry: Revocation, stop_at: float) -> Revocation | No
             if len(page) < limit:
                 break
         async with _receipts_path(entry.org, home, source):
-            await receipts.delete_for_source(entry.org, home, entry.source_id, mark=_marker(entry))
+            await receipts.delete_for_source(
+                entry.org,
+                home,
+                entry.source_id,
+                mark=receipt_markers.revoked(entry.source_id, entry.learned_at),
+            )
         entry = dataclasses.replace(
             entry, receipts_walked=entry.receipts_walked + 1, receipts_after=""
         )
     if (entry.receipts_walked, entry.receipts_after) == start:
         return entry
     return await _write_entry(entry)
-
-
-def _marker(entry: Revocation) -> receipt_markers.Revoked:
-    """The audit chain's markers of the entry's receipt deletes: `revoked`, under the
-    source's id and the time the revocation was learned, which its audit row names."""
-    return receipt_markers.revoked(entry.source_id, entry.learned_at)
 
 
 async def _delete_at(
@@ -869,8 +868,10 @@ async def _delete_at(
     mirror's `#<source id>`, so the recalled documents' receipts there go too, but at an
     address where the registry holds a document of its own (`_answered_alone`): such a
     receipt cannot say which of the two it read. `source` names the source on each
-    governance record; each delete writes the entry's markers first (`_marker`)."""
-    org, registry, mark = entry.org, entry.namespace, _marker(entry)
+    governance record; each delete first writes the audit chain's `revoked` markers, under
+    the source's id and the time the revocation was learned, which its audit row names."""
+    org, registry = entry.org, entry.namespace
+    mark = receipt_markers.revoked(entry.source_id, entry.learned_at)
     async with _receipts_path(org, home, source, [h for h, _ in page]):
         await receipts.delete_for_addresses(org, home, [u for _, u in page], mark=mark)
     if home == registry:

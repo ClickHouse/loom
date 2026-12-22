@@ -104,7 +104,7 @@ ORG_LESS: dict[str, tuple[OrgLessClass, str]] = {
     "loom.audit_checkpoints": ("deployment", "hash-chain checkpoints over the audit log."),
     "loom.audit_removal_markers": (
         "deployment",
-        "the audit chain's removal markers: stream, record time and hash, reason, erasure id.",
+        "the audit chain's removal markers: stream, record time and hash, reason, removal id.",
     ),
     "loom.authority_copy": ("deployment", "whether a pre-copy of the authority exists."),
     "loom.blacklist_version": ("deployment", "the blacklist cache's version counter."),

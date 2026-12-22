@@ -1047,7 +1047,8 @@ def _init_audit_chain_instruments(meter: Any) -> None:
     )
     _audit_receipts_sealed = meter.create_counter(
         name="loom.audit.receipts_sealed",
-        description="Read receipts the audit checkpoint chain sealed, erased ones included",
+        description="Read receipts the audit checkpoint chain sealed, erased and revoked ones "
+        "included",
         unit="1",
     )
 

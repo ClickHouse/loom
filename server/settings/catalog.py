@@ -8489,8 +8489,9 @@ def retention_cache_cap_s() -> int:
 
 def receipt_retention_cap_days() -> int:
     """The longest read receipts can be kept: the upper bound of
-    `retention_read_receipts_days`, whatever its value now. An erased marker of the audit
-    chain outlives it, so a retention raised after an erasure still finds the marker."""
+    `retention_read_receipts_days`, whatever its value now. A removal marker of the audit
+    chain outlives it, so a retention raised after an erasure or a revocation purge still
+    finds the marker."""
     return _upper_bound(StorageSettings, "retention_read_receipts_days")
 
 

@@ -1,7 +1,7 @@
 """`loom compliance verify-chain`: check the audit checkpoint chain with database access.
 
 For every checkpoint of the range it recounts both streams as the audit verifier does
-(the audit rows, and the read receipts with their erased markers), checks the note under
+(the audit rows, and the read receipts with their removal markers), checks the note under
 the audit key's history and the links between checkpoints, of `checkpoint_hash` and of
 the receipt chain, and recomputes each audit row's hash, which a rewrite that kept its
 stored hash would otherwise pass. The first checkpoint after the range must follow the

@@ -1384,7 +1384,7 @@ NO_MEMORY_CONTENT: dict[str, str] = {
     "loom.audit_checkpoints": "hash-chain checkpoints over the audit log; digests only.",
     "loom.audit_removal_markers": (
         "removal markers of the audit chain: stream, record time, record hash, reason, "
-        "erasure id; no org, person or content."
+        "removal id; no org, person or content."
     ),
     "loom.blacklist_version": "singleton version counter for the blacklist cache.",
     "loom.acl_versions": (

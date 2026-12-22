@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import ast
 import asyncio
-import inspect
 from dataclasses import replace
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -53,37 +52,165 @@ def test_the_receipt_tables_are_named_alike_everywhere() -> None:
     assert chain.MARKERS == "loom.audit_removal_markers"
 
 
-def _calls(fn: Any) -> set[str]:
-    tree = ast.parse(inspect.getsource(fn).lstrip())
-    return {
-        getattr(n.func, "attr", getattr(n.func, "id", ""))
-        for n in ast.walk(tree)
-        if isinstance(n, ast.Call)
-    }
+ROOT = Path(__file__).resolve().parents[2]
+STORE = read_receipts.__name__
+# What deletes rows: a statement, or the erasure's delete helpers.
+DELETES = frozenset(
+    {"delete_scoped", "count_then_mutate", "run_lightweight_delete", "run_mutation"}
+)
+# What writes the markers: the erasure's writer, or the writer a store delete takes.
+MARKERS = frozenset({"mark", "mark_erased"})
+# The sites that delete receipts and name no marker writer, each with what marks for it.
+MARKED_SITES = {
+    "server.erasure.store.mutations.count_then_mutate": (
+        "an erasure step's delete, which runs the step's `before_mutation`: "
+        "`mark_erased` for a receipt table (`steps_ledgers._delete_receipts`)"
+    ),
+}
 
 
-def test_every_receipt_delete_goes_through_the_marking_helper() -> None:
-    """No step deletes a receipt but through `_delete_receipts`, which marks first; the
-    org deletion marks its receipt tables itself, and each delete of the memory store's
-    receipt module runs the marker writer it takes before its statement."""
-    source = Path(ledger_steps.__file__).read_text()
-    deleters = [
-        n.name
-        for n in ast.parse(source).body
-        if isinstance(n, ast.AsyncFunctionDef) and n.name != "_delete_receipts"
+def _receipt_deletes(source: str, module: str) -> dict[str, bool]:
+    """Each function of `module` that names a receipt table and deletes, by its dotted
+    name, and whether it names a marker writer. A receipt table is named by a
+    `loom.read_receipts*` literal, `RECEIPT_TABLES`, the receipt store's `TABLE` or
+    `PRIVATE_TABLE` (through any alias), or a module constant built from one of them."""
+    tree = ast.parse(source)
+    stores: set[str] = set()
+    tables = {"TABLE", "PRIVATE_TABLE"} if module == STORE else set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and node.module:
+            for alias in node.names:
+                if f"{node.module}.{alias.name}" == STORE:
+                    stores.add(alias.asname or alias.name)
+                elif node.module == STORE and alias.name in ("TABLE", "PRIVATE_TABLE"):
+                    tables.add(alias.asname or alias.name)
+        elif isinstance(node, ast.Import):
+            stores |= {a.asname for a in node.names if a.name == STORE and a.asname}
+
+    def names_receipts(node: ast.AST) -> bool:
+        for n in ast.walk(node):
+            if isinstance(n, ast.Constant) and "loom.read_receipts" in str(n.value):
+                return True
+            if isinstance(n, ast.Name) and (n.id == "RECEIPT_TABLES" or n.id in tables):
+                return True
+            if isinstance(n, ast.Attribute) and (
+                n.attr == "RECEIPT_TABLES"
+                or (
+                    n.attr in ("TABLE", "PRIVATE_TABLE")
+                    and isinstance(n.value, ast.Name)
+                    and n.value.id in stores
+                )
+            ):
+                return True
+        return False
+
+    grew = True
+    while grew:
+        grew = False
+        for st in tree.body:
+            if (
+                isinstance(st, (ast.Assign, ast.AnnAssign))
+                and st.value
+                and names_receipts(st.value)
+            ):
+                targets = st.targets if isinstance(st, ast.Assign) else [st.target]
+                for t in targets:
+                    if isinstance(t, ast.Name) and t.id not in tables:
+                        tables.add(t.id)
+                        grew = True
+    fns = [
+        (f"{module}.{n.name}", n)
+        for n in tree.body
+        if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
+    ] + [
+        (f"{module}.{c.name}.{n.name}", n)
+        for c in tree.body
+        if isinstance(c, ast.ClassDef)
+        for n in c.body
+        if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
     ]
-    for name in deleters:
-        fn = getattr(ledger_steps, name)
-        calls = _calls(fn)
-        body = inspect.getsource(fn)
-        reads_receipts = "RECEIPT_TABLES" in body or "read_receipts" in body
-        deletes = {"delete_scoped", "count_then_mutate", "run_lightweight_delete", "run_mutation"}
-        if reads_receipts and calls & deletes:
-            raise AssertionError(f"{name} deletes receipts without marking them")
-    marking = inspect.getsource(ledger_steps._delete_receipts)
-    assert "delete_scoped" in _calls(ledger_steps._delete_receipts)
-    assert "removal_markers.mark_erased" in marking
-    assert "mark_erased" in _calls(org_scope.delete_orgs)
+    found: dict[str, bool] = {}
+    for name, fn in fns:
+        nodes = list(ast.walk(fn))
+        called = {
+            getattr(n.func, "attr", getattr(n.func, "id", ""))
+            for n in nodes
+            if isinstance(n, ast.Call)
+        }
+        statement = any(
+            isinstance(n, ast.Constant)
+            and ("DELETE FROM" in str(n.value) or "DELETE WHERE" in str(n.value))
+            for n in nodes
+        )
+        if names_receipts(fn) and (statement or called & DELETES):
+            found[name] = any(
+                getattr(n, "attr", getattr(n, "id", None)) in MARKERS
+                for n in nodes
+                if isinstance(n, (ast.Name, ast.Attribute))
+            )
+    return found
+
+
+def test_every_receipt_delete_names_a_marker_writer() -> None:
+    """Every function of `server/` that names a receipt table and deletes names a marker
+    writer (`mark_erased`, or the `mark` a store delete takes) or is a site `MARKED_SITES`
+    names, so a new or changed receipt delete cannot skip the markers."""
+    found: dict[str, bool] = {}
+    for path in sorted((ROOT / "server").rglob("*.py")):
+        module = ".".join(path.relative_to(ROOT).with_suffix("").parts)
+        found |= _receipt_deletes(path.read_text(), module)
+    assert {name for name, marks in found.items() if not marks} == set(MARKED_SITES)
+    assert {
+        "server.erasure.store.steps_ledgers._delete_receipts",
+        "server.erasure.store.org_scope.delete_orgs",
+        f"{STORE}.delete_for_source",
+        f"{STORE}.delete_for_addresses",
+    } <= {name for name, marks in found.items() if marks}
+
+
+@pytest.mark.parametrize(
+    ("module", "source", "site"),
+    [
+        # the purge's receipt delete before it took a marker writer
+        (
+            STORE,
+            "TABLE = 'loom.read_receipts'\n"
+            "PRIVATE_TABLE = 'loom.read_receipts_private'\n"
+            "async def delete_for_source(org, namespace, source_id, *, ch=None):\n"
+            "    for table in (TABLE, PRIVATE_TABLE):\n"
+            "        await ch.execute(\n"
+            "            f'DELETE FROM {table} WHERE org = {{org:String}}'\n"
+            "            ' AND source_id = {source_id:String}', {})\n",
+            "delete_for_source",
+        ),
+        (
+            "server.knowledge.app.purge",
+            "from server.memory.store import read_receipts as store\n"
+            "async def purge(ch):\n"
+            "    await ch.execute(f'DELETE FROM {store.PRIVATE_TABLE} WHERE org = 1')\n",
+            "purge",
+        ),
+        (
+            "server.erasure.store.steps",
+            "from server.insights.domain.audit_chain import RECEIPT_TABLES\n"
+            "_TABLES = (*RECEIPT_TABLES, 'loom.memory')\n"
+            "class Step:\n"
+            "    async def run(self, ch):\n"
+            "        for table in _TABLES:\n"
+            "            await run_mutation(table, 'org = 1', ch=ch)\n",
+            "Step.run",
+        ),
+    ],
+)
+def test_the_scan_finds_a_receipt_delete_with_no_marker(
+    module: str, source: str, site: str
+) -> None:
+    assert _receipt_deletes(source, module) == {f"{module}.{site}": False}
+
+
+def test_a_store_receipt_delete_runs_the_marker_writer_it_requires_first() -> None:
+    """Each delete of the receipt store requires a marker writer and runs it before its
+    statement, so the purge cannot delete a receipt unmarked."""
     store = Path(read_receipts.__file__).read_text()
     deletes = [
         n
@@ -92,7 +219,6 @@ def test_every_receipt_delete_goes_through_the_marking_helper() -> None:
     ]
     assert {n.name for n in deletes} == {"delete_for_source", "delete_for_addresses"}
     for fn in deletes:
-        # `mark` is required, and runs before the statement that deletes
         names = [a.arg for a in fn.args.kwonlyargs]
         assert "mark" in names and fn.args.kw_defaults[names.index("mark")] is None, fn.name
         body = ast.unparse(fn)
