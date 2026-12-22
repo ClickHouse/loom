@@ -486,10 +486,10 @@ async def audience(
     op: Operation, auth: AuthInfo | None, payload: Any, header: str | None, *, transport: str
 ) -> reach.Reach:
     """The call's reach (`reach.resolve`): the audience its `audience` field, `header`
-    (HTTP's `X-Loom-Audience`; MCP reads the field alone) or its token's claim names, for
-    an op that answers content; the caller alone for any other op, which names the field
-    in `ignored_args`. A refusal is raised for the transport to answer and ledger, a
-    token's `audience_bound` and a bot's missing audience (`AudienceRequiredError`)
+    (HTTP's `X-Loom-Audience`; MCP reads the field alone) or its token's claim names,
+    for an op that answers content; the caller alone for any other op, which names the
+    field in `ignored_args`. A refusal is raised for the transport to answer and ledger,
+    a token's `audience_bound` and a bot's missing audience (`AudienceRequiredError`)
     counted in `loom.auth.refusals` too. A token that may not act in the call's org, and
     a grants-only bot calling an op the gate refuses it whatever the call names
     (`bot_flags.refuses_op`), read for themselves: `authorize` refuses them next, and no
@@ -498,8 +498,8 @@ async def audience(
     an audience that narrows the read, is refused `audience_user_rows` before its
     audience is looked up, for the same reason, unless the audience is
     `user:<the person it reads as>`, spelled as the request names that person
-    (`reach.resolve`); as
-    `read_scope`'s, that refusal is not counted in `loom.auth.refusals`."""
+    (`reach.resolve`); as `read_scope`'s, that refusal is not counted in
+    `loom.auth.refusals`."""
     from server.auth.authz import may_act_in_org
     from server.identity.domain.read_scope import pinned_user
     from server.operations.content import returns_content

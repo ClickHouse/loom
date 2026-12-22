@@ -280,20 +280,19 @@ async def resolve(
     an op that answers no content names its `audience` field in `ignored_args`.
     `pinned`: the token reads one user's rows (`read_user_id`), which a content read
     never serves under an audience that narrows it (`gates.read_scope`). Raises, before
-    anything is read for the request:
-    400 `audience_conflict` when the field and the header name different audiences, 403
-    `audience_bound` when the token's `aud_principal` names another, 403
-    `audience_user_rows` for a pinned token under any audience but
-    `user:<the person it reads as>`, spelled as the request names that person
-    (`_names_the_caller`), so
-    under every audience for one that reads as no person, decided with no lookup, so the
-    answer is the same whether whom it names exists, and 422
-    `audience_unresolved` for an audience that names nothing, no group of the org with a
-    member, no person of the org, or one whose membership cannot be read (the same words
-    as the absent case of its kind, so a client never retries into a read). Each is
-    counted in `loom.read.audience`. A bot registered to require an audience whose
-    request names none by field, header or claim is refused 400 `audience_required`
-    (`AudienceRequiredError`), which the caller counts in `loom.auth.refusals`."""
+    anything is read for the request: 400 `audience_conflict` when the field and the
+    header name different audiences, 403 `audience_bound` when the token's
+    `aud_principal` names another, 403 `audience_user_rows` for a pinned token under any
+    audience but `user:<the person it reads as>`, spelled as the request names that
+    person (`_names_the_caller`), so under every audience for one that reads as no
+    person, decided with no lookup, so the answer is the same whether whom it names
+    exists, and 422 `audience_unresolved` for an audience that names nothing, no group
+    of the org with a member, no person of the org, or one whose membership cannot be
+    read (the same words as the absent case of its kind, so a client never retries into
+    a read). Each is counted in `loom.read.audience`. A bot registered to require an
+    audience whose request names none by field, header or claim is refused 400
+    `audience_required` (`AudienceRequiredError`), which the caller counts in
+    `loom.auth.refusals`."""
     base = for_token(auth, org)
     if not content:
         return base
@@ -342,10 +341,10 @@ def _reads_as_a_person(base: Reach) -> bool:
 def _names_the_caller(base: Reach, audience: Audience) -> bool:
     """Whether `audience` names the person `base` reads as, spelled as the request names
     that person (`person`: the token's subject, or the subject `X-Loom-On-Behalf-Of`
-    names), decided with no lookup.
-    None does unless the reach reads as a person (`_reads_as_a_person`). Another spelling
-    of the same person (an address of a handle, or the reverse), which only the directory
-    could tell, counts as another person, so it is refused: fail closed."""
+    names), decided with no lookup. None does unless the reach reads as a person
+    (`_reads_as_a_person`). Another spelling of the same person (an address of a handle,
+    or the reverse), which only the directory could tell, counts as another person, so
+    it is refused: fail closed."""
     return (
         audience.kind == "user"
         and _reads_as_a_person(base)

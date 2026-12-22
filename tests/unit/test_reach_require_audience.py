@@ -154,13 +154,18 @@ def test_a_grants_only_bot_is_refused_as_grants_only_before_its_missing_audience
         assert _audience("search.query", flags=flags, **named).audience is reach.SELF
     assert refusals == [] and members == []
 
+    from server.auth import authz
+
     caller = principal("viewer", bot_flags=flags)
+    op = OPERATIONS_BY_NAME["search.query"]
     target = gates.Target(
         org=ORG, namespace="team", named_namespace="team", register_namespace="team"
     )
     with pytest.raises(PermissionError) as refused:
-        gates.bot_flags_gate(OPERATIONS_BY_NAME["search.query"], caller, target, transport="http")
-    assert not isinstance(refused.value, AudienceRequestError)
+        gates.bot_flags_gate(op, caller, target, transport="http")
+    assert str(refused.value) == authz.missing_namespace_message(
+        caller, op.required_role, ORG, "team"
+    )
     assert refusals == ["grants_only_read http op"]
 
 

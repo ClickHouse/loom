@@ -66,17 +66,16 @@ async def knowledge_download(
     original hid (`X-Loom-Hidden-Omitted: <n>` when any were left out) and a 403
     `include_hidden_person_only` for an original that holds hidden text.
 
-    An audience (the `X-Loom-Audience` header or the token's `aud_principal`) narrows the
-    download as it does a content op: a namespace the audience does not read answers as
-    one the caller cannot read, a document mirrored under one person's access as no
+    An audience (the `X-Loom-Audience` header or the token's `aud_principal`) narrows
+    the download as it does a content op: a namespace the audience does not read answers
+    as one the caller cannot read, a document mirrored under one person's access as no
     document, and a served download echoes the audience in `X-Loom-Audience`. A
     document's end user records who wrote it, as on `knowledge.get`, and cuts nothing. A
-    token pinned to one user's rows is served only under `user:<the person it reads as>`,
-    spelled as the request names that person (the token's subject, or
-    `X-Loom-On-Behalf-Of`), and refused 403 `audience_user_rows` under any other, as
-    on `knowledge.get`; one that reads as no person (an end user's, a service account's
-    pinned with `--read-user-id`, a caller acting for a person by attribution) is refused
-    under every audience.
+    token pinned to one user's rows is refused 403 `audience_user_rows` under any
+    audience but `user:<the person it reads as>`, spelled as the request names that
+    person (the token's subject, or `X-Loom-On-Behalf-Of`), and one that reads as no
+    person (an end user's, a service account's pinned with `--read-user-id`, a caller
+    acting for a person by attribution) under every audience, as on every content read.
     """
     # The HTTP transport's rule: a present bearer is verified whether or not
     # the deployment requires one; a missing one is a 401 only when auth is on.
@@ -176,11 +175,10 @@ async def _reach(request: Request, auth: AuthInfo | None, org: str) -> reach.Rea
     """The download's reach: the audience the `X-Loom-Audience` header or the token's
     claim names. A token pinned to one user's rows is served only under
     `user:<the person it reads as>`, spelled as the request names that person, and one
-    that reads as no
-    person under no audience, as on every content read: any other is refused
-    `audience_user_rows` before it is looked up (`reach.resolve`). An `audience_bound`
-    refusal, and a bot's missing audience (`audience_required`), are counted in
-    `loom.auth.refusals`, as the op endpoint counts them."""
+    that reads as no person under no audience, as on every content read: any other is
+    refused `audience_user_rows` before it is looked up (`reach.resolve`). An
+    `audience_bound` refusal, and a bot's missing audience (`audience_required`), are
+    counted in `loom.auth.refusals`, as the op endpoint counts them."""
     header = request.headers.get(reach.AUDIENCE_HEADER)
     try:
         return await reach.resolve(
