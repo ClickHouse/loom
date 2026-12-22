@@ -17348,6 +17348,7 @@
                 "confirm",
                 "delete_naming_decisions",
                 "keep_title",
+                "leave_mirror",
                 "no_retitle_later",
                 "reference",
                 "requester",
@@ -17436,6 +17437,21 @@
                "required": false,
                "help": "keep this title that names the person, as a title line ends (repeatable)",
                "metavar": "NS/ADDRESS"
+              },
+              {
+               "option_strings": [
+                "--leave-mirror"
+               ],
+               "dest": "leave_mirror",
+               "action": "_AppendAction",
+               "default": [],
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "leave the copies in this mirror, as a mirror line names it (repeatable)",
+               "metavar": "CODE"
               },
               {
                "option_strings": [
@@ -28338,7 +28354,7 @@
         "search": {
          "prog": "loom docs search",
          "usage": null,
-         "description": "`loom docs search`: the passages of the stored documents that answer a query, best\nfirst, with the stored session.\n\n  loom docs search QUERY [--top-k N] [--tag T ... | --all-tags T ...] [--since DATE]\n      [--until DATE] [--folder PREFIX ...] [--exact TEXT] [--order relevance|recent]\n      [--cursor C] [--reply-chars N] [--page HANDLE] [--explain] [--namespace NS]\n      [--org O] [--server URL] [--profile P] [--json] [name=value ...]\n\n  loom docs search 'token validation'\n  loom docs search 'token validation' --all-tags adr --all-tags security --since 2026-12-01\n  loom docs search 'rollback' --folder runbooks/ --exact ERR_42\n  loom docs search 'release notes' --order recent\n  loom docs search 'release notes' --order recent --cursor <the cursor the page before printed>\n  loom docs search 'token validation' --top-k 20 --reply-chars 4000\n  loom docs search 'token validation' --reply-chars 4000 --page <the page the answer printed>\n  loom docs search 'token validation' brute_force=true --explain\n\nA hit is a block of lines. The first is the document's address, its date (the source's\ndate, else the time Loom wrote it) and its title, joined by tabs. The second, when the\nhit has any of them, is the section, the revision and the lines, pages, rows or key the\npassage sits at, the source the copy came from and the source's link. A passage of a\nmeeting or chat adds a line of who speaks in it, where its first cited turn starts in the\nrecording and when, in UTC. Then, indented, the first lines of the passage. `--explain`\nadds a line of the hit's scores. An address of another namespace is\n`knowledge:<namespace>/<source_uri>`, which `loom docs cat` reads.\n\nAfter the hits, `ranked by:` names what ranked them: a namespace's vector index or the\nexact scan (brute force) with why an indexed namespace was scanned, what ranked the\nwords, and the reranker. `brute_force=true` ranks by the exact scan where a namespace has\nan index. A page ordered by date ends with `more: --cursor <cursor>` when another follows.\nAn answer cut to `--reply-chars` ends with `more: --page <handle>`: the same search with\nthat `--page` prints the passages it left out, in their order, each read again under your\naccess now.\n\nEvery other field of the operation is a `name=value` token after the query, such as\n`match=all`, `search_mode=lexical`, `rerank=none`, `formats=sql formats=toml` or\n`known_as_of=<time>`; `loom call knowledge.search --help` lists them. A field a flag\nsets is given once, by the flag. A day (`YYYY-MM-DD`) is read in UTC: `--since` from its\nfirst second, `--until` to its last. By default the search also reads your other\nnamespaces: `namespace_scope=this` keeps to `--namespace` and, for a collection, the\ncollections inside it, and `namespaces=<ns>` names the others to read. `loom docs grep`\nmatches a pattern line by line and ranks nothing.\n\nExit 0 when a passage was printed, 1 when none matched, 2 when the search could not run:\na usage error, a field given twice, a refusal of the server, a server out of reach, or a\nfield the server does not support, in which case nothing is printed.\n",
+         "description": "`loom docs search`: the passages of the stored documents that answer a query, best\nfirst, with the stored session.\n\n  loom docs search QUERY [--top-k N] [--tag T ... | --all-tags T ...] [--since DATE]\n      [--until DATE] [--folder PREFIX ...] [--exact TEXT] [--order relevance|recent]\n      [--machine-authored demote|include|exclude] [--cursor C] [--reply-chars N]\n      [--page HANDLE] [--explain] [--namespace NS] [--org O] [--server URL] [--profile P]\n      [--json] [name=value ...]\n\n  loom docs search 'token validation'\n  loom docs search 'token validation' --all-tags adr --all-tags security --since 2026-12-01\n  loom docs search 'rollback' --folder runbooks/ --exact ERR_42\n  loom docs search 'release notes' --order recent\n  loom docs search 'release notes' --order recent --cursor <the cursor the page before printed>\n  loom docs search 'token validation' --top-k 20 --reply-chars 4000\n  loom docs search 'token validation' --reply-chars 4000 --page <the page the answer printed>\n  loom docs search 'refund policy' --machine-authored exclude\n  loom docs search 'token validation' brute_force=true --explain\n\nA hit is a block of lines. The first is the document's address, its date (the source's\ndate, else the time Loom wrote it) and its title, joined by tabs. The second, when the\nhit has any of them, is the section, the revision and the lines, pages, rows or key the\npassage sits at, the source the copy came from and the source's link. A passage of a\nmeeting or chat adds a line of who speaks in it, where its first cited turn starts in the\nrecording and when, in UTC. Then, indented, the first lines of the passage. `--explain`\nadds a line of the hit's scores. An address of another namespace is\n`knowledge:<namespace>/<source_uri>`, which `loom docs cat` reads.\n\nAfter the hits, `ranked by:` names what ranked them: a namespace's vector index or the\nexact scan (brute force) with why an indexed namespace was scanned, what ranked the\nwords, and the reranker. `brute_force=true` ranks by the exact scan where a namespace has\nan index. A page ordered by date ends with `more: --cursor <cursor>` when another follows.\nAn answer cut to `--reply-chars` ends with `more: --page <handle>`: the same search with\nthat `--page` prints the passages it left out, in their order, each read again under your\naccess now.\n`--machine-authored` places the passages bots and agents wrote: `demote` (the server's\ndefault) after the rest, `include` where they rank, `exclude` not at all.\n\nEvery other field of the operation is a `name=value` token after the query, such as\n`match=all`, `search_mode=lexical`, `rerank=none`, `formats=sql formats=toml` or\n`known_as_of=<time>`; `loom call knowledge.search --help` lists them. A field a flag\nsets is given once, by the flag. A day (`YYYY-MM-DD`) is read in UTC: `--since` from its\nfirst second, `--until` to its last. By default the search also reads your other\nnamespaces: `namespace_scope=this` keeps to `--namespace` and, for a collection, the\ncollections inside it, and `namespaces=<ns>` names the others to read. `loom docs grep`\nmatches a pattern line by line and ranks nothing.\n\nExit 0 when a passage was printed, 1 when none matched, 2 when the search could not run:\na usage error, a field given twice, a refusal of the server, a server out of reach, or a\nfield the server does not support, in which case nothing is printed.\n",
          "epilog": null,
          "formatter_class": "argparse:RawDescriptionHelpFormatter",
          "add_help": true,
@@ -28372,6 +28388,7 @@
             "folder",
             "exact",
             "order",
+            "machine_authored",
             "cursor",
             "reply_chars",
             "page",
@@ -28614,6 +28631,25 @@
            "type": null,
            "required": false,
            "help": "recent: the documents that hold a word of the query, newest first, one passage a document",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--machine-authored"
+           ],
+           "dest": "machine_authored",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": [
+            "demote",
+            "include",
+            "exclude"
+           ],
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "the passages bots and agents wrote: after the rest (demote, the default), where they rank (include) or left out (exclude)",
            "metavar": null
           },
           {
@@ -48865,7 +48901,7 @@
        "choices_help": [
         {
          "dest": "extract",
-         "help": "Mine one knowledge document into decision records: the model reads the document whole (or in windows of whole sections past LOOM_MEMORY_DECISION_EXTRACT_WINDOW_CHARS; a heading over only an image and its caption is not sent), again when its reply holds no decision, and writes each decision's outcome, reasons and rejected options in its own words, each claim citing quotes of the text. A claim none of whose quotes is in the text is left out, and a decision whose outcome quote is missing or only in a recap, summary or background section is dropped; a second call, the support check, keeps only the claims their quotes state and reads the extractor's stored rows against the text. Kept decisions are written through decision.record as agent loom-decisions. A re-run revises or retires the extractor's own rows the text no longer states and tags a pinned or attested row source-changed instead: pinning or attesting freezes a row against re-extraction. Dry run by default (still calls the model); --apply writes. Exits 1 when it could not run on the document (no document, no chunks, no usable model, model calls held for the org, which stops the run with nothing more written and nothing retired, an unknown --repo or a namespace it may not use, --into without --repo or source on another repository's namespace, a --repo with no remote to tag rows with, the dashboard's repositories unread, its own rows unreadable, left in another namespace or linked to another repository, or in a dry run without their lineage edge yet, no window read), 2 when a write, or a read it needed (a window or its support check included), was refused or failed (a row changed since the run read it is reported, not counted).",
+         "help": "Mine one knowledge document into decision records: the model reads the document whole (or in windows of whole sections past LOOM_MEMORY_DECISION_EXTRACT_WINDOW_CHARS; a heading over only an image and its caption is not sent), again when its reply holds no decision, and writes each decision's outcome, reasons and rejected options in its own words, each claim citing quotes of the text. A claim none of whose quotes is in the text is left out, and a decision whose outcome quote is missing or only in a recap, summary or background section is dropped; a second call, the support check, keeps only the claims their quotes state and reads the extractor's stored rows against the text. Kept decisions are written through decision.record as agent loom-decisions. A re-run revises or retires the extractor's own rows the text no longer states and tags a pinned or attested row source-changed instead: pinning or attesting freezes a row against re-extraction. Dry run by default (still calls the model); --apply writes. Exits 1 when it could not run on the document (no document, a copy of a rolling source, whose copies are derived again within a window, no chunks, no usable model, model calls held for the org, which stops the run with nothing more written and nothing retired, an unknown --repo or a namespace it may not use, --into without --repo or source on another repository's namespace, a --repo with no remote to tag rows with, the dashboard's repositories unread, its own rows unreadable, left in another namespace or linked to another repository, or in a dry run without their lineage edge yet, no window read), 2 when a write, or a read it needed (a window or its support check included), was refused or failed (a row changed since the run read it is reported, not counted).",
          "metavar": "extract"
         },
         {
@@ -50121,6 +50157,7 @@
                 "archived_on",
                 "preferred",
                 "kind_option",
+                "rolling_days",
                 "declared_rps",
                 "burst",
                 "class_rps",
@@ -50691,6 +50728,21 @@
                "required": false,
                "help": "A shared native source's option, such as author_tags=true: TEXT typed as the option is, JSON after :=; repeatable",
                "metavar": "KEY=TEXT|KEY:=JSON"
+              },
+              {
+               "option_strings": [
+                "--rolling-days"
+               ],
+               "dest": "rolling_days",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": "builtins:int",
+               "required": false,
+               "help": "gdrive: the rolling window, 2 to 30 days: each copy is derived again before it is N days old (kind_options.rolling_days)",
+               "metavar": "N"
               },
               {
                "option_strings": [

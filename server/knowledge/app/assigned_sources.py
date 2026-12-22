@@ -27,6 +27,12 @@ that changes nothing writes nothing. `knowledge.source.update` pauses and resume
 assignment through `set_paused`, and sets its `discover_org_wide` through
 `set_discovery`, under the rule a re-sent assignment has.
 
+The contract fields (`contract_admin.CONTRACT_FIELDS`) are checked as
+knowledge.source.update checks them, against the source as the assignment leaves it: a
+new profile digest has no qualification report, so only `none` is proven until one is
+stored. They are written to the source's card under the same lease, after the registry
+row (`catalog_admin.write_changes`).
+
 knowledge.source.worker_assign_preview takes the assignment's input, makes the same
 checks through the same two functions (`_request`, `_planned`) and answers what the
 assignment would do and who would read the copies. It takes no lease and writes nothing.
@@ -38,6 +44,7 @@ import contextlib
 import dataclasses
 import hmac
 import uuid
+from collections.abc import Mapping
 from datetime import timedelta
 from typing import Any
 
@@ -67,9 +74,18 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceWorkerAssignOutput,
     KnowledgeSourceWorkerAssignPreviewInput,
     KnowledgeSourceWorkerAssignPreviewOutput,
+    WorkerAssignFields,
 )
-from server.knowledge.app import copy_freshness, mirrors
+from server.knowledge.app import (
+    catalog_admin,
+    contract_admin,
+    contract_view,
+    copy_freshness,
+    mirrors,
+)
 from server.knowledge.app import sources as source_ops
+from server.knowledge.app.catalog_admin import CardContext
+from server.knowledge.domain import contract_choice
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.access_list import DISCOVERABILITY_MIGRATION
 from server.knowledge.domain.assigned_source import (
@@ -87,6 +103,7 @@ from server.knowledge.domain.assigned_source import (
 )
 from server.knowledge.domain.sources import MIRRORED_ACCESS, NAMESPACE_ACCESS, KnowledgeSource
 from server.knowledge.store import sources as store
+from server.knowledge.store.catalog import CardRow
 from server.knowledge.store.source_retirements import ACCESS_CHANGED
 from server.settings import PERMISSION_LAG_CAP_SETTING, settings
 
@@ -104,7 +121,7 @@ async def access_lists_stored() -> bool:
 
 
 def _registration(
-    input: KnowledgeSourceWorkerAssignInput,
+    input: WorkerAssignFields,
 ) -> tuple[AssignedSourceConfig, tuple[AssignedItem, ...]]:
     """The assignment as sent, checked; BAD_CONFIG names the fields refused, never
     their values."""
@@ -302,6 +319,7 @@ class _Request:
     row: KnowledgeSource
     access_sent: bool
     discovery_sent: bool
+    contract: Mapping[str, Any]  # the contract fields sent, by name
 
 
 @dataclasses.dataclass(frozen=True)
@@ -325,9 +343,14 @@ class _Plan:
     changed: bool
     # The switch of the held source's access the assignment makes; None for none.
     switch: _Switch | None = None
+    # The card columns the contract fields change, over `card`, the card the source holds,
+    # and `detail`, its sync state; {} when they change none.
+    card_changes: Mapping[str, Any] = dataclasses.field(default_factory=dict)
+    card: CardRow | None = None
+    detail: Mapping[str, Any] = dataclasses.field(default_factory=dict)
 
 
-def _request(input: KnowledgeSourceWorkerAssignInput) -> _Request:
+def _request(input: WorkerAssignFields) -> _Request:
     """The checks an assignment and its preview make before any read, in one order."""
     registrant, _org = current_caller()
     if not registrant:
@@ -371,6 +394,7 @@ def _request(input: KnowledgeSourceWorkerAssignInput) -> _Request:
         row=row,
         access_sent=input.access is not None,
         discovery_sent=input.discover_org_wide is not None,
+        contract=catalog_admin.card_fields_sent(input, contract_admin.CONTRACT_FIELDS),
     )
 
 
@@ -405,7 +429,7 @@ async def _planned(request: _Request) -> _Plan:
             await source_ops._require_no_erasure(row.org, row.namespace)
         # A native or sealed source of the name refuses here, as for an add.
         await source_ops._require_free(row.org, row.namespace, request.name)
-        return _Plan(request.name, row, created=True, changed=True)
+        return await _with_contract(request, _Plan(request.name, row, created=True, changed=True))
     switch: _Switch | None = None
     if assigned.access != row.access:
         await machines.require_fleet(ch.get_client(), domain.ACCESS_SWITCH_MIGRATION)
@@ -416,9 +440,25 @@ async def _planned(request: _Request) -> _Plan:
                     "retirement finishes"
                 )
         switch = _Switch(assigned, "narrow" if row.access == MIRRORED_ACCESS else "widen")
-    return _Plan(
+    plan = _Plan(
         request.name, changed or assigned, created=False, changed=changed is not None, switch=switch
     )
+    return await _with_contract(request, plan, held=assigned)
+
+
+async def _with_contract(
+    request: _Request, plan: _Plan, *, held: KnowledgeSource | None = None
+) -> _Plan:
+    """`plan` with the card columns the call's contract fields change, checked against the
+    source as the plan leaves it, the card it holds and its sync state (none for a new
+    source)."""
+    if not request.contract:
+        return plan
+    await catalog_admin.require_cards_fleet()
+    card = await catalog_admin.stored_card(held) if held is not None else None
+    detail = await source_ops.sync_detail(held) if held is not None else {}
+    changes = contract_admin.changes(CardContext(plan.row, card, detail=detail), request.contract)
+    return dataclasses.replace(plan, card_changes=changes, card=card, detail=detail)
 
 
 def _hash_of(held: KnowledgeSource, row: KnowledgeSource, grants: list[tuple[str, str]]) -> str:
@@ -490,16 +530,28 @@ async def handle_knowledge_source_worker_assign(
             await _switch_from(plan.switch.held, plan.row)
         if plan.changed:
             await store.insert_assigned_source(plan.row)
+        written = await catalog_admin.write_changes(plan.row, plan.card, plan.card_changes)
         if plan.switch is not None:
             # This replica withholds the copies a narrowing left at once; every other
             # within `copy_freshness.STAMP_CACHE_SECONDS`.
             copy_freshness.forget(plan.row.org, plan.row.namespace)
+    contract = (
+        contract_view.view(
+            plan.row,
+            plan.detail,
+            contract_choice.card_contract(written or plan.card),
+            admin=True,
+        )
+        if request.contract
+        else None
+    )
     return KnowledgeSourceWorkerAssignOutput(
         name=plan.name,
         source_id=plan.row.source_id,
         created=plan.created,
         changed=plan.changed,
         switch=plan.switch.way if plan.switch is not None else "",
+        contract=contract,
     )
 
 
@@ -698,6 +750,10 @@ def worker_assign_audit_subject(
         for field in ("access", "permission_lag_bound_s", "discover_org_wide")
         if (value := getattr(input, field)) is not None
     }
+    # The contract values an admin set; of the terms' note, only whether one was sent.
+    sent |= contract_admin.audited(
+        catalog_admin.card_fields_sent(input, contract_admin.CONTRACT_FIELDS)
+    )
     switch = response.get("switch") or ""
     return {
         "org": input.org,

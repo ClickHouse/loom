@@ -4,11 +4,13 @@ child's body edit leaves the container's own print; a field, a member or a child
 changed moves it, and a child renamed or given another head moves the members print too.
 
 A defect these fail on: a comment marker inside a string read as a comment, a rename read
-as a change of the head, a head read from an attribute or from a name or a bracket quoted
-in one, cut inside a wrapped parameter list or run into an expression body, a SQL
-function's head cut before its parameters, a child's body counted in its container's own print,
-a child of a child counted as the container's, or a comment that shifts the lines after
-it."""
+as a change of any print but the text's own, a space beside punctuation read as a change
+where the language's lexer ignores it (or dropped inside a string, between two operators,
+or in a language where it separates arguments or operators), a string read past its
+line, a head read from an attribute or from a name or a bracket quoted in one, cut inside
+a wrapped parameter list or run into an expression body, a SQL function's head cut before
+its parameters, a child's body counted in its container's own print, a child of a child
+counted as the container's, or a comment that shifts the lines after it."""
 
 from __future__ import annotations
 
@@ -82,6 +84,21 @@ _SQL_FUNCTION = (
     " RETURNS NUMERIC AS $$\n  SELECT amount * (1 + rate);\n$$ LANGUAGE sql;\n"
 )
 _CH_FUNCTION = "CREATE FUNCTION linear_equation AS (x, k, b) -> k * x + b;\n"
+# a constructor is named as its class
+_CONSTRUCTOR = (
+    "public class Account {\n    public Account(int id) {\n        Id = id;\n    }\n"
+    "    public int Id { get; }\n}\n"
+)
+_SCALA = "class Spec {\n  def near(x: Double, tol: Double) = x + -tol\n}\n"
+# a string over two lines, an apostrophe in a heredoc that closes no string, and two
+# operators side by side
+_VIEW = "CREATE VIEW notes AS\nSELECT 'a ,\nb , c' AS t\nFROM x;\n"
+_HEREDOC = (
+    "<?php\nclass Notice\n{\n    const BODY = <<<EOT\nIt's late\nEOT;\n"
+    "    public $limit = array( 1, 2 );\n\n    public function f( $a ) {\n        return $a;\n"
+    "    }\n}\n"
+)
+_COUNTER = "public class Counter {\n    public int Next() => i++ + j;\n}\n"
 
 # path -> (the definition's qualified name, its file)
 _FILES = {
@@ -104,6 +121,11 @@ _FILES = {
     "RO.kt": ("root.RO::Orders::orders", _ROUTE),
     "db/tax.sql": ("db.tax::add_tax", _SQL_FUNCTION),
     "db/ch.sql": ("db.ch::linear_equation", _CH_FUNCTION),
+    "C.cs": ("root.C::Account", _CONSTRUCTOR),
+    "a.scala": ("root.a::Spec", _SCALA),
+    "db/v.sql": ("db.v::notes", _VIEW),
+    "n.php": ("root.n::Notice", _HEREDOC),
+    "N.cs": ("root.N::Counter", _COUNTER),
 }
 _TEXT = {"body"}  # a comment or a reindent: the text as written only
 _BODY = {"body", "doc_blind"}  # a child's body
@@ -152,10 +174,33 @@ _EDITS = [
     ("a.md", "How we bill.", "How   we\nbill.", _TEXT),
     ("models/orders.sql", "the daily rollup", "the rollup by day", _TEXT),
     ("O.cs", "        OrderDto dto,", "            OrderDto dto,", _TEXT),
+    # a space beside punctuation, where the lexer splits tokens there
+    ("s.graphql", "  id: ID!\n", "  id : ID!\n", _TEXT),
+    ("q.graphql", "order(id: ID!): Order", "order( id : ID! ) : Order", _TEXT),
+    ("a.proto", "int64 id = 1;", "int64 id=1 ;", _TEXT),
+    ("db/schema.sql", "DECIMAL(10,2)", "DECIMAL( 10, 2 )", _TEXT),
+    ("s.prisma", '@default("http://example.com")', '@default( "http://example.com" )', _TEXT),
+    ("A.cs", "public int Id { get; set; }", "public int Id {get;set;}", _TEXT),
+    ("A.kt", "fun close(reason: String)", "fun close(reason : String)", _TEXT),
+    # a string ends at its line: the next line of one loses its spaces, and so does the
+    # code after a quote that closes no string
+    ("db/v.sql", "b , c", "b, c", _TEXT),
+    ("n.php", "array( 1, 2 )", "array(1, 2)", _TEXT),
+    ("n.php", "f( $a )", "f($a)", _TEXT),
+    ("N.cs", "i++ + j", "i++ +j", _TEXT),
     # a comment marker inside a string is text
     ("s.prisma", "http://example.com", "http://example.org", _OWN),
     ("s.graphql", "use # cents", "use # pennies", _OWN),
     ("A.cs", "http://example.com", "http://example.org", _OWN),
+    # a space inside a string is text, and so is one where it separates a call's
+    # arguments or is prose
+    ("s.graphql", "use # cents", "use #cents", _OWN),
+    ("a.rb", "@closed = true", "@closed=true", _BODY),
+    ("a.scala", "x + -tol", "x +- tol", _BODY),  # one operator, not `+` and a negation
+    ("a.md", "How we bill.", "How we bill .", _OWN),
+    ("db/v.sql", "'a ,", "'a,", _OWN),  # the line a string opens on
+    ("n.php", "array( 1, 2 )", "array( 1, 3 )", _OWN),
+    ("N.cs", "i++ + j", "i + ++j", _BODY),  # two operators, not `i+++j` either way
     # a child's body edited: the container's own print keeps
     ("a.proto", "int32 qty = 1;", "int64 qty = 1;", _BODY),
     ("A.cs", "closed = true;", "closed = reason != null;", _BODY),
@@ -225,13 +270,20 @@ def test_each_print_moves_only_with_what_it_prints(
     [
         ("db/schema.sql", "TABLE orders", "TABLE purchases", "db.schema::purchases"),
         ("a.proto", "message Order", "message Purchase", "a::Purchase"),
+        ("s.prisma", "model User", "model Member", "s::Member"),
+        ("s.graphql", "type Order", "type Purchase", "s::Purchase"),
         ("A.cs", "class Account", "class Ledger", "root.A::Ledger"),
+        ("C.cs", "Account", "Ledger", "root.C::Ledger"),  # its constructor with it
         ("a.rb", "class Account", "class Ledger", "root.a::Ledger"),
+        ("a.md", "# Billing", "# Invoicing", "a::Invoicing"),
     ],
 )
-def test_a_rename_keeps_the_head_print(path: str, old: str, new: str, renamed: str) -> None:
-    """A rename is the follow's Renamed, never a change of the head."""
-    assert "sig" not in _moved(path, old, new, renamed=renamed)
+def test_a_rename_moves_only_the_text_as_written(
+    path: str, old: str, new: str, renamed: str
+) -> None:
+    """A definition the follow finds under another name reads renamed: its name is in no
+    print but its text's own, so nothing the quiet-change rule compares moves."""
+    assert _moved(path, old, new, renamed=renamed) == _TEXT
 
 
 def test_a_lane_without_a_comment_syntax_moves_its_text_on_a_comment_edit() -> None:
@@ -324,25 +376,30 @@ def test_has_grammar_is_true_for_exactly_the_tree_sitter_languages() -> None:
 
 # Every print of each file above and of each of its edits, under `PRINTS_VERSION`
 _PINNED = {
-    "A.cs": "f5b3685557d24fda",
-    "A.kt": "8d043716e325759a",
-    "G.cs": "119728a4791dab15",
-    "O.cs": "e95d860b2c32e259",
-    "R.kt": "d8b7df1308eaa4ea",
-    "RO.kt": "da4978726c166bc3",
-    "a.lua": "e1e3a61d1b4d1344",
-    "a.md": "f6ab42aef5499d43",
-    "a.proto": "8f832428864e8fa4",
-    "a.rb": "b21254c54b7ab35e",
-    "db/ch.sql": "f7d3df97b0e2871c",
-    "db/schema.sql": "e5cd68cac57110da",
-    "db/tax.sql": "c0235f912ae57b6a",
-    "models/orders.sql": "b9fa72774adca872",
-    "q.graphql": "edc9399748a102f6",
-    "s.graphql": "4967506d48805026",
-    "s.prisma": "6f0533e896085e52",
-    "s.thrift": "a19d18392ea9f788",
-    "t.thrift": "7c617101109b4893",
+    "A.cs": "184f5f6654fb2547",
+    "A.kt": "bd89376ab78d2a9c",
+    "C.cs": "f9b6b5786d4af7e8",
+    "G.cs": "637033a82f5c97ad",
+    "N.cs": "efeb014e0d22db9d",
+    "O.cs": "a66f4a147d7e5536",
+    "R.kt": "c684b7a40bf9c91c",
+    "RO.kt": "a3cd9fbad30596bd",
+    "a.lua": "bcd8608fbfac9ba7",
+    "a.md": "75fcb6266e34effb",
+    "a.proto": "dc2eddea6a31007b",
+    "a.rb": "c72158cce2216885",
+    "a.scala": "cc7f9d1eb1d64b14",
+    "db/ch.sql": "1b285e100c726f7d",
+    "db/schema.sql": "af26d32b4e09f4ea",
+    "db/tax.sql": "6d03b8f7bf8c27c2",
+    "db/v.sql": "6b03f9b78cc82672",
+    "models/orders.sql": "a22f5107f0ae6c07",
+    "n.php": "0d53acca89e51d26",
+    "q.graphql": "341eca7d72c55525",
+    "s.graphql": "f4c133d93448833c",
+    "s.prisma": "479aa83cd6e906c1",
+    "s.thrift": "128151126eaa6c77",
+    "t.thrift": "aa0c0fd068bfce96",
 }
 
 
@@ -354,7 +411,7 @@ def test_the_prints_change_only_with_prints_version(path: str) -> None:
     src = _FILES[path][1]
     texts = [src, *(src.replace(old, new) for p, old, new, _ in _EDITS if p == path)]
     pinned = fingerprint([v for text in texts for v in _prints(path, text)])[:16]
-    assert (PRINTS_VERSION, pinned) == (1, _PINNED.get(path)), (
+    assert (PRINTS_VERSION, pinned) == (2, _PINNED.get(path)), (
         "symbol prints changed: bump PRINTS_VERSION in server/code/domain/symbol_prints.py"
         " and re-pin"
     )

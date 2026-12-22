@@ -75,6 +75,18 @@ def is_copy_address(source_uri: str) -> bool:
     return source_uri.startswith(_COPY_ADDRESSES)
 
 
+def _copies_sql(params: dict[str, Any]) -> str:
+    """`is_copy_address` as a term over the column `source_uri`, its one value set in
+    `params` under `wh_prefix`, the name every withheld term binds it to."""
+    params["wh_prefix"] = _COPY_ADDRESSES
+    return "startsWith(source_uri, {wh_prefix:String})"
+
+
+def outside_copies_sql(params: dict[str, Any]) -> str:
+    """`not is_copy_address` as a term over the column `source_uri` (`_copies_sql`)."""
+    return f"NOT {_copies_sql(params)}"
+
+
 # A source id as a copy address holds it: a UUID in its canonical text.
 _SOURCE_ID_LENGTH = 36
 
@@ -182,8 +194,7 @@ def _held(
         held.append("namespace IN {wh_unread:Array(String)}")
     if not held:
         return ""
-    params["wh_prefix"] = _COPY_ADDRESSES
-    return f"startsWith(source_uri, {{wh_prefix:String}}) AND ({' OR '.join(held)})"
+    return f"{_copies_sql(params)} AND ({' OR '.join(held)})"
 
 
 def assigned_uri(source_id: str, document_id: str) -> str:
@@ -443,6 +454,7 @@ __all__ = [
     "default_bound_s",
     "encode_assigned_source",
     "is_copy_address",
+    "outside_copies_sql",
     "stated_bound_s",
     "with_discovery",
     "withheld_sql",

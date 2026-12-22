@@ -20,6 +20,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import math
 import time
 from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
@@ -32,6 +33,7 @@ from typing import TYPE_CHECKING, Any, Final, Literal, Protocol
 from server.auth.machines import ROLLOUT_INCOMPLETE, fleet_at_cached, fleet_state
 from server.core import rmt_carry
 from server.core.ch import decision_reads, get_client, query_tag, sequential_reads
+from server.core.ch_errors import retry_may_pass
 from server.core.datetimes import naive_utc_now_ms
 from server.core.errors import OverloadedError
 from server.identity.app.namespace_ontology import load_relations
@@ -940,7 +942,13 @@ async def _records_of(src: KnowledgeSource) -> tuple[str, str] | None:
     namespace = await _home_of(src)
     if not namespace:
         return None
-    return namespace, src.source_id if src.access == MIRRORED_ACCESS else src.name
+    return namespace, _record_key(src)
+
+
+def _record_key(src: KnowledgeSource) -> str:
+    """The source key its copies' derivation records carry: a mirrored source's id, else
+    its name."""
+    return src.source_id if src.access == MIRRORED_ACCESS else src.name
 
 
 async def retract_source(src: KnowledgeSource) -> int:
@@ -970,15 +978,26 @@ async def retract_source(src: KnowledgeSource) -> int:
 async def mark_source_pending(src: KnowledgeSource) -> int:
     """Mark `pending` every `current` record of the source's items, once a removal is
     refused after `retract_source` ran: a wave that wrote one while the retraction ran
-    may hold it over tombstoned rows, and a pending record reads behind, so the source's
-    next turn derives the item again. 0 when no row may exist. The rows written; raises
-    on a store error."""
+    may hold it over tombstoned rows, and a pending record reads behind, so the next
+    sync turn the server runs for the source derives the item again; a source assigned
+    to a worker subject runs none, and its items wait for their next write. 0 when no
+    row may exist. The rows written; raises on a store error."""
     if (records := await _records_of(src)) is None:
         return 0
     with query_tag("knowledge.links.retract_source"):
         return await store.mark_source_pending(
             src.org, *records, actor=writer_actor(), now_ns=time.time_ns()
         )
+
+
+async def holds_items(src: KnowledgeSource) -> bool:
+    """Whether an item whose derivation record the source wrote still reads `pending` or
+    `current`, so `retract_source` has rows to write: one read of the namespace the
+    source's copies live in. False when no row may exist or the source holds no copy."""
+    if (records := await _records_of(src)) is None:
+        return False
+    with query_tag("knowledge.links.retract_source"):
+        return await store.holds_items(src.org, *records)
 
 
 async def retract_late(src: KnowledgeSource, *, share: float) -> int:
@@ -1016,33 +1035,78 @@ async def behind(src: KnowledgeSource, copies: list[dict[str, str]]) -> None:
 
 
 async def catch_up(src: KnowledgeSource, uris: Sequence[str], exhausted: Callable[[], bool]) -> int:
-    """Derive the stored copies `uris` again from their stored text, in at most
-    CATCH_UP_WAVES waves of WAVE_MAX: each wave takes its documents' claims without
-    waiting, reads their heads under them, derives the live ones and retracts those whose
-    head was deleted or is absent. A wave whose claims are busy is left for a later pass,
-    and so is every copy past the turn's waves or once `exhausted()`. The copies derived.
-    Re-raises `ClaimNested`, which a caller that already holds a claim gets: a
-    programming error. Any other failure is logged; a wave that fails once its heads are
-    read marks its copies `pending`, as a failed document wave does, and a later pass
-    marks the copies left behind again."""
-    if not uris or not await links_open():
+    """Derive the stored copies `uris` again from their stored text, then, in the waves
+    they leave, the items whose record the source wrote that still read `pending`
+    (`_pending_after`): a failed wave's, and a deleted copy's, which no listing names. In
+    at most CATCH_UP_WAVES waves of WAVE_MAX: each wave takes its documents' claims
+    without waiting, reads their heads under them, derives the live ones and retracts by
+    the row before it each one whose head was deleted or is absent. A wave whose claims
+    are busy is left for a later pass, and so is every item past the turn's waves or once
+    `exhausted()`. The copies derived. Re-raises `ClaimNested`, which a caller that
+    already holds a claim gets: a programming error. Any other failure is logged; a wave
+    that fails once its heads are read marks its copies `pending`, as a failed document
+    wave does, and every later turn takes them up again, its copies counted deferred. A
+    failure no retry would pass (`retry_may_pass`), such as a contributor's error on one
+    item's text or a refused insert, fails that wave alone, and the waves after it run: it
+    would fail the same way at every turn. Any other stops the turn's waves, since the
+    ones after it would meet it too: the copies of that wave and of the ones after it are
+    counted deferred, and the copies the waves before it derived are answered."""
+    if not await links_open():
         return 0
-    unique = list(dict.fromkeys(uris))[: WAVE_MAX * CATCH_UP_WAVES]
-    derived = 0
+    todo = list(dict.fromkeys(uris))[: WAVE_MAX * CATCH_UP_WAVES]
+    derived = done = 0  # the copies derived, and those of the waves that ended
+
+    async def waves(namespace: str, items: list[str]) -> None:
+        nonlocal derived, done
+        for wave in batched(items, WAVE_MAX):
+            if exhausted():
+                return
+            try:
+                derived += await _caught_up(src.org, namespace, list(wave))
+            except ClaimNested:
+                raise
+            except Exception as e:  # re-raised if a retry may pass; else only this wave is deferred
+                if retry_may_pass(e):
+                    raise
+                record_links_deferred(len(wave))
+                log.warning("links of copies in %s deferred: %s", src.org, type(e).__name__)
+            done += len(wave)
+
     with query_tag("knowledge.links.catch_up"):
         try:
             if not (namespace := await _home_of(src)):
                 return 0
-            for wave in batched(unique, WAVE_MAX):
-                if exhausted():
-                    break
-                derived += await _caught_up(src.org, namespace, list(wave))
+            await waves(namespace, todo)
+            more = await _pending_after(src, namespace, todo, exhausted)
+            todo += more
+            await waves(namespace, more)
         except ClaimNested:
             raise
-        except Exception as e:  # noqa: BLE001 — a copy's links must not fail its sync; the next pass marks it behind again
-            record_links_deferred(len(unique) - derived)
+        except Exception as e:  # noqa: BLE001 — a copy's links must not fail its sync; every later turn takes them up again
+            record_links_deferred(len(todo) - done)
             log.warning("links of copies in %s deferred: %s", src.org, type(e).__name__)
     return derived
+
+
+async def _pending_after(
+    src: KnowledgeSource, namespace: str, listed: list[str], exhausted: Callable[[], bool]
+) -> list[str]:
+    """The items whose record the source wrote that read `pending`, in address order,
+    besides the copies `listed`, as many as the waves `listed` leaves of CATCH_UP_WAVES
+    hold (`store.pending_items`); none once `exhausted()`. Its own failure is logged and
+    gives none, so the copies `listed` stay derived, and the next turn reads them again."""
+    room = (CATCH_UP_WAVES - math.ceil(len(listed) / WAVE_MAX)) * WAVE_MAX
+    if room <= 0 or exhausted():
+        return []
+    try:
+        pending = await store.pending_items(
+            src.org, namespace, _record_key(src), limit=room + len(listed)
+        )
+    except Exception as e:  # noqa: BLE001 — the copies listed are derived without it; the next turn reads it again
+        log.warning("pending links of %s not read: %s", src.org, type(e).__name__)
+        return []
+    seen = set(listed)
+    return [u for u in pending if u not in seen][:room]
 
 
 async def _caught_up(org: str, namespace: str, uris: list[str]) -> int:

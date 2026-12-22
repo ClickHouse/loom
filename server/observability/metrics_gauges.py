@@ -77,6 +77,13 @@ _code_tier_sweep_lock = threading.Lock()
 _code_mirror_bytes: dict[str, int] = {}
 _code_mirror_disk: int | None = None
 _code_mirror_lock = threading.Lock()
+# The shipped-index apply's backlog as this process's last `code_paths_apply` pass read it:
+# the ready batches (capped), how long the oldest has waited in seconds (None for none),
+# and when it was read (Unix seconds). None on a process that runs no such pass.
+_code_paths_apply: tuple[int, float | None, float] | None = None
+# A reading is exported this long after it was read: two of the worker's passes at their
+# longest, interval and deadline. Older, its process has stopped applying.
+_PATHS_APPLY_FRESH_S = 2 * (60 + 900)  # not a setting: follows the worker's pass bounds
 
 # The live erasure sagas failed or in progress, by (scope type, state): their count and
 # the seconds since the oldest one's request, and when the erasure_recovery pass read them
@@ -298,6 +305,21 @@ def _register_slack_follow_gauge(meter: Any, probe: Callable[[], CodeSeries] | N
         "is off, nor under the Postgres authority outside the process that runs the source "
         "sync worker or without its fresh reading",
         unit="s",
+    )
+
+
+def _register_requalify_gauge(meter: Any, probe: Callable[[], CodeSeries] | None) -> None:
+    """The worker sources whose qualification lost a word. No probe, no gauge. Cached
+    five minutes."""
+    if probe is None:
+        return
+    meter.create_observable_gauge(
+        name="loom.source.requalify_sources",
+        callbacks=[_cached_series(_TTLCache(300.0, probe), "requalify_sources")],
+        description="Active sources assigned to a worker subject whose last qualification "
+        "run no longer proves a capability word an earlier run under the same spec proved, "
+        "as their newest catalogue contract row says",
+        unit="{source}",
     )
 
 
@@ -1387,6 +1409,25 @@ def _register_code_tier_gauges(meter: Any) -> None:
         unit="s",
     )
 
+    meter.create_observable_gauge(
+        name="loom.code.paths_apply_pending",
+        callbacks=[_paths_apply_pending],
+        description=(
+            "Shipped-index batches ready to apply (every part uploaded, or begun), every "
+            "namespace's, up to 1,000, as this process's last code_paths_apply pass read them"
+        ),
+        unit="{batch}",
+    )
+    meter.create_observable_gauge(
+        name="loom.code.paths_apply_lag_seconds",
+        callbacks=[_paths_apply_lag],
+        description=(
+            "Seconds the oldest ready shipped-index batch has waited since its last part "
+            "arrived, as this process's last code_paths_apply pass read it; 0 with none"
+        ),
+        unit="s",
+    )
+
     def _mirror_bytes(_options: Any) -> Any:
         from opentelemetry.metrics import Observation
 
@@ -1683,6 +1724,7 @@ def register_state_gauges(
     agent_trusts_probe: Callable[[], CodeSeries] | None = None,
     index_cache_probe: Callable[[], CodeSeries] | None = None,
     slack_follow_probe: Callable[[], CodeSeries] | None = None,
+    requalify_probe: Callable[[], CodeSeries] | None = None,
 ) -> None:
     """Register observable gauges for system state.
 
@@ -1709,6 +1751,7 @@ def register_state_gauges(
         _register_storage_gauges(meter, storage_probe)
         _register_agent_trust_gauges(meter, agent_trusts_probe)
         _register_slack_follow_gauge(meter, slack_follow_probe)
+        _register_requalify_gauge(meter, requalify_probe)
         _register_index_cache_gauges(meter, index_cache_probe)
         _register_backlog_gauges(meter, reading)
         _register_process_gauges(meter)
@@ -2050,6 +2093,47 @@ def set_code_tier_sweep(tier: str, *, all_s: float, active_s: float) -> None:
             _code_tier_sweeps[(tier, "active")] = float(active_s)
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
+
+
+def set_code_paths_apply_backlog(pending: int, oldest_s: float | None) -> None:
+    """Publish the shipped-index apply's backlog: the ready batches and how long the oldest
+    has waited (None for none). Never raises."""
+    global _code_paths_apply
+    try:
+        _code_paths_apply = (int(pending), oldest_s, time.time())
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+def clear_code_paths_apply_backlog() -> None:
+    """Stop exporting the backlog: this process runs no more apply passes."""
+    global _code_paths_apply
+    _code_paths_apply = None
+
+
+def _paths_apply_reading() -> tuple[int, float | None, float] | None:
+    held = _code_paths_apply
+    if held is None or time.time() - held[2] > _PATHS_APPLY_FRESH_S:
+        return None
+    return held
+
+
+def _paths_apply_pending(_options: Any) -> Any:
+    from opentelemetry.metrics import Observation
+
+    held = _paths_apply_reading()
+    return [] if held is None else [Observation(held[0])]
+
+
+def _paths_apply_lag(_options: Any) -> Any:
+    """The oldest batch's wait as read, plus the time since the read."""
+    from opentelemetry.metrics import Observation
+
+    held = _paths_apply_reading()
+    if held is None:
+        return []
+    _, oldest, at = held
+    return [Observation(0.0 if oldest is None else oldest + max(0.0, time.time() - at))]
 
 
 def clear_code_tier_sweeps() -> None:

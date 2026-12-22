@@ -1,0 +1,7 @@
+-- No statement: this file raises the build's schema version past the first build that
+-- keeps a Drive source's copies for a rolling window (`GDRIVE_ROLLING_MIGRATION` in
+-- server/knowledge/domain/sources.py). The sync worker starts a source's window
+-- (`rolling_since`), derives its copies again and purges the versions they replace, and
+-- knowledge.source.update stores `kind_options.rolling_days` or `rolling_rederive`, only
+-- once every live process runs this version (`machines.fleet_at`): an older build reads
+-- neither option and knows no removal cause `rolling_expired`.

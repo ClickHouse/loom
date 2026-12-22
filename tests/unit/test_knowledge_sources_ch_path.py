@@ -92,6 +92,7 @@ CALLS: dict[str, Call] = {
     "connected_sources": lambda ch: sources.connected_sources(ORG, "sub", ch=ch),
     "all_active_sources": lambda ch: sources.all_active_sources(ch=ch),
     "pending_delete_sources": lambda ch: sources.pending_delete_sources(ch=ch),
+    "retired_since": lambda ch: sources.retired_since(AT, ch=ch),
     "get_source": lambda ch: sources.get_source(ORG, NS, "docs", ch=ch),
     "latest_source": lambda ch: sources.latest_source(ORG, NS, "docs", ch=ch),
     "active_count": lambda ch: sources.active_count(ORG, NS, ch=ch),

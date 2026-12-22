@@ -278,7 +278,7 @@ async def handle_knowledge_dataset_get(
     from server.core.ch import own_write_reads
     from server.knowledge.store import documents as documents_repo
 
-    # A withheld copy is not read: its datasets answer as an absent document's.
+    # A withheld document is not read: its datasets answer as an absent document's.
     if await copy_freshness.hidden(input.org, input.namespace, input.source_uri):
         return KnowledgeDatasetGetOutput(found=False)
     with own_write_reads():

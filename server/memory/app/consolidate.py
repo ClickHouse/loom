@@ -283,6 +283,8 @@ def _consolidation_canonical_row(
         # whoever ran the consolidation (or the worker).
         "actor": writer_actor(fallback="process:consolidation"),
         "source_class": "derived",
+        # How each source's writer knew its text says nothing of the merged text: no class.
+        "evidence_class": "",
         # A canonical row is new: it starts unlocked (locked sources never
         # enter a cluster — the candidate query excludes them).
         "lock_mode": "",

@@ -80,6 +80,8 @@ def test_search_sends_each_flag_as_the_operations_field(
         "--until",
         "2026-12-31T12:00:00+01:00",
         *more,
+        "--machine-authored",
+        "exclude",
     )
     assert _sent(server) == {
         "org": "acme",
@@ -92,6 +94,7 @@ def test_search_sends_each_flag_as_the_operations_field(
         "uri_prefix": ["docs/", "faq/"],
         "contains": "ERR_42",
         "cursor": "c1",
+        "machine_authored": "exclude",
     }
     # A day given as the end of a range is that day's last second.
     server, _ = _search(wired, capsys, _answer(_hit()), "q", "--until", "2026-12-31")
@@ -162,6 +165,7 @@ def test_search_takes_any_other_field_as_a_token(
         (("--order", "recent", "order=relevance"), "order"),
         # The default order is sent as no field, and is still the flag's to set.
         (("--order", "relevance", "order=recent"), "order"),
+        (("--machine-authored", "include", "machine_authored=exclude"), "machine_authored"),
         (("live_sources:=[]",), "live_sources"),
     ],
 )

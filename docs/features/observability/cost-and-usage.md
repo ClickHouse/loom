@@ -79,9 +79,13 @@ flowchart LR
 | `measures`                                   | any of `storage`, `index_memory`, `compute`, read beside the ledger's sums ([storage, index memory and compute](#storage-index-memory-and-compute)); none by turn, run or session                                                                                                                  |
 
 Each row carries `ops`, `errors`, `tokens` (LLM input plus output), `embed_tokens`,
-`cost_usd`, `unpriced_ops`, `latency_p50_ms` / `p95` / `p99`, `response_tokens` and
-`response_tokens_basis`. `response_tokens` is what the row's ops handed back to the
-agent, in estimated tokens: UTF-8 bytes divided by four, by content class
+`cost_usd`, `unpriced_ops`, `latency_p50_ms` / `p95` / `p99`, `response_tokens`,
+`response_tokens_basis`, `cache_read_tokens` and `cache_write_tokens`.
+`cache_read_tokens` and `cache_write_tokens` are the prompt tokens the row's model calls
+read from and wrote to a provider's prompt cache, both lifetimes summed, from the ledger
+row's `cost_by_model`; they are not the response cache's `cache_hits`. `response_tokens`
+is what the row's ops handed back to the agent, in estimated tokens: UTF-8 bytes divided
+by four, by content class
 ([telemetry](telemetry.md#the-ledger)). `response_tokens_basis` names that basis,
 `estimated_bytes_by_class`; the figure is never a provider's count. Rows an older build
 wrote count JSON characters divided by four, so a window that spans an upgrade mixes
@@ -101,9 +105,10 @@ restrictions, since its model is shown to nobody else.
 
 Grouping or filtering by a dimension the roll-up lacks (`memory_key`, `user_id`, `model`,
 `traffic_class`, `instance_label`, `build_commit`, `bot`, `source`, `idp_group`) switches
-to a scan of `agent_events`: same shape, more reads. Per-row `cache_hits` and
-`response_tokens` are filled only on the scan path; a roll-up row reads `response_tokens`
-as `null`.
+to a scan of `agent_events`: same shape, more reads. Per-row `cache_hits`,
+`cache_read_tokens`, `cache_write_tokens` and `response_tokens` are filled only on the
+scan path and on turn, run and session rows; a roll-up row reads `response_tokens` as
+`null` and the two prompt-cache fields as 0. `include_cache` changes neither of them.
 
 Grouped by `model`, each model an op called gets its own spend and tokens, read from the
 ledger row's `cost_by_model`: an op that answers on a cheap model and escalates to a
@@ -112,7 +117,9 @@ the embedding model, whose `embed_tokens` they fill. An op of two models counts 
 rows' `ops` and `errors`, and once in `total_ops` and `total_errors`, under its costliest
 model, which also carries its `cache_hits`, its `response_tokens` and its count in
 `total_unpriced_ops`. A model row's `unpriced_ops` counts the ops whose calls of that
-model had no price. An op that called no model reads under `''`.
+model had no price, and its `cache_read_tokens` and `cache_write_tokens` are that model's
+own, so an op's model rows add up to its figures, not to a multiple of them. An op that
+called no model reads under `''`.
 A row without `cost_by_model` (written by a build that does not fill it) books its whole
 spend, embedding included, under the row's `model`, the LLM model it spent most on.
 
@@ -268,6 +275,10 @@ read that returned items, and where its time and money went.
   ([the ledger](./telemetry.md#the-ledger)). An id labels the call's row and grants
   nothing.
 - **Run**: the run the call named ([how a call names its run](../runs.md#how-a-call-names-its-run)).
+  An assistant answer's run holds the answer's own row and the rows of its tool calls;
+  `operation: assistant.ask` keeps the answer's own, whose `cache_read_tokens` and
+  `cache_write_tokens` are those of its completion
+  ([how an answer ran](../../architecture/assistant.md#how-an-answer-ran)).
 - **Session**: the `session_id` of the call's identity.
 
 A turn dimension is the only dimension of the call, the call reads no `measures`, and the
@@ -279,7 +290,7 @@ those calls. Marked requests count only for a platform admin, as on every groupi
 than a namespace's days.
 
 Each row carries the summary's columns (`ops`, `errors`, `cost_usd`, `unpriced_ops`, the
-latencies, `response_tokens`) and these:
+latencies, `response_tokens`, `cache_read_tokens`, `cache_write_tokens`) and these:
 
 | Field                               | Meaning                                                                                                             |
 | ----------------------------------- | ------------------------------------------------------------------------------------------------------------------- |

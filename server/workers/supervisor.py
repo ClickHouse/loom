@@ -257,9 +257,10 @@ class WorkerSupervisor:
                 still_running,
             )
         # A process that lost the lease runs no more passes, so it stops exporting a
-        # streak, a tier sweep or a count of unsafe live sources the new holder's passes
-        # would never clear. A workers pod keeps its sharded passes, and so their streaks
-        # and its sweeps; the live source check is never sharded.
+        # streak, a tier sweep, a shipped-index backlog or a count of unsafe live sources
+        # the new holder's passes would never clear. A workers pod keeps its sharded
+        # passes, and so their streaks, its sweeps and its backlog; the live source check
+        # is never sharded.
         from server.observability import metrics, metrics_gauges
 
         for spec in self._workers:
@@ -268,6 +269,7 @@ class WorkerSupervisor:
         metrics.clear_live_registrations_unsafe()
         if not kept:
             metrics_gauges.clear_code_tier_sweeps()
+            metrics_gauges.clear_code_paths_apply_backlog()
         # The last pass of a stopping colour reaches the store.
         await status_store.drain()
         # One that did not drain stays tracked: a restart must not run it twice.

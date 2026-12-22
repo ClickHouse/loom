@@ -23,7 +23,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from collections.abc import Awaitable, Callable, Collection, Iterable
+from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal, Protocol
 
@@ -85,6 +85,19 @@ def plan_filters(input: SearchInput) -> frozenset[PlanFilter]:
 
 
 @dataclass(frozen=True)
+class Seen:
+    """The refs a request's `exclude` names, by the section that serves them: document
+    hit refs, conversation turn refs, memory keys and catalogue card addresses."""
+
+    documents: tuple[str, ...] = ()
+    turns: frozenset[str] = frozenset()
+    keys: tuple[str, ...] = ()
+    # The `catalog://` addresses a catalogue hit's `next` reads: a hit whose card the
+    # caller has read is left out.
+    cards: frozenset[str] = frozenset()
+
+
+@dataclass(frozen=True)
 class SearchPlan:
     """What one `search.query` request reads, settled by `build_plan` before any section
     starts."""
@@ -139,6 +152,9 @@ class SearchPlan:
     # The sources `sources` and `kinds` select, resolved once for the sections that
     # honour them; None when the request sends neither.
     selection: SourceSelection | None = None
+    # The refs `exclude` names, which the knowledge, conversation and memory sections
+    # leave out.
+    exclude: Seen = Seen()
 
 
 def filter_skip(
@@ -232,6 +248,9 @@ class SectionResult:
     # What the section's literal passes did, which its leg names once the answer-first
     # rules trimmed the answer; None for no literal.
     literal: LiteralOutcome | None = None
+    # The passages `collapse_documents` folded into each of the section's document hits,
+    # by hit ref, which the answer counts for the hits left after the trims.
+    documents_folded: Mapping[str, int] = field(default_factory=dict)
 
 
 class Section(Protocol):
