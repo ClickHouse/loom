@@ -368,6 +368,7 @@ def test_the_host_search_is_the_listed_tool_in_the_answers_namespace(
             "top_k": 5,
             "bodies": "excerpt",
             "namespace_scope": "this",
+            "namespaces": [],
             "explain": False,
             "reply_chars": BUDGET,
             "org": "acme",
@@ -404,7 +405,6 @@ def test_the_offered_search_names_the_identifier_filters_and_no_budget() -> None
     [
         ("loom_search", {"query": "q", "fields": ["source_uri"]}),
         ("loom_search", {"query": "q", "format": "markdown"}),
-        ("loom_search", {"query": "q", "namespaces": ["other"]}),
         ("loom_search", {"query": "q", "live": True}),
         ("loom_fetch", {"source_uri": "kb://acme/guide.md", "fields": ["content"]}),
     ],
@@ -424,6 +424,16 @@ def test_a_reply_budget_the_model_names_is_replaced_by_the_bound(offline: Seam) 
     assert offline.calls[0][1]["reply_chars"] == BUDGET
     # The search reads the answer's namespace: none is sent for the connection to drop.
     assert "namespace" not in offline.calls[0][1]
+
+
+def test_a_namespace_set_the_model_names_is_replaced_by_none(offline: Seam) -> None:
+    """The connection forces `namespaces` empty, as it forces the scope, so a set the
+    model names never widens the search past the answer's namespace."""
+    answer = tools.Tools("acme", "handbook", "answer-token", "run-1")
+    other = {"query": "q", "namespaces": ["other"], "namespace_scope": "all_mine"}
+    asyncio.run(answer.call("loom_search", other, origin="model_tool"))
+    sent = offline.calls[0][1]
+    assert (sent["namespaces"], sent["namespace_scope"]) == ([], "this")
 
 
 def test_a_search_of_the_planned_query_with_other_options_is_no_repeat(offline: Seam) -> None:

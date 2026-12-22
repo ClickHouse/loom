@@ -614,14 +614,19 @@ def _memory_input(plan: SearchPlan) -> MemorySearchInput:
         exclude_keys=list(plan.exclude.keys),
         **_memory_mode(plan.input),
         **memory_shaping(plan.input),
-        # The assistant toolset's reads record no usage: its `memory.search` is forced to
-        # `auto_touch: false`, and this op takes no argument the connection could force.
-        auto_touch=not assistant_call(),
+        **_memory_usage(),
     )
     # Each decision hit of the first page says where its outcome quote was said.
     asked._serve_quotes = True
     asked._parked = plan.parked
     return asked
+
+
+def _memory_usage() -> dict[str, Any]:
+    """`auto_touch: false` on the assistant toolset, whose `memory.search` is forced to it:
+    this op takes no argument the connection could force. Elsewhere nothing, so the
+    namespace's retrieval defaults decide whether the search records usage."""
+    return {"auto_touch": False} if assistant_call() else {}
 
 
 def _memory_mode(input: SearchInput) -> dict[str, Any]:

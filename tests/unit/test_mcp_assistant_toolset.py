@@ -79,13 +79,12 @@ def test_loom_search_lists_its_registry_schema_less_what_the_connection_sets() -
 def test_a_loom_search_call_reads_the_answers_namespace_alone(
     bound: list[dict[str, Any]],
 ) -> None:
+    sent = {"namespace_scope": "all", "namespaces": ["a", "b"], "explain": True, "consumer": "x"}
     with pytest.raises(_Stop):
-        _call(
-            "loom_search",
-            {"query": "q", "namespace_scope": "all", "explain": True, "consumer": "x"},
-        )
-    assert bound[0]["namespace_scope"] == "this" and bound[0]["explain"] is False
-    assert bound[0]["consumer"] == "loom-assistant"
+        _call("loom_search", {"query": "q", **sent})
+    # A named set would replace the scope, so the connection names none.
+    assert (bound[0]["namespace_scope"], bound[0]["namespaces"]) == ("this", [])
+    assert bound[0]["explain"] is False and bound[0]["consumer"] == "loom-assistant"
 
 
 def test_an_assistant_search_hit_keeps_its_version() -> None:
@@ -106,7 +105,8 @@ async def test_an_assistant_search_records_no_usage(monkeypatch: pytest.MonkeyPa
     """Fails when `loom_search` on the assistant toolset searches memory, the scoped
     repository's decisions included, with recall usage on, or records its memory hits as
     served: `search.query` takes no argument the connection could force, so its memory
-    section reads the connection."""
+    section reads the connection. Fails too when either search sends `auto_touch` off that
+    connection, where the namespace's retrieval defaults decide it."""
     from types import SimpleNamespace
 
     from server.memory.api.models_loom_search import SearchInput
@@ -126,19 +126,53 @@ async def test_an_assistant_search_records_no_usage(monkeypatch: pytest.MonkeyPa
 
     monkeypatch.setattr("server.memory.app.search.handle_memory_search", memory_search)
 
-    async def usage() -> tuple[set[bool], list[tuple[str, str]]]:
+    async def usage() -> tuple[set[bool | None], list[tuple[str, str]]]:
+        """The `auto_touch` each search was sent (None when unset), and the served keys."""
         searched.clear()
         asked = fanout._memory_input(plan)
         await repo_decisions.memory_with_repo_decisions(asked, repo_namespace="code-kj")
         assert {i.namespace for i in searched} == {"home", "code-kj"}
-        return {i.auto_touch for i in searched}, served_reads.search_query_keys(plan.input, kept)
+        sent = {i.auto_touch if "auto_touch" in i.model_fields_set else None for i in searched}
+        return sent, served_reads.search_query_keys(plan.input, kept)
 
-    assert await usage() == ({True}, [("home", "a")])
+    assert await usage() == ({None}, [("home", "a")])
     set_assistant_call(True)
     try:
         assert await usage() == ({False}, [])
     finally:
         set_assistant_call(False)
+
+
+async def test_a_namespaces_auto_touch_default_reaches_a_search_off_the_assistant_connection(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when `loom_search` outside the assistant toolset sends its memory search, or
+    the scoped repository's decision pass, an `auto_touch` of its own: a namespace whose
+    retrieval defaults turn it off would then record usage."""
+    from server.memory.api.models_loom_search import SearchInput
+    from server.memory.api.models_search import MemorySearchInput, MemorySearchOutput
+    from server.memory.app import namespace_retrieval_defaults
+    from server.memory.app.loom_search import fanout, repo_decisions
+    from server.memory.app.search.request import _resolve_search_input
+    from tests.unit._search_plan import plan_of
+
+    async def defaults(org: str, namespace: str, ch: Any = None) -> dict[str, Any]:
+        return {"auto_touch": False}
+
+    monkeypatch.setattr(namespace_retrieval_defaults, "resolve", defaults)
+    settled: list[MemorySearchInput] = []
+
+    async def memory_search(inp: MemorySearchInput) -> MemorySearchOutput:
+        settled.append((await _resolve_search_input(inp))[0])
+        return MemorySearchOutput(results=[], embedding_model="fake", abstain=True)
+
+    monkeypatch.setattr("server.memory.app.search.handle_memory_search", memory_search)
+    plan = plan_of(SearchInput(org="acme", namespace="home", query="deploy day"), "code-kj")
+    await repo_decisions.memory_with_repo_decisions(
+        fanout._memory_input(plan), repo_namespace="code-kj"
+    )
+    assert {(i.namespace, i.auto_touch) for i in settled} == {("home", False), ("code-kj", False)}
+    assert all("auto_touch" in i._namespace_defaults_applied for i in settled)
 
 
 def test_assistant_never_joins_a_union() -> None:

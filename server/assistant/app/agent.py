@@ -17,7 +17,8 @@ from server.assistant.app import catalogue, prompt_cache, service
 from server.assistant.app.catalogue import CatalogueRead
 from server.assistant.app.search_results import documents
 from server.assistant.app.tools import Receipt, Tools
-from server.assistant.domain import context, corpus, instructions
+from server.assistant.domain import context, corpus
+from server.assistant.domain.instructions import corpus_block
 from server.assistant.domain.steps import Step, step_of
 from server.code.app.history import holds_tracker_records
 from server.core import cut_deadline
@@ -414,7 +415,7 @@ def _messages(
 
 
 async def _mode(
-    tools: Tools, history: list[dict[str, str]], instructed: str, state: State
+    tools: Tools, history: list[dict[str, str]], instructions: str, state: State
 ) -> tuple[context.Plan, frozenset[str], str]:
     """The answer's host plan, the ops it is offered and its system block, as its
     namespace's catalogue decides: in corpus mode the plan of the newest question alone
@@ -427,9 +428,9 @@ async def _mode(
     if state.corpus:
         plan, roster = corpus.plan(questions[-1]), corpus.ROSTER
         named = {op: tools.name_of(op) for op in ("search.query", "knowledge.get")}
-        system = f"{instructed}\n\n{instructions.corpus_block(named)}"
+        system = f"{instructions}\n\n{corpus_block(named)}"
     else:
-        plan, roster, system = context.initial(questions), context.ROSTER, instructed
+        plan, roster, system = context.initial(questions), context.ROSTER, instructions
     state.planned = [op for op, _ in plan]
     return plan, roster, system
 

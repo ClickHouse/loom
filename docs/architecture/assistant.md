@@ -666,13 +666,14 @@ names. An option the read surface lists that the op does not take is not offered
 model is never offered a namespace, the reply budget, a live read, `fields`, `format` or
 `snippet_chars` (the citation check reads results whole), `loom_fetch`'s `items` (it
 checks one document a reply), or the link and facet options, and a call that
-names one is refused as outside the tool's schema. `reply_chars` is the exception: a
-reply's `cut.next` names it, and the host replaces it. The host sends `loom_search` no
-namespace; the connection forces `namespace_scope: "this"` and `explain: false`, so the
-search reads the connection's default namespace alone, which for an answer's token,
-`viewer` on one namespace, is the answer's. Its memory section records no recall usage
-and no served row. Its tracker section reads trackers beyond that namespace: those the
-token may read, up to `LOOM_TRACKER_DUPCHECK_FANOUT_NAMESPACES` and at most 8. The
+names one is refused as outside the tool's schema. `reply_chars` is one exception: a
+reply's `cut.next` names it, and the host replaces it. `loom_search`'s `namespaces` is
+the other: it is replaced with none. The host sends `loom_search` no namespace; the
+connection forces `namespace_scope: "this"`, an empty `namespaces` and `explain: false`,
+so the search reads the connection's default namespace alone, which for an answer's
+token, `viewer` on one namespace, is the answer's. Its memory section records no recall
+usage and no served row. Its tracker section reads trackers beyond that namespace: those
+the token may read, up to `LOOM_TRACKER_DUPCHECK_FANOUT_NAMESPACES` and at most 8. The
 answer's later turns are judged by the trackers the search read, or as text of no single
 namespace when the call named none, as on a later page ([model endpoint
 posture](security.md#model-endpoint-posture)). Every call that takes `reply_chars` is

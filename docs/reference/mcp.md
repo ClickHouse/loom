@@ -1124,12 +1124,13 @@ that serves it, and give it a `viewer` token in any case. On it:
   hit is the nearest passage, not an answer: the op has no abstain signal, so the model
   says a fact is not in the documents when no hit states it. `loom_search` is listed
   with the input schema of `search.query` less `namespace`, `namespace_scope` and
-  `explain`, and runs with `namespace_scope: "this"` and `explain: false`, whatever the
-  call sends, so it reads only the connection's default namespace, the first one the
-  token names and may read; a `namespace` a call sends anyway is dropped and named in
-  `ignored_args`. Its memory hits keep their `version` and identity, and its `knowledge`
-  hits their `source_uri`, `section` and `revision`. A client that reads several
-  namespaces searches the others with the plane searches, which take `namespace`.
+  `explain`, and runs with `namespace_scope: "this"`, no `namespaces` and
+  `explain: false`, whatever the call sends, so it reads only the connection's default
+  namespace, the first one the token names and may read; a `namespace` a call sends
+  anyway is dropped and named in `ignored_args`. Its memory hits keep their `version`
+  and identity, and its `knowledge` hits their `source_uri`, `section` and `revision`. A
+  client that reads several namespaces searches the others with the plane searches,
+  which take `namespace`.
 - **The `initialize` instructions** tell the model to cite each claim by key and version
   or content hash, or by document `source_uri`, section and the revision a hit carries
   (none when it is 0), to keep source statements, computed results and its own reading

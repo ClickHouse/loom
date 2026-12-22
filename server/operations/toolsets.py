@@ -599,8 +599,9 @@ ASSISTANT_FORCED_ARGS: dict[str, dict[str, object]] = {
         "draft_entity_types": False,
         "sources": ["memories"],
     },
-    # The answer's own namespace alone, and no per-hit score breakdown.
-    "search.query": {"namespace_scope": "this", "explain": False},
+    # The answer's own namespace alone, and no per-hit score breakdown: `namespaces`, which
+    # the listing hides and a call may still send, would name the set in place of the scope.
+    "search.query": {"namespace_scope": "this", "namespaces": [], "explain": False},
 }
 
 
