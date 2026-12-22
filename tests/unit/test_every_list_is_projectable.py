@@ -169,7 +169,7 @@ def test_every_list_with_a_limit_takes_fields_or_is_named() -> None:
         "(ProjectedRow + project_rows) or name it in UNPROJECTED with a reason"
     )
     stale = set(UNPROJECTED) - unprojected
-    assert not stale, f"projected now, or gone: remove from UNPROJECTED: {sorted(stale)}"
+    assert not stale, f"remove from UNPROJECTED (projected, no limit, or gone): {sorted(stale)}"
 
 
 def test_the_six_rows_share_the_projected_base() -> None:
