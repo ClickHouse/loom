@@ -18,9 +18,9 @@ from server.knowledge.app.search import (
 from server.knowledge.store import source_candidates
 
 
-def statement(q: HybridSearchQuery, *, limit: int) -> tuple[str, dict[str, Any]]:
+async def statement(q: HybridSearchQuery, *, limit: int) -> tuple[str, dict[str, Any]]:
     """The single statement over `q`'s filters and its first `limit` rows."""
-    where, params = _common_where(q)
+    where, params = await _common_where(q)
     params["keys"] = list(q.keys)
     params["top_k"] = int(limit)
     where.append("hasAny(keys, {keys:Array(String)})")
@@ -43,7 +43,7 @@ def statement(q: HybridSearchQuery, *, limit: int) -> tuple[str, dict[str, Any]]
 
 async def hits(q: HybridSearchQuery, *, ch: Any, limit: int) -> list[ChunkHit]:
     """The statement's first `limit` rows as hits, in the order it returned them."""
-    sql, params = statement(q, limit=limit)
+    sql, params = await statement(q, limit=limit)
     rows = await ch.query_all(sql, params=params)
     return [
         ChunkHit(

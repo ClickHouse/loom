@@ -109,7 +109,7 @@ def _scope(tokens: list[str]) -> tuple[list[str], dict[str, Any]]:
     query = HybridSearchQuery(
         org="o", namespaces=("ns",), embedding_model=MODEL, query_vec=[0.1] * 3072, top_k=20
     )
-    where, params = _common_where(query)
+    where, params = asyncio.run(_common_where(query))
     return where, {**params, "toks": tokens, "idfs": [1.0] * len(tokens), "avgdl": 4.0}
 
 

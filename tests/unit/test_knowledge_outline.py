@@ -31,7 +31,7 @@ def _wire(monkeypatch: pytest.MonkeyPatch, rows: list[Any], *, doc: bool = True)
     from server.knowledge.store import documents as documents_repo
 
     async def _get_one(org: str, ns: str, uri: str, **kw: Any) -> Any:
-        return NS(title="Handbook", source_uri=uri) if doc else None
+        return NS(namespace=ns, title="Handbook", source_uri=uri) if doc else None
 
     async def _list(
         org: str, ns: str, uri: str, *, embedding_model: str, **kw: Any

@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from server.auth.context import current_auth
 from server.auth.gateway import personal_namespace
+from server.core import label_scope
 from server.core.errors import ValidationError
 from server.core.naming import is_reserved_name
 from server.identity.app.restricted_access import reads_named_namespace
@@ -331,7 +332,8 @@ async def _compared(
         # Asked again: a source may pass the bound between the two reads.
         served = await copy_freshness.served(org, ns, [d.key for d in documents])
         read = await documents_repo.get_many_by_uris(org, ns, served, own_write=True)
-        rows = {row.source_uri: row for row in read}
+        scope = await label_scope.scope(org, [ns])
+        rows = {row.source_uri: row for row in read if label_scope.admits(row, scope)}
         for document in documents:
             row = rows.pop(document.key, None)
             if row is None:

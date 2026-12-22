@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any, Protocol, TypedDict
 
+from server.core import label_scope
 from server.core.ch import set_query_tag
 from server.core.datetimes import parse_iso_dt
 from server.core.past_time import bound_time
@@ -447,7 +448,7 @@ async def _held_where(
     """`_where` before the term that leaves the withheld copies out, and what that term
     leaves out: a ranked statement that counts them (`copy_freshness.counted_rows`)
     selects the term's positive form instead."""
-    where, params = _common_where(q, other_models=other_models)
+    where, params = await _common_where(q, other_models=other_models)
     return where, params, await copy_freshness.withheld(q.org, q.namespaces, ch=ch)
 
 
@@ -459,9 +460,13 @@ def _leaving_out(
     return [*where, term] if term else where
 
 
-def _common_where(
+async def _common_where(
     q: HybridSearchQuery, *, other_models: bool = False
 ) -> tuple[list[str], dict[str, Any]]:
+    """The scope every leg reads the request's namespaces' chunks in: the namespace
+    condition the label scope builds for them (`label_scope.where`), the model, the live
+    rows, and the request's filters. `nss` stays bound for the statements beside the
+    chunks (retirements, postings), which carry no label column."""
     params: dict[str, Any] = {
         "org": q.org,
         "nss": list(q.namespaces),
@@ -484,7 +489,7 @@ def _common_where(
         }
     where = [
         "org = {org:String}",
-        "namespace IN {nss:Array(String)}",
+        await label_scope.where(params, org=q.org, targets=q.namespaces),
         f"embedding_model {'!=' if other_models else '='} {{model:String}}",
         "embedding_dim > 0",
         live,

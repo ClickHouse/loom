@@ -15,12 +15,12 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
+from server.core import label_scope
 from server.core.repo_base import _CHClient, _default_client
 from server.knowledge.domain.live_chunks import SUPERSESSIONS_TABLE, live_chunk_at_sql
 from server.knowledge.store import lexical
 
 _NS = "org = {org:String} AND namespace = {ns:String}"
-_DOC = f"{_NS} AND source_uri = {{uri:String}}"
 # Live at the stamp asked, under any embedding model: the chunks of the one document
 # bound as `uri`, and those of the documents bound as `uris`.
 _LIVE_AT_DOC = live_chunk_at_sql(namespace="ns", source_uri="uri")
@@ -98,6 +98,15 @@ async def passages_at(
     the ClickHouse authority serves every ingestion live then. `newest_only` returns the
     newest alone, as the Postgres authority serves a document's current ingestion alone."""
     newest = " AND doc_version = newest" if newest_only else ""
+    params: dict[str, Any] = {
+        "org": org,
+        "ns": namespace,
+        "em": model,
+        "uri": source_uri,
+        "k": k,
+        "k_s": k_s,
+    }
+    names = await label_scope.where(params, org=org, targets=[namespace])
     return await (ch or _default_client()).query_all(
         f"""
         SELECT {_PASSAGE} FROM (
@@ -106,12 +115,14 @@ async def passages_at(
                        embedding_model, (embedding_model = {{em:String}}, embedding_model)
                    ) OVER (PARTITION BY doc_version) AS served,
                    max(doc_version) OVER () AS newest
-            FROM loom.chunks WHERE {_DOC} AND {_LIVE_AT_DOC}
+            FROM loom.chunks
+            WHERE org = {{org:String}} AND {names} AND source_uri = {{uri:String}}
+              AND {_LIVE_AT_DOC}
         )
         WHERE served{newest}
         ORDER BY chunk_idx, doc_version
         """,
-        params={"org": org, "ns": namespace, "em": model, "uri": source_uri, "k": k, "k_s": k_s},
+        params=params,
     )
 
 
@@ -127,7 +138,12 @@ async def passages_of_revision(
     """The chunks of the document's newest ingestion that records `revision`, retired or
     not, in document order: under `model` when that ingestion has chunks of it, else
     under the model it has."""
-    of_revision = f"{_DOC} AND doc_superseded_at IS NULL AND {_REVISION} = {{rev:UInt64}}"
+    params: dict[str, Any] = {"org": org, "uri": source_uri, "rev": revision, "em": model}
+    names = await label_scope.where(params, org=org, targets=[namespace])
+    of_revision = (
+        f"org = {{org:String}} AND {names} AND source_uri = {{uri:String}}"
+        f" AND doc_superseded_at IS NULL AND {_REVISION} = {{rev:UInt64}}"
+    )
     return await (ch or _default_client()).query_all(
         f"""
         SELECT {_PASSAGE} FROM loom.chunks
@@ -141,7 +157,7 @@ async def passages_of_revision(
           )
         ORDER BY chunk_idx
         """,
-        params={"org": org, "ns": namespace, "uri": source_uri, "rev": revision, "em": model},
+        params=params,
     )
 
 
@@ -162,6 +178,13 @@ async def passages_named(
     inside the other aggregate."""
     if not passages and not wholes:
         return []
+    params: dict[str, Any] = {
+        "org": org,
+        "passages": passages,
+        "wholes": wholes,
+        "uris": sorted({uri for uri, *_ in [*passages, *wholes]}),
+    }
+    names = await label_scope.where(params, org=org, targets=[namespace])
     return await (ch or _default_client()).query_all(
         f"""
         SELECT source_uri, doc_version, chunk_idx,
@@ -173,7 +196,7 @@ async def passages_named(
                    (source_uri, doc_version, chunk_idx)
                        IN {{passages:Array(Tuple(String, UInt64, UInt32))}} AS asked
             FROM loom.chunks
-            WHERE {_NS} AND doc_superseded_at IS NULL
+            WHERE org = {{org:String}} AND {names} AND doc_superseded_at IS NULL
               AND source_uri IN {{uris:Array(String)}}
               AND (asked OR (chunk_idx = 0
                              AND (source_uri, doc_version)
@@ -182,13 +205,7 @@ async def passages_named(
         GROUP BY source_uri, doc_version, chunk_idx
         ORDER BY source_uri, doc_version, chunk_idx
         """,
-        params={
-            "org": org,
-            "ns": namespace,
-            "passages": passages,
-            "wholes": wholes,
-            "uris": sorted({uri for uri, *_ in [*passages, *wholes]}),
-        },
+        params=params,
     )
 
 
@@ -211,6 +228,15 @@ async def ingestions_at(
     is read under `model` alone, as `passages_at` reads it."""
     if not source_uris:
         return []
+    params: dict[str, Any] = {
+        "org": org,
+        "ns": namespace,
+        "em": model,
+        "uris": source_uris,
+        "k": k,
+        "k_s": k_s,
+    }
+    names = await label_scope.where(params, org=org, targets=[namespace])
     return await (ch or _default_client()).query_all(
         f"""
         SELECT source_uri, doc_version, any(user_id) AS user_id,
@@ -219,17 +245,11 @@ async def ingestions_at(
                countIf(embedding_model = {{em:String}} AND embedding_dim > 0) > 0
                    AS read_by_legs
         FROM loom.chunks
-        WHERE {_NS} AND source_uri IN {{uris:Array(String)}} AND {_LIVE_AT_DOCS}
+        WHERE org = {{org:String}} AND {names} AND source_uri IN {{uris:Array(String)}}
+          AND {_LIVE_AT_DOCS}
         GROUP BY source_uri, doc_version
         """,
-        params={
-            "org": org,
-            "ns": namespace,
-            "em": model,
-            "uris": source_uris,
-            "k": k,
-            "k_s": k_s,
-        },
+        params=params,
     )
 
 
@@ -336,6 +356,8 @@ async def document_ingestions(
     written with. An ingestion with a chunk an erasure stamped is left out."""
     if not source_uris:
         return []
+    params: dict[str, Any] = {"org": org, "uris": source_uris, "cap": REVISIONS_LISTED + 1}
+    names = await label_scope.where(params, org=org, targets=[namespace])
     return await (ch or _default_client()).query_all(
         f"""
         SELECT source_uri, doc_version, max(revision) AS revision, max(n) AS passages
@@ -344,7 +366,7 @@ async def document_ingestions(
                    max({_REVISION}) AS revision, count() AS n,
                    countIf(doc_superseded_at IS NOT NULL) AS erased
             FROM loom.chunks
-            WHERE {_NS} AND source_uri IN {{uris:Array(String)}}
+            WHERE org = {{org:String}} AND {names} AND source_uri IN {{uris:Array(String)}}
             GROUP BY source_uri, doc_version, embedding_model
         )
         GROUP BY source_uri, doc_version
@@ -352,5 +374,5 @@ async def document_ingestions(
         ORDER BY source_uri, doc_version DESC
         LIMIT {{cap:UInt32}} BY source_uri
         """,
-        params={"org": org, "ns": namespace, "uris": source_uris, "cap": REVISIONS_LISTED + 1},
+        params=params,
     )

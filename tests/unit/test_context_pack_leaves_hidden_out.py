@@ -84,5 +84,5 @@ async def test_the_pack_searches_knowledge_as_an_agent_and_its_legs_leave_hidden
         await knowledge_search.run_checked_search(request, source_access.ReadPlan("acme"))
 
     (query,) = asked.queries
-    where, _params = search._common_where(query)
+    where, _params = await search._common_where(query)
     assert "hidden = 0" in where

@@ -205,6 +205,7 @@ Authentication, tokens and identity providers.
 | `LOOM_AUTH_DELEGATION_MAX_DAYS` | `int` | `90` | live | Days a consent lasts from its approval. |
 | `LOOM_AUTH_DELEGATION_LINK_TTL_S` | `int` | `600` | live | Seconds a consent link can be opened; a stale link records nothing. |
 | `LOOM_AUTH_DELEGATION_TOKEN_TTL_S` | `int` | `300` | live | Seconds a delegation access token lives; the bot exchanges again for the next one. |
+| `LOOM_LABEL_REMOVALS_MAX` | `int` | `10000` | live | Removal entries of one org a read loads to decide which labelled rows to hide. Past it every row that carries a removal is hidden from every reader (fails closed). |
 
 ### Timeouts, budgets and caches
 

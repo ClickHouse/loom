@@ -1560,12 +1560,14 @@ def start_probe_listener() -> Listener | None:
 
 async def start_token_state() -> list[asyncio.Task[None]]:
     """Every process that verifies tokens loads the revocation snapshot, the
-    signing keyring and the grant watermark at boot and re-reads them on their cadence.
-    An issuer's keys are fetched at their first use (`server.auth.issuer_keys`)."""
-    from server.auth import keyring, revocation
+    signing keyring and the grant watermark at boot and re-reads them on their cadence,
+    and installs the loader of its reads' label scope. An issuer's keys are fetched at
+    their first use (`server.auth.issuer_keys`)."""
+    from server.auth import keyring, namespace_labels, revocation
     from server.core import grant_cache, pg, pg_listen
     from server.core.ch import query_tag
 
+    namespace_labels.install()
     with query_tag("revocation.refresh"):
         await revocation.load_at_boot()
     with query_tag("auth.keyring_refresh"):
@@ -1838,7 +1840,14 @@ def register_readiness_checks(ch: Any) -> None:
     from server.assistant.app import service as assistant_service
     from server.auth import keyring, revocation
     from server.code.app.index import mirrors, repo_registry, sandbox
-    from server.core import deployment_config, grant_cache, model_work_gate, pg_profile, readiness
+    from server.core import (
+        deployment_config,
+        grant_cache,
+        label_scope,
+        model_work_gate,
+        pg_profile,
+        readiness,
+    )
     from server.memory.app import embedder_calibration
     from server.tracker.app import registry_sources
 
@@ -1871,6 +1880,7 @@ def register_readiness_checks(ch: Any) -> None:
     readiness.register("clickhouse_floor", _clickhouse_floor_check(ch), ttl_s=300.0)
     readiness.register("revocation", revocation.readiness_check)
     readiness.register("keyring", keyring.readiness_check)
+    readiness.register("label_scope", label_scope.readiness_check)
     readiness.register("grant_watermark", grant_cache.readiness_check, required=False)
     readiness.register("tracker_registry", registry_sources.readiness_check)
     readiness.register("code_registry", repo_registry.readiness_check, required=False)

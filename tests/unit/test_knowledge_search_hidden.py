@@ -10,6 +10,7 @@ before it reads as another request's. CH-free.
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 from server.core.cursor_envelope import filters_digest
@@ -31,12 +32,12 @@ def _q(**over: Any) -> HybridSearchQuery:
 
 
 def test_a_default_search_reads_visible_chunks_only() -> None:
-    where, _params = search._common_where(_q())
+    where, _params = asyncio.run(search._common_where(_q()))
     assert "hidden = 0" in where
 
 
 def test_a_search_with_include_hidden_reads_hidden_chunks_too() -> None:
-    where, _params = search._common_where(_q(include_hidden=True))
+    where, _params = asyncio.run(search._common_where(_q(include_hidden=True)))
     assert not any("hidden" in clause for clause in where)
 
 
