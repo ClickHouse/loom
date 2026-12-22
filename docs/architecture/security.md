@@ -89,10 +89,17 @@ on the org's host, or `oauth_login_provider: oidc`, it starts a round trip of it
 `delegation`, that names the link's org; otherwise its password form signs in to that org
 alone. Either way the sign-in passes the checks every sign-in does (the org host's org, the
 SCIM refusal, an account whose login handle no token carries), keeps no identity provider
-token and mints no Loom token. The page then refuses a person revoked outright or by a
-cutoff after the sign-in, and refuses while the revocation list is not loaded. Its Approve
-records nothing through an org connection that no longer serves at the version the sign-in
-started at, as a connect approval mints nothing then.
+token and mints no Loom token. Each of its routes, and the identity provider's callback,
+checks that this cell holds the link's org and that the org is active before it reads an
+account or records anything (`tenancy.ensure_held` with no principal, so nothing is
+placed), as the op gate checks it for `delegation.grant`. A link names the org of a bot
+this cell holds, but the token endpoint signs links too (a `delegation_required` answer's
+link, a renewal link) with no cell check, so for a bot of a suspended org this is the
+check that refuses. A link of an org that is suspended, has no registry row or is held
+elsewhere signs no one in and records nothing. The page then refuses a person revoked
+outright or by a cutoff after the sign-in, and refuses while the revocation list is not
+loaded. Its Approve records nothing through an org connection that no longer serves at the
+version the sign-in started at, as a connect approval mints nothing then.
 
 **Mirrored reader identity.** `server/auth/reader_identity.py` selects the person a
 credential may read document permission lists as. A primary sign-in token with `sid`
@@ -4270,6 +4277,35 @@ Task inbox webhooks and memory webhooks share one sender (`server/core/webhooks.
   [transport property tests](../development/testing.md#sdk-transport-properties). The headers
   of `TransportOptions.headers` live in a private field beside the key, and `redactHeaders`
   is called only for a line that is written.
+
+### Credential inventory
+
+Every column holding a sealed value is one entry of `server/core/sealed_columns.py`:
+`STORED` for ClickHouse and `STORED_PG` for Postgres under its authority. `loom secrets
+reseal` walks the registry, and a removed repository's or tracker source's row
+(`clear_retired`) is written empty there. Each entry that holds a credential names its
+kind and its owning scope: a namespace, the org, or the deployment. An entry's `in_force`
+filter (a signing key not retired, the committed model configuration) names the rows
+whose value serves now: the inventory and its hourly count read those alone, and the
+reseal reads every row.
+
+`credentials.list` ([Credential inventory](../features/credentials.md)) reads each entry
+keyset-paged by its key, beside the sources synced through a sync-worker profile, the
+read-service connections, the bot keys, the delegations (read through
+`server.auth.consent` with the caller's view, as `delegation.list` reads them) and the
+tracker sources. A row is listed to the admins of its owning scope and of each namespace
+one of its uses names, cut to the reader's view (`server/identity/domain/credentials.py`):
+the deployment's to platform admins, the org's to its admins and platform admins, a
+namespace's to the admins whose view holds it. A bot key never reaches a namespace admin,
+and its rows are not read for one; a delegation reaches only an admin whose view holds one
+of its namespaces. A call that names `holders` reads only those holders' rows, by each
+entry's namespace and name columns, and no row source whose rows name no holder. A row the
+view leaves out is not counted, does not shorten a page and never names a cursor, and a
+view that cannot be told lists no namespace-owned row or delegation and shows no use. The
+store selects a value's first 12 characters, whose creation time dates it, and the value
+itself only to tell which root verifies it (`sealed_root`, which decrypts nothing, once
+the row is shown); neither leaves the handler. Each kind's removal is in the feature
+page's table, and the line on uses is the same bytes in every view.
 
 ## Invariants
 

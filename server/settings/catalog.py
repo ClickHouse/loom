@@ -506,6 +506,10 @@ class AuthSettings(BaseModel):
     # Seconds between re-reads of loom.signing_keys in every process (at least
     # 1); `loom signing-key rotate` waits out two of the slowest process's.
     jwt_keyring_refresh_seconds: float = Field(default=30.0, ge=1.0)
+    # Days a stored credential may go unrotated before credentials.list and Users ->
+    # Credentials mark it overdue and LoomCredentialRotationDue fires; the age counts from
+    # the owning scope's last rotation, which a reseal keeps. 0 = no mark and no alert.
+    credential_max_age_days: Annotated[int, LIVE] = Field(default=0, ge=0, le=3650)
     # This cell's name (1 to 32 of a-z, 0-9, '-') behind a router, "" = not a cell; set,
     # the process serves only while its cell's rows accept it (docs/architecture/cells.md).
     cell: str = ""
@@ -3678,17 +3682,21 @@ class KnowledgeSettings(BaseModel):
     # follow-mode sweep not finished); a pass with nothing left waits the worker's 300 s
     # interval.
     knowledge_store_check_behind_interval_seconds: int = Field(default=15, ge=1)
-    # Documents one pass fetches, writes, retires or mines for decisions across the
-    # namespace sources; the rest wait for the next pass. Also the documents the turns a
-    # sync request starts may fetch, write or retire in one sync interval, all of them
-    # together.
-    knowledge_source_sync_documents_per_pass: Annotated[int, LIVE] = Field(default=40, ge=1)
+    # Documents one sync turn fetches, writes or retires, at most (unchanged listed documents
+    # do not count); the turn then ends with cut_reason `documents` and its next turn goes
+    # on. Every turn has its own, and so has a pass's retirement of removed sources and its
+    # decision mining. Also the documents the turns sync requests start may handle in one
+    # sync interval, all of them together.
+    knowledge_source_sync_documents_per_turn: Annotated[int, LIVE] = Field(default=500, ge=1)
+    # Sync turns one process runs at once. The sync worker runs on every workers pod under
+    # the Postgres authority, and on the leader alone otherwise; a source never runs two.
+    knowledge_source_sync_concurrency: Annotated[int, LIVE] = Field(default=4, ge=1, le=64)
     # Seconds after a source's turn finished before a sync request may start its next
     # one; a request made sooner starts when they have passed. A change notification's
     # request also waits out a hold (`knowledge_source_sync_interval_seconds`).
     knowledge_source_sync_request_gap_seconds: Annotated[int, LIVE] = Field(default=120, ge=15)
     # Documents one pass fetches, writes and retires for the mirrored sources, apart from
-    # the namespace sources' per-pass bound, so a mirror's size never takes their share.
+    # the namespace sources' per-turn bound, so a mirror's size never takes their share.
     knowledge_source_mirror_documents_per_pass: Annotated[int, LIVE] = Field(default=40, ge=1)
     # Documents of stopped mirrored sources retired per cleanup pass, independently of
     # the content-sync budget. Cleanup continues while syncing is switched off. Also the
@@ -9119,6 +9127,11 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "cost.budget_status": 120,
     "cost.record_turns": 150,
     "cost.summary": 200,
+    # One keyed read per sealed-column entry, the org's active sources and their sync
+    # states, the read-service accounts, the bot registry, the live consents and the
+    # tracker sources' feed reports; a namespace admin's call adds one gate check per
+    # namespace its rows name.
+    "credentials.list": 1500,
     # One read of the cell's month of meters, about 5 s at a full cell, once a month.
     "usage.month": 10000,
     # Side by side, the eight prerequisites of a request; then the namespace's newest

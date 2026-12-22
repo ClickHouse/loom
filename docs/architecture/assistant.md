@@ -725,7 +725,7 @@ The key and the analyst's password are random and kept together, as one sealed v
 one row of `loom.analysis_secrets`. The password holds a lower and an upper case letter, a
 digit and a symbol, which ClickHouse Cloud requires of a user's password. The row is
 sealed with `server/core/secrets_at_rest.py` in the shape `loom secrets reseal` rewrites
-(`SEALED` in `server/cli/secrets.py`). The reseal reads under `own_write_reads`, skips
+(`STORED` in `server/core/sealed_columns.py`). The reseal reads under `own_write_reads`, skips
 a row that is gone and holds the analysis lease; with [analysis key rotation](#analysis-key-rotation-limits) the CLI
 rotation holds it too, so they never interleave, and the printed rotation, which takes
 no lease, stores its row at a version from ClickHouse's clock at insert time in

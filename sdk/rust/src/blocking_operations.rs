@@ -6172,6 +6172,23 @@ impl crate::blocking::Client {
     ) -> Result<crate::CallResult<crate::OrgDomainRemoveOutput>, crate::CallFailure> {
         self.call("org.domain.remove", &request, options)
     }
+    /// Call `credentials.list`.
+    pub fn credentials_list(
+        &self,
+        request: crate::CredentialsListInput,
+    ) -> Result<crate::CredentialsListOutput, crate::Error> {
+        self.credentials_list_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `credentials.list` with per-request options and metadata.
+    pub fn credentials_list_with_options(
+        &self,
+        request: crate::CredentialsListInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::CredentialsListOutput>, crate::CallFailure> {
+        self.call("credentials.list", &request, options)
+    }
     /// Call `person.alias_add`.
     pub fn person_alias_add(
         &self,

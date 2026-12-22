@@ -749,12 +749,13 @@ workers whose work is per entry and reads the entry's git mirror over the code e
 owns, whether or not it holds the workers lease: `code_ingest`, the compiler tiers and the
 per-repository code passes
 ([which process runs the workers](../reference/workers.md#which-process-runs-the-workers)).
-Every other worker runs on the leader alone. An entry's owner is the rendezvous-hash winner
-of its mirror among the member pods, so the branches of one repository share a pod, and a
-pod that joins or leaves moves only the entries it wins or won. Two pods whose reads of the
-members differ may both start one entry: each run takes the entry's or the repository's
-lease, or writes what a second run repeats harmlessly. An operator command run in a workers
-pod (`kubectl exec`) runs every entry it is asked to.
+Every workers pod also runs the document source sync, each turn under its source's turn
+lease; every other worker runs on the leader alone. An entry's owner is the rendezvous-hash
+winner of its mirror among the member pods, so the branches of one repository share a pod,
+and a pod that joins or leaves moves only the entries it wins or won. Two pods whose reads
+of the members differ may both start one entry: each run takes the entry's or the
+repository's lease, or writes what a second run repeats harmlessly. An operator command run
+in a workers pod (`kubectl exec`) runs every entry it is asked to.
 
 A pod becomes a member once its mirror warm-up has cloned the mirrors it would own, and then
 keeps its presence row `code_shard/<host>` in `loom.leases`. It counts as a member while
@@ -802,6 +803,11 @@ entries on pods of their own, list them per group:
   the default group keeps `code_shard/<host>`.
 
 Changing the list and restarting moves an entry to the pods of its new group.
+
+Groups place code entries alone. Document sources sync on every workers pod of every group
+([document sources](../architecture/document-sources.md)), so a group's pods also run source
+turns, with their model, embedder and upstream calls: size a group for its share of those
+too.
 
 ## Compiler tier
 

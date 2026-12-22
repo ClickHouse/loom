@@ -806,11 +806,12 @@ def test_a_bot_route_checks_the_org_of_the_bot_it_changes(
     monkeypatch: pytest.MonkeyPatch, refused: bool
 ) -> None:
     """`bots.disable` and `bots.provision_agent` name a bot, not an org: the org its row
-    names is checked once the bot is read, before it is disabled or an agent's namespace
-    is made there. A bot of an org that refuses the caller is answered as no bot."""
+    names is checked once the bot is read, before it is disabled, the consents people gave
+    it there are revoked or an agent's namespace is made there. A bot of an org that
+    refuses the caller is answered as no bot."""
     from fastapi import HTTPException
 
-    from server.auth import agents, machines, revocation
+    from server.auth import agents, consent, machines, revocation
     from server.identity.app import account_admin
     from server.identity.app import admin_account_routes as routes
 
@@ -822,6 +823,8 @@ def test_a_bot_route_checks_the_org_of_the_bot_it_changes(
     made = AsyncMock(return_value="fleet-a1")
     monkeypatch.setattr(agents, "ensure_namespace", made)
     monkeypatch.setattr(account_admin, "end_tokens", AsyncMock())
+    revoked = AsyncMock()
+    monkeypatch.setattr(consent, "revoke_bot", revoked)
     monkeypatch.setattr(revocation, "wait_out", AsyncMock())
     monkeypatch.setattr(account_admin.audit, "emit", AsyncMock(return_value=""))
     admin = _auth("ops", Role.PLATFORM_ADMIN)
@@ -844,6 +847,8 @@ def test_a_bot_route_checks_the_org_of_the_bot_it_changes(
         }
     assert asked == ["beta", "beta"]
     assert saved.await_count == made.await_count == (0 if refused else 1)
+    # The consents revoked are the ones of the org just checked, and none of a refused one.
+    assert [c.args[:2] for c in revoked.await_args_list] == ([] if refused else [("beta", "fleet")])
 
 
 @pytest.mark.parametrize("active", [True, False])
@@ -1388,7 +1393,12 @@ ROUTES: dict[str, str] = {
     "/oauth/agent-claim POST": "named",
     "/oauth/alias-confirm POST": "starts an IdP round trip for the alias its sealed ticket "
     "names, read from this cell's alias rows: a ticket of an org held elsewhere finds none",
-    "/oauth/callback GET": "sign-in: JIT writes an account only in an org the cell holds (`jit._provision_jit`)",
+    "/oauth/callback GET": "sign-in: JIT writes an account only in an org the cell holds "
+    "(`jit._provision_jit`), and a consent link's sign-in checks the link's org's cell first "
+    "(`delegation_page.link_refusal`)",
+    "/oauth/delegate GET": "named",
+    "/oauth/delegate POST": "named",
+    "/oauth/delegate/decide POST": "named",
     "/oauth/device GET": "the device page: no data",
     "/oauth/device POST": "device sign-in: the account is this cell's",
     "/oauth/device/approve POST": "approves a device code by its ticket and cookie: the account is this cell's",
@@ -1523,9 +1533,17 @@ _SIGN_UP_ORG = (
     "the org is `self_signup_org`, a body naming another is refused by comparison, and "
     "the body model bounds the name"
 )
+_LINK_ORG = (
+    "the org is the one the consent link names, which this cell signs from a bot row it "
+    "holds (`delegation.consent_link`, and the token endpoint's `delegation_required` and "
+    "renewal links); a forged link is refused before its org is read"
+)
 _NAME_NOT_SENT = {
     "/oauth/agent-claim POST": "the form's namespace is refused past 64 characters, and "
     "the org is the one the claimed namespace's row holds",
+    "/oauth/delegate GET": _LINK_ORG,
+    "/oauth/delegate POST": _LINK_ORG,
+    "/oauth/delegate/decide POST": _LINK_ORG,
     "/v1/admin/bots.disable POST": _ROW_ORG,
     "/v1/admin/bots.provision_agent POST": _ROW_ORG,
     "/v1/auth/agent-signup POST": _SIGN_UP_ORG,
@@ -1539,6 +1557,10 @@ _NAME_NOT_SENT = {
 _NO_PRINCIPAL = {
     "/hooks/knowledge/{namespace}/{source_id}/{generation} POST": "a push signed by the source's secret",
     "/oauth/agent-claim POST": "an agent claim proven by its one-time code",
+    "/oauth/delegate GET": "a consent link, before the person signs in",
+    "/oauth/delegate POST": "a person's password sign-in to the org of a consent link",
+    "/oauth/delegate/decide POST": "a person's answer by the page's single-use ticket, "
+    "signed in by the page with no token",
     "/org/claim POST": "an owner claim, checked against the org's row: writes nothing",
     "/org/claim/redeem POST": "an owner claim: the account does not exist yet",
     "/v1/auth/agent-signup POST": "a sign-up: the account does not exist yet",

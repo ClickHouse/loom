@@ -415,6 +415,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_example",
         "dashboard",
     ),
+    "credentials.list": (
+        "sdk_method",
+        "dashboard",
+    ),
     "curator.opinions_request": (
         "sdk_method",
         "dashboard",
