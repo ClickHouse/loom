@@ -1,7 +1,7 @@
 """The contributor lab and HTTP contract workflows check out every tests/ module their jobs import.
 
-Both jobs check out a sparse tree and load the unit conftest, and the wheel ships only
-`server`: a `tests.*` import that the sparse checkout leaves out fails collection with
+Both jobs check out a sparse tree and load the unit conftest, and the wheel ships no
+`tests` package: a `tests.*` import that the sparse checkout leaves out fails collection with
 ModuleNotFoundError, and one that a path filter leaves out lets a change to it skip the job.
 """
 
