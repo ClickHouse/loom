@@ -14,7 +14,7 @@ from server.core.hashing import hash_text, sha256_value
 from tests.unit.memory_rows import projection_row
 
 
-def test_hash_text_decodes_bytes_and_passes_text_through() -> None:
+def test_hash_text_decodes_bytes_and_strips_padding_from_either_form() -> None:
     h = sha256_value("x")
     assert hash_text(h.encode()) == h
     assert hash_text(h) == h

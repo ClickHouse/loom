@@ -243,10 +243,11 @@ def hash_text(value: object) -> str:
     A hash column is FixedString(64) in some ClickHouse tables and String in others
     (`schemas/schema.sql` names each); Postgres holds it as text. The ClickHouse client
     returns a FixedString as `bytes` padded with NULs to its width, and a String or a
-    Postgres text as `str`; clickhouse-local can return a FixedString as `str`, still
-    padded. `str(b"…")` is the repr `"b'…'"`, which never equals the hex the write path
-    computed, so every read that compares a stored hash goes through here. No hash ends
-    in a NUL, so the padding is stripped from either form."""
+    Postgres text as `str`; a JSON read, as the unit tests' clickhouse-local client makes,
+    returns a FixedString as `str`, still padded. `str(b"…")` is the repr `"b'…'"`, which
+    never equals the hex the write path computed, so every read that compares a stored
+    hash goes through here. No hash ends in a NUL, so the padding is stripped from either
+    form."""
     if value is None:
         return ""
     if isinstance(value, (bytes, bytearray)):

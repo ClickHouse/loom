@@ -889,7 +889,8 @@ async def test_an_unset_hash_is_never_compared(listing: Any) -> None:
 
 
 async def test_a_page_of_unset_hashes_sends_no_comparison(listing: Any) -> None:
-    """FixedString padding can reach the listing on text as well as bytes."""
+    """Fails when a page with no set hash, padded or not, sends the same-text comparison
+    or marks a row."""
 
     def _every_hash(_sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
         return [{"hash": h, "n": 2, "first_keys": ["a", "b"]} for h in params["hashes"]]
