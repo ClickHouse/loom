@@ -400,6 +400,15 @@ Thresholds, legs, judge, rerank, bisect scope and test-signal settings are in th
   nothing either: the leg keeps the table's answer and `degraded` names
   `vector_fresh_dropped`. The weekly refit stops at the first held replay and stores
   nothing, so the stored fit keeps serving.
+- **A duplicate check retries a leg once, and only for a transient failure.** A leg whose
+  read timed out, lost its connection or met an upstream 5xx runs once more inside the
+  op's latency budget; with too little left, `leg_status` says `retry_skipped_budget`. A
+  Loom error of category `configuration` in the [errors
+  reference](../../reference/errors.md#error-codes), such as `GATEWAY_REQUIRED` or
+  `EGRESS_REFUSED` on the vector leg's embedding, is a setting to fix: the leg is not
+  retried, `leg_status` gives the reason `configuration` with the error code in its
+  message, and the weekly refit stops at the first such replay with the status `held`
+  and stores nothing.
 - **A template answers `not_provided` for what a source lacks.** A `tracker.answer`
   template answers `not_provided`, never `empty`, naming each input it decides on that
   the source lacks or fills with a default, such as the file list `prs_touching` reads. A

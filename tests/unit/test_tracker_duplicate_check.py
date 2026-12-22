@@ -18,7 +18,15 @@ import pytest
 
 import server.tracker.store.source as src
 import server.tracker.store.source.qa_intel as qi
-from server.core.errors import ModelEndpointInsecure, ValidationError
+from server.core.errors import (
+    EgressRefused,
+    GatewayRequiredError,
+    LoomServerError,
+    ModelEndpointInsecure,
+    ProviderRefusedError,
+    ProviderUnavailableError,
+    ValidationError,
+)
 from server.observability import degradations
 from server.operations.base import Role
 from server.operations.registry import OPERATIONS_BY_NAME
@@ -1602,6 +1610,58 @@ async def test_a_vector_leg_held_for_its_endpoint_degrades_the_check_unretried(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "refusal",
+    [
+        GatewayRequiredError(
+            "embed.example is not in LOOM_INFERENCE_GATEWAY_HOSTS: model calls go only to the "
+            "gateway"
+        ),
+        EgressRefused("embed.example is not on the outbound host allowlist"),
+    ],
+    ids=["gateway_required", "egress_refused"],
+)
+async def test_a_vector_leg_a_setting_refuses_is_tried_once(monkeypatch, refusal) -> None:
+    """A 503 the errors reference classes `configuration` is a setting to fix, not an
+    upstream's outage: the leg is degraded with the `configuration` reason, its message
+    names the code and not the refusal's text, and it is not retried."""
+    from server.tracker.app.embed_index import CatchUp
+
+    s = _Src()
+    _wire(monkeypatch, s)
+    monkeypatch.setattr(settings, "tracker_similar_vector_leg", True, raising=False)
+    monkeypatch.setattr(settings, "tracker_dupcheck_leg_retry_delay_ms", 0, raising=False)
+    tries = {"n": 0}
+
+    async def refused(repo, input, q, item):
+        tries["n"] += 1
+        raise refusal
+
+    async def no_catch_up(*a, **k):
+        return CatchUp(status="skipped")
+
+    monkeypatch.setattr(tsim, "_vector_query", refused)
+    monkeypatch.setattr(tsim, "_vector_catch_up", no_catch_up)
+    degradations.begin()
+    out = await hd.handle_tracker_duplicate_check(
+        TrackerDuplicateCheckInput(org=ORG, namespace=NS, **DRAFT)
+    )
+    assert tries["n"] == 1
+    vec = _leg(out, "vector")
+    assert (vec.status, vec.reason, vec.cause, vec.retried) == (
+        "degraded",
+        "configuration",
+        "configuration",
+        False,
+    )
+    assert refusal.code in vec.message and "embed.example" not in vec.message
+    assert out.legs["lexical"] == "served" and out.epistemic == "degraded"
+    assert [n for n in degradations.current() if "_leg_dropped" in n] == [
+        "tracker: vector_leg_dropped (configuration)"
+    ]
+
+
+@pytest.mark.asyncio
 async def test_a_deterministic_failure_is_not_retried(monkeypatch) -> None:
     """A refused statement (unknown table) or an open breaker would fail again: one read,
     degraded, not retried."""
@@ -1736,6 +1796,46 @@ def test_classify_names_transient_and_deterministic_failures() -> None:
     for e in (held, wrapped(held)):
         got = dl.classify(e)
         assert (got.reason, got.transient) == ("model_endpoint_insecure", False)
+
+
+def test_classify_reads_a_setting_to_fix_from_the_errors_class() -> None:
+    """A Loom error whose class the errors reference prints as `configuration` (never
+    retried) is the `configuration` reason, bare or wrapped, and not transient: its 503 is
+    no upstream's server error. The message names the code, never the error's text. The
+    class is read from the error's metadata, so every such code is covered, and a 503 of
+    another category still reads as a transient upstream failure."""
+    from server.core import errors as ce
+    from server.tracker.app import dupcheck_legs as dl
+
+    def wrapped(cause: BaseException) -> BaseException:
+        e = TrackerUnavailable(f"vector leg: {cause}")
+        e.__cause__ = cause
+        return e
+
+    named = [
+        GatewayRequiredError("embed.example is not in LOOM_INFERENCE_GATEWAY_HOSTS"),
+        EgressRefused("embed.example is not on the outbound host allowlist"),
+        ProviderRefusedError("the provider refused the key for embed.example"),
+        # the class the error sets on itself, which its body carries too
+        ce.AssistantUpstreamError("embed.example refused the request", reason="provider_refused"),
+    ]
+    listed = [
+        type("Refusal", (LoomServerError,), {"code": code, "status_code": 503})("embed.example")
+        for code, (category, _) in ce.CLASS_BY_CODE.items()
+        if category == "configuration" and code != "MODEL_ENDPOINT_INSECURE"
+    ]
+    for err in [*named, *listed]:
+        for e in (err, wrapped(err)):
+            got = dl.classify(e)
+            assert (got.reason, got.transient) == ("configuration", False), err.code
+            assert got.message == f"{dl.MESSAGES['configuration']} ({err.code})", err.code
+    for other in (
+        ProviderUnavailableError("upstream down"),
+        ce.AssistantUpstreamError("the model failed", reason="model_failed"),
+    ):
+        assert dl.classify(wrapped(other)) == dl.Failure(
+            "upstream_5xx", f"{dl.MESSAGES['upstream_5xx']} (HTTP 503)", True
+        ), other.code
 
 
 @pytest.mark.asyncio
@@ -1931,7 +2031,29 @@ async def test_a_refit_whose_vector_leg_is_held_for_its_endpoint_stops_at_the_fi
     state = _State()
     out = await df.refit_namespace(s, state, ORG, NS, now=T0, negatives=0)
     assert (out.status, out.replays) == ("held", 1)
-    assert out.detail == "replay of 117352: the vector leg's model call was held for its endpoint"
+    assert out.detail == (
+        "replay of 117352, the vector leg: the model endpoint is plain HTTP or keyless and the"
+        " scope restricted: nothing was sent"
+    )
+    assert not state.rows
+
+
+@pytest.mark.asyncio
+async def test_a_refit_whose_vector_leg_a_setting_refuses_stops_at_the_first_replay(
+    monkeypatch,
+) -> None:
+    """A setting that refuses the replay's embedding refuses every later replay too, until an
+    operator changes it: the refit stops at the first, `held`, with the refusal's code, and
+    stores nothing, rather than replaying the whole gold set to end `degraded`."""
+    refusal = GatewayRequiredError("embed.example is not in LOOM_INFERENCE_GATEWAY_HOSTS")
+    s = _refit_embedding_refused(monkeypatch, refusal, gold=3)
+    state = _State()
+    out = await df.refit_namespace(s, state, ORG, NS, now=T0, negatives=0)
+    assert (out.status, out.replays) == ("held", 1)
+    assert out.detail == (
+        "replay of 117352, the vector leg: a setting refused the call, and refuses a retry until"
+        " an operator changes it (GATEWAY_REQUIRED)"
+    )
     assert not state.rows
 
 

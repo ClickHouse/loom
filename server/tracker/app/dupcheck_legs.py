@@ -3,7 +3,8 @@
 A leg's read fails as a `TrackerUnavailable`; the exception chain says what
 happened (our own timeout, a connection error, a ClickHouse code, an upstream
 HTTP status, an open breaker, a refused statement). The vector leg's model call can also
-be held for its endpoint (`ModelEndpointInsecure`). `classify` turns it into a
+be held for its endpoint (`ModelEndpointInsecure`) or refused by another setting (a Loom
+error of category `configuration`, such as `GATEWAY_REQUIRED`). `classify` turns it into a
 short reason code, a fixed message (never the upstream text, which may carry
 SQL or a URL) and whether the failure is transient. The deadline is the op's
 latency budget, started when the call arrives; a retry runs only inside it.
@@ -18,7 +19,7 @@ import time
 from dataclasses import dataclass
 from typing import Any
 
-from server.core.errors import ModelEndpointInsecure
+from server.core.errors import LoomServerError, ModelEndpointInsecure, classified
 from server.observability import degradations
 
 # The legs a check reports, in answer order.
@@ -56,9 +57,12 @@ MESSAGES: dict[str, str] = {
     "model_endpoint_insecure": (
         "the model endpoint is plain HTTP or keyless and the scope restricted: nothing was sent"
     ),
+    "configuration": "a setting refused the call, and refuses a retry until an operator changes it",
     "retry_skipped_budget": "not retried: too little of the call's time budget was left",
 }
 _MESSAGE_MAX = 160
+# The reasons only a change of setting ends: every later read fails the same way.
+SETTING_REASONS: frozenset[str] = frozenset({"model_endpoint_insecure", "configuration"})
 
 
 @dataclass(frozen=True)
@@ -97,6 +101,18 @@ def _http_status(x: BaseException) -> int:
     return int(m.group(1) or m.group(2)) if m else 0
 
 
+def _setting_code(x: BaseException) -> str:
+    """The code of a Loom error that says it is a setting to fix and that resending cannot
+    succeed (category `configuration`, not retryable: the class the errors reference
+    prints, or the error's own), else ''."""
+    if not isinstance(x, LoomServerError):
+        return ""
+    said = classified(x.to_detail(), int(x.status_code))
+    if said["category"] == "configuration" and not said["retryable"]:
+        return str(x.code)
+    return ""
+
+
 def _fail(reason: str, transient: bool, detail: str = "") -> Failure:
     msg = MESSAGES[reason] + (f" ({detail})" if detail else "")
     return Failure(reason, msg[:_MESSAGE_MAX], transient)
@@ -113,6 +129,10 @@ def classify(e: BaseException) -> Failure:
         if isinstance(x, ModelEndpointInsecure):
             # its 503 is a setting to fix, not an upstream's: a second try is held again
             return _fail("model_endpoint_insecure", False)
+        setting = _setting_code(x)
+        if setting:
+            # a setting to fix, not an outage: its 503 is no upstream's, and a retry is refused
+            return _fail("configuration", False, setting)
         if isinstance(x, TimeoutError):
             return _fail("timeout", True)
         if isinstance(x, ConnectionError) or type(x).__name__ in (

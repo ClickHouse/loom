@@ -497,7 +497,8 @@ class TrackerLegStatus(BaseModel):
     status: str = "ok"
     # a short code: timeout | connection | upstream_5xx | ch_transient | breaker_open |
     # quota | shape | unconfigured | unavailable | model_endpoint_insecure (the vector
-    # leg's embedding was held unsent) | retry_skipped_budget on a degraded leg;
+    # leg's embedding was held unsent) | configuration (a setting refused the call; the
+    # message names the error code) | retry_skipped_budget on a degraded leg;
     # recovered_on_retry on an ok one; not_applicable | not_computed | not_run on a skip
     reason: str = ""
     # one fixed sentence for the reason (never the upstream's own text)
