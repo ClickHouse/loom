@@ -472,7 +472,7 @@ export interface AssistantCompletion {
   usage: AssistantUsage;
   /** The answer's model turns. */
   steps: number;
-  /** The tool calls it made, the host's and the model's. */
+  /** The tool calls its tool budget counted: host context and calls refused as the model can correct; not repeats or calls refused after the wrap-up. */
   tool_calls: number;
   /** The answer's id: its tool calls' run_id on the ledger. */
   run_id: string;
@@ -512,6 +512,10 @@ export interface AssistantAskOutput {
   searched?: string[];
   /** The union of the coverage blocks of the answer's searches; null when it made no search that reports one. */
   coverage?: Coverage | null;
+  /** True when the answer was asked to finish from the evidence it held before a hard budget ended it; false by default. */
+  wrapped_up?: boolean;
+  /** The calls the answer asked for after it began wrapping up, which were not sent, in call order, at most 64; empty by default. */
+  not_checked?: AssistantNotChecked[];
   /** How the answer ran: its cost, time, usage, ids and outcome. */
   completion?: AssistantCompletion | null;
 }

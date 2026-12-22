@@ -146,6 +146,12 @@ def release_clickhouse(tag: str) -> str:
     return found.group(1)
 
 
+def sealing_root(secret: str) -> str:
+    """The sealing root of a deployment that signs under `secret`: another value, as
+    readiness asks of one with auth on. An absorb is given the source's."""
+    return f"sealing-{secret}"
+
+
 def mint(secret: str = JWT_SECRET, *, platform: bool = False, org: str = "") -> str:
     """An admin token on every namespace of `org` (default ORG), or with `platform` a
     platform admin's, signed as kid `default`, which every build verifies."""
@@ -301,6 +307,7 @@ class Deployment:
             LOOM_CH_SECURE="false",
             LOOM_AUTH_REQUIRED="true",
             LOOM_JWT_SECRET=JWT_SECRET,
+            LOOM_SEALING_SECRET=sealing_root(JWT_SECRET),
         )
         if pg_dsn:
             # One Postgres with no standby: the gate's stores, not a durable deployment.
@@ -308,6 +315,10 @@ class Deployment:
                 LOOM_STORAGE_AUTHORITY="postgres", LOOM_PG_DSN=pg_dsn, LOOM_PG_DURABILITY="local"
             )
         return cls(name, work, env)
+
+    def use_roots(self, secret: str) -> None:
+        """Sign under `secret`, and seal under its sealing root."""
+        self.env.update(LOOM_JWT_SECRET=secret, LOOM_SEALING_SECRET=sealing_root(secret))
 
     @property
     def log(self) -> Path:
@@ -833,15 +844,17 @@ def lite(stores: Stores, work: Path) -> None:
     started = time.monotonic()
     lite_move = ("lite", "--move", "--path", str(path), "--to-clickhouse", url)
     print(src.loom(*lite_move, extra=secrets)[-1500:])  # the plan
-    print(src.loom(*lite_move, "--apply", extra=secrets)[-2500:])
+    applied = src.loom(*lite_move, "--apply", extra=secrets)
+    print(applied[-2500:])
+    if "LOOM_SEALING_SECRET=<the same value as LOOM_JWT_SECRET" not in applied:
+        raise GateFailed("the Lite move's settings do not name the root Lite sealed under")
     took = time.monotonic() - started
     dst = Deployment.clickhouse("lite-target", work, ch, pg)
-    # The moved deployment keeps Lite's root secret, which signs its tokens.
-    dst.env["LOOM_JWT_SECRET"] = (path / "loom.key").read_text().strip()
-    key = dst.env["LOOM_JWT_SECRET"]
-    _check(
-        dst, exp, {}, ch, took, _lite_token(dst), shape="clickhouse+postgres", secret=key, code=code
-    )
+    # Lite with auth off sealed its saved credentials under its root secret: the moved
+    # deployment keeps that as its sealing root, as the move's settings say, and turns auth
+    # on under a root secret of its own.
+    dst.env["LOOM_SEALING_SECRET"] = (path / "loom.key").read_text().strip()
+    _check(dst, exp, {}, ch, took, _lite_token(dst), shape="clickhouse+postgres", code=code)
     dst.stop()
     # The moved directory refuses to serve and names its release on that directory; once
     # released it serves again, every item as it was (the target thrown away, say).
@@ -903,7 +916,7 @@ def consolidate(stores: Stores, work: Path, base: str) -> None:
     s3 = stores.s3()
     central_ch = stores.clickhouse("central")
     central = Deployment.clickhouse("central", work, central_ch)
-    central.env["LOOM_JWT_SECRET"] = CENTRAL_SECRET
+    central.use_roots(CENTRAL_SECRET)
     central.env["LOOM_INSTANCE_TRANSFER_INTERVAL_SECONDS"] = "2"
     central.use_bucket(s3, "central", "loom/originals")
     central.serve()
@@ -922,7 +935,7 @@ def consolidate(stores: Stores, work: Path, base: str) -> None:
         ch = stores.clickhouse(org, release_clickhouse(base) if on_base else CH_IMAGE)
         d = Deployment.clickhouse(org, work, ch)
         secret = f"{org}-root-secret-0123456789abcdef"
-        d.env["LOOM_JWT_SECRET"] = secret
+        d.use_roots(secret)
         d.use_bucket(s3, *buckets[org])
         d.serve(tree if on_base else ROOT)
         exp = work / f"exp-{tag}.json"
@@ -935,7 +948,7 @@ def consolidate(stores: Stores, work: Path, base: str) -> None:
     pw = {"LOOM_ABSORB_CH_PASSWORD": CH_PASSWORD}
     initech, initech_ch, initech_exp, initech_secret = teams["initech"]
     initech.stop()
-    (work / "initech.key").write_text(initech_secret)
+    (work / "initech.key").write_text(sealing_root(initech_secret))
     of_initech = [
         "instance",
         "absorb",
@@ -972,7 +985,7 @@ def consolidate(stores: Stores, work: Path, base: str) -> None:
     for org, (d, ch, _exp, secret) in teams.items():
         url = f"http://loom@127.0.0.1:{ch}/loom"
         key_file = work / f"{org}.key"
-        key_file.write_text(secret)
+        key_file.write_text(sealing_root(secret))
         absorb = [
             "instance",
             "absorb",
@@ -1000,7 +1013,10 @@ def consolidate(stores: Stores, work: Path, base: str) -> None:
             # dashboard runs it: the source, left with no org, refuses to boot.
             hooli_body = {"from_clickhouse": url, "clickhouse_password": CH_PASSWORD}
             _absorb_api(
-                central, {**hooli_body, "source_secret": secret}, orgs=["hooli"], apply=True
+                central,
+                {**hooli_body, "source_secret": sealing_root(secret)},
+                orgs=["hooli"],
+                apply=True,
             )
     massive = _merge_one(central, stores, work)
     # The teams take their buckets away: the central deployment reads its own copies.
@@ -1051,7 +1067,7 @@ def consolidate_postgres(stores: Stores, work: Path, base: str) -> None:
     central = Deployment.clickhouse(
         "central-pg", work, central_ch, stores.postgres("central", PG_OLD)
     )
-    central.env["LOOM_JWT_SECRET"] = CENTRAL_SECRET
+    central.use_roots(CENTRAL_SECRET)
     central.env["LOOM_INSTANCE_TRANSFER_INTERVAL_SECONDS"] = "2"
     central.use_bucket(s3, "central-pg", "loom/originals")
     central.serve()
@@ -1064,7 +1080,7 @@ def consolidate_postgres(stores: Stores, work: Path, base: str) -> None:
     team_pg = stores.postgres("umbrella", PG_OLD)
     team = Deployment.clickhouse("umbrella", work, ch, team_pg)
     secret = "umbrella-root-secret-0123456789abcdef"
-    team.env["LOOM_JWT_SECRET"] = secret
+    team.use_roots(secret)
     team.use_bucket(s3, "team-umbrella", "loom/originals")
     team.serve(tree)
     exp = work / "exp-u.json"
@@ -1082,7 +1098,7 @@ def consolidate_postgres(stores: Stores, work: Path, base: str) -> None:
         "from_clickhouse": f"http://loom@127.0.0.1:{ch}/loom",
         "clickhouse_password": CH_PASSWORD,
         "from_postgres": team_pg,
-        "source_secret": secret,
+        "source_secret": sealing_root(secret),
     }
     refused(
         lambda: _absorb_api(central, body),
@@ -1191,7 +1207,7 @@ def _merge_one(central: Deployment, stores: Stores, work: Path) -> Path:
     plan first, then the plan reviewed (`loom instance merge`). What it seeded, to verify."""
     team = Deployment.clickhouse("massive", work, stores.clickhouse("massive"))
     secret = "massive-root-secret-0123456789abcdef"
-    team.env["LOOM_JWT_SECRET"] = secret
+    team.use_roots(secret)
     team.serve()
     exp = work / "exp-m.json"
     token = mint(secret, org="massive")
