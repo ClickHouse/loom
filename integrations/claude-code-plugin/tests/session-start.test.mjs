@@ -483,6 +483,26 @@ test("the primer prints a team row that is both pinned and a search hit once, un
   assert.equal(primerPackText({ rendered: 7 }), "");
 });
 
+// A section that holds text copied from outside Loom is fenced in `rendered`, its body
+// between the server's markers (`context_layout.fence_section`).
+const fenced = (lines) => ["<<data taken_up_memories 0a1b2c3d>>", ...lines, "<</data 0a1b2c3d>>"];
+
+test("the primer's cut of a pinned team row keeps a fenced section's markers around what is left", () => {
+  const cites = ["memory:team/style", "memory:team/deploy-window"];
+  const both = takenUpPack(fenced([TEAM_PIN, TEAM_HIT]), cites);
+  assert.equal(
+    primerPackText(both),
+    both.rendered.replace(`0a1b2c3d>>\n${TEAM_PIN}\n${TEAM_HIT}`, `0a1b2c3d>>\n${TEAM_HIT}`),
+  );
+  // The pin alone: its line goes, and the markers stay closed around no text, as an
+  // opening sentence stays.
+  const alone = takenUpPack(fenced([TEAM_PIN]), ["memory:team/style"]);
+  assert.match(
+    primerPackText(alone),
+    /<taken_up_memories>\n<<data taken_up_memories 0a1b2c3d>>\n<<\/data 0a1b2c3d>>\n<\/taken_up_memories>/,
+  );
+});
+
 test("the prompt recall follows the primer in a plugin's wiring with the recall on, and in no other", () => {
   const plugin = { CLAUDE_PLUGIN_ROOT: "/p" };
   for (const mode of [undefined, "first", "on"]) {
