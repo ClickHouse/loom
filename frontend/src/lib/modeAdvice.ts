@@ -25,9 +25,12 @@ export function cardRolling(card: Pick<CatalogCard, "kind" | "engine">): boolean
 /** The update Apply sends for `move`, or null when the reader may not set the mode. The
  *  move's `to` goes as the server served it, never rebuilt from words. A source whose mode
  *  is its rolling window (`rolling`, as `isRolling` reads it: a Drive source Loom syncs)
- *  refuses a rung for a data set, so a move to a rolling rung sets the window's days; the
- *  advice moves such a source to no other rung. Any other source takes the data set's rung,
- *  a Drive source a worker syncs included, which keeps no window and takes no kind options. */
+ *  refuses a rung for a data set, so a move to a rolling rung sets the window's days, as
+ *  the wire's `ModeMove.to` says; the advice moves such a source to no other rung. No rule
+ *  of the advice changes a window, so the server sends such a source no move: this branch
+ *  is the wire's contract, not a path the advice takes. Any other source takes the data
+ *  set's rung, a Drive source a worker syncs included, which keeps no window and takes no
+ *  kind options. */
 export function moveApply(rolling: boolean, move: ModeMove): MoveApply | null {
   if (!move.applicable) return null;
   if (rolling && move.to.name === "rolling" && move.to.days !== null)

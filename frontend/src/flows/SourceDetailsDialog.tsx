@@ -107,8 +107,8 @@ export function SourceDetailsDialog({
 }) {
   const [detail, setDetail] = useState<KnowledgeSourceDetail | null>(null);
   const [error, setError] = useState<unknown>(null);
-  // Bumped when Privacy and retention… changed the source, or channels were confirmed: the
-  // details are read again.
+  // Bumped when a section or a dialog of the details changed the source: the details, and
+  // the Overview's card with its tier, are read again.
   const [nonce, setNonce] = useState(0);
   const [privacyOpen, setPrivacyOpen] = useState(false);
   const [cardOpen, setCardOpen] = useState(false);
@@ -285,6 +285,7 @@ export function SourceDetailsDialog({
                   namespace={namespace}
                   detail={detail}
                   view={view}
+                  version={nonce}
                   excludeButton={
                     exclusions && caller.admin ? (uri, title) => changeButton("exclude", uri, title) : undefined
                   }

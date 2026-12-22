@@ -46,11 +46,12 @@ const sent = () =>
     return body;
   });
 
+const onApplied = vi.fn();
 const onAbsent = vi.fn();
 const show = (admin: boolean) =>
   render(
     <main>
-      <Catalogue org="acme" namespace="eng" admin={admin} onAbsent={onAbsent} />
+      <Catalogue org="acme" namespace="eng" admin={admin} onApplied={onApplied} onAbsent={onAbsent} />
     </main>,
   );
 
@@ -123,9 +124,9 @@ describe("the Catalogue tab", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
-  // Fails when an applied move does not read the tab again, or the card still shows the
-  // advice the server cleared, or another card's part is lost in the read, or the focus
-  // leaves with the panel rather than staying on the card's name.
+  // Fails when an applied move does not read the tab again or tell the page, or the card
+  // still shows the advice the server cleared, or another card's part is lost in the read,
+  // or the focus leaves with the panel rather than staying on the card's name.
   it("reads again once a move of a card's advice is applied, and the move is gone", async () => {
     const [runbooks, ...rest] = ADMIN.sources;
     answers = [page(ADMIN), page({ ...ADMIN, sources: [{ ...runbooks, mode_advice: null }, ...rest] })];
@@ -137,6 +138,7 @@ describe("the Catalogue tab", () => {
     await vi.waitFor(() => expect(within(card).queryByRole("heading", { name: "Mode advice" })).toBeNull());
     const calls = fetchMock.mock.calls.map(([path]) => path);
     expect(calls).toEqual(["/v1/knowledge.catalog", UPDATE, "/v1/knowledge.catalog"]);
+    expect(onApplied).toHaveBeenCalledTimes(1);
     expect(sent()[1]).toEqual({
       org: "acme",
       namespace: "eng",

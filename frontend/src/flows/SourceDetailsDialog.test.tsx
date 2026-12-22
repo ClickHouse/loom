@@ -2218,9 +2218,9 @@ describe("the details' sections by role", () => {
   });
 
   // Fails when the Contract section reads more than the advice, shows none the card holds,
-  // or an applied move does not read the advice again, tell the list and leave the focus on
-  // the section's heading; or when a viewer's details, which have no Contract, read the
-  // advice.
+  // or an applied move does not read the advice and the Overview's tier again, tell the
+  // list and leave the focus on the section's heading; or when a viewer's details, which
+  // have no Contract, read the advice.
   it("an admin's Contract shows the card's mode advice, read again once a move is applied", async () => {
     const admin: KnowledgeCatalogOutput = catalogFixture.admin;
     const card = { ...admin.sources[0], name: "design-docs" };
@@ -2261,10 +2261,15 @@ describe("the details' sections by role", () => {
       ["mode_advice"],
       expect.anything(),
     );
+    // The Overview's clocks and tier: read when the details open, and again after Apply.
+    const tierReads = () =>
+      vi.mocked(readSourceCard).mock.calls.filter(([, , fields]) => fields.join() === "clocks,mode").length;
+    const opened = tierReads();
     await user.click(within(advice).getByRole("button", { name: "Apply" }));
     await user.click(within(advice).getByRole("button", { name: "Confirm" }));
     await waitFor(() => expect(within(contract).queryByRole("region", { name: "Mode advice" })).toBeNull());
     expect(advised).toBe(2);
+    await waitFor(() => expect(tierReads()).toBe(opened + 1));
     expect(api.updateKnowledgeSource).toHaveBeenCalledExactlyOnceWith(
       { org: "acme", namespace: "docs" },
       "design-docs",

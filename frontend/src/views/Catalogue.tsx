@@ -28,18 +28,21 @@ type Read =
  * when it is shown (each switch to the tab mounts it again), on Refresh, when an Edit card
  * dialog it opened closes and when a move of a card's mode advice is applied. A namespace
  * admin's read asks for the lint findings; what the cards show beyond a reader's is only
- * what the server sent, so a reader's tab is the API's answer to them. A server that does
- * not serve the catalogue calls `onAbsent`.
+ * what the server sent, so a reader's tab is the API's answer to them. An applied move also
+ * calls `onApplied`, and a server that does not serve the catalogue `onAbsent`.
  */
 export function Catalogue({
   org,
   namespace,
   admin,
+  onApplied,
   onAbsent,
 }: {
   org: string;
   namespace: string;
   admin: boolean;
+  /** A move of a card's mode advice was applied: the source's mode changed. */
+  onApplied: () => void;
   onAbsent: () => void;
 }) {
   const [read, setRead] = useState<Read>({ kind: "loading" });
@@ -83,7 +86,10 @@ export function Catalogue({
             summary={summary}
             org={org}
             level={level}
-            onApplied={again}
+            onApplied={() => {
+              again();
+              onApplied();
+            }}
             onEdit={admin && card.type === "source" ? () => setEditing(card.name) : undefined}
           />
         </li>

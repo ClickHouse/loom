@@ -2099,7 +2099,10 @@ two entries is the page shown. The panel has three tabs, for every reader, the o
   repository document sets and the pushed sets follow. A namespace admin's cards add
   the spend over 30 days, the upstream rate and the card's lint findings, and **Edit
   card…** on a source's card; the tab shows only what the answer carries, so a reader
-  sees what the API answers them. A card with
+  sees what the API answers them. With no source it names `knowledge.source.add`; past
+  20 pages of cards it says more exist and names `loom sources catalog`; a failed read
+  shows the error with its request id, and a server without the catalogue has no
+  Catalogue tab. A card with
   [mode advice](../architecture/source-contract.md#mode-advice) shows it under
   **Mode advice** to every reader: the window and when it was computed, then one row per
   move with its data set, its rung now and the rung advised, and its reasons in words,
@@ -2108,12 +2111,9 @@ two entries is the page shown. The panel has three tabs, for every reader, the o
   `<rung>`? This is audited." and sends the advised rung unchanged in one
   `knowledge.source.update`, as the data set's mode, or, for a move to a rolling window
   on a Drive source whose mode is its window (one Loom syncs, not a worker's), as the
-  window's days. The focus moves to the card's name, the tab reads again and the move is
-  gone. A refusal, or a server a release behind that ignores or refuses the field, shows
-  as a failure in the open step and changes nothing. With no source it names
-  `knowledge.source.add`; past 20 pages of cards it says more exist and names
-  `loom sources catalog`; a failed read shows the error with its request id, and a
-  server without the catalogue has no Catalogue tab.
+  window's days. The focus moves to the card's name, the tab and the Sources list read
+  again and the move is gone. A refusal, or a server a release behind that ignores or
+  refuses the field, shows as a failure in the open step and changes nothing.
 - **Live**: the namespace's [live sources](../guides/live-clickhouse-registration.md#from-the-dashboard),
   read when the tab opens and every 30 seconds while it is shown, each row with its name,
   engine, state (ready, pending, refused, or stale with when its check expired) and when
@@ -2148,7 +2148,8 @@ assigned it and a platform administrator. A section a
 reader does not see is not drawn, and one with nothing in it yet says so. **Contract**
 reads the source's mode advice when the details open and shows the Catalogue's
 **Mode advice** panel, with **Apply**, when the card holds any; an applied move moves the
-focus to the **Contract** heading, reads the advice again and refreshes the Sources list.
+focus to the **Contract** heading, reads the advice, the details with the Overview's tier
+and the Sources list again.
 
 **Edit card…**, at the end of the Overview's card for the place's administrator and on a
 source's card in the Catalogue, opens one dialog for every text field of the card: the
@@ -4112,10 +4113,10 @@ routes serve the dashboard; they are not an integration surface.
   20, each time the tab opens, at **Refresh**, when an Edit card dialog it opened
   closes and after a move of a card's mode advice is applied, with the viewer role on
   the namespace and, for a namespace admin, the card lint. A source's details read its
-  card's clocks and tier with it when they open, their **Contract** section its mode
-  advice, and the Edit card dialog its items, each for that one source. A repository's
-  **Markdown files as documents** reads its document set's card when **Description and
-  tags…** opens.
+  card's clocks and tier with it when they open and each time they read the source
+  again, their **Contract** section its mode advice, and the Edit card dialog its items,
+  each for that one source. A repository's **Markdown files as documents** reads its
+  document set's card when **Description and tags…** opens.
 - `knowledge.source.worker_capabilities`: the **What this server supports** panel reads
   it each time it opens, for the person's own worker account, and keeps no answer.
 - `knowledge.source.worker_resources`: **Pick from a list**, in the dialogs that take a

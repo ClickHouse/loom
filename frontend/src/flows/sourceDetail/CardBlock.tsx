@@ -22,16 +22,18 @@ type Clocks =
 /**
  * A source's card at the top of its Overview, for every reader of its place: the
  * description, tags and authority grade from the details' card, and the clocks and the
- * quality tier from one catalogue read of the source. These are the details' only clocks.
- * A server without the card shows none of its lines, and one without the catalogue no
- * clock or tier; a failed read says so, the clocks' with its request id. `onEdit` (the
- * place's administrator) opens the Edit card dialog over a card that was read.
+ * quality tier from one catalogue read of the source, made again with each read of the
+ * details (`version`). These are the details' only clocks. A server without the card shows
+ * none of its lines, and one without the catalogue no clock or tier; a failed read says
+ * so, the clocks' with its request id. `onEdit` (the place's administrator) opens the Edit
+ * card dialog over a card that was read.
  */
 export function CardBlock({
   org,
   namespace,
   name,
   card,
+  version,
   onEdit,
 }: {
   org: string;
@@ -40,6 +42,9 @@ export function CardBlock({
   /** The details' card; undefined from a server without it, null when it could not be
    *  read. */
   card: Partial<SourceCardSummary> | null | undefined;
+  /** Moves each time the details read the source again, after a change such as a new mode
+   *  that moves the tier: the clocks and the tier are read again. */
+  version: number;
   onEdit?: () => void;
 }) {
   const id = useId();
@@ -53,7 +58,7 @@ export function CardBlock({
         if (live()) setClocks(isOpAbsent(e) ? { kind: "absent" } : { kind: "error", error: e });
       }
     },
-    [org, namespace, name],
+    [org, namespace, name, version],
   );
   const read = clocks.kind === "ready" ? clocks.card : null;
   const tier = read ? wordsOf(TIER_WORDS, read.quality_tier) : null;
