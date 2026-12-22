@@ -1077,7 +1077,8 @@ async def _import_evidence(
 ) -> dict[str, int]:
     """memory.import_evidence in batches; the server re-embeds. Of the `skipped`,
     `forgotten` counts the chunks and digests the target left out for a text deleted
-    there: a decision of the target, not a failure."""
+    there: a decision of the target, not a failure. Each is printed with its file, as a
+    concept the target refuses for a deleted text is."""
     totals = {
         "chunks_written": 0,
         "links_written": 0,
@@ -1122,6 +1123,9 @@ async def _import_evidence(
         "user_id": args.user_id or SENTINEL,
         "source_trace": "okf-import",
     }
+    # The bundle file of each item, by the id the target names it with.
+    chunk_files = {f"{c.session_id}:{c.chunk_index}": c.file or c.path for c in chunks}
+    digest_files = {d.session_id: d.file or d.path for d in digests}
     batches: list[dict[str, Any]] = []
     for group in _session_batches(chunks):
         batches.append({**payload_base, "chunks": [_chunk(c) for c in group]})
@@ -1135,9 +1139,13 @@ async def _import_evidence(
             totals["failed"] += len(body.get("chunks") or []) + len(body.get("digests") or [])
             print(f"  ✗ import_evidence batch: {e}", file=sys.stderr)
             continue
-        for k in ("chunks_written", "links_written", "digests_written", "skipped", "forgotten"):
+        for k in ("chunks_written", "links_written", "digests_written", "skipped"):
             totals[k] += int(res.get(k) or 0)
         totals["edited"] += len(res.get("edited") or [])
+        files = chunk_files if "chunks" in body else digest_files
+        for item in res.get("forgotten") or []:
+            totals["forgotten"] += 1
+            print(f"  skipped {files.get(item, item)}: refused by a previous deletion")
     return totals
 
 

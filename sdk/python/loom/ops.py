@@ -33334,7 +33334,7 @@ class MemoryImportEvidenceOutput(TypedDict, total=False):
     edited: NotRequired[list[str]]
     skipped: NotRequired[int]
     unchecked: NotRequired[int]
-    forgotten: NotRequired[int]
+    forgotten: NotRequired[list[str]]
 
 
 class MemoryInspectInput(TypedDict, total=False):

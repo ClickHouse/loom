@@ -70,9 +70,10 @@ it apart, `0 failed, 1 refused by a previous deletion`, and with nothing else wr
 run exits 0
 ([a text deleted at the target](../features/integrations/okf.md#a-text-deleted-at-the-target)).
 An import that carries evidence leaves out a raw chunk or a session digest that holds
-such a text the same way: its evidence line counts it,
-`1 refused by a previous deletion`, the other chunks and digests are written, and the
-count fails no run.
+such a text the same way: it prints the file,
+`skipped evidence/<session>/<n>.md: refused by a previous deletion`, its evidence line
+counts it, `1 refused by a previous deletion`, the other chunks and digests are
+written, and the count fails no run.
 When an answer names fields the server did not apply, or a part it could not read, the
 export and the import each end with one line for each distinct list of fields and one
 for each part on standard error, with the number of calls that carried it:

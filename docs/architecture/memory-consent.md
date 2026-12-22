@@ -224,9 +224,11 @@ refuses the batch once, and the next replay skips the fact.
 call, before it embeds them: an import sends the same evidence on every run. A chunk is
 checked by its content and source URL, a digest by its summary text and key facts, as
 the insert checks them. One that holds a deleted value gets no vector, no row and no
-link, and is counted in `skipped` and in `forgotten`; the others are written. An
-unfinished erasure that may reach the call, and a deletion that lands between this check
-and the insert, fail the call.
+link, is counted in `skipped` and is named in `forgotten` (a chunk as
+`session_id:chunk_index`, a digest as its `session_id`); the others are written. The
+server's log line names the same ids and no text. An unfinished erasure that may reach
+the call fails it, whether or not its digests have the source proof the insert asks
+for, and so does a deletion that lands between this check and the insert.
 `memory.set`, `memory.bulk_set` and `memory.import` state their values themselves and
 answer 422 with the reason `forgotten`.
 

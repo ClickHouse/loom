@@ -602,8 +602,9 @@ def test_a_chunk_that_quotes_a_copy_deleted_at_the_target_is_left_out_and_fails_
 ) -> None:
     """A bundle carries two raw chunks of two sessions, each quoting one concept. A writer
     of the target deletes the copy of one concept. Each later import of the unchanged
-    bundle exits 0, counts the chunk that quotes the deleted text as refused by a previous
-    deletion and not as failed, and writes the other chunk and its link again."""
+    bundle exits 0, prints the file of the chunk that quotes the deleted text, counts it
+    as refused by a previous deletion and not as failed, and writes the other chunk and
+    its link again."""
     url = control_plane_url
     ns = f"okf-ev-{uuid.uuid4().hex[:6]}"
     seed = mint_test_token(org=SRC_ORG, namespaces=[ns], subject="seeder")
@@ -649,15 +650,17 @@ def test_a_chunk_that_quotes_a_copy_deleted_at_the_target_is_left_out_and_fails_
         again = sync()
         counted = f"1/2 raw chunks (1 links), {digests}, 1 refused by a previous deletion"
         assert f"  evidence: {counted}\n" in again
+        assert "  skipped evidence/sess-deleted/00000.md: refused by a previous deletion\n" in again
         assert "0 written, 1 unchanged, 0 failed, 1 refused by a previous deletion (" in again
         assert "FAILED" not in again and "import_evidence batch" not in again
         assert served()["sess-keep"] == (quotes["keep"], ["keep"])
 
-    # The call itself: the chunk that quotes the deleted text is counted, the other written.
+    # The call itself: the chunk that quotes the deleted text is named, the other written.
     target = {"namespace": ns, "agent": "follow", "chunks": chunks}
     answer = _op(url, writer, DST_ORG, "memory.import_evidence", target)
-    counts = ("chunks_written", "links_written", "skipped", "forgotten")
-    assert [answer[count] for count in counts] == [1, 1, 1, 1]
+    counts = ("chunks_written", "links_written", "skipped")
+    assert [answer[count] for count in counts] == [1, 1, 1]
+    assert answer["forgotten"] == ["sess-deleted:0"]
 
 
 def test_without_a_token_a_server_without_sign_in_takes_an_export_and_a_pruning_import(

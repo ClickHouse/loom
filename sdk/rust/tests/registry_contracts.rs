@@ -3297,7 +3297,7 @@ fn memory_import_evidence() {
     );
     assert_eq!(
         encoded["forgotten"],
-        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "memory.import_evidence:forgotten"
     );
 }

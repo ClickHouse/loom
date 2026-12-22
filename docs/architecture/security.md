@@ -3657,7 +3657,11 @@ only those with a vector (`embedding_dim > 0`), so no search leg returns it.
   `memory.import_evidence` applies the same rule to each session's text rebuilt from its
   imported chunks: the chunks in `chunk_index` order, each one's overlap with the chunk
   before it dropped (a repeat of at least 50 characters; chunks with no overlap are
-  joined whole), and a gap in `chunk_index` starts a new text. Imported chunks have no
+  joined whole), and a gap in `chunk_index` starts a new text. The text is rebuilt from
+  every chunk of the call that has content and a session id, before the call drops a
+  chunk for a blacklist pattern or leaves one out for a text a previous deletion
+  refuses, so the chunk beside a dropped one is still held for the key they share.
+  Imported chunks have no
   minimum length, so a key can run through a whole chunk; every chunk a key in the
   rebuilt text touches is held, and a private-key block with no closing line holds every
   chunk its body lines cover. A session written by two calls can hold two texts at one

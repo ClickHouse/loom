@@ -294,16 +294,18 @@ deleted anything at the target:
 it would write, and the old copy of a renamed key among the rows it would delete.
 
 A raw chunk or a session digest that holds the deleted text is left out the same way.
-`memory.import_evidence` writes the other chunks and digests of the call and counts the
-one it left out in `forgotten`. The import names the count on its evidence line, apart
-from the skipped and the failed, and it fails no run:
+`memory.import_evidence` writes the other chunks and digests of the call and names the
+one it left out in `forgotten`: a chunk as `session_id:chunk_index`, a digest as its
+`session_id`. The import prints the file of each, as it does for a concept, and counts
+them on its evidence line, apart from the skipped and the failed. It fails no run:
 
 ```text
+  skipped evidence/sess-a/00000.md: refused by a previous deletion
   evidence: 1/2 raw chunks (1 links), 0/0 session digests re-embedded by the server, 1 refused by a previous deletion
 ```
 
-A chunk left out gets no vector, no row and no link. Each run sends it again, until its
-file leaves the bundle or `--no-evidence` leaves the evidence out.
+A chunk left out gets no vector, no row and no link. Each run sends it again, until
+the file the import names leaves the bundle or `--no-evidence` leaves the evidence out.
 
 ### Links that left the bundle
 

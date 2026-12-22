@@ -93040,7 +93040,7 @@ pub struct MemoryImportEvidenceOutput {
     #[serde(default = "default_memory_import_evidence_output_unchecked")]
     pub unchecked: Integer,
     #[serde(default = "default_memory_import_evidence_output_forgotten")]
-    pub forgotten: Integer,
+    pub forgotten: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -156038,8 +156038,8 @@ fn default_memory_import_evidence_output_skipped() -> Integer {
 fn default_memory_import_evidence_output_unchecked() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
-fn default_memory_import_evidence_output_forgotten() -> Integer {
-    serde_json::from_str("0").expect("schema default")
+fn default_memory_import_evidence_output_forgotten() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
 }
 fn default_memory_inspect_output_audience() -> Option<String> {
     serde_json::from_str("null").expect("schema default")

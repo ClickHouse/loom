@@ -134,5 +134,6 @@ class MemoryImportEvidenceOutput(BaseModel):
     # long for its regexes; sent in a smaller request they are checked, unless one is
     # too long alone, which must be shortened.
     unchecked: int = 0
-    # Of the skipped, the chunks and digests that hold a text a previous deletion refuses.
-    forgotten: int = 0
+    # Of the skipped, the items that hold a text a previous deletion refuses: a chunk as
+    # `session_id:chunk_index`, as in `edited`, and a digest as its `session_id`.
+    forgotten: list[str] = Field(default_factory=list)

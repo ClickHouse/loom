@@ -296,20 +296,21 @@ class _FakeLoom:
             self.link_rows[row] = body.get("explanation", "")
             return {"linked": True}
         if op == "memory.import_evidence":
-            # A chunk or digest that holds a refused text is left out and counted, and the
-            # rest of the call is written.
-            chunks = [c for c in body.get("chunks") or [] if not self._refuses(c["content"])]
-            digests = [d for d in body.get("digests") or [] if not self._refuses(d["summary_text"])]
-            sent = len(body.get("chunks") or []) + len(body.get("digests") or [])
-            gone = sent - len(chunks) - len(digests)
-            if gone and not self.drops_refused_evidence:
+            # A chunk or digest that holds a refused text is left out, counted and named,
+            # and the rest of the call is written.
+            chunks, digests = body.get("chunks") or [], body.get("digests") or []
+            gone = [c for c in chunks if self._refuses(c["content"])]
+            gone_digests = [d for d in digests if self._refuses(d["summary_text"])]
+            if (gone or gone_digests) and not self.drops_refused_evidence:
                 raise _forgotten(op)
-            self.evidence_written += [(c["session_id"], c["chunk_index"]) for c in chunks]
+            written = [(c["session_id"], c["chunk_index"]) for c in chunks if c not in gone]
+            self.evidence_written += written
             return {
-                "chunks_written": len(chunks),
-                "digests_written": len(digests),
-                "skipped": gone,
-                "forgotten": gone,
+                "chunks_written": len(written),
+                "digests_written": len(digests) - len(gone_digests),
+                "skipped": len(gone) + len(gone_digests),
+                "forgotten": [f"{c['session_id']}:{c['chunk_index']}" for c in gone]
+                + [d["session_id"] for d in gone_digests],
             }
         if op == "memory.delete_version":
             if self.older_server:
@@ -2039,9 +2040,10 @@ def test_evidence_that_holds_a_deleted_text_is_counted_apart_and_fails_no_run(
     tmp_path: Path, loom: _FakeLoom, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """Fails when a chunk or a digest the target left out for a text deleted there makes
-    a run exit 1, is counted as failed or among the skipped, or is not named on the
-    evidence line as refused by a previous deletion, on the first run or the next, and
-    when the chunk beside it in the call is not written."""
+    a run exit 1, is counted as failed or among the skipped, is not printed with its
+    file in the words of a refused concept, or is not counted on the evidence line as
+    refused by a previous deletion, on the first run or the next, and when the chunk
+    beside it in the call is not written."""
     root = _with_evidence_of_a_deleted_copy(tmp_path, loom)
     for _ in range(2):
         loom.evidence_written.clear()
@@ -2054,7 +2056,14 @@ def test_evidence_that_holds_a_deleted_text_is_counted_apart_and_fails_no_run(
             "1/2 raw chunks (0 links), 0/1 session digests re-embedded by the server, "
             "2 refused by a previous deletion"
         )
-        assert f"  evidence: {evidence}" in printed.out.splitlines()
+        lines = printed.out.splitlines()
+        skipped = [line for line in lines if line.startswith("  skipped ")]
+        assert skipped == [
+            _SKIPPED_A,
+            "  skipped evidence/s1/00000.md: refused by a previous deletion",
+            "  skipped digests/s1.md: refused by a previous deletion",
+        ]
+        assert lines.index(skipped[-1]) < lines.index(f"  evidence: {evidence}")
         assert f"2 rows from the bundle into acme/dst: {_REFUSED_ROWS}" in printed.out
 
 
@@ -2076,6 +2085,22 @@ def test_a_target_that_fails_a_whole_evidence_call_for_a_deleted_text_fails_the_
     evidence = "0/2 raw chunks (0 links), 0/1 session digests re-embedded by the server, 3 FAILED"
     assert f"  evidence: {evidence}" in printed.out.splitlines()
     assert f"2 rows from the bundle into acme/dst: {_REFUSED_ROWS}" in printed.out
+
+
+def test_a_refused_chunk_is_printed_with_the_file_the_bundle_holds(
+    tmp_path: Path, loom: _FakeLoom, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a refused chunk is printed with the path an export gives its session
+    and index, where the bundle holds it in another file: the reader looks for the file
+    to take out of the bundle."""
+    root = _with_evidence_of_a_deleted_copy(tmp_path, loom)
+    (root / "evidence" / "moved").mkdir()
+    (root / "evidence/s1/00000.md").rename(root / "evidence/moved/note.md")
+    capsys.readouterr()
+    assert _run(root) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert "  skipped evidence/moved/note.md: refused by a previous deletion" in lines
+    assert not any("evidence/s1/" in line for line in lines)
 
 
 def test_the_evidence_line_names_a_refused_item_once() -> None:
