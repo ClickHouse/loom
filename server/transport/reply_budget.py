@@ -149,7 +149,7 @@ def reply_budget(requested: int | None, connection: int | None, *, mcp: bool) ->
     """The lowest of the call's `reply_chars`, the connection's and, over MCP, the live
     `mcp_reply_max_chars`, read per call. A tie names the call, then the connection. With no
     bound at all (HTTP without `reply_chars`) there is no budget. Over MCP the budget says
-    the reply is sent fenced (`ReplyBudget.fenced`)."""
+    the reply is sent fenced (`ReplyBudget.fences_copied_text`)."""
     ceiling = settings.mcp_reply_max_chars if mcp else None
     named: tuple[tuple[int | None, BoundBy], ...] = (
         (requested, "call"),
@@ -161,7 +161,7 @@ def reply_budget(requested: int | None, connection: int | None, *, mcp: bool) ->
         return ReplyBudget()
     chars, bound_by = min(bounds, key=lambda bound: bound[0])
     clamped = requested if requested is not None and chars < requested else None
-    return ReplyBudget(chars, bound_by, clamped, fenced=mcp)
+    return ReplyBudget(chars, bound_by, clamped, fences_copied_text=mcp)
 
 
 def shape_of(op: Operation) -> ReplyShape | None:

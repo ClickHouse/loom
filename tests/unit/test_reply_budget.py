@@ -75,14 +75,19 @@ async def _fit(
 @pytest.mark.parametrize(
     ("call", "connection", "mcp", "expected"),
     [
-        (40_000, 20_000, True, ReplyBudget(20_000, "connection", 40_000, fenced=True)),
-        (5_000, 20_000, True, ReplyBudget(5_000, "call", None, fenced=True)),
-        (100_000, None, True, ReplyBudget(48_000, "transport_ceiling", 100_000, fenced=True)),
-        (None, None, True, ReplyBudget(48_000, "transport_ceiling", None, fenced=True)),
-        (None, 9_000, True, ReplyBudget(9_000, "connection", None, fenced=True)),
+        (40_000, 20_000, True, ReplyBudget(20_000, "connection", 40_000, fences_copied_text=True)),
+        (5_000, 20_000, True, ReplyBudget(5_000, "call", None, fences_copied_text=True)),
+        (
+            100_000,
+            None,
+            True,
+            ReplyBudget(48_000, "transport_ceiling", 100_000, fences_copied_text=True),
+        ),
+        (None, None, True, ReplyBudget(48_000, "transport_ceiling", None, fences_copied_text=True)),
+        (None, 9_000, True, ReplyBudget(9_000, "connection", None, fences_copied_text=True)),
         (None, None, False, ReplyBudget()),
         (100_000, None, False, ReplyBudget(100_000, "call", None)),
-        (20_000, 20_000, True, ReplyBudget(20_000, "call", None, fenced=True)),
+        (20_000, 20_000, True, ReplyBudget(20_000, "call", None, fences_copied_text=True)),
     ],
 )
 def test_the_budget_is_the_lowest_bound_and_names_it(call, connection, mcp, expected):
@@ -93,7 +98,7 @@ def test_the_budget_is_the_lowest_bound_and_names_it(call, connection, mcp, expe
 
 def test_the_transport_ceiling_is_read_on_every_call(monkeypatch):
     monkeypatch.setattr(settings, "mcp_reply_max_chars", 12_000)
-    expected = ReplyBudget(12_000, "transport_ceiling", fenced=True)
+    expected = ReplyBudget(12_000, "transport_ceiling", fences_copied_text=True)
     assert reply_budget(None, None, mcp=True) == expected
 
 

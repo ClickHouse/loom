@@ -18,6 +18,7 @@ from server.core.ifc import UNTRUSTED_CLASSES
 from server.knowledge.domain.code_doc_meta import redraft_command
 from server.knowledge.domain.mcp_identity import resource_address
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
+from server.memory.domain import prompt_fence
 
 TextOwnerKind = Literal["loom", "repository", "source", "file"]
 
@@ -64,6 +65,16 @@ def as_noted(owner: TextOwner, source_class: str) -> TextOwner:
     if owner.kind != "repository" or source_class not in UNTRUSTED_CLASSES:
         return owner
     return owner.model_copy(update={"repo_path": FIELD_NAMED_PATH})
+
+
+def named_path(note: str, repo_path: str) -> str:
+    """What follows a note that names a copied file by its field (`FIELD_NAMED_PATH`) where
+    the reader is served no `text_owner`: that field and `repo_path`, fenced on one line
+    (`prompt_fence.fence_data`); '' when the note names no field or there is no path."""
+    if not repo_path or FIELD_NAMED_PATH not in note:
+        return ""
+    fenced = prompt_fence.fence_data("repo_path", repo_path, prompt_fence.new_nonce())
+    return " (text_owner.repo_path: " + fenced.replace("\n", " ") + ")"
 
 
 def owned_outside_loom(source_uri: str, tags: Sequence[str], actor: str) -> bool:

@@ -1632,7 +1632,7 @@ def _planned(
     if budget.chars is None:
         return fetch_page.plan_page(text, req, None)
     assert budget.bound_by is not None  # a budget that holds chars names what set it
-    without = _without_text(output, input, req, fenced=budget.fenced)
+    without = _without_text(output, input, req, fenced=budget.fences_copied_text)
     room = budget.chars - without - fetch_page.PAGE_MARGIN_CHARS
     try:
         return fetch_page.plan_page(text, req, room)
@@ -1688,9 +1688,10 @@ def _without_text(
     """What the answer takes without its text, as `units.reply_chars` measures a reply:
     with every passage of the span at its offset in the text, and the longest `range`,
     count of controls and `cut` the read can name. When the transport sends it `fenced`
-    (`ReplyBudget.fenced`, MCP), a document copied from outside Loom is measured as the
-    reply fences it (`prompt_fence.fence_untrusted`): its fields fenced, the fence its text
-    sits in, and the line before the text block that says what the markers mean."""
+    (`ReplyBudget.fences_copied_text`, MCP), a document copied from outside Loom is
+    measured as the reply fences it (`prompt_fence.fence_untrusted`): its fields fenced,
+    the fence its text sits in, and the line before the text block that says what the
+    markers mean."""
     total = output.body_total or 0
     lines = max(output.line_count or 0, 1)
     served = output._served

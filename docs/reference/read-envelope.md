@@ -455,11 +455,11 @@ is the lowest of:
   1,000,000), read on every call.
 
 HTTP and the SDKs bound a reply only when the call sends `reply_chars`. Over MCP a reply is
-measured as the larger of its text and its structured content, serialized with non-ASCII
-characters escaped and, for Claude Code and Codex, fenced as those clients receive it
-([copied text](../features/provenance.md#copied-text-reaching-a-model)); over HTTP, as the
-compact JSON body. A call's `reply_chars` that a lower bound replaced is named in
-`applied` as `{field: "reply_chars", requested, served}`, with
+measured as the larger of its text, as sent, and its structured content serialized with
+non-ASCII characters escaped and, for Claude Code and Codex, fenced as those clients
+receive it ([copied text](../features/provenance.md#copied-text-reaching-a-model)); over
+HTTP, as the compact JSON body. A call's `reply_chars` that a lower bound replaced is named
+in `applied` as `{field: "reply_chars", requested, served}`, with
 `setting: "mcp_reply_max_chars"` when the transport ceiling replaced it, whether or not the
 reply was then cut.
 
