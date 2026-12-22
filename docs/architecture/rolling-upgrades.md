@@ -14647,21 +14647,24 @@ in ClickHouse as before.
      For an org whose name holds neither character, an erasure of either build
      sends the same reads of these keys and reaches the keys the builds share. Its
      writes are the same too, except for a focus item of another org, which N
-     leaves (below). For an org
-     whose name holds `/` or `%`, N's erasure reads the `seen/`, `retry/` and
-     `rescan/` keys under both spellings of the name, the one N writes and the name
-     as it is, each read sent once for each spelling, so it reaches the keys either
-     build wrote. The memory links' step rewrites a `seen/` cursor or a `rescan/`
-     entry it read only when the link or the memory it names is of the erased org,
-     and deletes the older versions of every key it read. An entry it rewrites
-     reads as one not started: under a key that names another scope to N, as N-1's
-     `rescan/a%2Fb/n` of the org `a%2Fb`, N rescans that scope from its start where
-     its org is live. A namespace erasure deletes N's `seq/` and `rescan/` keys of
-     the namespace, and N-1's where that key names no scope to N, as `seq/50%/n`.
-     Where N-1's key names a scope to N, as `seq/a/b/n` and `seq/a%2Fb/n` do, it
-     stays: deleting it would restart that scope's cursor or lose the rescan it is
-     owed. A `seq/` cursor names no memory, and a `rescan/` entry that names an
-     erased one is rewritten as above.
+     leaves (below). For an org whose name holds `/` or `%`, N's erasure reads the
+     `seen/`, `retry/` and `rescan/` keys under both spellings of the name, the one
+     N writes and the name as it is, each read sent once for each spelling, so it
+     reaches the keys either build wrote. The memory links' step rewrites a `seen/`
+     cursor or a `rescan/` entry it read only when the link or the memory it names
+     is of the erased org, and deletes the older versions of every key it read. An
+     entry it rewrites reads as one not started: under a key that names another
+     scope to N, as N-1's `rescan/a%2Fb/n` of the org `a%2Fb`, N rescans that scope
+     from its start where its org is live. A namespace erasure deletes N's `seq/`
+     and `rescan/` keys of the namespace, and N-1's where that key names no scope
+     to N, as `seq/50%/n`. Such a key can be another scope's to N-1: `seq/50%/x/n`,
+     which the erasure of (`50%/x`, `n`) deletes, is also N-1's key of (`50%`,
+     `x/n`). While N-1 serves, its pass then reads that namespace from seq 0, and
+     the rescan a deleted entry stood for is lost, as after N-1's own erasure of
+     (`50%/x`, `n`). Where N-1's key names a scope to N, as `seq/a/b/n` and
+     `seq/a%2Fb/n` do, it stays: deleting it would restart that scope's cursor or
+     lose the rescan it is owed. A `seq/` cursor names no memory, and a `rescan/`
+     entry that names an erased one is rewritten as above.
      Both spellings also reach keys of another org. The name of `a/b` as it is
      reaches the keys of `a` whose namespace starts with `b/`, in both builds.
      Between the orgs of the collision above, each spelling reaches the keys one
