@@ -4,7 +4,6 @@ table: the key, the wait, renewal and loss."""
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import logging
 import threading
 import time
@@ -17,8 +16,8 @@ import pytest
 from server.core import leases, pg
 from server.core.errors import BackendUnavailableError
 from tests.unit.claims_fake import FakeLockTable
-from tests.unit.clock_fake import ManualClock, idle_time
-from tests.unit.pg_pool_fake import LostAnswers, pooled
+from tests.unit.clock_fake import ManualClock
+from tests.unit.pg_pool_fake import SilentStandbys, pooled
 
 
 class _ScheduledLockTable(FakeLockTable):
@@ -1023,77 +1022,61 @@ async def test_a_renewal_thread_that_fails_to_start_leaves_no_key_and_no_registr
     assert not leases._thread_renewals._held
 
 
-@contextlib.contextmanager
-def _idle_clock(monkeypatch: pytest.MonkeyPatch) -> Iterator[ManualClock]:
-    """`leases` and the running loop on one clock that moves only while every task waits
-    (`idle_time`), so a claim's bound is no race with a loaded host. The test runs on a
-    function loop."""
-    clock = ManualClock(t=1000.0)
-    monkeypatch.setattr(leases, "time", SimpleNamespace(monotonic=clock.monotonic))
-    with idle_time(asyncio.get_running_loop(), clock):
-        yield clock
+@pytest.fixture
+def lease_table(monkeypatch: pytest.MonkeyPatch, pg_clock: ManualClock) -> FakeLockTable:
+    """The lock table and `leases` on the clock the test's loop runs on (`pg_clock`), which
+    moves only while every task waits: a claim's bound is no race with a loaded host."""
+    monkeypatch.setattr(leases, "time", SimpleNamespace(monotonic=pg_clock.monotonic))
+    return FakeLockTable(pg_clock.monotonic)
 
 
 @pytest.mark.asyncio(loop_scope="function")
 @pytest.mark.parametrize("settle_writes", [False, True])
 async def test_a_block_cut_off_from_a_commit_on_says_its_write_may_be_in_force(
-    monkeypatch: pytest.MonkeyPatch, settle_writes: bool
+    monkeypatch: pytest.MonkeyPatch, lease_table: FakeLockTable, settle_writes: bool
 ) -> None:
     """A claim's bound can end a commit's standby wait before the client's command timeout
     does: the statement is committed on the primary and its answer is never heard, so the
     refusal must not read as a call that wrote nothing."""
-
-    class _SilentStandbys(LostAnswers):
-        async def commit(self) -> None:
-            self.landed += self._open or []
-            self._open = None
-            await asyncio.Event().wait()
-
-    conn = _SilentStandbys()
+    conn = SilentStandbys()
     pooled(monkeypatch, conn)
-    with _idle_clock(monkeypatch) as clock:
-        table = FakeLockTable(clock.monotonic)
-        with pytest.raises(leases.ClaimExpired, match="may be in force; read it") as cut:
-            async with leases.holding(
-                "signup:x", ttl_s=60, ch=table, settle_writes=settle_writes
-            ) as held:
-                assert held
-                await pg.execute_in_transaction("UPDATE t SET a = 1")
-        assert conn.landed == ["UPDATE t SET a = 1"]
-        assert cut.value.extra["outcome_unknown"] is True
+    with pytest.raises(leases.ClaimExpired, match="may be in force; read it") as cut:
+        async with leases.holding(
+            "signup:x", ttl_s=60, ch=lease_table, settle_writes=settle_writes
+        ) as held:
+            assert held
+            await pg.execute_in_transaction("UPDATE t SET a = 1")
+    assert conn.landed == ["UPDATE t SET a = 1"]
+    assert cut.value.extra["outcome_unknown"] is True
 
-        with pytest.raises(leases.ClaimExpired, match="did not finish in time") as slow:
-            async with leases.holding(
-                "signup:y", ttl_s=60, ch=table, settle_writes=settle_writes
-            ) as held:
-                assert held
-                await asyncio.sleep(3600)
-        assert slow.value.extra["outcome_unknown"] is False, "cut off before any commit"
+    with pytest.raises(leases.ClaimExpired, match="did not finish in time") as slow:
+        async with leases.holding(
+            "signup:y", ttl_s=60, ch=lease_table, settle_writes=settle_writes
+        ) as held:
+            assert held
+            await asyncio.sleep(3600)
+    assert slow.value.extra["outcome_unknown"] is False, "cut off before any commit"
 
 
 @pytest.mark.asyncio(loop_scope="function")
-async def test_a_document_row_the_claim_cut_off_may_land(monkeypatch: pytest.MonkeyPatch) -> None:
-    """With no Postgres authority a document's row is sent to ClickHouse under its source
-    claim: cut by the claim's bound, the insert may still land, and the refusal says so."""
-    from server.knowledge.app import source_claims
-    from server.knowledge.store import documents
-    from tests.unit.document_admission import admitting
+async def test_a_block_cut_off_with_a_send_unanswered_says_its_write_may_be_in_force(
+    lease_table: FakeLockTable,
+) -> None:
+    """Under a claim that settles its writes, a send the server has not answered when the
+    bound cuts the block may still run there."""
+    from server.core import rmt_carry
 
-    async def unanswered(rows: list[Any], **kw: Any) -> None:
-        await asyncio.Event().wait()
-
-    monkeypatch.setattr(documents, "publish", unanswered)
-    row = {
-        "org": "o",
-        "namespace": "n",
-        "source_uri": "kb://a.md",
-        "content_sha256": "c" * 64,
-        "superseded_at": None,
-    }
-    with _idle_clock(monkeypatch) as clock:
-        table = FakeLockTable(clock.monotonic)
-        monkeypatch.setattr("server.core.ch.get_client", lambda: table)
-        with pytest.raises(leases.ClaimExpired) as cut:
-            async with source_claims.holding_source("o", "n", "kb://a.md"):
-                await documents.insert_many([row], admission=admitting(row), over={})
+    with pytest.raises(leases.ClaimExpired, match="may be in force; read it") as cut:
+        async with leases.holding("job:x", ttl_s=60, ch=lease_table, settle_writes=True) as held:
+            assert held
+            rmt_carry.note_send("insert-1")
+            await asyncio.sleep(3600)
     assert cut.value.extra["outcome_unknown"] is True
+
+    with pytest.raises(leases.ClaimExpired, match="did not finish in time") as answered:
+        async with leases.holding("job:y", ttl_s=60, ch=lease_table, settle_writes=True) as held:
+            assert held
+            rmt_carry.note_send("insert-2")
+            rmt_carry.note_ended("insert-2")
+            await asyncio.sleep(3600)
+    assert answered.value.extra["outcome_unknown"] is False
