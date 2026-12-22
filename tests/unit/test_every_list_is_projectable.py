@@ -59,8 +59,8 @@ UNPROJECTED: dict[str, str] = {
     "ConflictsAllowlistListInput": "a short admin list",
     "ConversationListInput": "messages carry content; a caller reads them whole",
     "CredentialsListInput": (
-        "an admin list that never carries a credential's value; the dashboard's credential"
-        " rows show nearly every field of each entry"
+        "an operator read kept off MCP (the dashboard and `loom call`); the dashboard's"
+        " credential rows show nearly every field of each entry"
     ),
     "DelegationListInput": (
         "at most 200 consents a page, eight short fields each, none of them text"
