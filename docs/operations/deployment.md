@@ -1305,8 +1305,9 @@ the square of the input.
   at 1 thread, as with the chart's 2 CPUs and 2 server processes, a text takes about
   three times as long. Each step embeds a page of 64 rows after the 3 s wait between
   configuration refreshes, and loads the target model again for it: on a 32-CPU Arm
-  machine, at 4 threads or 32, 2 to 2.7 s where its process loaded the model before, and
-  3.1 to 5.4 s at the process's first step (16 to 19 s from a cold page cache). That is
+  machine, at 4 threads or 32, 2 to 2.7 s where its process loaded the model before (up
+  to 5.4 s right after a cold load), and 3.1 to 5.4 s at the process's first step (16 to
+  19 s from a cold page cache). That is
   5 to 6 s a page beyond those times, up to a quarter more for a table of short texts,
   one to a row.
   Until it ends, data-plane requests get a retryable maintenance response
