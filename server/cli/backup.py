@@ -1,0 +1,876 @@
+"""`loom backup prepare | run | restore`: native ClickHouse backups of the three table
+groups (`server/core/backup_groups.py`) to `backup_destination`, each recorded in
+`loom.backup_points` (`server/core/backup_points.py`), and the restore of one path per
+group into a fresh database.
+
+`BACKUP` copies no lightweight-update patch part, so a run first folds the patches of its
+group's tables and probes that every part reads the same with and without them. The part
+log then shows whether a patch part was written while the backup ran; such a backup is
+taken once more. A mutation in flight never blocks a backup: the path names the creation
+of the oldest one, where the reconcile after a restore starts its replay.
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import getpass
+import hashlib
+import json
+import logging
+import re
+import sys
+import time
+import uuid
+from collections.abc import Awaitable, Callable, Iterable, Sequence
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from typing import Any, Final
+
+from server import __version__
+from server.cli._apply import add_apply_flags
+from server.cli._ch import disconnect, run_connected, writes
+from server.cli._proc import run_interruptible
+from server.cli.restore import StepTime, _timed
+from server.core import backup_points, patch_parts
+from server.core.backup_groups import (
+    DESTINATION_RE,
+    FULL_EVERY,
+    GROUPS,
+    PATH_RE,
+    RUNNING_STALE,
+    BackupPath,
+    Group,
+    backup_path,
+    backup_statement,
+    destination,
+    parse_path,
+    restore_statement,
+    tables_of,
+)
+from server.core.backup_points import Attempt, PointRow
+from server.core.ch import set_query_tag
+from server.core.ch_errors import error_code
+from server.core.ch_names import database, split_table
+from server.core.retention_stamps import EPOCH, read_time
+from server.settings import settings
+
+log = logging.getLogger(__name__)
+
+POLL_S: Final = 5.0
+# How long a run waits for a lightweight update already running, or for another backup
+# or restore where the server runs one at a time.
+WAIT_S: Final = 600.0
+FOLD_ROUNDS: Final = 3
+BACKUP_ENDS: Final = frozenset({"BACKUP_CREATED", "BACKUP_FAILED"})
+RESTORE_ENDS: Final = frozenset({"RESTORED", "RESTORE_FAILED"})
+NO_DESTINATION: Final = (
+    "loom backup: LOOM_BACKUP_DESTINATION is not set: name a named collection on a bucket "
+    "(s3:<collection>) or a backup disk (disk:<disk>)"
+)
+SCHEDULE: Final = (
+    "schedule: governance and memory every 30 minutes "
+    "(loom backup run --group governance --group memory); content daily "
+    "(loom backup run --group content); a full every 7 days or with --full"
+)
+_NOT_IN_BACKUP = re.compile(r"Table (\S+) not found in backup")
+
+
+def _add_backup_parser(sub: Any) -> None:
+    p = sub.add_parser(
+        "backup",
+        help="Take native ClickHouse backups of Loom's table groups to backup_destination, "
+        "record each one in loom.backup_points, and restore them into a fresh database.",
+    )
+    bsub = p.add_subparsers(dest="backup_cmd", required=True, metavar="COMMAND")
+    prepare = bsub.add_parser(
+        "prepare",
+        help="Check backup_destination, fold the lightweight-update patch parts of each "
+        "group's tables and probe that none is left unfolded, then print the backup "
+        "schedule. Writes nothing but the folds.",
+    )
+    _add_groups(prepare)
+    prepare.set_defaults(func=_cmd_prepare)
+    run = bsub.add_parser(
+        "run",
+        help="Back up each named group, in the order given: fold and probe its patch parts, "
+        "take a BACKUP incremental on its last full one (a full every 7 days, or with "
+        "--full) and record its point. Prints the path loom backup restore takes.",
+    )
+    _add_groups(run)
+    run.add_argument("--full", action="store_true", help="take a full backup, with no base")
+    run.add_argument(
+        "--json",
+        action="store_true",
+        help="print one JSON object per group: group, point, status, path, seconds",
+    )
+    run.set_defaults(func=_cmd_run)
+    restore = bsub.add_parser(
+        "restore",
+        help="With every server and worker stopped, restore one path per group, all of one "
+        "migration head, into a fresh database of the source's name: migrate it to that "
+        "head, restore the groups' tables, print the next step, then apply this "
+        "build's later migrations. Dry run by default.",
+    )
+    restore.add_argument(
+        "--from",
+        dest="sources",
+        action="append",
+        required=True,
+        metavar="GROUP=PATH",
+        help="a group and the path loom backup run printed for it; once per group",
+    )
+    add_apply_flags(
+        restore,
+        writes="migrate the fresh database, restore the groups' tables into it and migrate "
+        "it to this build",
+    )
+    restore.set_defaults(func=_cmd_restore)
+
+
+def _add_groups(p: argparse.ArgumentParser) -> None:
+    p.add_argument(
+        "--group",
+        dest="groups",
+        action="append",
+        required=True,
+        choices=GROUPS,
+        help="governance, memory or content; repeat it for more than one",
+    )
+
+
+# -- shared reads ---------------------------------------------------------------------------
+
+
+class _Failed(Exception):
+    """A step that ends the group's attempt, with the exit code the command answers."""
+
+    def __init__(self, message: str, code: int = 1) -> None:
+        super().__init__(message)
+        self.code = code
+
+
+def _iso(t: datetime) -> str:
+    return t.strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+
+
+def _digest(path: str) -> str:
+    """What `destination_digest` holds: the destination and path without naming either."""
+    m = DESTINATION_RE.fullmatch(settings.backup_destination)
+    kind, name = m.groups() if m else ("", "")
+    return hashlib.sha256(f"{kind}:{name}:{path}".encode()).hexdigest()
+
+
+def _actor() -> str:
+    return f"cli:{getpass.getuser()}"
+
+
+async def _server_now(ch: Any) -> datetime:
+    row = await ch.query_one("SELECT now64(3) AS t")
+    return read_time((row or {}).get("t"))
+
+
+async def _destination_missing(ch: Any) -> str:
+    """Why `backup_destination` names nothing on the connected server, or ''."""
+    m = DESTINATION_RE.fullmatch(settings.backup_destination)
+    if m is None:
+        return NO_DESTINATION
+    kind, name = m.groups()
+    if kind == "s3":
+        row = await ch.query_one(
+            "SELECT count() AS n FROM system.named_collections WHERE name = {nc:String}",
+            {"nc": name},
+        )
+        missing = f"named collection {name} is not defined on this server"
+    else:
+        row = await ch.query_one(
+            "SELECT count() AS n FROM system.disks WHERE name = {d:String}", {"d": name}
+        )
+        missing = f"backup disk {name} is not configured"
+    return "" if int((row or {}).get("n") or 0) else f"loom backup: {missing}"
+
+
+async def _existing_tables(ch: Any) -> dict[str, str]:
+    """`loom.<name>` -> engine of each MergeTree-family table of the schema."""
+    rows = await ch.query_all(
+        "SELECT name, engine FROM system.tables WHERE database = {db:String}"
+        " AND engine LIKE '%MergeTree%' AND NOT startsWith(name, '.inner')",
+        params={"db": database()},
+    )
+    return {f"loom.{r['name']}": str(r["engine"]) for r in rows}
+
+
+async def _fold_and_probe(tables: Sequence[str], ch: Any) -> list[tuple[str, str]]:
+    """Fold every partition of `tables` that holds an unfolded patch, then probe each table
+    with patched partitions; again while a part differs, at most FOLD_ROUNDS times. The
+    (table, partition) pairs folded."""
+    wanted = set(tables)
+    folded: list[tuple[str, str]] = []
+    differing: dict[str, tuple[int, list[str]]] = {}
+    for _ in range(FOLD_ROUNDS):
+        due = {
+            (u.table, u.partition_id) for u in await patch_parts.unfolded(ch) if u.table in wanted
+        }
+        # A part that still differs is folded whatever the mutation log says of it.
+        due |= {(t, p) for t, (_, parts) in differing.items() for p in parts}
+        for table, partition_id in sorted(due):
+            await patch_parts.fold(table, partition_id, wait=True, ch=ch)
+            folded.append((table, partition_id))
+        differing = {}
+        for table in tables:
+            partitions = await patch_parts.patched_partitions(table, ch=ch)
+            if partitions and (n := await patch_parts.probe(table, partitions, ch=ch)):
+                differing[table] = (n, partitions)
+        if not differing:
+            return folded
+    table, (n, _) = next(iter(differing.items()))
+    raise _Failed(f"{table}: {n} parts still differ after {FOLD_ROUNDS} folds")
+
+
+# -- prepare --------------------------------------------------------------------------------
+
+
+def _cmd_prepare(args: argparse.Namespace) -> int:
+    groups: list[Group] = list(dict.fromkeys(args.groups))
+    if not settings.backup_destination:
+        print(NO_DESTINATION, file=sys.stderr)
+        return 2
+
+    async def _go(ch: Any) -> int:
+        set_query_tag("backup.prepare")
+        if missing := await _destination_missing(ch):
+            print(missing, file=sys.stderr)
+            return 1
+        existing = await _existing_tables(ch)
+        for group in groups:
+            tables = tables_of(group, existing)
+            try:
+                folded = await _fold_and_probe(tables, ch)
+            except _Failed as e:
+                print(f"loom backup: {e}", file=sys.stderr)
+                return e.code
+            print(f"{group}: {len(tables)} tables: {', '.join(tables)}")
+            names = ", ".join(f"{t} {p}" for t, p in folded) or "none"
+            print(f"  folded partitions: {names}; parts that differ: 0")
+        print(SCHEDULE)
+        return 0
+
+    return run_connected(_go, org_free=writes("folds the patch parts of the deployment's tables"))
+
+
+# -- run ------------------------------------------------------------------------------------
+
+
+@dataclass
+class Outcome:
+    """One group's end, as `--json` prints it."""
+
+    group: Group
+    status: str  # completed, failed or refused
+    code: int
+    point: datetime | None = None
+    path: str = ""
+    seconds: float = 0.0
+
+    def json(self) -> dict[str, Any]:
+        return {
+            "group": self.group,
+            "point": _iso(self.point) if self.point else None,
+            "status": self.status,
+            "path": self.path,
+            "seconds": self.seconds,
+        }
+
+
+@dataclass
+class _Run:
+    """One attempt at a group's backup, from its `running` row to its end."""
+
+    group: Group
+    tables: list[str]
+    engines: dict[str, str]
+    retake: bool
+    point: datetime = EPOCH
+    detail: dict[str, Any] = field(default_factory=dict)
+
+    def row(self, status: backup_points.Status, finished: datetime, **extra: Any) -> PointRow:
+        return PointRow(
+            table_group=self.group,
+            point=self.point,
+            started_at=self.point,
+            finished_at=finished,
+            status=status,
+            actor=_actor(),
+            detail=dict(self.detail),
+            **extra,
+        )
+
+
+def _cmd_run(args: argparse.Namespace) -> int:
+    groups: list[Group] = list(dict.fromkeys(args.groups))
+    if not settings.backup_destination:
+        print(NO_DESTINATION, file=sys.stderr)
+        return 2
+
+    async def _go(ch: Any) -> int:
+        if missing := await _destination_missing(ch):
+            print(missing, file=sys.stderr)
+            return 1
+        outcomes = []
+        for group in groups:
+            set_query_tag(f"backup.run.{group}")
+            outcome = await run_group(group, full=args.full, quiet=args.json, ch=ch)
+            outcomes.append(outcome)
+            if args.json:
+                print(json.dumps(outcome.json()), flush=True)
+        set_query_tag("")
+        if all(o.status == "completed" for o in outcomes):
+            await _retire_keys(ch, quiet=args.json)
+        return max(o.code for o in outcomes)
+
+    return run_connected(_go, org_free=writes("records the deployment's native backups"))
+
+
+async def run_group(group: Group, *, full: bool, quiet: bool, ch: Any) -> Outcome:
+    """Back up `group` once, or twice when a patch part was written while it ran."""
+    started = time.monotonic()
+    now = await _server_now(ch)
+    for running in await backup_points.open_running(ch=ch):
+        if running.table_group != group:
+            continue
+        if running.point >= now - RUNNING_STALE:
+            print(
+                f"loom backup: a backup of {group} started at {_iso(running.point)} is running",
+                file=sys.stderr,
+            )
+            return Outcome(group, "refused", 2, seconds=round(time.monotonic() - started, 3))
+        await _record_end(running, "stale: no end recorded", now, ch)
+    engines = await _existing_tables(ch)
+    tables = tables_of(group, engines)
+    for retake in (False, True):
+        run = _Run(group, tables, engines, retake)
+        outcome = await _attempt(run, full=full, quiet=quiet, ch=ch)
+        if outcome is not None:
+            outcome.seconds = round(time.monotonic() - started, 3)
+            return outcome
+    raise AssertionError("the retake ends with an outcome")  # pragma: no cover
+
+
+async def _record_end(attempt: Attempt, error: str, finished: datetime, ch: Any) -> None:
+    """A `failed` row for an attempt whose last row says `running`."""
+    await backup_points.record(
+        PointRow(
+            table_group=attempt.table_group,
+            point=attempt.point,
+            started_at=attempt.point,
+            finished_at=finished,
+            status="failed",
+            base_point=attempt.base_point,
+            actor=_actor(),
+            detail={**attempt.detail, "error": error},
+        ),
+        ch=ch,
+    )
+
+
+async def _attempt(run: _Run, *, full: bool, quiet: bool, ch: Any) -> Outcome | None:
+    """One attempt at a group's backup, from its `running` row to its end; None when it is
+    to be taken once more."""
+    run.point = await _server_now(ch)
+    head = await backup_points.migration_head(ch)
+    run.detail = {
+        "schema_head": head,
+        "tables": run.tables,
+        "loom_version": __version__,
+        "retaken": run.retake,
+    }
+    await backup_points.record(run.row("running", run.point), ch=ch)
+    try:
+        return await _take(run, head, full=full, quiet=quiet, ch=ch)
+    except _Failed as e:
+        await _fail(run, str(e), ch)
+        return Outcome(run.group, "failed", e.code, point=run.point)
+    except asyncio.CancelledError:
+        await _fail(run, "interrupted", ch)
+        raise
+    except Exception as e:  # noqa: BLE001 — a failed backup records its end, so no running row outlives it
+        await _fail(run, f"{type(e).__name__}: {_first_line(str(e))}", ch)
+        return Outcome(run.group, "failed", 1, point=run.point)
+
+
+async def _fail(run: _Run, reason: str, ch: Any) -> None:
+    print(f"loom backup: {run.group}: {reason}", file=sys.stderr)
+    run.detail["error"] = reason
+    await backup_points.record(run.row("failed", await _server_now(ch)), ch=ch)
+
+
+def _first_line(error: str) -> str:
+    """A ClickHouse error without its stack trace."""
+    return error.split(", Stack trace")[0].split("\n")[0].strip()
+
+
+async def _take(run: _Run, head: int, *, full: bool, quiet: bool, ch: Any) -> Outcome | None:
+    group, tables = run.group, run.tables
+    step = time.monotonic()
+    await _fold_and_probe(tables, ch)
+    log.info("backup %s: folded and probed in %.1f s", group, time.monotonic() - step)
+    if busy := await _wait(lambda: patch_parts.updates_running(tables, ch=ch)):
+        raise _Failed(f"a lightweight update is running on {busy[0]}")
+    in_flight = await _mutations_in_flight(tables, ch)
+    since = min((m["create_time"] for m in in_flight), default=None)
+    run.detail["mutations_in_flight"] = [
+        {**m, "create_time": _iso(m["create_time"])} for m in in_flight
+    ]
+    run.detail["in_flight_since"] = _iso(since) if since else None
+    if await _wait(lambda: _other_backups(ch)):
+        raise _Failed("another backup or restore is running")
+    for table in tables:
+        if "Replicated" in run.engines[table] or run.engines[table].startswith("Shared"):
+            await ch.execute(f"SYSTEM SYNC REPLICA {table} LIGHTWEIGHT")
+    base = None if full else await _base(group, run.point, ch)
+    path = backup_path(group, run.point, head, since, retake=run.retake)
+    run.detail["path"] = path
+    dest = destination(settings.backup_destination, path)
+    base_dest = destination(settings.backup_destination, base.detail["path"]) if base else None
+    backup_id = "loom-" + path.replace("/", "-")
+    step = time.monotonic()
+    await ch.execute(backup_statement(tables, dest, backup_id=backup_id, base=base_dest))
+    status, error, size = await _poll(backup_id, BACKUP_ENDS, ch)
+    if status != "BACKUP_CREATED":
+        raise _Failed(error or status)
+    log.info("backup %s: BACKUP took %.1f s", group, time.monotonic() - step)
+    run.detail["bytes"] = size
+    await patch_parts.flush_part_log(ch)
+    written = await patch_parts.patches_written_since(tables, run.point, ch=ch)
+    if written:
+        table, part = written[0]
+        reason = f"patch part {part} on {table} written during the backup"
+        if run.retake:
+            raise _Failed(reason)
+        await _fail(run, f"{reason}; taking it again", ch)
+        return None
+    finished = await _server_now(ch)
+    await backup_points.record(
+        run.row(
+            "completed",
+            finished,
+            base_point=base.point if base else EPOCH,
+            destination_digest=_digest(path),
+        ),
+        ch=ch,
+    )
+    if not quiet:
+        kind = f"incremental on {_iso(base.point)}" if base else "full"
+        print(f"{group}: point {_iso(run.point)}, {size} bytes to {path} ({kind})")
+        if since:
+            print(f"  mutations in flight since {_iso(since)}")
+        print(f"  restore: loom backup restore --from {group}={path}")
+    return Outcome(group, "completed", 0, point=run.point, path=path)
+
+
+async def _wait[T](busy: Callable[[], Awaitable[T]]) -> T:
+    """`busy()` once it reads empty, polling every POLL_S up to WAIT_S; its last reading."""
+    deadline = time.monotonic() + WAIT_S
+    while True:
+        found = await busy()
+        if not found or time.monotonic() >= deadline:
+            return found
+        await asyncio.sleep(POLL_S)
+
+
+async def _mutations_in_flight(tables: Iterable[str], ch: Any) -> list[dict[str, Any]]:
+    """The mutations not done on `tables`: a backup may hold rows they change. A fold
+    changes no value a read returns, so it is left out."""
+    rows = await ch.query_all(
+        "SELECT table, mutation_id, create_time FROM system.mutations"
+        " WHERE database = {db:String} AND table IN {tables:Array(String)} AND NOT is_done"
+        " AND position(command, 'APPLY PATCHES') = 0 ORDER BY create_time, table",
+        params={"db": database(), "tables": sorted({split_table(t)[1] for t in tables})},
+    )
+    return [
+        {
+            "table": f"loom.{r['table']}",
+            "mutation_id": str(r["mutation_id"]),
+            "create_time": read_time(r["create_time"]),
+        }
+        for r in rows
+    ]
+
+
+async def _other_backups(ch: Any) -> bool:
+    """Whether a backup or restore runs on a server that takes one at a time."""
+    row = await ch.query_one(
+        "SELECT count() AS n, any(value) AS v FROM system.server_settings"
+        " WHERE name = 'allow_concurrent_backups'"
+    )
+    if not int((row or {}).get("n") or 0) or str(row["v"]).lower() not in ("0", "false"):
+        return False
+    row = await ch.query_one(
+        "SELECT count() AS n FROM system.backups WHERE status IN ('CREATING_BACKUP', 'RESTORING')"
+    )
+    return bool(int((row or {}).get("n") or 0))
+
+
+async def _base(group: Group, point: datetime, ch: Any) -> Attempt | None:
+    """The group's newest full backup within FULL_EVERY on this destination, or None for a
+    full one."""
+    for attempt in await backup_points.attempts(group, "completed", ch=ch):
+        if attempt.point < point - FULL_EVERY:
+            return None
+        path = str(attempt.detail.get("path") or "")
+        if (
+            attempt.base_point == EPOCH
+            and PATH_RE.fullmatch(path)
+            and attempt.destination_digest == _digest(path)
+        ):
+            return attempt
+    return None
+
+
+async def _poll(op_id: str, ends: frozenset[str], ch: Any) -> tuple[str, str, int]:
+    """(status, error, bytes) of a BACKUP or RESTORE sent ASYNC, once it ended."""
+    while True:
+        row = await ch.query_one(
+            "SELECT status, error, total_size FROM system.backups WHERE id = {id:String}",
+            {"id": op_id},
+        )
+        if row is None:
+            return "MISSING", f"{op_id} is not in system.backups", 0
+        status = str(row["status"])
+        if status in ends:
+            return status, _first_line(str(row["error"] or "")), int(row["total_size"] or 0)
+        await asyncio.sleep(POLL_S)
+
+
+async def _retire_keys(ch: Any, *, quiet: bool) -> None:
+    """Destroy the governance journal's month keys no restorable backup needs. The backups
+    completed whatever happens here."""
+    from server.cli.restore import margin
+    from server.core import governance_journal_keys
+    from server.core import governance_journal_store as journal_store
+
+    try:
+        store = journal_store.open_store()
+        if store is None:
+            return
+        periods = await governance_journal_keys.retire_data_keys(
+            store, ch=ch, now=datetime.now(UTC), margin=margin()
+        )
+    except Exception as e:  # noqa: BLE001 — the backups completed; a key kept is retired by the next run
+        log.warning("governance journal: data keys not retired: %s", e)
+        return
+    if periods and not quiet:
+        print(f"governance journal: destroyed the data keys of {', '.join(periods)}")
+
+
+# -- restore --------------------------------------------------------------------------------
+
+
+def _cmd_restore(args: argparse.Namespace) -> int:
+    pairs = []
+    for source in args.sources:
+        group, sep, path = source.partition("=")
+        if not sep or group not in GROUPS:
+            print(
+                f"loom backup restore: --from {source}: name a group (governance, memory or "
+                "content), then = and the path loom backup run printed",
+                file=sys.stderr,
+            )
+            return 2
+        pairs.append((group, path))
+    return restore_groups(pairs, apply=not args.dry_run)
+
+
+def _refusal(pairs: Sequence[tuple[str, str]]) -> tuple[dict[Group, BackupPath], str]:
+    """The paths by group, or why they cannot be restored together."""
+    from server.core.paths import MIGRATIONS_DIR
+    from server.core.schema.journal import migration_number
+
+    parsed: dict[Group, BackupPath] = {}
+    for group, path in pairs:
+        try:
+            found = parse_path(path)
+        except ValueError as e:
+            return {}, str(e)
+        if found.group != group:
+            return {}, (
+                f"loom backup restore: --from {group}={path}: the path holds a {found.group} backup"
+            )
+        if found.group in parsed:
+            return {}, f"loom backup restore: --from names {group} twice"
+        parsed[found.group] = found
+    heads: dict[int, list[str]] = {}
+    for group, found in parsed.items():
+        heads.setdefault(found.head, []).append(group)
+    if len(heads) > 1:
+        named = " and ".join(f"{h} ({', '.join(g)})" for h, g in sorted(heads.items()))
+        return {}, (
+            f"loom backup restore: the paths carry migration heads {named}: restore paths of "
+            "one head. loom doctor names the newest head at which every group has a backup"
+        )
+    (head,) = heads
+    numbers = {migration_number(f.name) for f in MIGRATIONS_DIR.glob("*.sql")} - {None}
+    newest = max(n for n in numbers if n is not None)
+    if head > newest:
+        return {}, (
+            f"loom backup restore: the backup was taken at migration head {head}, newer than "
+            f"this build's {newest}: restore with a Loom build whose migrations reach {head}"
+        )
+    if head not in numbers:
+        return {}, (
+            f"loom backup restore: this build's migrations no longer hold {head}: restore "
+            "with a Loom build that does"
+        )
+    return parsed, ""
+
+
+def _migrate(target: int | None) -> int:
+    from server.cli.serve import _cmd_migrate
+
+    return _cmd_migrate(
+        argparse.Namespace(
+            target=target,
+            status=False,
+            dry_run=False,
+            strict=False,
+            migrations_dir=None,
+            discard_failed_model_change=False,
+        )
+    )
+
+
+def _next_steps(parsed: dict[Group, BackupPath]) -> list[str]:
+    """What the operator runs next, from the earliest replay start of the paths: the
+    reconcile under the Postgres authority, else the removals to issue again; and a line
+    for each path taken while mutations were in flight."""
+    from server.core import pg
+
+    start = _iso(min(p.replay_from for p in parsed.values()))
+    if pg.enabled():
+        lines = [f"next: loom reconcile --restored clickhouse --point {start}"]
+    else:
+        lines = [
+            f"next: loom restore-cleanup, then issue again the deletes, refusals and "
+            f"erasures made after {start}"
+        ]
+    for group, p in parsed.items():
+        if p.in_flight_since is not None:
+            lines.append(
+                f"  {group}: mutations were in flight from {_iso(p.in_flight_since)}; the "
+                "replay starts there"
+            )
+    return lines
+
+
+def restore_groups(
+    pairs: Sequence[tuple[str, str]], *, apply: bool, timings: list[StepTime] | None = None
+) -> int:
+    """Restore one path per group into a fresh database; the exit code. Synchronous: each
+    migrate and each ClickHouse step runs its own event loop and client."""
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        pass
+    else:
+        raise RuntimeError("restore_groups runs with no event loop running")
+    steps = timings if timings is not None else []
+    if not DESTINATION_RE.fullmatch(settings.backup_destination):
+        print(NO_DESTINATION.replace("loom backup:", "loom backup restore:"), file=sys.stderr)
+        return 2
+    parsed, refused = _refusal(pairs)
+    if refused:
+        print(refused, file=sys.stderr)
+        return 2
+    head = next(iter(parsed.values())).head
+    if not apply:
+        _print_plan(parsed, head)
+        return 0
+    code = _run_step(_fresh_target)
+    if code:
+        return code
+    with _timed(steps, "migrate"):
+        code = _migrate(head)
+    if code:
+        print(f"loom migrate --target {head} failed: nothing was restored", file=sys.stderr)
+        return 1
+    with _timed(steps, "restore"):
+        code = _run_step(lambda ch: _restore_tables(ch, parsed))
+    if code:
+        return code
+    for line in _next_steps(parsed):
+        print(line)
+    with _timed(steps, "migrate"):
+        code = _migrate(None)
+    if code:
+        print(
+            f"loom migrate failed after the restore. The database is complete at migration "
+            f"head {head}, with its views running. Run loom migrate again. If a migration's "
+            f"precheck refused: with the Loom build whose newest migration is {head}, run the "
+            "step above, then serve; upgrade once the precheck's condition holds",
+            file=sys.stderr,
+        )
+        return 1
+    print("restored; run the step above, then start the servers and workers")
+    return 0
+
+
+def _print_plan(parsed: dict[Group, BackupPath], head: int) -> None:
+    print(f"would run: loom migrate --target {head}")
+    print("would stop every refreshable view of the database and wait for its refreshes")
+    for group, p in parsed.items():
+        dest = destination(settings.backup_destination, p.path)
+        print(f"would empty the {group} tables, then RESTORE them FROM {dest}")
+    print("would start the views again")
+    for line in _next_steps(parsed):
+        print(line)
+    print("would run: loom migrate")
+
+
+def _run_step(step: Callable[[Any], Awaitable[int]]) -> int:
+    """`step(ch)` on its own loop and client, disconnected on every path."""
+    from server.core.ch import get_client
+
+    async def _go() -> int:
+        ch = get_client()
+        try:
+            await ch.connect()
+        except Exception as e:  # noqa: BLE001 — any connect failure exits with a message
+            print(f"loom backup restore: could not connect to ClickHouse: {e}", file=sys.stderr)
+            return 1
+        try:
+            set_query_tag("backup.restore")
+            return await step(ch)
+        finally:
+            await disconnect(ch)
+
+    return run_interruptible(_go())
+
+
+async def _fresh_target(ch: Any) -> int:
+    db = database()
+    try:
+        row = await ch.query_one(
+            "SELECT count() AS n FROM system.tables WHERE database = {db:String}", {"db": db}
+        )
+    except Exception as e:
+        # An absent database is a fresh target.
+        if error_code(e) != 81:  # UNKNOWN_DATABASE
+            raise
+        return 0
+    n = int((row or {}).get("n") or 0)
+    if n:
+        print(
+            f"loom backup restore: {db} already holds {n} tables: a restore goes into a fresh "
+            f"database. Restore on another ClickHouse, or RENAME DATABASE {db} TO "
+            f"{db}_damaged, drop its KeeperMap tables, and keep it until the reconcile and "
+            f"the census pass. Only a database that a restore cut short wrote is dropped: "
+            f"DROP DATABASE {db} SYNC, then run it again",
+            file=sys.stderr,
+        )
+        return 2
+    return 0
+
+
+async def _restore_tables(ch: Any, parsed: dict[Group, BackupPath]) -> int:
+    from server.core import governance_journal, instances, pg_mirrors
+    from server.core.schema import view_cutover
+    from server.knowledge.app.connected_restore import offline_refusal
+
+    if refused := await offline_refusal(ch):
+        print(f"loom backup restore: {refused}", file=sys.stderr)
+        return 2
+    if await instances.read_live(ch, all_deployments=True):
+        print(
+            "loom backup restore: loom.instances holds a live heartbeat: this ClickHouse's "
+            "KeeperMap paths reach a running deployment. Give it a Keeper or a "
+            "keeper_map_path_prefix of its own, or stop that deployment",
+            file=sys.stderr,
+        )
+        return 2
+    db = database()
+    row = await ch.query_one(
+        "SELECT engine FROM system.databases WHERE name = {db:String}", {"db": db}
+    )
+    stop, start = view_cutover.stop_start(str((row or {}).get("engine") or ""))
+    views = [
+        str(r["view"])
+        for r in await ch.query_all(
+            "SELECT DISTINCT view FROM system.view_refreshes WHERE database = {db:String}"
+            " ORDER BY view",
+            params={"db": db},
+        )
+    ]
+    for view in views:
+        await ch.execute(f"{stop} loom.{view}")
+    running_sql = view_cutover.running_sql(str((row or {}).get("engine") or ""))
+    timeout = float(settings.migrate_view_drain_timeout_s)
+
+    async def refreshing() -> bool:
+        found = await ch.query_one(running_sql, {"db": db, "view": ""})
+        return bool(int((found or {}).get("n") or 0))
+
+    deadline = time.monotonic() + timeout
+    while await refreshing():
+        if time.monotonic() >= deadline:
+            print(
+                f"loom backup restore: a refreshable view still refreshes after {timeout:.0f} s "
+                "(migrate_view_drain_timeout_s): nothing was restored",
+                file=sys.stderr,
+            )
+            return 1
+        await asyncio.sleep(POLL_S)
+    existing = await _existing_tables(ch)
+    with (
+        pg_mirrors.publishing(),
+        governance_journal.ungoverned("a restore writes back the rows a backup held"),
+        governance_journal.not_journalled("backup.restore"),
+    ):
+        for group, p in parsed.items():
+            tables = tables_of(group, existing)
+            for table in tables:
+                await _truncate(ch, table)
+            code = await _restore_group(ch, group, p, tables)
+            if code:
+                return code
+            if group == "governance":
+                now = await _server_now(ch)
+                for running in await backup_points.open_running(ch=ch):
+                    await _record_end(running, "restored copy", now, ch)
+    for view in views:
+        await ch.execute(f"{start} loom.{view}")
+    return 0
+
+
+async def _truncate(ch: Any, table: str) -> None:
+    """Empty a table of what the restore's own migrate wrote into it: `RESTORE` refuses a
+    table that holds a row."""
+    await ch.execute(f"TRUNCATE TABLE {table}", settings={"alter_sync": 2})
+
+
+async def _restore_group(ch: Any, group: Group, p: BackupPath, tables: list[str]) -> int:
+    dest = destination(settings.backup_destination, p.path)
+    restore_id = f"loom-restore-{group}-{uuid.uuid4().hex[:12]}"
+    step = time.monotonic()
+    await ch.execute(restore_statement(tables, dest, restore_id=restore_id))
+    status, error, _ = await _poll(restore_id, RESTORE_ENDS, ch)
+    if status == "RESTORED":
+        log.info("restore %s: RESTORE took %.1f s", group, time.monotonic() - step)
+        return 0
+    if (m := _NOT_IN_BACKUP.search(error)) is not None:
+        db = database()
+        print(
+            f"loom backup restore: {group}: the backup holds no table {m[1]}: set "
+            f"LOOM_CH_DATABASE to the database the backup was taken from, DROP DATABASE {db} "
+            "SYNC, and run the restore again",
+            file=sys.stderr,
+        )
+    elif "different definition" in error:
+        print(
+            f"loom backup restore: {group}: {error}: the backup's tables differ from this "
+            f"build's schema at migration head {p.head}: restore with the Loom build that "
+            "took the backup",
+            file=sys.stderr,
+        )
+    else:
+        print(f"loom backup restore: {group}: {error or status}", file=sys.stderr)
+    return 1

@@ -420,6 +420,32 @@ async def _clickhouse_parts_check(ch: Any) -> OpsHealthCheck:
         )
 
 
+async def _backups_check(ch: Any) -> OpsHealthCheck:
+    """Whether every table group has a native backup `loom backup restore` can take within
+    its recovery point (`backup_groups.backups_check`). Deployment-wide, with no tenant
+    data. A failed read of loom.backup_points is `fail`."""
+    from server.core import backup_groups, backup_points
+    from server.core.datetimes import naive_utc_now
+
+    try:
+        reading = await backup_points.restorable(ch)
+    except Exception as e:  # noqa: BLE001 — an unread backup record is a fail check, never raised
+        return OpsHealthCheck(
+            name="backups",
+            status="fail",
+            detail=_probe_error("backups", e),
+            repair="check that loom migrate created loom.backup_points",
+        )
+    status, detail, repair = backup_groups.backups_check(reading, naive_utc_now())
+    data = {
+        "head": reading.head,
+        "newest_head": reading.newest_head,
+        "points": {g: t.isoformat() for g, t in reading.points.items()},
+        "behind": list(reading.behind),
+    }
+    return OpsHealthCheck(name="backups", status=status, detail=detail, data=data, repair=repair)
+
+
 # Memory search's text indexes (migration 275). Parts written before it lack them until
 # scripts/ops/materialize_partitions.py builds them.
 MEMORY_TEXT_INDEXES = {
@@ -823,7 +849,7 @@ async def handle_ops_health(input: OpsHealthInput) -> OpsHealthOutput:
                 )
             )
 
-    checks.append(await _clickhouse_parts_check(ch))
+    checks += [await _clickhouse_parts_check(ch), await _backups_check(ch)]
     checks.append(await _memory_text_index_check(ch))
     checks.extend(await _served_session_search_checks(ch))
 

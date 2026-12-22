@@ -10,13 +10,16 @@ org. A hold run takes the lengthened changes the table's clause holds, at most o
 `retention_hold_restamp_interval_s`, early once the hold list is half full or an org
 reaches its share, so the list empties at each one. A table restamped by rewriting its
 parts has one run per `retention_restamp_rewrite_interval_s` that does both. No run starts
-while the table's previous one, a TTL recalculation or a patch fold is unfinished.
+while the table's previous one or a TTL recalculation is unfinished.
 
 A lightweight UPDATE writes a patch part; the run keeps the table's patch bytes under
 half of `max_uncompressed_bytes_in_patches`, counting each statement's rows before it
-sends it, and folds the patched partitions (a recalculating MATERIALIZE TTL) when the
-next statement would pass the guard. Nothing in a pass waits on a mutation: it submits
-and looks again at the next pass (docs/architecture/clickhouse.md, "Retention stamps").
+sends it, and stops when the next statement would pass the guard: the patch fold worker
+(`server/erasure/workers/patch_fold.py`) folds a table past half its limit, and the run's
+entries go on at a later pass. No lightweight UPDATE is sent while `loom backup run` takes
+a backup (a recent `running` row of `loom.backup_points`): `BACKUP` copies no patch part.
+Nothing in a pass waits on a mutation: it submits and looks again at the next pass
+(docs/architecture/clickhouse.md, "Retention stamps").
 """
 
 from __future__ import annotations
@@ -29,6 +32,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from typing import Any
 
+from server.core import backup_points
 from server.core.ch import get_client, statement_timeout
 from server.core.ch_errors import error_code
 from server.core.datetimes import naive_utc_now
@@ -143,11 +147,6 @@ async def restamp_table(
     entries = await store.pending(table, ch=ch)
     _measure(table, entries, gauges)
     now = naive_utc_now()
-    if state.fold_at > EPOCH:
-        if not await _folded(ch, table, state.fold_at):
-            return {"folding": 1}
-        state = replace(state, fold_at=EPOCH)
-        await retention_state.write_table_state(ch, state)
     if any(e.issued_tag for e in entries):
         if await _check_mutations(ch, table, entries, now):
             return {"restamp_running": 1}
@@ -159,11 +158,6 @@ async def restamp_table(
         gauges["patch_bytes"][(("table", table),)] = (await store.patch_bytes(table, ch=ch))[0]
     chosen, state = _choose(entries, state, now, rewrite=rewrite)
     if not chosen:
-        if not rewrite and await store.patched_partitions(
-            table, older_than_s=settings.retention_patch_fold_age_s, ch=ch
-        ):
-            await _start_fold(ch, table, state, now)
-            return {"fold_started": 1}
         return {}
     await retention_state.write_table_state(ch, state)
     statements = store.statements(chosen, warm=WARM in columns)
@@ -177,7 +171,7 @@ async def restamp_table(
         for statement in statements:
             await _submit(ch, table, statement, columns, now)
         return {"restamp_submitted": len(statements)}
-    return await _run_lightweight(ch, table, statements, columns, state, now)
+    return await _run_lightweight(ch, table, statements, columns, now)
 
 
 def _measure(
@@ -316,12 +310,13 @@ async def _run_lightweight(
     table: str,
     statements: list[Statement],
     columns: frozenset[str],
-    state: TableState,
     now: datetime,
 ) -> dict[str, int]:
     """Send each statement as lightweight UPDATEs under the patch guard. The run stops at
-    a statement the guard cannot take, folds the patched partitions, and the entries it
-    did not finish go on after the fold."""
+    a statement the guard cannot take, and the entries it did not finish go on once the
+    fold worker has folded the table. Nothing is sent while a backup runs."""
+    if await backup_points.backup_running(ch):
+        return {"paused_for_backup": 1}
     used, rows = await store.patch_bytes(table, ch=ch)
     patches = _Patches(
         used=used,
@@ -329,8 +324,7 @@ async def _run_lightweight(
         guard=await store.patch_limit(table, ch=ch) // 2,
     )
     if not patches.fits(0):
-        await _start_fold(ch, table, state, now)
-        return {"fold_started": 1}
+        return {"waiting_for_fold": 1}
     sent = 0
     started = time.monotonic()
     for statement in statements:
@@ -338,8 +332,7 @@ async def _run_lightweight(
             return {"restamped": sent, "left_for_next_pass": len(statements) - sent}
         outcome = await _send(ch, table, statement, columns, patches, now)
         if outcome == "fold":
-            await _start_fold(ch, table, state, now)
-            return {"restamped": sent, "fold_started": 1}
+            return {"restamped": sent, "waiting_for_fold": 1}
         if outcome == "submitted":
             return {"restamped": sent, "restamp_submitted": 1}
         sent += 1
@@ -355,7 +348,8 @@ async def _send(
     now: datetime,
 ) -> str:
     """Send one statement: 'sent', 'fold' when the guard or ClickHouse refused it for
-    patch size, or 'submitted' when it went out as a mutation. A statement that times
+    patch size until the table's patches are folded, or 'submitted' when it went out as a
+    mutation. A statement that times
     out is sent again as two halves; one entry alone that still times out, or one
     partition too large for the guard even with no patches, takes the mutation path."""
     set_clause, where, params = store.restamp_sql(
@@ -409,23 +403,3 @@ async def _guarded(
         await store.lightweight_update(table, set_clause, where, params, partition=partition, ch=ch)
         patches.used = (await store.patch_bytes(table, ch=ch))[0]
     return "sent"
-
-
-async def _start_fold(ch: Any, table: str, state: TableState, now: datetime) -> None:
-    """Recalculate every partition with a patch part, which folds the patches into the
-    parts; the table's next run waits for it."""
-    await retention_state.write_table_state(ch, replace(state, fold_at=now))
-    await _folded(ch, table, now)
-
-
-async def _folded(ch: Any, table: str, fold_at: datetime) -> bool:
-    """Whether every patched partition has a recalculation since the fold started;
-    submits the missing ones."""
-    since = fold_at - timedelta(seconds=retention_state.CLOCK_MARGIN_S)
-    done = True
-    for partition in await store.patched_partitions(table, ch=ch):
-        if not await recalc_store.check_or_submit_recalculation(
-            table, partition, since=since, ch=ch
-        ):
-            done = False
-    return done

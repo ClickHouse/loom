@@ -502,6 +502,24 @@ ENGINE = MergeTree
 ORDER BY tuple()
 SETTINGS non_replicated_deduplication_window = 1000, index_granularity = 8192;
 
+-- loom.backup_points
+CREATE TABLE IF NOT EXISTS loom.backup_points
+(
+    `table_group` LowCardinality(String),
+    `point` DateTime64(3),
+    `started_at` DateTime64(3),
+    `finished_at` DateTime64(3),
+    `status` Enum8('completed' = 1, 'failed' = 2, 'running' = 3),
+    `base_point` DateTime64(3) DEFAULT toDateTime64(0, 3),
+    `destination_digest` String DEFAULT '',
+    `probe_differing` UInt64 DEFAULT 0,
+    `actor` String DEFAULT '',
+    `detail` String DEFAULT '' CODEC(ZSTD(3))
+)
+ENGINE = MergeTree
+ORDER BY (table_group, point)
+SETTINGS index_granularity = 256, non_replicated_deduplication_window = 1000;
+
 -- loom.blacklist
 CREATE TABLE IF NOT EXISTS loom.blacklist
 (

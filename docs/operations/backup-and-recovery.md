@@ -22,13 +22,208 @@ Loom Lite keeps all of it in one data directory: [Loom Lite](#loom-lite).
 
 ## Choosing a backup
 
-| Method                                                                  | Covers                                                    | Consistent snapshot                                                | Use for                                                                                                      |
-| ----------------------------------------------------------------------- | --------------------------------------------------------- | ------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------ |
-| ClickHouse Cloud backups                                                | every table of the service                                | yes (service-level)                                                | disaster recovery on Cloud                                                                                   |
-| `BACKUP DATABASE loom TO Disk(...)` / `S3(...)`, or `clickhouse-backup` | every `loom.*` table                                      | yes, after [folding patch parts](#patch-parts-and-a-native-backup) | disaster recovery on self-managed OSS                                                                        |
-| `BACKUP DATABASE loom_telemetry TO ...`                                 | the SLI rollup (`loom_telemetry.sli_minute`)              | yes                                                                | keeping SLO history past the 31 days a refold of the ledger recovers                                         |
-| `dev/backup_loom.py` portable dump                                      | every Loom table (below)                                  | per table, not across tables                                       | moving a deployment, an org or a namespace (originals in a bucket: [below](#the-portable-dump)); cold copies |
-| `namespace.snapshot`                                                    | one namespace's curated memory, types, grants, audit tail | one call                                                           | copying or freezing a namespace through the API                                                              |
+| Method                                                | Covers                                                       | Consistent snapshot                              | Use for                                                                                                      |
+| ----------------------------------------------------- | ------------------------------------------------------------ | ------------------------------------------------ | ------------------------------------------------------------------------------------------------------------ |
+| ClickHouse Cloud backups                              | every table of the service                                   | yes (service-level)                              | disaster recovery on Cloud                                                                                   |
+| `loom backup run` ([native backups](#native-backups)) | every `loom.*` table but coordination state, in three groups | per group, each restorable at one migration head | disaster recovery on self-managed OSS                                                                        |
+| `BACKUP DATABASE loom_telemetry TO ...`               | the SLI rollup (`loom_telemetry.sli_minute`)                 | yes                                              | keeping SLO history past the 31 days a refold of the ledger recovers                                         |
+| `dev/backup_loom.py` portable dump                    | every Loom table (below)                                     | per table, not across tables                     | moving a deployment, an org or a namespace (originals in a bucket: [below](#the-portable-dump)); cold copies |
+| `namespace.snapshot`                                  | one namespace's curated memory, types, grants, audit tail    | one call                                         | copying or freezing a namespace through the API                                                              |
+
+## Native backups
+
+`loom backup run` takes ClickHouse's native `BACKUP` of Loom's tables in three table
+groups, each on its own schedule, and records every attempt in `loom.backup_points`:
+
+| Group        | Tables                                                                                                                                                       | Backed up        | Recovery point |
+| ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------- | -------------- |
+| `governance` | grants, holds, revocations, sign-in and service accounts, the audit log and its keys, rules, the erasure ledger, the governance outbox, `loom.backup_points` | every 30 minutes | 1 hour         |
+| `memory`     | live memory, its versions, refusals and corrections, shared copies, records and read receipts                                                                | every 30 minutes | 1 hour         |
+| `content`    | every other MergeTree table of the schema, so a new table is backed up the day it lands                                                                      | daily            | 24 hours       |
+
+`server/core/backup_groups.py` lists the first two groups. The KeeperMap tables (leases,
+heartbeats, latches) and the migration runner's `_` tables hold coordination state that a
+restored deployment writes again, and are not backed up. A group's recovery point is the
+most data a restore of its newest backup loses; each group is backed up at half of it or
+more often, so one failed 30-minute backup stays inside the hour.
+
+`backup_destination` (`LOOM_BACKUP_DESTINATION`) names where backups go:
+`s3:<collection>` for a named collection on a bucket, or `disk:<disk>` for a backup disk of
+the server's configuration. Each backup goes to `<group>/<point>Z-m<head>` under it, from
+the server time of the backup's point and the migration head it was taken at, with
+`-i<time>Z` when a mutation was in flight and `-r1` for a retake. A full backup runs every
+7 days or with `--full`; the runs between are incremental on the group's last full backup
+at the same destination.
+
+Loom's ClickHouse user needs `BACKUP` and `SELECT` on `loom.*`, `NAMED COLLECTION` on the
+collection (for `s3:`), `SYSTEM SYNC REPLICA`, `SYSTEM FLUSH LOGS` and `SELECT` on
+`system.part_log`.
+
+### Patch parts
+
+The retention restamp writes a retention change onto older rows as a lightweight `UPDATE`
+([retention stamps](../architecture/clickhouse.md#retention-stamps)), which leaves a patch
+part beside the parts it changes. `BACKUP`, and the tools built on `ALTER TABLE … FREEZE`
+such as `clickhouse-backup`, copy no patch part
+([ClickHouse issue 136109](https://github.com/ClickHouse/ClickHouse/issues/136109)): a
+table restored from such a backup answers the stamps from before the restamp, while the
+restored `loom.retention_restamps` records the restamp as done.
+
+The `patch_fold` worker runs on every deployment and folds patches into their parts
+(`ALTER TABLE … APPLY PATCHES IN PARTITION ID`, one partition at a time). It folds a
+partition once its oldest patch part that no finished fold covers is 10 minutes old, or at
+once when a table's patch parts pass half of `max_uncompressed_bytes_in_patches`, so a patch
+row stays unfolded for less than one 30-minute backup interval. `loom.patch.rows_unfolded`
+and `loom.patch.oldest_unfolded_age_seconds` report each table, and `LoomPatchFoldBehind`
+fires past 30 minutes. While a backup of any group runs, the restamp writes no patch part.
+A ClickHouse-only deployment runs no restamp and writes none. The
+[portable dump](#the-portable-dump) reads every table through `SELECT`, which applies the
+patch parts, and needs no fold.
+
+### A backup run
+
+`loom backup run --group <group>` (repeat `--group` for more) backs up each named group in
+the order given. For each group it:
+
+1. refuses while a backup of the group that started in the last 12 hours has recorded no
+   end, and records an older one as failed;
+2. records a `running` row at the server's time, the backup's point, with the migration
+   head;
+3. folds every partition of the group's tables that holds an unfolded patch, then reads
+   each part's checksum over the patched columns with and without its patches
+   (`apply_patch_parts` 0 and 1); a part whose sums differ is folded again, three rounds
+   at most, then the run fails;
+4. waits up to 10 minutes for a lightweight `UPDATE` already running on the group's
+   tables. A mutation in flight, such as an erasure's, never blocks the backup: the run
+   records it, the path names the creation of the oldest one, and the reconcile after a
+   restore starts its replay there;
+5. on a server that runs one backup at a time, waits up to 10 minutes for another backup or
+   restore;
+6. syncs each replicated table from its replicas (`SYSTEM SYNC REPLICA … LIGHTWEIGHT`) and
+   backs up from the connected replica, so a backup runs with one replica down;
+7. sends `BACKUP … ASYNC` and polls `system.backups` until it ends;
+8. flushes the part log on every replica and looks for a patch part written since the
+   point. One found records the backup as failed and takes it once more with `-r1`; a
+   second fails the run;
+9. records the `completed` row and prints the path and the `loom backup restore` command.
+
+It exits 0 only when every named group completed; `--json` prints one object per group
+(`group`, `point`, `status`, `path`, `seconds`). `loom backup prepare --group <group>` checks
+the destination and folds and probes the groups' tables without backing them up.
+
+Once every group of the run completed, the run destroys the governance journal's month
+data keys that no restorable backup needs ([sealing](../architecture/governance-journal.md#sealing)):
+a month that ended before the oldest replay start of a completed backup younger than
+`governance_journal_object_lock_days`, less the reconcile's margin and an hour. With no such
+backup it destroys nothing. Under the Postgres store Loom's Postgres role needs `DELETE` on
+`loom.governance_journal_keys`. A failure here logs a warning and leaves the exit code as
+it was.
+
+`loom doctor` (its `backups` line) and `ops.health` (its `backups` check) report the
+restorable set: the newest migration head at which every group with a backup has a
+completed one, each group's age from its backup there, and the recovery points. A group
+past its recovery point, or with no backup at that head, fails the check; a deployment with
+no backup row warns. `LoomBackupOld` fires when a group's age passes its recovery point.
+
+After a migration, a governance or memory backup at the new head restores only with a
+content backup at that head, so the restorable set stays at the old head until the content
+backup after the deploy completes, and the governance and memory ages keep rising from
+it ([upgrades](./upgrades.md#upgrade-procedure)).
+
+### Schedules on Kubernetes
+
+Run each schedule as a CronJob with the release's image, its environment and
+`concurrencyPolicy: Forbid`:
+
+```yaml
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: loom-backup-frequent
+spec:
+  schedule: "*/30 * * * *"
+  concurrencyPolicy: Forbid
+  jobTemplate:
+    spec:
+      backoffLimit: 0
+      template:
+        spec:
+          restartPolicy: Never
+          containers:
+            - name: backup
+              image: <the release's Loom image>
+              command: [loom, backup, run, --group, governance, --group, memory]
+              envFrom:
+                - secretRef:
+                    name: <the release's secret>
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: loom-backup-content
+spec:
+  schedule: "0 2 * * *"
+  concurrencyPolicy: Forbid
+  jobTemplate:
+    spec:
+      backoffLimit: 0
+      template:
+        spec:
+          restartPolicy: Never
+          containers:
+            - name: backup
+              image: <the release's Loom image>
+              command: [loom, backup, run, --group, content]
+              envFrom:
+                - secretRef:
+                    name: <the release's secret>
+```
+
+A deploy pipeline that migrates starts the content CronJob once after the release: when
+`helm upgrade --wait` has returned and `/v1/health` reports an empty `schema.pending`, run
+`kubectl create job --from=cronjob/loom-backup-content loom-backup-content-<revision>`.
+The content backup then lands at the new head without a manual step. A `post-upgrade` hook
+would not do: Helm waits on a hook Job until it ends or `--timeout` passes, and a large
+content backup takes hours.
+
+### Restoring native backups
+
+`loom backup restore --from <group>=<path>` (once per group) restores the paths
+`loom backup run` printed, all of one migration head: take each group's path at the head
+`loom doctor` names. It is a dry run without `--apply`. Run it with every server and worker
+of the deployment stopped and `LOOM_CH_DATABASE` set to the source's database: a backup
+holds each table under the name it was taken under. The target is a fresh database, either
+on another ClickHouse whose Keeper or `keeper_map_path_prefix` is its own, or on the same
+server after `RENAME DATABASE <db> TO <db>_damaged` (where the database engine allows it)
+and a `DROP TABLE` of each KeeperMap table of the renamed copy, whose Keeper paths the
+restored database takes. Keep the damaged copy until the reconcile and the census pass.
+
+With `--apply` it:
+
+1. refuses a database that already holds a table;
+2. runs `loom migrate --target <head>`;
+3. refuses while a worker reported a recent pass or `loom.instances` holds a live
+   heartbeat;
+4. stops every refreshable view of the database and waits for its refreshes, so none folds
+   a partly restored source;
+5. empties each group's tables of what the migration wrote into them and restores them
+   (`RESTORE … ASYNC`), then records every `running` backup row the governance group
+   brought back as failed;
+6. starts the views again and prints the next step from the earliest replay start of the
+   paths: the `loom reconcile` command under the Postgres authority, else the time after
+   which removals are issued again;
+7. runs `loom migrate`, which applies this build's later migrations to the whole restored
+   database.
+
+A restore cut short before step 6 starts again after `DROP DATABASE <db> SYNC` of the
+database it wrote. After a refused step 7 the database is complete at the backup's head,
+with its views running: run `loom migrate` again, or run the printed step and serve with
+the build whose newest migration is that head. Then run the printed step
+([restoring one store](#restoring-one-store), and on a ClickHouse-only server
+[connected-account authority after a restore](#connected-account-authority-after-a-restore)),
+and a backup of every group
+(`loom backup run --group governance --group memory --group content`): `LoomBackupOld` reads
+the restored rows until each group has a backup taken after the restore.
 
 ## The portable dump
 
@@ -450,95 +645,6 @@ ran with its seconds and, where it counts them, the rows it handled. With `--jso
 them as one JSON object on stdout, each step with its start and end too, and the report on
 stderr; a step that fails still prints the times of the steps before it.
 
-### Patch parts and a native backup
-
-The retention restamp writes a retention change onto older rows as a lightweight `UPDATE`
-([retention stamps](../architecture/clickhouse.md#retention-stamps)), which leaves a patch
-part beside the parts it changes until a merge or a mutation folds it in. `BACKUP`, and the
-tools built on `ALTER TABLE … FREEZE` such as `clickhouse-backup`, copy no patch part
-([ClickHouse issue 136109](https://github.com/ClickHouse/ClickHouse/issues/136109)). A
-table restored from such a backup answers the stamps from before the restamp, while the
-restored `loom.retention_restamps` records the restamp as done. The worker does not send it
-again, and the table's TTL reads the old stamps, so rows leave early where retention was
-lengthened and late where it was shortened. The worker folds a table's patch parts when
-the next restamp would take them past half of `max_uncompressed_bytes_in_patches`, or once
-they are `LOOM_RETENTION_PATCH_FOLD_AGE_S` old, so a stamp can live in a patch part alone
-for that long. A ClickHouse-only deployment runs no restamp and writes no patch part.
-
-Before a native backup, run the steps below. In each statement, `loom` is your
-`LOOM_CH_DATABASE`: the `loom.` prefix, the `'loom'` string and the cluster name. Where
-the database has another name, steps 2 and 6 left with `'loom'` list nothing and raise no
-error.
-
-1. Note the ClickHouse server's time: `SELECT now()`.
-2. List the tables that hold a patch part:
-
-   ```sql
-   SELECT table FROM system.parts
-   WHERE database = 'loom' AND active AND startsWith(name, 'patch-')
-   GROUP BY table
-   ```
-
-3. Fold the patches of each table into its parts, a mutation of every part a patch
-   changes. With `mutations_sync = 2` the statement returns once every replica has applied
-   it:
-
-   ```sql
-   ALTER TABLE loom.<table> APPLY PATCHES SETTINGS mutations_sync = 2
-   ```
-
-4. Check each table: run this once with `apply_patch_parts = 0`, which reads the parts
-   without their patches, and once with `apply_patch_parts = 1`. A part in both lists has
-   the same sum in both; one whose sums differ still has an unfolded patch, so fold that
-   table again (step 3) and check it again. A part written or merged between the two reads
-   is in one list only. A patch part stays active for a while after its fold, so the count
-   of patch parts is no check.
-
-   ```sql
-   SELECT _part, sum(cityHash64(retention_days, org_retention_days, warm_days))
-   FROM loom.<table>
-   GROUP BY _part ORDER BY _part
-   SETTINGS apply_patch_parts = 0
-   ```
-
-5. Take the backup.
-6. Run `SYSTEM FLUSH LOGS`, then list the patch parts written since step 1. Each row is a
-   patch part that a restamp wrote during these steps, and the backup may lack it: delete
-   that backup and start again from step 1. `system.part_log` keeps the row of a patch
-   part that a merge has applied during the backup, which `system.parts` no longer lists
-   once the server removes that part.
-
-   ```sql
-   SELECT table, part_name FROM system.part_log
-   WHERE database = 'loom' AND event_type = 'NewPart' AND startsWith(part_name, 'patch-')
-     AND event_time >= '<the time from step 1>'
-   ```
-
-With `LOOM_CH_REPLICATED_MERGETREE=true`, two steps read every replica. The cluster and
-the grants on `system.parts` are the ones [replicated MergeTree
-tables](deployment.md#replicated-mergetree-tables) set up.
-
-A server lists only the parts it holds, and a patch part reaches the other replicas only
-when they fetch it, so step 2 reads `clusterAllReplicas('loom', system.parts)` in place of
-`system.parts`.
-
-Only the replica that wrote a patch part logs its `NewPart` row, and `BACKUP … ON CLUSTER`
-can copy a table's parts from any replica, so step 6 runs `SYSTEM FLUSH LOGS ON CLUSTER
-'loom'` and reads every replica's `system.part_log`. That replica stamps `event_time` by
-its own clock, which can run behind the clock of the server that answered step 1, so
-step 6 compares it with step 1's time less 5 seconds, the clock difference between
-replicas that Loom's retention workers allow for. This needs `SELECT` on `system.part_log`
-and the `SYSTEM FLUSH LOGS` privilege on every replica:
-
-```sql
-SELECT table, part_name FROM clusterAllReplicas('loom', system.part_log)
-WHERE database = 'loom' AND event_type = 'NewPart' AND startsWith(part_name, 'patch-')
-  AND event_time >= toDateTime('<the time from step 1>') - INTERVAL 5 SECOND
-```
-
-The [portable dump](#the-portable-dump) reads every table through `SELECT`, which applies
-the patch parts, and needs no fold.
-
 ### Compiler-tier upload parts
 
 Under the Postgres authority with `LOOM_DOCUMENT_OBJECT_STORE=s3`, the parts of a
@@ -572,10 +678,10 @@ says; then:
    loses them under ClickHouse-only, a Postgres restore under the Postgres authority.
 2. Restore the store from its backup, and note the backup's time from the backup's own
    metadata (for ClickHouse, the start of `BACKUP`; for Postgres, the recovery target).
-   A native ClickHouse backup taken without the steps in
-   [patch parts and a native backup](#patch-parts-and-a-native-backup) restores the
-   retention stamps from before each restamp whose patch parts it lacks, and neither
-   `loom reconcile` nor the restamp worker writes them again.
+   A native ClickHouse backup that did not fold its patch parts first
+   ([native backups](#patch-parts)) restores the retention stamps from before each
+   restamp whose patch parts it lacks, and neither `loom reconcile` nor the restamp worker
+   writes them again.
    A ClickHouse server that lacks the SQL surface's named collection refuses to restore its
    three PostgreSQL-engine tables: leave them out
    (`EXCEPT TABLES loom.sql_surface_scope_pg, loom.sql_surface_restricted_pg, loom.sql_surface_link_pg`),
@@ -1178,9 +1284,8 @@ by id. The deployment serves nothing from step 1 to step 4. With an asynchronous
 | An org `org.delete` deleted, on a cell                   | no                               | the router keeps its name retired, and `loom reconcile` erases again the rows a restore brought back ([cells](../architecture/cells.md#restoring-a-cell))                                                                                                                                       |
 | An org `org.delete` deleted, with no router              | from a backup                    | a restore from before the deletion rewinds the org's directory row with its rows; delete it again                                                                                                                                                                                               |
 
-On a single self-managed OSS node, schedule `BACKUP DATABASE` (or `clickhouse-backup`)
-to storage off the host, after [folding patch parts](#patch-parts-and-a-native-backup)
-under the Postgres authority. ClickHouse Cloud replicates and backs up the service itself, so
+On a single self-managed OSS node, schedule `loom backup run` to a bucket or a disk off
+the host ([native backups](#native-backups)). ClickHouse Cloud replicates and backs up the service itself, so
 the portable dump there is for moving data, not for durability.
 
 ## A backup from before a delete

@@ -10,8 +10,8 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, Final, Literal, NamedTuple
 
+from server.core import backup_points, object_store, pg, readiness
 from server.core import governance_journal_store as journal_store
-from server.core import object_store, pg, readiness
 from server.settings import settings
 from server.workers import status, status_store
 from server.workers.governance_journal_drainer import WORKER
@@ -156,6 +156,20 @@ async def _genesis(st: journal_store.JournalStore) -> _Genesis | None:
     return found
 
 
+async def _first_covered_point(start: datetime | None, ch: Any) -> datetime | None:
+    """The first completed governance backup at or after the coverage start: the oldest
+    point a restore can replay the journal from. None when there is none or it is unread."""
+    if start is None:
+        return None
+    try:
+        point = await backup_points.first_completed(
+            "governance", after=start.astimezone(UTC).replace(tzinfo=None), ch=ch
+        )
+    except Exception:  # noqa: BLE001 — an unread backup record reads as no covered point
+        return None
+    return point.replace(tzinfo=UTC) if point else None
+
+
 def _domain_reason(domain: str) -> str:
     if not domain.strip():
         return NO_DOMAIN
@@ -232,6 +246,7 @@ async def health(*, ch: Any = None) -> JournalHealth:
             if genesis is not None:
                 base["genesis_appended_at"] = genesis.appended_at
                 base["coverage_start"] = genesis.coverage_start
+                base["first_covered_point"] = await _first_covered_point(genesis.coverage_start, ch)
                 base["current_kid"] = (await st.key_history()).current_kid()
         except Exception as e:  # noqa: BLE001 — a failed store read is this check's answer
             failure = failure or _store_failure(e)
@@ -280,8 +295,9 @@ PG_TRIGGERS: Final = (
     "SELECT tgname FROM pg_trigger "
     "WHERE tgrelid = 'loom.governance_journal'::regclass AND NOT tgisinternal"
 )
-# The privileges the server's role needs for the drain and `loom secrets reseal`: on the
-# journal, which another role may own, and on its head and key tables, which stay its own.
+# The privileges the server's role needs for the drain, `loom secrets reseal` and the key
+# retirement of `loom backup run`: on the journal, which another role may own, and on its
+# head and key tables, which stay its own.
 PG_NEEDED: Final = (
     ("loom.governance_journal", "SELECT"),
     ("loom.governance_journal", "INSERT"),
@@ -290,6 +306,7 @@ PG_NEEDED: Final = (
     ("loom.governance_journal_keys", "SELECT"),
     ("loom.governance_journal_keys", "INSERT"),
     ("loom.governance_journal_keys", "UPDATE"),
+    ("loom.governance_journal_keys", "DELETE"),
 )
 # Whether the server's role owns the journal table, and holds each of PG_NEEDED.
 PG_PRIVILEGES: Final = (

@@ -1,8 +1,7 @@
-"""A native BACKUP after a retention restamp, taken as the backup page says
-(docs/operations/backup-and-recovery.md, "Patch parts and a native backup"), with the
-statements read from the page. The restamp's lightweight UPDATE leaves a patch part,
-which BACKUP does not copy, so the page folds the patches into the parts first: the
-restored table then holds the stamps the live one answers.
+"""A native BACKUP after a retention restamp, taken with the reads and the fold that
+`loom backup run` uses (`server/core/patch_parts.py`). The restamp's lightweight UPDATE
+leaves a patch part, which BACKUP does not copy, so the run folds the patches into the
+parts first: the restored table then holds the stamps the live one answers.
 
 The table is a scratch copy of `loom.documents`, which carries the block-number
 columns a patch part names its rows by, backed up to the `backups` disk that
@@ -20,11 +19,11 @@ from typing import Any
 
 import pytest
 
+from server.core import patch_parts
 from server.core.datetimes import naive_utc_now
 from server.erasure.domain.retention_restamp import Entry, Statement
 from server.erasure.store.retention_restamp import lightweight_update, restamp_sql
 from server.storage import retention_state
-from tests.integration._documented_sql import statements
 from tests.integration._eventually import eventually
 from tests.integration._resources import unique_org
 
@@ -35,12 +34,6 @@ pytestmark = [
     ),
     pytest.mark.oldest_clickhouse,
 ]
-
-# The page's steps 2, 3, 4 and 6; tests/unit/test_pages_match_code.py checks step 6 on
-# replicated tables.
-_LIST, _FOLD, _CHECK, _WRITTEN, _ = statements(
-    "operations/backup-and-recovery.md", "Patch parts and a native backup", level=3
-)
 
 
 @pytest.fixture
@@ -79,21 +72,17 @@ async def _restamp(ch: Any, table: str, org: str, days: int) -> None:
 
 
 async def _patched_tables(ch: Any) -> set[str]:
-    return {r["table"] for r in await ch.query_all(_LIST)}
+    return {u.table.removeprefix("loom.") for u in await patch_parts.unfolded(ch)}
 
 
-async def _patched_since(ch: Any, since: datetime) -> set[str]:
-    await ch.execute("SYSTEM FLUSH LOGS part_log")
-    sql = _WRITTEN.replace("'<the time from step 1>'", "{since:DateTime}")
-    return {r["table"] for r in await ch.query_all(sql, params={"since": since})}
+async def _patched_since(ch: Any, table: str, since: datetime) -> set[str]:
+    await patch_parts.flush_part_log(ch)
+    written = await patch_parts.patches_written_since([table], since, ch=ch)
+    return {t.removeprefix("loom.") for t, _ in written}
 
 
-async def _stamps_per_part(ch: Any, table: str, apply: int) -> dict[str, int]:
-    sql = _CHECK.replace("loom.<table>", table).replace(
-        "apply_patch_parts = 0", f"apply_patch_parts = {apply}"
-    )
-    _, _, rows = await ch.query_columns(sql)
-    return {part: int(stamps) for part, stamps in rows}
+async def _differing(ch: Any, table: str) -> int:
+    return await patch_parts.probe(table, await patch_parts.patched_partitions(table, ch=ch), ch=ch)
 
 
 async def _days(ch: Any, table: str) -> list[int]:
@@ -102,22 +91,21 @@ async def _days(ch: Any, table: str) -> list[int]:
 
 
 async def _step_one(ch: Any) -> datetime:
-    """Step 1's time, a second after the last write: event_time counts whole seconds, so
-    a patch part written just before stays out of step 6."""
+    """The backup's point, a second after the last write: event_time counts whole seconds,
+    so a patch part written just before stays out of the part log read."""
     await asyncio.sleep(1)
     return (await ch.query_one("SELECT now() AS t"))["t"]
 
 
 async def _fold(ch: Any, table: str) -> None:
-    """Steps 3 and 4."""
-    await ch.execute(_FOLD.replace("loom.<table>", table))
-    base = await _stamps_per_part(ch, table, 0)
-    assert base and base == await _stamps_per_part(ch, table, 1)
+    for partition in await patch_parts.patched_partitions(table, ch=ch):
+        await patch_parts.fold(table, partition, wait=True, ch=ch)
+    assert await _differing(ch, table) == 0
 
 
 async def _merge_patches_away(ch: Any, scratch: str) -> None:
     """A merge applies the patches; the server removes them about half a minute later,
-    and step 2's query lists them no more."""
+    and the unfolded read lists them no more."""
     await ch.execute(f"OPTIMIZE TABLE loom.{scratch} FINAL")
 
     async def gone() -> bool:
@@ -142,22 +130,22 @@ async def test_a_backup_after_the_fold_restores_the_restamped_stamps(ch: Any, sc
     await _restamp(ch, table, org, 90)
     assert await _days(ch, table) == [90]
 
-    # The page's steps: no patch part is written while they run, and the restore holds
-    # the stamps the live table answers.
+    # No patch part is written while the run's steps go, and the restore holds the stamps
+    # the live table answers.
     since = await _step_one(ch)
     assert scratch in await _patched_tables(ch)
-    # Step 4's check tells the unfolded patch apart.
-    assert await _stamps_per_part(ch, table, 0) != await _stamps_per_part(ch, table, 1)
+    # The probe tells the unfolded patch apart.
+    assert await _differing(ch, table) > 0
     await ch.execute(f"SYSTEM START MERGES {table}")
     await _fold(ch, table)
     await ch.execute(f"BACKUP TABLE {table} TO Disk('backups', '{scratch}')")
-    assert scratch not in await _patched_since(ch, since)
+    assert scratch not in await _patched_since(ch, table, since)
     await ch.execute(f"RESTORE TABLE {table} AS {table}_restored FROM Disk('backups', '{scratch}')")
     assert await _days(ch, f"{table}_restored") == await _days(ch, table) == [90]
 
-    # A restamp during the steps writes a patch part the backup may lack. Step 6 lists it
-    # even once a merge has applied it and the server has removed it.
+    # A restamp during the steps writes a patch part the backup may lack. The part log
+    # lists it even once a merge has applied it and the server has removed it.
     since = await _step_one(ch)
     await _restamp(ch, table, org, 120)
     await _merge_patches_away(ch, scratch)
-    assert scratch in await _patched_since(ch, since)
+    assert scratch in await _patched_since(ch, table, since)

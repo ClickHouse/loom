@@ -1,0 +1,180 @@
+"""The patch fold worker (`server/erasure/workers/patch_fold.py`) and its mutation check
+(`server/erasure/store/patch_fold.py`): which partitions a pass folds and in what order,
+how a fold already done or failing is read, and the gauges it publishes."""
+
+from __future__ import annotations
+
+from datetime import datetime, timedelta
+from typing import Any
+
+import pytest
+
+from server.core import patch_parts
+from server.core.patch_parts import Unfolded
+from server.erasure.store import patch_fold as store
+from server.erasure.store import retention_recalc as recalc_store
+from server.erasure.store import retention_restamp as rr_store
+from server.erasure.store.mutations import MutationFailed
+from server.erasure.workers import patch_fold as worker
+from server.storage import retention_state
+
+NOW = datetime(2026, 6, 1, 12, 0)
+LIMIT = 1_000_000
+
+
+class _Table:
+    """The unfolded partitions, the patch bytes and the folds a pass submits."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, rows: list[Unfolded]) -> None:
+        self.rows = rows
+        self.bytes: dict[str, int] = {}
+        self.folds: list[tuple[str, str, datetime]] = []
+        self.failing: set[str] = set()
+        monkeypatch.setattr(patch_parts, "unfolded", self.unfolded)
+        monkeypatch.setattr(recalc_store, "server_now", self.server_now)
+        monkeypatch.setattr(rr_store, "patch_bytes", self.patch_bytes)
+        monkeypatch.setattr(rr_store, "patch_limit", self.patch_limit)
+        monkeypatch.setattr(store, "check_or_submit_fold", self.check_or_submit_fold)
+        monkeypatch.setattr(worker, "_seen", set())
+
+    async def unfolded(self, ch: Any = None) -> list[Unfolded]:
+        return list(self.rows)
+
+    async def server_now(self, ch: Any = None) -> datetime:
+        return NOW
+
+    async def patch_bytes(self, table: str, **_: Any) -> tuple[int, int]:
+        return self.bytes.get(table, 0), 0
+
+    async def patch_limit(self, table: str, **_: Any) -> int:
+        return LIMIT
+
+    async def check_or_submit_fold(
+        self, table: str, partition_id: str, *, since: datetime, ch: Any = None
+    ) -> bool:
+        if partition_id in self.failing:
+            raise MutationFailed(f"mutation 7 on {table} failed: no memory")
+        self.folds.append((table, partition_id, since))
+        return False
+
+
+def _row(table: str, partition: str, minutes: int, rows: int = 10) -> Unfolded:
+    return Unfolded(table, partition, rows, NOW - timedelta(minutes=minutes))
+
+
+@pytest.mark.asyncio
+async def test_a_partition_is_folded_by_age_or_when_its_table_passes_half_the_limit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    world = _Table(
+        monkeypatch,
+        [
+            _row("loom.memory", "202605", 11),
+            _row("loom.memory", "202606", 9),
+            _row("loom.chunks", "202606", 1),
+        ],
+    )
+    world.bytes["loom.chunks"] = LIMIT // 2 + 1
+    out = await worker.fold_pass(None)
+    margin = timedelta(seconds=retention_state.CLOCK_MARGIN_S)
+    assert world.folds == [
+        ("loom.memory", "202605", NOW - timedelta(minutes=11) - margin),
+        ("loom.chunks", "202606", NOW - timedelta(minutes=1) - margin),
+    ]
+    assert out == {"partitions_unfolded": 3, "due": 2, "folds_waiting": 2, "folds_failed": 0}
+
+
+@pytest.mark.asyncio
+async def test_a_pass_folds_the_oldest_first_and_at_most_its_share(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rows = [_row("loom.memory", f"p{i:03d}", 20 + i) for i in range(60)]
+    world = _Table(monkeypatch, rows)
+    out = await worker.fold_pass(None)
+    assert len(world.folds) == worker.PARTITIONS_PER_PASS
+    assert [p for _, p, _ in world.folds[:2]] == ["p059", "p058"]
+    assert out["due"] == 60
+
+
+@pytest.mark.asyncio
+async def test_a_failing_fold_is_counted_and_the_pass_goes_on(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    world = _Table(monkeypatch, [_row("loom.memory", "a", 30), _row("loom.memory", "b", 20)])
+    world.failing = {"a"}
+    out = await worker.fold_pass(None)
+    assert [p for _, p, _ in world.folds] == ["b"]
+    assert (out["folds_failed"], out["folds_waiting"]) == (1, 1)
+
+
+@pytest.mark.asyncio
+async def test_the_gauges_read_each_table_and_fall_to_zero_once_folded(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    world = _Table(
+        monkeypatch,
+        [_row("loom.memory", "a", 40, rows=5), _row("loom.memory", "b", 15, rows=7)],
+    )
+    await worker.fold_pass(None)
+    key = (("table", "loom.memory"),)
+    assert retention_state.readings("patch_rows_unfolded")[key] == 12.0
+    assert retention_state.readings("patch_oldest_unfolded_age_seconds")[key] == 2400.0
+    world.rows = []
+    await worker.fold_pass(None)
+    assert retention_state.readings("patch_rows_unfolded")[key] == 0.0
+    assert retention_state.readings("patch_oldest_unfolded_age_seconds")[key] == 0.0
+
+
+class _Mutations:
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, row: dict[str, Any] | None) -> None:
+        self.row = row
+        self.asked: list[tuple[str, str, datetime]] = []
+        self.folded: list[tuple[str, str, bool]] = []
+        self.killed: list[str] = []
+        monkeypatch.setattr(store, "latest_mutation", self.latest_mutation)
+        monkeypatch.setattr(store, "kill_mutation", self.kill_mutation)
+        monkeypatch.setattr(patch_parts, "fold", self.fold)
+
+    async def latest_mutation(
+        self, table: str, tag: str, *, since: datetime, ch: Any = None
+    ) -> dict[str, Any] | None:
+        self.asked.append((table, tag, since))
+        return self.row
+
+    async def kill_mutation(self, table: str, mutation_id: str, **_: Any) -> None:
+        self.killed.append(mutation_id)
+
+    async def fold(self, table: str, partition_id: str, *, wait: bool, ch: Any = None) -> None:
+        self.folded.append((table, partition_id, wait))
+
+
+@pytest.mark.asyncio
+async def test_with_no_fold_since_the_patch_one_is_submitted_without_waiting(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    log = _Mutations(monkeypatch, None)
+    assert not await store.check_or_submit_fold("loom.memory", "202606", since=NOW)
+    assert log.asked == [("loom.memory", "APPLY PATCHES IN PARTITION ID '202606'", NOW)]
+    assert log.folded == [("loom.memory", "202606", False)]
+
+
+@pytest.mark.asyncio
+async def test_a_done_fold_since_the_patch_counts_as_folded(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    log = _Mutations(monkeypatch, {"mutation_id": "m1", "is_done": 1})
+    assert await store.check_or_submit_fold("loom.memory", "202606", since=NOW)
+    assert log.folded == [] and log.killed == []
+    log.row = {"mutation_id": "m2", "is_done": 0, "latest_fail_reason": ""}
+    assert not await store.check_or_submit_fold("loom.memory", "202606", since=NOW)
+    assert log.folded == [] and log.killed == []
+
+
+@pytest.mark.asyncio
+async def test_a_failing_fold_is_killed(monkeypatch: pytest.MonkeyPatch) -> None:
+    log = _Mutations(
+        monkeypatch, {"mutation_id": "m3", "is_done": 0, "latest_fail_reason": "MEMORY_LIMIT"}
+    )
+    with pytest.raises(MutationFailed, match="m3 on loom.memory failed: MEMORY_LIMIT"):
+        await store.check_or_submit_fold("loom.memory", "202606", since=NOW)
+    assert log.killed == ["m3"]

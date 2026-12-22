@@ -1748,6 +1748,45 @@ and `loom.governance.journal_lag_seconds` shows how long the last records waited
 outbox day is dropped before the journal holds each of its rows, however long the
 outage.
 
+## LoomBackupOld
+
+A table group's newest restorable native backup is older than its recovery point: one hour
+for `governance` and `memory`, a day for `content`
+([native backups](backup-and-recovery.md#native-backups)). A restore now would lose more
+than that. The workers-lease holder reads `loom.backup_points`: a group's age runs from its
+newest completed backup at the newest migration head every group has one at, so after a
+migration the governance and memory ages keep rising until the content backup at the new
+head completes. A deployment that never ran `loom backup run` has no series.
+
+First step: run `loom doctor` and read its `backups` line, which names the restorable head,
+each group's age and any group whose backup at a newer head is missing.
+
+- `head <n> waits for a backup of content` after a deploy: run
+  `loom backup run --group content`.
+- A group with a failed run: read the error of its newest failed row,
+  `SELECT point, detail FROM loom.backup_points WHERE table_group = '<group>' ORDER BY point DESC LIMIT 5`,
+  fix it (the destination, a grant, a probe that kept differing), then run
+  `loom backup run --group <group>`.
+- No run at all since a restore: run a backup of every group.
+
+The alert clears once a backup of the group completes at the restorable head.
+
+## LoomPatchFoldBehind
+
+A table's oldest lightweight-update patch part that no fold covers was written more than 30
+minutes ago, one backup interval. `BACKUP` copies no patch part, so a backup taken now
+restores the rows that patch changed with their values from before it
+([patch parts](backup-and-recovery.md#patch-parts)). The `patch_fold` worker reports
+`loom.patch.oldest_unfolded_age_seconds` per table from the workers-lease holder.
+
+First step: look for the fold's mutation of that table,
+`SELECT mutation_id, command, latest_fail_reason FROM system.mutations WHERE table = '<table>' AND NOT is_done`.
+A fold that keeps failing names its error there, and the worker kills it and submits
+another at its next pass; check the `patch_fold` row on Health → Workers. A fold that waits
+behind long mutations of the same table runs once they end. `loom backup run` folds the
+group's tables itself before it backs them up, so the backups stay whole while the worker is
+behind.
+
 ## LoomUpstreamThrottled
 
 For 30 minutes, one upstream's method class kept stopping callers: a draw on its

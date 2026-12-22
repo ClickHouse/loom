@@ -6,7 +6,6 @@ backfill's statement on a real table."""
 from __future__ import annotations
 
 import re
-from collections import defaultdict
 from dataclasses import replace
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -15,6 +14,7 @@ from typing import Any
 import pytest
 from clickhouse_connect.driver.binding import format_bind_value
 
+from server.core import backup_points
 from server.core.errors import BackendTimeoutError
 from server.core.retention_stamps import EPOCH, STATEMENT_BYTES
 from server.erasure.domain import retention_restamp as plan
@@ -179,7 +179,6 @@ def test_a_finished_mutation_restamp_also_covers_the_lowering_it_applied() -> No
     [
         ("retention_hold_restamp_interval_s", 3_599),
         ("retention_restamp_rewrite_interval_s", 86_399),
-        ("retention_patch_fold_age_s", 86_399),
         ("retention_hold_pairs_per_org", 2_001),
         ("namespace_retention_cache_ttl_s", 301),
         ("retention_restamp_statements_per_run", 501),
@@ -280,8 +279,11 @@ async def test_the_marker_and_table_state_writes_carry_every_column() -> None:
     await backfill_store.write_marker(backfill_store.Marker("loom.conversations", RETENTION), ch=ch)
     await retention_state.write_table_state(ch, _state())
     await ledger.record("loom.conversations", [_entry("o", "a", 1)], ch=ch)
+    # `fold_at` stays in the schema for the builds that still write it; nothing reads it.
+    unwritten = {"loom.retention_tables": {"fold_at"}}
     for table, (row,) in ch.rows.items():
-        assert set(row) == set(columns(table.removeprefix("loom."))), table
+        expected = set(columns(table.removeprefix("loom."))) - unwritten.get(table, set())
+        assert set(row) == expected, table
     assert set(ch.rows) == {
         "loom.retention_backfills",
         "loom.retention_tables",
@@ -354,15 +356,14 @@ class _World:
         self.submitted: list[dict[str, Any]] = []
         self.mutations: dict[str, dict[str, Any]] = {}
         self.killed: list[str] = []
-        self.patched: list[str] = []
-        self.old_patches = True
+        self.backup = False
         self.recalculated: set[str] = set()
         for module, name in (
             (store, "matched_rows"),
             (store, "lightweight_update"),
             (store, "patch_bytes"),
             (store, "patch_limit"),
-            (store, "patched_partitions"),
+            (backup_points, "backup_running"),
             (ledger, "record"),
             (ledger, "check_or_submit_recalculation"),
             (retention_state, "write_table_state"),
@@ -392,10 +393,8 @@ class _World:
     async def patch_limit(self, table: str, **_: Any) -> int:
         return self.limit
 
-    async def patched_partitions(self, table: str, **kw: Any) -> list[str]:
-        if kw.get("older_than_s") is not None and not self.old_patches:
-            return []
-        return list(self.patched)
+    async def backup_running(self, ch: Any = None) -> bool:
+        return self.backup
 
     async def record(self, table: str, rows: list[Entry], **_: Any) -> None:
         self.ledger.update({(e.org, e.namespace): e for e in rows})
@@ -506,35 +505,36 @@ async def test_a_restamp_refused_for_patch_size_folds_and_is_counted(
 
 
 @pytest.mark.asyncio
-async def test_a_fold_recalculates_each_patched_partition_before_the_next_run(
+async def test_a_run_sends_no_lightweight_update_while_a_backup_runs(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     world = _World(monkeypatch)
-    world.patched = ["p1", "p2"]
-    await worker._start_fold(None, TABLE, _state(), NOW)
-    assert world.states[-1].fold_at == NOW and world.recalculated == {"p1", "p2"}
+    world.backup = True
+    run = worker._run_lightweight
+    assert await run(None, TABLE, [_statement("a")], COLUMNS, NOW) == {"paused_for_backup": 1}
+    assert world.updates == [] and world.ledger == {}
+    world.backup = False
+    assert await run(None, TABLE, [_statement("a")], COLUMNS, NOW) == {"restamped": 1}
+    assert world.updates == [None]
 
-    async def nothing_pending(table: str, **_: Any) -> list[Entry]:
-        return []
 
-    async def no_recalc(table: str, **_: Any) -> bool:
-        return False
-
-    monkeypatch.setattr(store, "pending", nothing_pending)
-    monkeypatch.setattr(store, "recalc_in_flight", no_recalc)
-    folding = _state(fold_at=NOW, daily_at=NOW)
-    gauges: dict[str, Any] = defaultdict(dict)
-    world.recalculated = {"p1"}
-    step = worker.restamp_table
-    assert await step(
-        None, TABLE, COLUMNS, folding, lightweight=frozenset({TABLE}), gauges=gauges
-    ) == {"folding": 1}
-    world.states, world.old_patches = [], False
-    assert (
-        await step(None, TABLE, COLUMNS, folding, lightweight=frozenset({TABLE}), gauges=gauges)
-        == {}
-    )
-    assert world.states[0].fold_at == EPOCH  # the fold finished: runs may start again
+@pytest.mark.asyncio
+async def test_a_table_past_the_guard_waits_for_the_fold_worker(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    world = _World(monkeypatch)
+    world.limit = 2 * 32 * 10
+    world.patch = (32 * 11, 11)  # past half the limit: nothing goes out
+    run = worker._run_lightweight
+    assert await run(None, TABLE, [_statement("a")], COLUMNS, NOW) == {"waiting_for_fold": 1}
+    assert world.updates == [] and world.recalculated == set() and world.states == []
+    # A statement ClickHouse refuses for patch size stops the run until the fold.
+    world.patch, world.refuse = (0, 0), True
+    assert await run(None, TABLE, [_statement("a"), _statement("b")], COLUMNS, NOW) == {
+        "restamped": 0,
+        "waiting_for_fold": 1,
+    }
+    assert world.recalculated == set() and world.states == []
 
 
 @pytest.mark.asyncio

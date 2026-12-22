@@ -5,8 +5,8 @@ once its backfill has set every row's stamps from the directory: `loom.retention
 holds a finished row per (table, stamp). A namespace or org whose retention was
 lengthened is held in that clause at its new value until the restamp of its rows on the
 table has finished (`loom.retention_restamps.done_changed_at`). `loom.retention_tables`
-holds, per table, the default its installed TTL carries, when its restamp runs started
-and the patch fold in flight. Only the supervisor-lease holder writes the last two.
+holds, per table, the default its installed TTL carries and when its restamp runs started.
+Only the supervisor-lease holder writes the run times.
 """
 
 from __future__ import annotations
@@ -263,7 +263,6 @@ class TableState:
     recalc_issued_at: datetime = EPOCH
     daily_at: datetime = EPOCH
     hold_at: datetime = EPOCH
-    fold_at: datetime = EPOCH
 
     @property
     def default_due(self) -> bool:
@@ -282,7 +281,6 @@ _STATE_COLUMNS = (
     "recalc_issued_at",
     "daily_at",
     "hold_at",
-    "fold_at",
 )
 
 

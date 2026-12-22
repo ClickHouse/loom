@@ -1145,7 +1145,14 @@ Upgrading to the first release after 1.4 does not roll: it is
    `loom migrate --dry-run --strict`. It lists what the boot will apply and stops on
    ledger problems ([troubleshooting](./troubleshooting.md#migrations-pending-or-checksum-drift)).
    If the release declares a table rebuild, run `scripts/ops/table_rebuild.py` for that
-   table now. A deployment of the Postgres authority moving to a build that keeps
+   table now. When the dry run lists a migration and the deployment takes
+   [native backups](./backup-and-recovery.md#native-backups), run
+   `loom backup run --group content --full` now: a governance or memory backup at the new
+   head restores only with a content backup at that head, and the full makes the one after
+   the deploy (step 4) an incremental of what the migration rewrote. Until that backup
+   completes a restore takes the backups from before the deploy, and `LoomBackupOld` fires
+   for governance and memory once they pass an hour; a migration that rewrites content
+   tables makes that window as long as the content backup. A deployment of the Postgres authority moving to a build that keeps
    knowledge document heads in Postgres unsets `LOOM_RETENTION_DOCUMENTS_DAYS` now, by
    hand: the newer build refuses to boot with it set, and under that authority no
    retention TTL reaches `loom.documents`, and a namespace's `retention_days` does not
@@ -1225,7 +1232,9 @@ Upgrading to the first release after 1.4 does not roll: it is
    wait for it and then find nothing pending.
 
 4. Wait for `/v1/health` to report `status: ok` and an empty `schema.pending` before routing
-   traffic to it. The [zero-downtime pair](./deployment.md#zero-downtime-pair) does steps 2
+   traffic to it. A deployment that takes native backups then runs
+   `loom backup run --group content` (on Kubernetes, starts its content CronJob once:
+   [schedules](./backup-and-recovery.md#schedules-on-kubernetes)). The [zero-downtime pair](./deployment.md#zero-downtime-pair) does steps 2
    to 4 for you except the by-hand actions in steps 2 and 3 that apply to your deployment,
    which you do before `./redeploy.sh`. Its preflight runs only the strict dry run, and it
    swaps only after the new colour is ready.
