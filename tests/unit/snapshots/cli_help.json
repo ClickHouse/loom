@@ -1608,8 +1608,8 @@
  ],
  "loom live source remove": [
   "usage: loom live source remove [-h] --name NAME [--namespace NAMESPACE] [--json] [--org ORG] [--server SERVER] [--profile PROFILE] [--confirm NAME]",
-  "Remove a live source and its stored credential (live.source.remove). Without --confirm it prints what would be removed and the command that removes it, and changes nothing; with --confirm and the source's name again it removes it. Needs a namespace admin.",
-  "Exit 0 when the server answered; 1 when it refused, did not answer, or did not apply a field the command sent; 2, before any request, for flags that do not go together or a field token the command cannot send. A source that is not there also exits 1, and a --confirm that is not the name exits 2.",
+  "Remove a live source, its stored credential and its schema cards (live.source.remove): every document under live-card:<name>:, whoever wrote it, except one a legal hold keeps. For a name no source holds, it retires the cards left under the name. Without --confirm it prints what would be removed and the command that removes it, and changes nothing; with --confirm and the name again it removes it. Needs a namespace admin.",
+  "Exit 0 when the server answered; 1 when it refused, did not answer, or did not apply a field the command sent; 2, before any request, for flags that do not go together or a field token the command cannot send. A name no source holds also exits 1 unless a card left under it would be, or was, retired; a --confirm that is not the name exits 2.",
   "options: -h, --help show this help message and exit --name NAME the live source's name --namespace NAMESPACE its namespace (default: the token's) --json print the operation's answer --org ORG its org (default: the token's) --server SERVER server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json) --profile PROFILE credentials profile (default: LOOM_PROFILE or 'default') --confirm NAME the source's name again, to remove it"
  ],
  "loom live query": [

@@ -40,7 +40,7 @@ from typing import Any
 import httpx
 import pytest
 
-from tests.integration import _in_process, _knowledge_reports
+from tests.integration import _in_process, _knowledge_reports, _live_targets
 from tests.integration._eventually import (
     ACL_OPS,
     acl_change_adopted,
@@ -15710,6 +15710,96 @@ async def test_knowledge_catalog_spend_out_of_reach_answers_as_missing(
     assert refused.status_code == 403, refused.text[:300]
     for trace in (name, source_id, str(spent)):
         assert trace not in refused.text, trace
+
+
+# A live source's cases run the real router in this process (`served`) over a database and
+# users of their own on the test's ClickHouse (`live_targets`).
+live_targets, served, store = _live_targets.live_targets, _live_targets.served, _live_targets.store
+_LIVE_TARGETS_DIFFER = "creates ClickHouse users; chDB runs every statement as its one user"
+
+
+@pytest.mark.lite_differs(_LIVE_TARGETS_DIFFER)
+async def test_a_live_sources_cards_reach_no_reader_of_another_namespace(
+    served: Any, live_targets: _live_targets.LiveTargets, mint_test_token: Any
+) -> None:
+    """A viewer of another namespace names the live source's namespace in every read that
+    takes one: each is refused before it reads, or leaves the namespace out unnamed, so no
+    operation hit, schema card or `catalog://` address of the source reaches it. Its own
+    namespace's viewer finds each of them (the positive control)."""
+    from tests.integration.test_live_cards import CARD, NAME, NS, _approved, _card, _catalog, _get
+
+    org, _ = await _approved(served, mint_test_token, live_targets)
+    viewer = _live_targets.token(mint_test_token, org, NS, "viewer")
+    other = _live_targets.token(mint_test_token, org, "other", "viewer")
+    timings = _card(live_targets, "timings")
+    address = f"{NS}/{NAME}/errors_by_service"
+    hits = await _catalog(served, viewer, org, NS, "errors_by_service")
+    assert [h for h in hits if h["type"] == "operation" and h["name"] == address], hits
+    for uri in (timings, CARD):
+        assert (await _get(served, viewer, org, uri))["found"] is True, uri
+
+    for op, body in (
+        ("search.query", {"namespace": NS, "query": "errors_by_service"}),
+        ("knowledge.search", {"namespace": "other", "namespaces": [NS], "query": "latency_ms"}),
+        ("knowledge.get", {"namespace": NS, "source_uri": timings}),
+        ("knowledge.get", {"namespace": NS, "source_uri": CARD}),
+    ):
+        refused = await _live_targets.post(served, other, op, {"org": org, **body})
+        assert refused.status_code in (403, 404), (op, refused.text[:800])
+        assert "live-card:" not in refused.text and address not in refused.text, op
+    # The catalogue leaves out a namespace its reader cannot read, as one that does not
+    # exist: the source's card is not among the cards it lists.
+    theirs, absent = [
+        await _live_targets.post(
+            served,
+            other,
+            "knowledge.catalog",
+            {"org": org, "namespace": "other", "namespaces": [ns]},
+        )
+        for ns in (NS, "nobody")
+    ]
+    assert theirs.status_code == absent.status_code == 200, theirs.text[:800]
+    assert theirs.json() == absent.json() and "live-card:" not in theirs.text
+    # In the reader's own namespace, the addresses find nothing.
+    for uri in (timings, CARD):
+        assert (await _get(served, other, org, uri, ns="other"))["found"] is False
+
+
+@pytest.mark.lite_differs(_LIVE_TARGETS_DIFFER)
+async def test_a_live_operation_outside_the_readers_audience_is_no_hit(
+    served: Any, live_targets: _live_targets.LiveTargets, mint_test_token: Any
+) -> None:
+    """An operation only an admin may call is a hit for the admin and none for a viewer
+    of the same namespace, and the viewer's card does not list it."""
+    from tests.integration.test_live_cards import (
+        CARD,
+        NAME,
+        NS,
+        _added,
+        _approve,
+        _catalog,
+        _drained,
+        _get,
+    )
+    from tests.integration.test_live_registration_ready import _spec
+
+    org, admin = await _added(served, mint_test_token, live_targets)
+    await _drained()
+    raw = _spec(live_targets)
+    [recent] = [o for o in raw["operations"] if o["id"] == "recent"]
+    recent["audience"] = ["role:admin"]
+    await _approve(served, admin, org, raw)
+    viewer = _live_targets.token(mint_test_token, org, NS, "viewer")
+    address = f"{NS}/{NAME}/recent"
+
+    async def named(bearer: str) -> list[Any]:
+        hits = await _catalog(served, bearer, org, NS, "recent")
+        return [h for h in hits if h["type"] == "operation" and h["name"] == address]
+
+    assert len(await named(admin)) == 1
+    assert await named(viewer) == []
+    shown = str((await _get(served, viewer, org, CARD))["content"])
+    assert address not in shown and f"`{NS}/{NAME}/errors_by_service`" in shown
 
 
 def test_knowledge_source_import_archive_out_of_reach_answers_as_missing(

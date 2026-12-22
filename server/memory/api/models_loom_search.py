@@ -61,7 +61,7 @@ from server.knowledge.api.models_knowledge import NamedNamespaces
 from server.knowledge.domain.catalog_card import IndexCardType
 from server.knowledge.domain.documents import SEARCH_TOP_K_WIRE_MAX
 from server.knowledge.domain.lifecycle import LifecycleOption
-from server.live.domain.model import LegResult
+from server.live.domain.model import LegResult, ProbeState
 from server.memory.domain.quote_turns import LinkKind
 from server.memory.domain.rerank_names import RerankName
 from server.memory.domain.search_types import RecentNote
@@ -471,10 +471,12 @@ class SearchSection(  # type: ignore[call-arg]  # mypy does not read PEP 728 `ex
 class CatalogSearchHit(BaseModel):
     """A catalogue card the query names or means: where to read, never an answer.
 
-    Its `next` fetches the whole card (`catalog://<namespace>/<card>`); an item's fetches
-    its source's card."""
+    Its `next` fetches the whole card (`catalog://<namespace>/<card>`, and a provider's
+    card under its type, such as `catalog://<namespace>/registration/<live source>`); an
+    item's fetches its source's card, and an operation's calls it."""
 
-    # source or item.
+    # source, item, registration (a live source) or operation (one of its approved
+    # operations).
     type: IndexCardType
     name: str
     namespace: str
@@ -486,8 +488,13 @@ class CatalogSearchHit(BaseModel):
     # `none`); null for an item the reader sees by name alone.
     mode: str | None = None
     state: SourceState
+    # An operation's last golden-parameter probe: ok, failing or unknown; null for every
+    # other hit.
+    probe_state: ProbeState | None = None
     # A catalogue hit carries no record time: it says where to look.
     evidence: Literal["discovery"] = "discovery"
+    # How to read on: `knowledge.get` of the card, or for an operation a `live.query` call
+    # with its golden parameters that can be sent unchanged.
     next: NextCall | None = None
 
 

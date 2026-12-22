@@ -34,7 +34,7 @@ from __future__ import annotations
 import asyncio
 import functools
 import heapq
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Literal, Protocol, cast
@@ -94,6 +94,7 @@ from server.knowledge.domain import card_tags, catalog_fill, contract_choice, ki
 from server.knowledge.domain.catalog_card import (
     CHANNEL_ITEM,
     PENDING_NOTICE,
+    CardType,
     IndexCardType,
     ShownVisibility,
     Viewer,
@@ -164,16 +165,26 @@ class IndexLine:
 
 class CardProvider(Protocol):
     """Cards of another type (a repository set, a registration) for every answer, read for
-    the request's principal (`current_auth`)."""
+    the request's principal (`current_auth`), and their index lines, read for no one."""
 
-    async def cards(self, org: str, namespaces: Sequence[str]) -> list[CatalogCard]: ...
+    async def cards(
+        self, org: str, namespaces: Sequence[str], *, names: Collection[str] = ()
+    ) -> list[CatalogCard]:
+        """The cards of `namespaces`, only those named in `names` when given, which the
+        provider leaves out before it builds any card."""
+        ...
+
+    async def index_lines(self, org: str, namespace: str) -> list[IndexLine]: ...
 
 
 _providers: list[CardProvider] = []
 
 
 def register_provider(provider: CardProvider) -> None:
-    _providers.append(provider)
+    """Add `provider`'s cards to every answer; one of a type already registered is kept
+    once, since the composition root may wire a process again."""
+    if not any(type(p) is type(provider) for p in _providers):
+        _providers.append(provider)
 
 
 @dataclass(frozen=True, slots=True)
@@ -997,28 +1008,65 @@ async def cards_for(
     return read.cards
 
 
-async def full_card(org: str, namespace: str, source: str) -> CatalogCard | None:
-    """The one card of `source` as the request's principal reads it, every part but the
-    contract filled and every item listed; None when it is absent."""
-    found = await cards_for(org, [namespace], sources=[source])
+async def provided_cards(
+    org: str,
+    namespaces: Sequence[str],
+    *,
+    sources: Sequence[str] = (),
+    source_kinds: Sequence[str] = (),
+    parts: frozenset[CatalogField] | None = None,
+) -> list[CatalogCard]:
+    """Every registered provider's cards of `namespaces` as the request's principal reads
+    them. Each provider builds only the cards `sources` names (`CardProvider.cards`'
+    `names`), and the kinds in `source_kinds`, when given, narrow them as a source's card
+    is narrowed. A provider fills no optional part but `mode`, which `parts` without it
+    leaves out."""
+    cards: list[CatalogCard] = []
+    for provider in _providers:
+        cards += [
+            c
+            for c in await provider.cards(org, namespaces, names=sources)
+            if not source_kinds or c.kind in source_kinds
+        ]
+    if parts is not None and "mode" not in parts:
+        # Copies: a provider may keep the cards it returns for its next reader.
+        return [c.model_copy(update={"mode": None, "quality_tier": None}) for c in cards]
+    return cards
+
+
+async def full_card(
+    org: str, namespace: str, card: str, card_type: CardType = "source"
+) -> CatalogCard | None:
+    """The one card of `card_type` named `card` as the request's principal reads it: a
+    source's from the namespace's sources, every part but the contract filled and every
+    item listed, another type's from the providers; None when it is absent."""
+    if card_type == "source":
+        found = await cards_for(org, [namespace], sources=[card])
+    else:
+        provided = await provided_cards(org, [namespace], sources=[card])
+        found = [c for c in provided if c.type == card_type]
     return found[0] if found else None
 
 
 async def index_lines(org: str, namespace: str) -> list[IndexLine]:
     """The namespace's index lines, with no visibility applied, every card's own line
-    before any item's: a line of each active source's card, of at most
+    before any item's or operation's: a line of each active source's card, of at most
     INDEX_ITEMS_PER_SOURCE items of each source shown to every reader of the namespace,
     those a listing of several sources lists (`_indexed_items`). A card's line shows the
     mode and tier its card shows, the admin's choice included (`contract_view`). A
     mirrored source's items get none: their names come from its mirror and stay there
     (docs/architecture/document-sources.md), and its card's line holds the configured
     name and description alone. Nor do the channels of a Slack source that reads private
-    channels, which list and inspect show to the namespace's admins alone. A read that
-    fails raises, so the caller keeps the lines it has."""
+    channels, which list and inspect show to the namespace's admins alone. Each registered
+    provider adds its lines (`CardProvider.index_lines`). A read that fails raises, so the
+    caller keeps the lines it has."""
     srcs = await source_store.list_sources(org, namespace)
     lines = await _source_lines(org, namespace, srcs) if srcs else []
-    # Stable: a bound on the namespace's lines cuts items, never a card's own line.
-    return sorted(lines, key=lambda line: line.card_type == "item")
+    for provider in _providers:
+        lines += await provider.index_lines(org, namespace)
+    # Stable: a bound on the namespace's lines cuts the lines of a card's items and
+    # operations, never a card's own line.
+    return sorted(lines, key=lambda line: line.card_type in ("item", "operation"))
 
 
 async def _source_lines(
@@ -1290,9 +1338,9 @@ async def _answer(input: KnowledgeCatalogInput) -> KnowledgeCatalogOutput:
     read.add(sets)
     if position is not None:
         _check_chain(position, read.newest)
-    cards = list(read.cards)
-    for provider in _providers:
-        cards += await provider.cards(input.org, namespaces)
+    cards = read.cards + await provided_cards(
+        input.org, namespaces, sources=input.sources, source_kinds=input.kinds, parts=want.parts
+    )
     ranks = {ns: i for i, ns in enumerate(namespaces)}
     every = catalog_page.entries(cards, read.lines, read.pushed, ranks)
     reason = next((r for r in _UNREAD_REASONS if r in read.unread), None)

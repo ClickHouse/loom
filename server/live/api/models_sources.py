@@ -22,6 +22,7 @@ from server.live.domain.model import (
     CheckState,
     CredentialMode,
     OpKind,
+    ProbeState,
     ServingState,
 )
 from server.live.domain.spec import LiveColumnIn, LiveParamIn
@@ -206,15 +207,19 @@ class LiveSourceRotateInput(PerItemInput):
 
 
 class LiveSourceRemoveInput(BaseModel):
-    """Remove a live source and its stored credential; without `apply`, say what would be
-    removed."""
+    """Remove a live source, its stored credential and its schema cards: every document
+    under `live-card:<name>:`, whoever wrote it and whether or not a source holds the name,
+    except one a legal hold keeps. Without `apply`, say what would be removed."""
 
     org: str
     namespace: str
     name: str = Field(pattern=NAME_PATTERN, description="The source's name in the namespace.")
     apply: bool = Field(
         default=False,
-        description="Remove it; default false, which only says what would be removed.",
+        description=(
+            "Remove it and delete every document under `live-card:<name>:` but one a legal "
+            "hold keeps; default false, which only says what would be removed."
+        ),
     )
 
 
@@ -258,7 +263,11 @@ class LiveOperationCard(BaseModel):
     params: list[LiveParamIn] = Field(default_factory=list)
     columns: list[LiveColumnIn] = Field(default_factory=list)
     # What the operation's last golden-parameter probe found.
-    probe_state: Literal["ok", "failing", "unknown"] = "unknown"
+    probe_state: ProbeState = "unknown"
+    # When the last probe ran; null before the first.
+    probed_at: datetime | None = None
+    # Why the last probe failed; "" when it passed or none ran.
+    probe_reason: str = ""
 
 
 class LiveSourceRow(ProjectedRow):
@@ -331,7 +340,13 @@ class LiveSourceRemoveOutput(BaseModel):
     name: str
     # The approved spec's operations the source held.
     operations: int = 0
-    # One sentence saying what was, or would be, removed.
+    # Schema cards an applied remove retired from search, or a dry run says it would
+    # retire, for a name no source holds too.
+    cards_retired: int = 0
+    # Schema cards an applied remove kept in search, or a dry run says it would keep: under
+    # a legal hold, or while the legal holds could not be read, as the summary names them.
+    cards_kept: int = 0
+    # What was, or would be, removed, then what becomes of the source's schema cards.
     summary: str
 
 

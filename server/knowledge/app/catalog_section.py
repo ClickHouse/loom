@@ -3,11 +3,12 @@ Catalogue hits).
 
 Each card of a namespace has one line in `loom.knowledge_catalog_index`, with its vector
 (`catalog.index_lines`): a source's name, kind, mode, quality tier and the first sentence
-of its description, and the name and description of each of at most
-`catalog.INDEX_ITEMS_PER_SOURCE` items of a source shown to every reader of the namespace.
+of its description, the name and description of each of at most
+`catalog.INDEX_ITEMS_PER_SOURCE` items of a source shown to every reader of the namespace,
+and the lines a registered provider gives, such as a live source's and its operations'.
 A mirrored source's items get no line, nor do the channels of a Slack source that reads
-private channels, and past INDEX_LINES_MAX lines a namespace's items get none either,
-every card keeping its own. A refresh writes what changed: a line stored
+private channels, and past INDEX_LINES_MAX lines a namespace's items and operations get
+none either, every card keeping its own. A refresh writes what changed: a line stored
 with the same text, model and width is not embedded again, a text another card of the
 namespace already embedded reuses that vector, and a card no longer listed gets a
 tombstone, purged TOMBSTONE_KEEP_DAYS later. It runs under the namespace's index lease,
@@ -25,10 +26,11 @@ whole query, or a source card's is one of its words) or whose cosine similarity 
 query reaches `mcp_loom_search_catalog_min_similarity`; the words a line shares with the
 query only order it. Exact names come first, then the reciprocal rank fusion of
 similarity and shared words. A line is served only through the card its reader is shown
-(`catalog.cards_for`): a card or item the reader may not see is left out and counted
-nowhere. A query that cannot be embedded gets the cards it names exactly, and the leg is
-partial. A hit whose `next` reads a `catalog://` address the request's `exclude` names
-is left out; `dedupe` folds nothing here, since every line is a distinct card.
+(`catalog.cards_for`, or a provider's card): a card, item or operation the reader may not
+see is left out and counted nowhere. A query that cannot be embedded gets the cards it
+names exactly, and the leg is partial. A hit whose `next` reads a `catalog://` address the
+request's `exclude` names is left out; `dedupe` folds nothing here, since every line is a
+distinct card.
 """
 
 from __future__ import annotations
@@ -66,6 +68,7 @@ from server.knowledge.domain.catalog_card import (
     INDEX_CARD_TYPES,
     INDEX_LINE_MAX,
     INDEX_MARKER_TYPE,
+    CardType,
     IndexCardType,
     card_of_key,
     card_uri,
@@ -109,6 +112,19 @@ TOMBSTONE_KEEP_DAYS = 30  # not a setting: a removed card's line is purged this 
 PURGE_KEYS_MAX = 1_000  # not a setting: keys one purge statement names
 INDEX_LEASE_TTL_S = 60  # not a setting: how long the lease of a refresher that died holds on
 REFRESH_BOUND_S = 20.0  # not a setting: one refresh's embedding time; the next one goes on
+# Per namespace, the refresh after a change this process runs, and the namespaces changed
+# again since that refresh started, which it refreshes once more when it ends.
+_NOTED: dict[tuple[str, str], asyncio.Task[None]] = {}
+_AGAIN: set[tuple[str, str]] = set()
+# The type of the card a line is served from: a source's, which `catalog.cards_for` reads,
+# for its own line and its items', and a live source's registration card, which a provider
+# reads, for its own line and its operations'.
+_CARD_OF_LINE: dict[IndexCardType, CardType] = {
+    "source": "source",
+    "item": "source",
+    "registration": "registration",
+    "operation": "registration",
+}
 # Punctuation around a query word, which a name it matches does not hold.
 _EDGE = "\"'`.,;:!?()[]{}<>"
 _TERM_RE = re.compile(r"\w[\w.-]*\w|\w")
@@ -320,13 +336,18 @@ async def search(
             floor=floor,
             cap=CANDIDATE_MAX,
         )
-    found = [
-        c
-        for r in rows
-        if (c := candidate(r)) is not None and card_uri(c.namespace, c.card) not in seen
-    ]
+    found = [c for r in rows if (c := candidate(r)) is not None and not _excluded(c, seen)]
     ranked = rank(found, min_similarity=floor)[: CARDS_PER_HIT * top_k]
     return await _served(org, ranked, top_k), failed
+
+
+def _excluded(c: RankedCard, seen: Collection[str]) -> bool:
+    """Whether the hit of `c` reads a `catalog://` address of `seen`: an item's reads its
+    source's card, a registration's its own, and an operation's none, since it calls the
+    operation."""
+    if c.card_type == "operation":
+        return False
+    return card_uri(c.namespace, c.card, _CARD_OF_LINE[c.card_type]) in seen
 
 
 async def _source_cards(
@@ -345,21 +366,30 @@ async def _source_cards(
     )
 
 
+async def _provided(org: str, namespaces: Sequence[str], names: Sequence[str]) -> list[CatalogCard]:
+    """The providers' cards named in `names`, the only ones they build; none for no name."""
+    return await catalog.provided_cards(org, namespaces, sources=names) if names else []
+
+
 async def _served(org: str, ranked: Sequence[RankedCard], top_k: int) -> list[CatalogSearchHit]:
-    """The first `top_k` of `ranked` the reader is shown, each from its card."""
+    """The first `top_k` of `ranked` the reader is shown, each from its card: a source's,
+    or a provider's for a line of another type, found by its type as well as its name,
+    since cards of two types may share a name."""
     if not ranked:
         return []
     namespaces = sorted({r.namespace for r in ranked})
     itemed = sorted({r.card for r in ranked if r.card_type == "item"})
     alone = sorted({r.card for r in ranked if r.card_type == "source"} - set(itemed))
-    with_items, plain = await asyncio.gather(
+    others = sorted({r.card for r in ranked if _CARD_OF_LINE[r.card_type] != "source"})
+    with_items, plain, provided = await asyncio.gather(
         _source_cards(org, namespaces, itemed, items=True),
         _source_cards(org, namespaces, alone, items=False),
+        _provided(org, namespaces, others),
     )
-    sources = {(c.namespace, c.name): c for c in [*plain, *with_items]}
+    shown = {(c.namespace, c.type, c.name): c for c in [*plain, *with_items, *provided]}
     hits: list[CatalogSearchHit] = []
     for r in ranked:
-        card = sources.get((r.namespace, r.card))
+        card = shown.get((r.namespace, _CARD_OF_LINE[r.card_type], r.card))
         if card is not None and (hit := _hit(r, card)) is not None:
             hits.append(hit)
             if len(hits) == top_k:
@@ -367,8 +397,32 @@ async def _served(org: str, ranked: Sequence[RankedCard], top_k: int) -> list[Ca
     return hits
 
 
+def _operation_hit(r: RankedCard, card: CatalogCard) -> CatalogSearchHit | None:
+    """The hit of an operation's line from its live source's card, whose `next` calls the
+    operation with its golden parameters; None when the card does not list it, as for an
+    operation the reader's role or subject is not admitted to."""
+    ops = card.live.operations if card.live is not None else []
+    op = next((o for o in ops if o.id == r.item_key), None)
+    if op is None:
+        return None
+    return CatalogSearchHit(
+        type="operation",
+        name=op.address,
+        namespace=card.namespace,
+        kind=op.kind,
+        description=first_sentence(op.description or op.title, INDEX_LINE_MAX) or None,
+        mode=rung_text(card.mode.computed) if card.mode is not None else None,
+        state=card.state,
+        probe_state=op.probe_state,
+        next=op.example,
+    )
+
+
 def _hit(r: RankedCard, card: CatalogCard) -> CatalogSearchHit | None:
-    """The hit of `r` from the card its reader is shown; None for an item it is not."""
+    """The hit of `r` from the card its reader is shown; None for an item or an operation
+    it is not."""
+    if r.card_type == "operation":
+        return _operation_hit(r, card)
     name, description, full = card.name, card.description, True
     if r.item_key:
         item = next((i for i in card.items if i.key == r.item_key), None)
@@ -386,7 +440,7 @@ def _hit(r: RankedCard, card: CatalogCard) -> CatalogSearchHit | None:
         next=NextCall(
             op=FETCH_OP,
             arguments={
-                "source_uri": card_uri(card.namespace, card.name),
+                "source_uri": card_uri(card.namespace, card.name, card.type),
                 "namespace": card.namespace,
             },
         ),
@@ -586,15 +640,33 @@ async def _write(
 
 
 async def _refresh_noted(org: str, namespace: str) -> None:
-    try:
-        # A governance refresh holding the lease read the cards before the change: this
-        # one waits for it, or the change would wait a whole lane round.
-        await refresh_index(org, namespace, wait_s=INDEX_LEASE_TTL_S)
-    except Exception as e:  # noqa: BLE001 — a failed refresh keeps the old lines; the governance pass refreshes again
-        log.warning("catalogue index: not refreshed after a change: %s", error_kind(e))
+    key = (org, namespace)
+    while True:
+        try:
+            # A governance refresh holding the lease read the cards before the change: this
+            # one waits for it, or the change would wait a whole lane round.
+            await refresh_index(org, namespace, wait_s=INDEX_LEASE_TTL_S)
+        except Exception as e:  # noqa: BLE001 — a failed refresh keeps the old lines; the governance pass refreshes again
+            log.warning("catalogue index: not refreshed after a change: %s", error_kind(e))
+        if key not in _AGAIN:
+            _NOTED.pop(key, None)
+            return
+        _AGAIN.discard(key)
 
 
 def start_refresh(org: str, namespace: str) -> None:
     """The namespace's index refreshed beside the call that changed a card, which does not
-    wait. The refresh belongs to no request."""
-    register_deferred_task(detached_task(_refresh_noted(org, namespace), name="catalog-index"))
+    wait. A refresh that holds the lease may have read the lines before the change, so this
+    one waits for it up to INDEX_LEASE_TTL_S and then reads them again: two changes in a row
+    both reach the index. A process runs one such refresh per namespace: the changes that
+    come while it waits or runs cost one more refresh between them, when it ends. The
+    refresh belongs to no request."""
+    key = (org, namespace)
+    running = _NOTED.get(key)
+    if running is not None and not running.done():
+        _AGAIN.add(key)
+        return
+    _AGAIN.discard(key)
+    _NOTED[key] = register_deferred_task(
+        detached_task(_refresh_noted(org, namespace), name="catalog-index")
+    )
