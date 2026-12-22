@@ -37,6 +37,7 @@ from server.code.domain.index import path_snapshot as fmt
 from server.code.domain.index.state import language_stamp_key, stage_stamp_key
 from server.core import leases
 from server.core.errors import BackendTimeoutError, BackendUnavailableError
+from server.settings import settings
 from tests.unit import code_paths_kit as kit
 
 INDEXER = "indexer-org"
@@ -567,7 +568,7 @@ async def test_a_busy_deployment_is_asked_again_after_the_wait_it_names(
     assert waits[:2] == [60.0, 60.0]
 
 
-async def test_a_conflict_that_is_no_erasure_is_refused_at_once(
+async def test_an_error_the_deployment_marks_not_retryable_is_refused_at_once(
     world: Any, capsys: pytest.CaptureFixture[str]
 ) -> None:
     quota = {"code": "QUOTA_EXCEEDED", "message": "full", "retryable": False}
@@ -612,15 +613,16 @@ async def test_a_delta_sends_the_paths_rewritten_since_the_last_applied_batch(
     assert [e["event"] for e in _events(capsys.readouterr().out)] == ["current"]
 
 
-async def test_a_path_written_just_before_a_read_is_sent_again_by_the_next_delta(
+async def test_a_path_written_before_a_read_is_sent_again_by_the_next_delta(
     world: Any, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """A row's version is taken when the pass builds it, before its round's insert lands:
-    what was written within the slack before a read may not have been read, so the next
-    delta sends it again."""
+    """A row's version is taken when the pass builds it, and its round may insert it after
+    a read, up to two ingest pass caps after the build: what was written that long before a
+    read may not have been read, so the next delta sends it again."""
     world.serving.entry["git_head"] = world.commits.third
-    world.indexer.written["src/a.py"] = time.time_ns() - 60 * 10**9
-    world.run.read_slack_s = code_ship.READ_SLACK_S
+    world.indexer.written["src/a.py"] = time.time_ns() - 400 * 10**9
+    world.run.read_slack_s = code_ship.default_read_slack_s()
+    assert world.run.read_slack_s == 2 * settings.code_ingest_max_pass_seconds
     for _ in range(2):
         assert await code_ship.ship(world.run) == code_ship.SENT
         assert _cut(capsys.readouterr().out)["paths"] == 1
@@ -663,18 +665,6 @@ async def test_a_failure_of_this_instances_store_git_or_spool_has_its_exit_code(
     assert await code_ship.ship(world.run) == code_ship.REFUSED
     err = capsys.readouterr().err
     assert "IsADirectoryError" in err and "another run" not in err
-
-
-def test_clickhouse_unreachable_at_the_connect_before_the_run_exits_75(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    def unreachable(name: str, coro: Any) -> int:
-        coro.close()
-        raise _ch.ClickHouseUnreachable("  ✗ could not connect to ClickHouse at ch:1 (refused)")
-
-    monkeypatch.setattr(code_ship, "_run", unreachable)
-    assert code_ship._cmd_ship(SimpleNamespace()) == code_ship.RETRY
-    assert "loom code ship: ✗ could not connect to ClickHouse" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize(

@@ -77,9 +77,11 @@ excludes. It also holds every path with a row written since the recorded batch's
 read: the ingest pass rewrites rows that no commit names, such as a dependent file it
 re-extracts, a path the rules at the head now refuse, or a heal. A row's write time is taken
 when the ingest pass builds the row, and the pass inserts a round's rows when the round
-ends, so a path written in the five minutes before a read is sent again by the next delta.
-A path this instance no longer holds is sent as deleted. With the serving entry at this
-instance's head and nothing written or listed since, nothing is sent and the run exits 0.
+ends, even when the supervisor cancels the pass at `LOOM_CODE_INGEST_MAX_PASS_SECONDS`. So a
+path written within twice that time (30 minutes by default) before a read is sent again by
+the next delta. A path this instance no longer holds is sent as deleted. With the serving
+entry at this instance's head and nothing written or listed since, nothing is sent and the
+run exits 0.
 
 ## Exit codes and output
 
@@ -93,7 +95,7 @@ A run exits 75 while this instance's entry is not settled (it has no head yet, a
 its rows is recorded, or its extractor stamps are not this build's), while another process
 holds the entry's refresh lease, while a batch it did not send holds every part and waits
 to be applied on the serving entry, when the repository registry could not be read, and
-when this instance's ClickHouse is unreachable, fails or runs a statement past its deadline,
+when this instance's ClickHouse is unreachable, busy or runs a statement past its deadline,
 or git fails. It exits 75 too when the serving deployment stays busy or unreachable after
 five sends of one call, when its batch is gone or takes no more parts (a 404,
 `BATCH_CONFLICT` or `BATCH_NOT_STARTED`; the spool is cleared and the next run cuts a new

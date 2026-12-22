@@ -11,7 +11,7 @@ import time
 from collections.abc import Coroutine, Iterator
 from typing import Any
 
-from server.cli._ch import connect_declared, disconnect, reads
+from server.cli._ch import ClickHouseUnreachable, connect_declared, disconnect, reads
 from server.cli._client import printed_command, session_words
 from server.cli._proc import TERMINATED_EXIT, Terminated, cancel_on_sigterm
 from server.code.app.index.repo_modes import repo_umask
@@ -177,7 +177,12 @@ async def _then_disconnect(coro: asyncio.Future[int] | Coroutine[Any, Any, int])
                 raise
 
 
-def _run(name: str, coro: asyncio.Future[int] | Coroutine[Any, Any, int]) -> int:
+def _run(
+    name: str,
+    coro: asyncio.Future[int] | Coroutine[Any, Any, int],
+    *,
+    unreachable: int | None = None,
+) -> int:
     """Run one `loom code <name>` subcommand inside a root span `cli.code.<name>`.
 
     Scheduled runs (scip-full, scip-delta, backfill, repack) are observed
@@ -187,6 +192,10 @@ def _run(name: str, coro: asyncio.Future[int] | Coroutine[Any, Any, int]) -> int
     invocation carrying exit code, duration and whatever counters the
     subcommand `_note()`s. Metrics are NOT started in the CLI: the state
     gauges would be exported a second time with the same values.
+
+    A command that names `unreachable` returns it when a connect finds no ClickHouse
+    (`ClickHouseUnreachable`), with the reason on stderr; any other command exits 1 with
+    that reason.
     """
     _setup_cli_logging()
     started = time.monotonic()
@@ -224,6 +233,10 @@ def _run(name: str, coro: asyncio.Future[int] | Coroutine[Any, Any, int]) -> int
         if isinstance(e, Terminated):
             log.warning("cli.code.%s: terminated", name)
             raise SystemExit(rc) from None
+        if isinstance(e, ClickHouseUnreachable) and unreachable is not None:
+            print(f"loom code {name}: {str(e.code).strip()}", file=sys.stderr)
+            rc = unreachable
+            return rc
         # An exit says its own why; `_dispatch` prints a failed shutdown in one line.
         if not isinstance(e, KeyboardInterrupt | SystemExit) and not unfinished(e):
             log.exception("cli.code.%s: failed", name)

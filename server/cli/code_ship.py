@@ -37,13 +37,12 @@ import sys
 import time
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol
 from urllib.parse import quote
 
 from server.cli import _client
-from server.cli._ch import ClickHouseUnreachable
 from server.cli.code_run import _local_entry, _repo_cfg, _run
 from server.code.app.index import gitrepo, paths_ship
 from server.code.app.index.repo_modes import lock_file_mode
@@ -59,6 +58,7 @@ from server.core.errors import (
     error_class,
 )
 from server.core.file_lock import lock_exclusive
+from server.settings import settings
 
 # The variable that holds the serving deployment's token; never an argument.
 SHIP_TOKEN_ENV = "LOOM_SHIP_TOKEN"
@@ -71,14 +71,18 @@ FOLLOW_S = 3600.0  # not a setting: a scheduler runs the command again
 SENDS = 5  # not a setting: a retry after the wait the deployment names
 # The longest wait taken before a call is sent again.
 _LONGEST_WAIT_S = 300.0  # not a setting: a bound on the wait the deployment names
-# How long before a shipment's read the row version it records sits, so the next delta
-# sends the paths written this long before the read again. A row's version is taken when
-# the ingest pass builds it, and a round of the pass keeps the rows it builds and inserts
-# them when it ends (`RoundReads`); under ClickHouse alone the pass takes no refresh lease,
-# so a read can fall between the two.
-READ_SLACK_S = 300.0  # not a setting: longer than a round, from its first row to its insert
 # The default spool, under the instance's var directory.
 DEFAULT_SPOOL = "var/code_ship"
+
+
+def default_read_slack_s() -> float:
+    """How long before a shipment's read the row version it records sits, so the next delta
+    sends the paths written this long before the read again. A row's version is taken when
+    the ingest pass builds it, and the pass inserts a round's rows when the round ends
+    (`RoundReads`); under ClickHouse alone the pass takes no refresh lease, so a read can
+    fall between the two. Two pass caps: the supervisor cancels a pass at
+    `code_ingest_max_pass_seconds`, and the round it cancels still inserts its rows."""
+    return 2.0 * settings.code_ingest_max_pass_seconds
 
 
 class Stop(Exception):
@@ -299,7 +303,7 @@ class Run:
     forced: bool = False
     listed: tuple[str, ...] = ()
     part_chars: int = path_snapshot.MAX_PART_CHARS
-    read_slack_s: float = READ_SLACK_S
+    read_slack_s: float = field(default_factory=default_read_slack_s)
     sleep: Callable[[float], Awaitable[None]] = asyncio.sleep
 
 
@@ -314,8 +318,9 @@ async def ship(run: Run) -> int:
 
 async def exit_code(steps: Awaitable[int]) -> int:
     """The exit code `steps` return, or the one of the way they stop, with the reason on
-    standard error: a `Stop`'s; 75 when this instance's ClickHouse or git fails, which a
-    later run may find working; 2 when a file of the run cannot be read or written."""
+    standard error: a `Stop`'s; 75 when this instance's ClickHouse is unreachable, busy or
+    runs a statement past its deadline, or git fails, which a later run may find working; 2
+    when a file of the run cannot be read or written."""
     try:
         return await steps
     except Stop as e:
@@ -674,10 +679,7 @@ def register_ship_cli(csub: argparse._SubParsersAction[argparse.ArgumentParser])
 
 @_client.run_notes()
 def _cmd_ship(args: argparse.Namespace) -> int:
-    try:
-        return _run("ship", _ship_command(args))
-    except ClickHouseUnreachable as e:  # raised by the connect `_run` makes before the run
-        return _stopped(RETRY, str(e.code).strip())
+    return _run("ship", _ship_command(args), unreachable=RETRY)
 
 
 def _listed(paths_file: str) -> tuple[str, ...]:
