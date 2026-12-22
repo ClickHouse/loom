@@ -1,32 +1,45 @@
 """The app's way to Loom: the assistant's chat route, through the Python SDK.
 
-The app asks as its own subject. Each question carries its turn id as the turn key, so
-Loom runs one answer per turn however many replicas ask, and tells a second asker
-whether that answer is still running or completed.
+The app asks acting for the person who posted the question, as a trusted caller. Each
+question carries its turn id as the turn key, so Loom runs one answer per turn however
+many replicas ask, and tells a second asker whether that answer is still running or
+completed. It carries the turn's request id, so Loom's ledger row of the answer is found
+by the id the turn's notes show. `classify` decides what a turn does after a failure.
 """
 
 from __future__ import annotations
 
 import contextlib
+import re
 from collections.abc import AsyncIterator, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Literal
 
 import loom
-from loom.assistant import AssistantAnswer, AssistantStep
+from loom.assistant import (
+    AssistantAnswer,
+    AssistantCitation,
+    AssistantProgress,
+    AssistantStep,
+    AssistantTextRetry,
+)
 from loom.errors import LoomError
 from loom.machine import MachineLogin
 
-from loom_chat_app import logs
+from loom_chat_app import inventory, logs
 from loom_chat_app.config import LoomConfig
 
 AGENT_NAME = "chat-app"
+# Seconds before the app's token ends that it is renewed. Loom refuses an answer whose
+# token ends sooner than an answer may run, so a renewal five minutes ahead would leave
+# the token's last minutes refusing every question.
+RENEW_BEFORE_S = 960
 
 
 @dataclass(frozen=True)
 class Asker:
     kind: Literal["app", "person", "automation", "unmapped"]  # app: the app asks as itself
-    subject: str = ""
+    subject: str = ""  # person: the verified email, lower-cased
     platform_user: str = ""
 
 
@@ -44,9 +57,8 @@ class AskRequest:
 class AnswerResult:
     text: str
     run_id: str
-    request_id: str
-    support: str
     outcome: str
+    citations: tuple[AssistantCitation, ...]
 
 
 @dataclass(frozen=True)
@@ -91,7 +103,6 @@ class LoomFailure(Exception):
         next_step: str = "",
         outcome: str = "",
         request_id: str = "",
-        retry_after_s: float | None = None,
         run_id: str = "",
         retryable: bool = False,
     ) -> None:
@@ -102,7 +113,6 @@ class LoomFailure(Exception):
         self.next_step = next_step
         self.outcome = outcome
         self.request_id = request_id
-        self.retry_after_s = retry_after_s
         self.run_id = run_id
         self.retryable = retryable
 
@@ -113,7 +123,6 @@ class LoomFailure(Exception):
         def text(key: str) -> str:
             return str(detail.get(key) or "")
 
-        retry_after = getattr(e, "retry_after_s", None) or detail.get("retry_after_s")
         return cls(
             e.code,
             status=e.status,
@@ -121,7 +130,6 @@ class LoomFailure(Exception):
             next_step=text("next_step"),
             outcome=text("outcome"),
             request_id=e.request_id or req.request_id,
-            retry_after_s=float(retry_after) if retry_after else None,
             run_id=text("run_id"),
             # A status-0 `dependency` error: no answer came, or the response broke off
             # before its end. The SDK never resends a streamed answer, but the turn key
@@ -144,12 +152,73 @@ class LoomFailure(Exception):
         return cls("NO_TOKEN", status=0, request_id=req.request_id, retryable=True)
 
 
+@dataclass(frozen=True)
+class PostNote:
+    """Post the note `entry` and settle the turn failed with `outcome` and `reason`."""
+
+    entry: str
+    vars: Mapping[str, str]
+    outcome: str
+    reason: str
+
+
+@dataclass(frozen=True)
+class Retry:
+    """Back to `stored` after `after_s`, the attempt counted."""
+
+    after_s: float
+    reason: str
+
+
+Action = PostNote | Retry
+
+# The outcomes asking again cannot change: their note says where to get help.
+_HELPED = frozenset({"refused", "disabled", "misconfigured"})
+_NOT_IDENTIFIER = re.compile(r"[^a-z0-9_:.-]")
+
+
+def bounded(text: str) -> str:
+    """An outcome or reason Loom sent, as the store and the metrics keep one: at most 48
+    of a-z, 0-9, `_`, `:`, `.` and `-`."""
+    return _NOT_IDENTIFIER.sub("_", text.lower())[:48]
+
+
+def classify(f: LoomFailure, *, help_pointer: str, lease_ttl_s: int, backoff_s: float) -> Action:
+    """What a turn does after Loom refused or failed its question. The asker reads
+    Loom's own next step, or a fixed sentence when Loom sent none; a failure that left
+    no answer at all is asked again."""
+    if f.code == "ANSWER_ALREADY_STARTED" and f.reason == "completed":
+        # The answer ended and no post of it was found: the replica that ran it stopped.
+        return PostNote("lost_answer", {"request_id": f.request_id}, "duplicate", "completed")
+    if f.code == "ANSWER_ALREADY_STARTED" and f.reason == "running":
+        # Another replica's request runs it: by the end of its lease it posted or stopped.
+        return Retry(lease_ttl_s, "running")
+    if (f.status == 0 and f.retryable) or (f.code == "BACKEND_UNAVAILABLE" and not f.next_step):
+        # No answer came: a cut stream, a proxy's page, an unreachable server, no token yet.
+        return Retry(backoff_s, bounded(f.code) or "unreachable")
+    if f.next_step:
+        vars = {
+            "next_step": f.next_step,
+            "help": inventory.help_text(help_pointer) if f.outcome in _HELPED else "",
+            "request_id": f.request_id,
+        }
+        return PostNote(
+            "loom_failure", vars, bounded(f.outcome) or "error", bounded(f.reason or f.code)
+        )
+    return PostNote("unavailable", {"request_id": f.request_id}, "error", bounded(f.code))
+
+
 class LoomClient:
     def __init__(self, cfg: LoomConfig) -> None:
         self._cfg = cfg
         # One login per process, which renews the bot's token before it runs out.
         self._login = (
-            MachineLogin(str(cfg.url), cfg.client_id, key_file=str(cfg.key_file))
+            MachineLogin(
+                str(cfg.url),
+                cfg.client_id,
+                key_file=str(cfg.key_file),
+                renew_before_s=RENEW_BEFORE_S,
+            )
             if cfg.key_file is not None
             else None
         )
@@ -224,10 +293,12 @@ class LoomClient:
                 await agent.close()
 
     async def answer(self, req: AskRequest) -> AsyncIterator[LoomEvent]:
-        """The events of the answer to `req`. The stream is read without progress, so the
-        one event is `Final`, once the answer ended. A cancelled caller closes the
-        stream, and Loom then releases the turn key. Every SDK error is raised as a
-        `LoomFailure`; the bot login's agent is built, and refused, when the client is."""
+        """The events of the answer to `req`: a `Step` at each progress event, a
+        `TextRetry` when the answer writes its text again, then `Final` once the stream
+        ended. Text pieces never surface: nothing is posted before the answer is whole
+        and its citations are checked. A cancelled caller closes the stream, and Loom
+        then releases the turn key. Every SDK error is raised as a `LoomFailure`; the bot
+        login's agent is built, and refused, when the client is."""
         try:
             async with self._agent_now(req) as agent:
                 async for event in agent.assistant.stream(
@@ -235,21 +306,25 @@ class LoomClient:
                     history=[dict(h) for h in req.history],
                     namespace=self._cfg.namespace,
                     turn_key=req.turn_key,
+                    request_id=req.request_id,
+                    on_behalf_of=req.asker.subject or None,
+                    progress=True,
+                    **req.options,
                 ):
-                    if isinstance(event, AssistantAnswer):
-                        done = event.completion
-                        yield Final(
-                            AnswerResult(
-                                event.text,
-                                event.run_id,
-                                (done.request_id if done else "") or req.request_id,
-                                event.support,
-                                done.outcome if done else "",
-                            )
-                        )
+                    if isinstance(event, AssistantProgress):
+                        yield Step(event.steps)
+                    elif isinstance(event, AssistantTextRetry):
+                        yield TextRetry()
+                    elif isinstance(event, AssistantAnswer):
+                        yield Final(_result(event))
         except LoomError as e:
             raise LoomFailure.of(e, req) from e
 
     async def close(self) -> None:
         if self._agent is not None:
             await self._agent.close()
+
+
+def _result(answer: AssistantAnswer) -> AnswerResult:
+    done = answer.completion
+    return AnswerResult(answer.text, answer.run_id, done.outcome if done else "", answer.citations)

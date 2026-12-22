@@ -16,12 +16,13 @@ import asyncpg
 from loom_chat_app.adapters.base import (
     FoundPost,
     MessageRef,
+    Person,
     PlatformEvent,
     Posted,
     Target,
     ThreadMessage,
 )
-from loom_chat_app.adapters.testing import plain_payload
+from loom_chat_app.adapters.testing import member, render
 from loom_chat_app.config import ChatAppConfig
 from loom_chat_app.renderer import ir
 
@@ -47,10 +48,12 @@ class PgPlatform:
     def __init__(self, dsn: str) -> None:
         self._dsn = dsn
         self._pool: asyncpg.Pool | None = None
+        self._opening = asyncio.Lock()  # turns in flight share one pool
 
     async def _conn(self) -> asyncpg.Pool:
-        if self._pool is None:
-            self._pool = await asyncpg.create_pool(self._dsn, min_size=1, max_size=8)
+        async with self._opening:
+            if self._pool is None:
+                self._pool = await asyncpg.create_pool(self._dsn, min_size=1, max_size=8)
         return self._pool
 
     def scopes_used(self) -> frozenset[str]:
@@ -69,8 +72,11 @@ class PgPlatform:
         text = await pool.fetchval("SELECT text FROM fake_messages WHERE message_key = $1", ref.key)
         return None if text is None else ThreadMessage(ref, "", text, False)
 
+    async def person(self, user_id: str) -> Person:
+        return member(user_id)
+
     def render(self, doc: ir.Document) -> ir.Payload:
-        return plain_payload(doc)
+        return render(doc)
 
     async def post(
         self, target: Target, payload: ir.Rendered, *, metadata: Mapping[str, str]
@@ -101,6 +107,9 @@ class PgPlatform:
             target.conversation,
         )
         return [FoundPost(Posted(target.conversation, row["message_key"])) for row in rows]
+
+
+__all__ = ["NAME", "PgPlatform", "factory", "render"]
 
 
 def factory(cfg: ChatAppConfig) -> PgPlatform:

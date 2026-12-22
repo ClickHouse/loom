@@ -1226,6 +1226,47 @@ def test_an_added_channel_keeps_the_full_pass_a_wider_window_asked(world: _World
     assert _asked(world)[1] is True
 
 
+def test_an_added_channel_keeps_a_waiting_retry_request_under_a_new_stamp(
+    world: _World,
+) -> None:
+    """Fails when an update's own sync request over a waiting retry request writes one
+    with no classes (its turn would reset every wait, not only those of the class asked),
+    or leaves the waiting stamp, by which a turn already running clears the request."""
+    _added(world)
+    stamp = "2026-01-01T00:00:00+00:00"
+    waiting = {"requested_at": stamp, "full": True, "retry_classes": ["dependency"]}
+    waiting["retry_for"] = stamp
+    state = world.store.states["eng-slack"]
+    world.store.states["eng-slack"] = {**state, "detail": json.dumps(_detail(world) | waiting)}
+    link = f"https://acme.slack.com/archives/{LEADERSHIP}"
+    body = _update(add_links=[link], members_notified=True)
+    asyncio.run(app.handle_knowledge_source_update(body))
+    detail = _detail(world)
+    assert set(detail["slack_channels"]) == {DESIGN, LEADERSHIP}
+    assert (detail["full"], detail["retry_classes"]) == (True, ["dependency"])
+    assert detail["requested_at"] != stamp and detail["retry_for"] == detail["requested_at"]
+
+
+def test_an_update_while_a_turn_serves_a_waiting_request_gets_a_turn_after_it(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a channel added while a full turn runs records no stamp of its own: the
+    turn, which listed the channels it started with, would clear the request."""
+    _added(world)
+    body = _update(backfill_days=3650, members_notified=True)
+    asyncio.run(app.handle_knowledge_source_update(body))
+    read = dict(world.store.states["eng-slack"])  # the state the full turn starts from
+    monkeypatch.setattr(app, "utc_now", lambda: T0 + timedelta(seconds=1))
+    link = f"https://acme.slack.com/archives/{LEADERSHIP}"
+    asyncio.run(
+        app.handle_knowledge_source_update(_update(add_links=[link], members_notified=True))
+    )
+    asked = _asked(world)
+    assert asked != (json.loads(read["detail"])["requested_at"], True)
+    _record(world, _stored(world), read, source_sync.TurnResult(full=True), monkeypatch)
+    assert _asked(world) == asked and asked[1] is True
+
+
 def test_the_update_audit_row_records_the_window(world: _World) -> None:
     _added(world)
     body = _update(backfill_days=60, members_notified=True)
@@ -1267,7 +1308,7 @@ def _ran(
     world: _World, src: KnowledgeSource, monkeypatch: pytest.MonkeyPatch, *, left: int = 40
 ) -> Any:
     """A turn of `src` from its stored state, its result not yet written."""
-    monkeypatch.setattr(source_sync_slack.source_ops, "credential_of", lambda s: TOKEN)
+    monkeypatch.setattr(source_sync_slack.source_ops, "credential_of", lambda s, **_: TOKEN)
     state = world.store.states.get(src.name) or {}
     world.slack.requests.clear()
     run = _pass(left)
@@ -1278,6 +1319,7 @@ def _ran(
         source_draw.sync_scope(src, deadline=source_sync._pass_end(run)) as d,
     ):
         result = asyncio.run(source_sync_slack.turn(src, state, run))
+        asyncio.run(source_sync.resolve_uncharged(src, result))
     source_sync._budget_ending(src, result, d)
     return result
 
@@ -1347,7 +1389,7 @@ def test_a_turn_whose_budget_store_is_down_sends_nothing(
     """The store-down case of each kind's turn lives beside its fixture, as its quiet turn
     does: the token check's draw raises, and the turn ends with that reason."""
     src = _added(world)
-    monkeypatch.setattr(source_sync_slack.source_ops, "credential_of", lambda s: TOKEN)
+    monkeypatch.setattr(source_sync_slack.source_ops, "credential_of", lambda s, **_: TOKEN)
 
     async def opened(src: KnowledgeSource, state: dict[str, str]) -> source_gate.Gate:
         return _gate(world, src)

@@ -14,7 +14,8 @@ from typing import Any
 import pytest
 import yaml
 from conftest import T0, Backend, eventually
-from loom_chat_app import adapters, cli
+from loom_chat_app import cli
+from loom_chat_app.adapters import testing
 from loom_chat_app.adapters.base import PlatformEvent
 from loom_chat_app.adapters.testing import MemoryPlatform
 from loom_chat_app.store.base import NewTurn, Store, turn_id
@@ -29,7 +30,7 @@ def new(key: str, requester: str = "member-1", workspace: str = "workspace-1") -
         key,
         key,
         requester,
-        "mention",
+        "direct",
         T0,
     )
 
@@ -202,9 +203,7 @@ async def test_serve_refuses_a_bad_config_without_its_value(command: Command) ->
 async def test_serve_refuses_an_adapter_that_names_itself_otherwise(
     command: Command, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setitem(
-        adapters._FACTORIES, "testing", lambda cfg: MemoryPlatform(name="elsewhere")
-    )
+    monkeypatch.setattr(testing, "factory", lambda cfg: MemoryPlatform(name="elsewhere"))
     code, out, err = await command("--json", "serve")
     assert (code, out) == (2, "")
     assert json.loads(err) == {"refused": "unknown_adapter", "key": "platform.adapter"}
@@ -221,3 +220,46 @@ async def test_an_unreachable_store_exits_3(
     code, out, err = await command("--json", *argv)
     assert (code, out) == (3, "")
     assert json.loads(err)["error"] == "store_unavailable"
+
+
+def test_preview_prints_an_entry_as_the_named_adapter_posts_it(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    argv = ["preview", "answer", "--adapter", "slack", "--var", "answer=Ask <!here>"]
+    assert cli.main(argv) == 0
+    out = capsys.readouterr().out
+    shown = json.loads(out)
+    assert out == json.dumps(shown, indent=2, sort_keys=True) + "\n"
+    assert shown["blocks"][0] == {"type": "markdown", "text": "Ask &lt;!here&gt;"}
+    assert (shown["unfurl_links"], shown["unfurl_media"]) == (False, False)
+    assert cli.main(["--json", "preview", "unmapped", "--adapter", "testing"]) == 0
+    out = capsys.readouterr().out
+    assert out.count("\n") == 1
+    assert json.loads(out) == {
+        "text": "I can't tell who you are, so I can't answer. For help: #help."
+    }
+
+
+@pytest.mark.parametrize(
+    ("argv", "error"),
+    [
+        (["preview", "answer", "--adapter", "nope"], "no_adapter"),
+        (["preview", "nope", "--adapter", "testing"], "no_entry_or_var"),
+        (["preview", "answer", "--adapter", "testing", "--var", "colour=red"], "no_entry_or_var"),
+    ],
+)
+def test_preview_of_an_unknown_adapter_entry_or_var_exits_1(
+    capsys: pytest.CaptureFixture[str], argv: list[str], error: str
+) -> None:
+    assert cli.main(["--json", *argv]) == 1
+    out, err = capsys.readouterr()
+    assert (out, json.loads(err)["error"]) == ("", error)
+
+
+@pytest.mark.parametrize("backend", ["embedded"], indirect=True)
+async def test_preview_with_no_adapter_named_uses_the_config_s(command: Command) -> None:
+    code, out, _ = await command("--json", "preview", "unavailable", "--var", "request_id=r-1")
+    assert code == 0
+    assert json.loads(out) == {
+        "text": "The assistant is unavailable right now; try again in a minute.\nRequest r-1"
+    }

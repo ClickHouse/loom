@@ -103,6 +103,34 @@ async def test_a_state_round_trips_with_its_maps_and_its_source(conn: Any) -> No
     }
 
 
+async def test_the_probe_read_gives_back_a_failing_source_s_record(conn: Any) -> None:
+    """Fails when the scheduled probes' candidate read misses a failing source's probe
+    record or answers a source of another status; or when the sync state read loses the
+    record."""
+    org = unique_org("sync-state-probe")
+    probe = {
+        "status": "failed",
+        "at": "2026-11-01T10:05:00+00:00",
+        "failures": 2,
+        "reason": "unreachable",
+    }
+    failing = {**_detail(10), "status": "failed", "probe": probe}
+    await store.write_state(org, "docs", "drive", source_id=SID, state_value="", detail=failing)
+    await store.write_state(org, "docs", "wiki", source_id=OTHER, state_value="", detail=_detail(3))
+    keys = {(org, "docs", "drive"): SID, (org, "docs", "wiki"): OTHER}
+    read = await store.read_probe_states(keys, {"failed", "upstream_disabled"})
+    assert read == {
+        (org, "docs", "drive"): {
+            "status": "failed",
+            "blocked": None,
+            "probe": probe,
+            "slack_config": None,
+        }
+    }
+    state = await store.read_states(org, "docs", {"drive": SID})
+    assert json.loads(state["drive"]["detail"])["probe"] == probe
+
+
 async def _wal(conn: Any) -> int:
     return int(await conn.fetchval("SELECT pg_current_wal_insert_lsn() - '0/0'::pg_lsn"))
 

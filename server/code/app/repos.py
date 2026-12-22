@@ -46,10 +46,23 @@ from server.settings import settings
 logger = logging.getLogger(__name__)
 
 # The keys of a `code.repos` row a `fields` list never drops. `tier_health`, `groups`,
-# `default_branch`, `documents` and `pr_decisions` always: a caller asking for one by name
-# would get a 422 from a replica of the build before it during a rolling upgrade.
+# `default_branch`, `documents`, `pr_decisions`, the branch inheritance keys and
+# `trunk_namespace` always: a caller asking for one by name would get a 422 from a replica
+# of the build before it during a rolling upgrade.
 CODE_REPOS_ALWAYS: frozenset[str] = frozenset(
-    {"namespace", "tier_health", "groups", "default_branch", "documents", "pr_decisions"}
+    {
+        "namespace",
+        "tier_health",
+        "groups",
+        "default_branch",
+        "documents",
+        "pr_decisions",
+        "inherits_trunk_access",
+        "inheritance",
+        "inheritance_blocked_by",
+        "may_turn_on_inheritance",
+        "trunk_namespace",
+    }
 )
 
 
@@ -179,8 +192,9 @@ async def _code_repo_rows(input: CodeReposInput, wanted: set[str] | None) -> lis
     # Repositories added from the page appear here as soon as
     # the snapshot refreshes (TTL-bounded; forced by the add itself).
     from server.code.app.index.repo_registry import refresh_db_repos
+    from server.code.app.repo_admin import may_turn_on_inheritance
     from server.code.domain.index.repos import configured_repos, repo_members
-    from server.identity.app.directory import branch_inheritance
+    from server.identity.app.directory import access_trunk, branch_inheritance
 
     await refresh_db_repos()
     auth = current_auth()
@@ -238,6 +252,12 @@ async def _code_repo_rows(input: CodeReposInput, wanted: set[str] | None) -> lis
             my_role = _my_role(auth, state, key, readable=True)
             maintains = trunk_state is not None and await can_enable((cfg.org, trunk_ns))
             inherits = await branch_inheritance(cfg.org, cfg.namespace)
+            # Only where a grant lifts the block: the grant reads stay bounded by those rows.
+            may_turn_on = (
+                restricted
+                and (inherits.state, inherits.blocked_by) == ("off", "field")
+                and await may_turn_on_inheritance(auth, cfg.org, cfg.namespace)
+            )
             row = CodeRepoSummary(
                 org=st.org,
                 namespace=st.namespace,
@@ -278,6 +298,8 @@ async def _code_repo_rows(input: CodeReposInput, wanted: set[str] | None) -> lis
                 inherits_trunk_access=inherits.field,
                 inheritance=inherits.state,
                 inheritance_blocked_by=inherits.blocked_by,
+                may_turn_on_inheritance=may_turn_on,
+                trunk_namespace=access_trunk(cfg.org, cfg.namespace),
                 docs_namespace=trunk_ns,
                 primary_namespace=trunk_ns,
                 documents=await _documents(
@@ -717,6 +739,16 @@ async def listing_gates(
             return {}
         state = await _repo_directory_state(auth, entries)
         return {c.namespace: await _listing_gate(auth, c, state) for c in entries}
+
+
+async def listed(auth: Any, org: str, namespaces: Collection[str]) -> frozenset[str]:
+    """Those of `namespaces` that `code.repos` lists to this caller, readable or
+    request-only (`listing_gates`): one it hides, or one with no configured entry, is not.
+    No namespace, no read."""
+    if not namespaces:
+        return frozenset()
+    gates = await listing_gates(auth, org, namespaces)
+    return frozenset(ns for ns, gate in gates.items() if gate is not None)
 
 
 async def readable_namespaces(auth: Any, org: str) -> list[str]:

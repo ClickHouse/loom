@@ -10,17 +10,28 @@ vi.mock("../api/catalog", async (importOriginal) => ({
 }));
 import { readCatalog } from "../api/catalog";
 import { ApiError } from "../lib/errors";
+import { EMPTY as LIVE_EMPTY } from "../lib/liveSources";
 import { CATALOGUE_EMPTY_TITLE } from "./Catalogue";
-import { LIVE_EMPTY, SourcesTabs } from "./SourcesTabs";
+import { SourcesTabs } from "./SourcesTabs";
+
+const live = vi.hoisted(() => ({ list: vi.fn() }));
+vi.mock("../api/live", async (actual) => ({
+  ...(await actual<typeof import("../api/live")>()),
+  listLiveSources: live.list,
+}));
 
 const LIST = <p>The namespace's sources</p>;
+const moved = vi.fn();
 const tabNames = () => screen.getAllByRole("tab").map((t) => t.textContent);
 const EMPTY_PAGE = { sources: [], repository_sets: [], pushed_sets: [], summary: [], next: null, ignored_args: [] };
-const tabs = (admin = false) => <SourcesTabs list={LIST} org="acme" namespace="team" admin={admin} />;
+const tabs = (admin = false) => (
+  <SourcesTabs list={LIST} org="acme" namespace="team" admin={admin} onTabChange={moved} />
+);
 
 // In braces: a hook that returns a function has it called as its teardown.
 beforeEach(() => {
   vi.mocked(readCatalog).mockResolvedValue({ pages: [EMPTY_PAGE], cut: false });
+  live.list.mockResolvedValue({ sources: [] });
 });
 
 afterEach(() => {
@@ -63,9 +74,9 @@ describe("the Sources panel's tabs", () => {
   });
 
   // Fails when a tab is not written to the address, Sources leaves a key behind, the
-  // Library's load reads the catalogue, or a switch back to the Catalogue does not read it
-  // again.
-  it("writes the open tab to the address and reads the catalogue only while it shows", async () => {
+  // Library's load reads the catalogue or Live, a switch back to the Catalogue does not
+  // read it again, or Live reads another place than the panel's.
+  it("writes the open tab to the address and reads the Catalogue and Live only while shown", async () => {
     const fetched = vi.fn();
     vi.stubGlobal("fetch", fetched);
     history.replaceState(null, "", "/library?namespace=team&sources=open");
@@ -77,11 +88,14 @@ describe("the Sources panel's tabs", () => {
     expect(await screen.findByText(CATALOGUE_EMPTY_TITLE)).toBeInTheDocument();
     expect(readCatalog).toHaveBeenCalledTimes(1);
     expect(vi.mocked(readCatalog).mock.calls[0][1]).toMatchObject({ lint: true });
+    expect(live.list).not.toHaveBeenCalled();
     // The arrow keys move between tabs and open each.
     await user.keyboard("{ArrowRight}");
     expect(screen.getByRole("tab", { name: "Live" })).toHaveFocus();
-    expect(screen.getByText(LIVE_EMPTY)).toBeInTheDocument();
+    expect(await screen.findByText(LIVE_EMPTY)).toBeInTheDocument();
     expect(window.location.search).toBe("?namespace=team&sources=open&sources_tab=live");
+    expect(live.list).toHaveBeenCalledTimes(1);
+    expect(live.list.mock.calls[0][0]).toEqual({ org: "acme", namespace: "team" });
     await user.click(screen.getByRole("tab", { name: "Catalogue" }));
     expect(await screen.findByText(CATALOGUE_EMPTY_TITLE)).toBeInTheDocument();
     expect(readCatalog).toHaveBeenCalledTimes(2);
@@ -89,6 +103,10 @@ describe("the Sources panel's tabs", () => {
     expect(window.location.search).toBe("?namespace=team&sources=open");
     expect(screen.getByText("The namespace's sources")).toBeInTheDocument();
     expect(fetched).not.toHaveBeenCalled();
+    // The panel hears each tab that opens, so it reads what Sources shows only there (a
+    // press may report its tab twice: on the press and on the focus it moves).
+    const heard = moved.mock.calls.map(([tab]) => tab).filter((tab, i, all) => tab !== all[i - 1]);
+    expect(heard).toEqual(["catalogue", "live", "catalogue", "sources"]);
   });
 
   // Fails when a server without the catalogue leaves its tab, or leaves the panel on it.

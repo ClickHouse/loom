@@ -18,6 +18,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Final
 
+from server.core import governance_journal
 from server.core.ch import decision_reads, sequential_reads
 from server.core.datetimes import as_aware_utc, to_naive_utc, to_naive_utc_second
 from server.core.vectors.index.domain import PURGE_DUE_BY
@@ -192,9 +193,11 @@ async def _tombstone(head: MemoryRow, trace: str, *, keep_runs: bool = False) ->
         head, version=version, trace=trace, refuse_value=False, exact=True
     )
     try:
-        await handlers._retire_derived(
-            head, version=version, op="decision.cascade", keep_runs=keep_runs
-        )
+        # A head that holds a procedure loses its run ledger with it, unless `keep_runs`.
+        with governance_journal.not_journalled("decision.cascade"):
+            await handlers._retire_derived(
+                head, version=version, op="decision.cascade", keep_runs=keep_runs
+            )
     finally:
         await webhooks.announce([("memory.tombstoned", memory_change(head, version))])
     return version

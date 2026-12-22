@@ -1,0 +1,357 @@
+/**
+ * Add a live source, edit one (a re-add that sends only what changed) or rotate its
+ * credential. The server runs the source's checklist inside the call, up to 60 s, and
+ * registers nothing when an item fails: the dialog then lists the items, the server's
+ * sentences as they are, and keeps every field but the credential. The credential lives in
+ * this dialog's state alone and is cleared as it is sent; it never reaches the address,
+ * storage or an error line.
+ */
+import { useId, useState } from "react";
+import { Button } from "@clickhouse/click-ui/Button";
+import { Checkbox } from "@clickhouse/click-ui/Checkbox";
+import { PasswordField } from "@clickhouse/click-ui/PasswordField";
+import { TextAreaField } from "@clickhouse/click-ui/TextAreaField";
+import { TextField } from "@clickhouse/click-ui/TextField";
+import { addLiveSource, rotateLiveSource, type LiveCheckItem, type LiveSourceRow } from "../../api/live";
+import { Alert } from "../../components/ui/Alert";
+import { BusyButton } from "../../components/ui/BusyButton";
+import { fieldError } from "../../components/ui/fieldError";
+import { Modal, ModalFooter } from "../../components/ui/Modal";
+import { Summary } from "../../components/ui/Summary";
+import { refusalLine } from "../../lib/errorWords";
+import { useMounted } from "../../lib/hooks";
+import {
+  AD_HOC_OFF,
+  addBody,
+  ATTEST_LABEL,
+  ATTEST_LINE,
+  ATTEST_ONLY_LABEL,
+  changedFields,
+  CHECKING,
+  emptyForm,
+  ENGINE_DEFAULTS,
+  formOf,
+  formProblems,
+  KEEP_CREDENTIAL,
+  LIMIT_DEFAULTS,
+  LIMIT_FIELDS,
+  LIMIT_LABELS,
+  MAY_HAVE_FINISHED,
+  NOTHING_REGISTERED,
+  OLD_CREDENTIAL_KEPT,
+  refusalChecks,
+  refusalReason,
+  ROTATE_LOGIN_LINE,
+  unanswered,
+  VALUE_COLUMNS_LINE,
+  type LiveSourceForm,
+} from "../../lib/liveSources";
+import { CheckItems } from "../../views/live/LiveParts";
+
+type Ns = { org: string; namespace: string };
+
+export interface LiveSourceDialogProps {
+  id: Ns;
+  mode: "add" | "edit" | "rotate";
+  /** The source an edit or a rotate changes. */
+  row?: LiveSourceRow;
+  /** Reads the list again; answers its rows, or null when the read failed. */
+  reload: () => Promise<LiveSourceRow[] | null>;
+  onClose: () => void;
+  /** The source was registered or changed: the tab reads the list and opens it. */
+  onSaved: (name: string) => void;
+}
+
+const TITLES = { add: "Add live source", edit: "Edit live source", rotate: "Rotate credential" } as const;
+const SUBMIT = { add: "Add", edit: "Save", rotate: "Rotate" } as const;
+
+export function LiveSourceDialog({ id, mode, row, reload, onClose, onSaved }: LiveSourceDialogProps) {
+  const ids = useId();
+  const mounted = useMounted();
+  const [form, setForm] = useState<LiveSourceForm>(() => (row && mode === "edit" ? formOf(row) : emptyForm()));
+  // Rotate's own two fields.
+  const [login, setLogin] = useState(row?.login ?? "");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [checks, setChecks] = useState<LiveCheckItem[] | null>(null);
+  const [credentialError, setCredentialError] = useState<string | null>(null);
+  const [shown, setShown] = useState(false);
+  const set = <K extends keyof LiveSourceForm>(key: K, value: LiveSourceForm[K]) =>
+    setForm((f) => ({ ...f, [key]: value }));
+  const setObject = (i: number, patch: Partial<LiveSourceForm["objects"][number]>) =>
+    setForm((f) => ({ ...f, objects: f.objects.map((o, j) => (j === i ? { ...o, ...patch } : o)) }));
+
+  const problems = formProblems(form);
+  const hasProblem =
+    mode !== "rotate" &&
+    (!!problems.port || problems.objects.some((p) => p !== null) || !!problems.valueColumns || !!problems.filters);
+  const changes = mode === "edit" && row ? changedFields(row, form) : null;
+  const unchanged = changes !== null && Object.keys(changes).length === 0;
+  const defaults = ENGINE_DEFAULTS[form.engine] ?? {};
+  const name = row?.name ?? form.name.trim();
+  const offWhy = row?.ad_hoc_sql_off ? AD_HOC_OFF[row.ad_hoc_sql_off] : null;
+
+  const send = () => {
+    const credential = form.credential;
+    if (mode === "rotate" && row) {
+      const typed = login.trim();
+      return rotateLiveSource({
+        ...id,
+        name: row.name,
+        credential,
+        ...(typed !== (row.login ?? "") ? { login: typed } : {}),
+      });
+    }
+    if (mode === "edit" && row) return addLiveSource({ ...id, name: row.name, ...changedFields(row, form) });
+    return addLiveSource({ ...id, ...addBody(form) });
+  };
+
+  const submit = async () => {
+    if (busy) return;
+    if (hasProblem) {
+      setShown(true);
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    setChecks(null);
+    setCredentialError(null);
+    const before = row ? { generation: row.generation, checked_at: row.checked_at } : null;
+    const call = send();
+    // Sent: the credential leaves the dialog's state at once.
+    set("credential", "");
+    try {
+      const answer = await call;
+      if (mounted.current) onSaved(answer.name);
+    } catch (e) {
+      if (!mounted.current) return;
+      if (unanswered(e)) {
+        // The server may have finished: the list read again says whether it did.
+        const now = (await reload())?.find((r) => r.name === name);
+        if (!mounted.current) return;
+        const moved = before
+          ? !!now && (now.generation !== before.generation || now.checked_at !== before.checked_at)
+          : !!now;
+        setError(moved ? MAY_HAVE_FINISHED : refusalLine(e));
+      } else if (refusalReason(e) === "checklist") {
+        setChecks(refusalChecks(e) ?? []);
+        setError(mode === "rotate" ? OLD_CREDENTIAL_KEPT : NOTHING_REGISTERED);
+      } else if (refusalReason(e) === "credential_required") {
+        setCredentialError(refusalLine(e));
+      } else {
+        setError(refusalLine(e));
+      }
+    } finally {
+      if (mounted.current) setBusy(false);
+    }
+  };
+
+  const credentialField = (
+    <div>
+      <PasswordField
+        id={`${ids}-credential`}
+        label="Credential"
+        value={form.credential}
+        onChange={(v) => set("credential", v)}
+        autoComplete="new-password"
+        {...fieldError(`${ids}-credential-error`, credentialError)}
+      />
+      {mode === "edit" && <p className="m-0 mt-1 text-xs text-text-muted">{KEEP_CREDENTIAL}</p>}
+    </div>
+  );
+
+  return (
+    <Modal
+      open
+      onOpenChange={(open) => !open && !busy && onClose()}
+      title={TITLES[mode]}
+      description={mode === "add" ? undefined : name}
+      className="w-full max-w-[640px]"
+    >
+      <form
+        aria-label={TITLES[mode]}
+        onSubmit={(e) => {
+          e.preventDefault();
+          void submit();
+        }}
+      >
+        <div className="space-y-4">
+          {mode === "rotate" ? (
+            <>
+              {credentialField}
+              <div>
+                <TextField id={`${ids}-login`} label="Login" value={login} onChange={setLogin} />
+                <p className="m-0 mt-1 text-xs text-text-muted">{ROTATE_LOGIN_LINE}</p>
+              </div>
+            </>
+          ) : (
+            <>
+              <div className="grid gap-3 sm:grid-cols-2">
+                {mode === "add" && (
+                  <TextField
+                    id={`${ids}-name`}
+                    label="Name"
+                    value={form.name}
+                    onChange={(v) => set("name", v)}
+                    required
+                  />
+                )}
+                <TextField id={`${ids}-host`} label="Host" value={form.host} onChange={(v) => set("host", v)} />
+                <TextField
+                  id={`${ids}-port`}
+                  label="Port"
+                  value={form.port}
+                  onChange={(v) => set("port", v)}
+                  placeholder={defaults.port != null ? String(defaults.port) : undefined}
+                  inputMode="numeric"
+                  {...fieldError(`${ids}-port-error`, shown ? problems.port : null)}
+                />
+                <TextField
+                  id={`${ids}-database`}
+                  label="Database"
+                  value={form.database}
+                  onChange={(v) => set("database", v)}
+                  placeholder={defaults.database}
+                />
+                <TextField id={`${ids}-login`} label="Login" value={form.login} onChange={(v) => set("login", v)} />
+                {credentialField}
+              </div>
+              <Checkbox label="Use TLS" checked={form.secure} onCheckedChange={(v) => set("secure", v === true)} />
+              <fieldset className="m-0 space-y-2 border-0 p-0">
+                <legend className="text-sm font-medium">Tables</legend>
+                <p className="m-0 text-xs text-text-muted">{ATTEST_LINE}</p>
+                {form.objects.map((o, i) => (
+                  <div key={i} className="flex flex-wrap items-end gap-3">
+                    <div className="min-w-[14rem] flex-1">
+                      <TextField
+                        id={`${ids}-object-${i}`}
+                        label={o.attestOnly ? ATTEST_ONLY_LABEL : `Table ${i + 1}`}
+                        placeholder="db.table"
+                        value={o.table}
+                        onChange={(v) => setObject(i, { table: v })}
+                        {...fieldError(`${ids}-object-${i}-error`, shown ? problems.objects[i] : null)}
+                      />
+                    </div>
+                    {!o.attestOnly && (
+                      <Checkbox
+                        label={ATTEST_LABEL}
+                        checked={o.attested}
+                        onCheckedChange={(v) => setObject(i, { attested: v === true })}
+                      />
+                    )}
+                    <Button
+                      type="secondary"
+                      htmlType="button"
+                      aria-label={`Remove ${o.table.trim() || `table ${i + 1}`}`}
+                      onClick={() => setForm((f) => ({ ...f, objects: f.objects.filter((_, j) => j !== i) }))}
+                    >
+                      Remove
+                    </Button>
+                  </div>
+                ))}
+                <div className="flex flex-wrap gap-2">
+                  <Button
+                    type="secondary"
+                    htmlType="button"
+                    onClick={() =>
+                      setForm((f) => ({
+                        ...f,
+                        objects: [...f.objects, { table: "", attested: false, attestOnly: false }],
+                      }))
+                    }
+                  >
+                    Add table
+                  </Button>
+                  <Button
+                    type="secondary"
+                    htmlType="button"
+                    onClick={() =>
+                      setForm((f) => ({
+                        ...f,
+                        objects: [...f.objects, { table: "", attested: true, attestOnly: true }],
+                      }))
+                    }
+                  >
+                    Add a physical table under a view
+                  </Button>
+                </div>
+              </fieldset>
+              <details className="rounded-lg border border-border">
+                <Summary className="px-3 py-2.5 text-sm">Advanced</Summary>
+                <div className="space-y-3 px-3 pb-3">
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    {LIMIT_FIELDS.map((f) => (
+                      <TextField
+                        key={f}
+                        id={`${ids}-limit-${f}`}
+                        label={LIMIT_LABELS[f]}
+                        value={form.limits[f]}
+                        placeholder={String(LIMIT_DEFAULTS[f])}
+                        inputMode="decimal"
+                        onChange={(v) => set("limits", { ...form.limits, [f]: v })}
+                      />
+                    ))}
+                  </div>
+                  <TextAreaField
+                    id={`${ids}-replicas`}
+                    label="Replica hosts (one per line)"
+                    value={form.replicaHosts}
+                    onChange={(v) => set("replicaHosts", v)}
+                    rows={2}
+                  />
+                  <TextAreaField
+                    id={`${ids}-filters`}
+                    label="Required filters (one db.table: column per line)"
+                    value={form.requiredFilters}
+                    onChange={(v) => set("requiredFilters", v)}
+                    rows={2}
+                    {...fieldError(`${ids}-filters-error`, shown ? problems.filters : null)}
+                  />
+                  <div>
+                    <TextAreaField
+                      id={`${ids}-values`}
+                      label="Value columns (one db.table.column per line)"
+                      value={form.valueColumns}
+                      onChange={(v) => set("valueColumns", v)}
+                      rows={2}
+                      {...fieldError(`${ids}-values-error`, shown ? problems.valueColumns : null)}
+                    />
+                    <p className="m-0 mt-1 text-xs text-text-muted">{VALUE_COLUMNS_LINE}</p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Checkbox
+                      label="Ad hoc SQL"
+                      checked={form.adHocSql}
+                      disabled={offWhy !== null}
+                      onCheckedChange={(v) => set("adHocSql", v === true)}
+                    />
+                    {offWhy && <span className="text-xs text-text-muted">{offWhy}</span>}
+                  </div>
+                </div>
+              </details>
+            </>
+          )}
+          {/* Mounted before it has text, so the line is announced. */}
+          <div role="status" className="text-sm text-text-muted">
+            {busy ? CHECKING : ""}
+          </div>
+          {error && <Alert role="alert" state="danger" text={error} />}
+          {checks && checks.length > 0 && <CheckItems checks={checks} />}
+        </div>
+        <ModalFooter>
+          <Button type="secondary" htmlType="button" disabled={busy} onClick={onClose}>
+            Cancel
+          </Button>
+          <BusyButton
+            type="primary"
+            htmlType="submit"
+            busy={busy}
+            disabled={unchanged || (mode === "rotate" && !form.credential) || (mode === "add" && !form.name.trim())}
+          >
+            {SUBMIT[mode]}
+          </BusyButton>
+        </ModalFooter>
+      </form>
+    </Modal>
+  );
+}

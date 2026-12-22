@@ -986,8 +986,8 @@ rebuilds the ClickHouse table from the head without `github_token_enc` and excha
 in. It leaves out the rows of an org whose deletion has passed its Postgres batches,
 which that deletion would no longer delete. A Postgres restored to before the step passed
 copies from that mirror: a row the head lacks comes back with no token, and an active
-entry's key is logged so its token is entered again. Until the step has passed every
-statement on the head refuses, since it would find the registry empty.
+entry's key is logged so the entry is added again with its token. Until the step has passed
+every statement on the head refuses, since it would find the registry empty.
 
 Every process keeps a snapshot of the registry, its fetch tokens unsealed, and reads it
 again every `code_repos_refresh_seconds` and after each of its own writes. Under the

@@ -2,14 +2,16 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Final
 
-from loom_chat_app.adapters.testing.memory import MemoryPlatform, MemoryPost, plain_payload
+from loom_chat_app.adapters.testing.memory import MemoryPlatform, MemoryPost, member, render
 
 if TYPE_CHECKING:
     from loom_chat_app.config import ChatAppConfig
 
-__all__ = ["MemoryPlatform", "MemoryPost", "factory", "plain_payload"]
+__all__ = ["REQUIRED_CREDENTIALS", "MemoryPlatform", "MemoryPost", "factory", "member", "render"]
+
+REQUIRED_CREDENTIALS: Final[tuple[str, ...]] = ()
 
 
 def factory(cfg: ChatAppConfig) -> MemoryPlatform:

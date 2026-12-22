@@ -140,6 +140,8 @@ class _World:
     reads: int = 0
     inactive: bool = False  # the namespace's directory row, as read under the lease
     directory_reads: int = 0
+    waits: list[float] = field(default_factory=list)  # each wait for a held lease
+    freed: asyncio.Event = field(default_factory=asyncio.Event)  # a held lease's holder ended
 
 
 @pytest.fixture
@@ -160,9 +162,14 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         return w.fleet
 
     @asynccontextmanager
-    async def cluster_lease(name: str, *, ttl_s: float, **_: Any) -> AsyncIterator[None]:
+    async def cluster_lease(
+        name: str, *, ttl_s: float, wait_s: float = 0.0, **_: Any
+    ) -> AsyncIterator[None]:
         if name in w.held:
-            raise leases.LeaseBusy(name)
+            if not wait_s:
+                raise leases.LeaseBusy(name)
+            w.waits.append(wait_s)
+            await w.freed.wait()  # its holder ends within the wait
         w.held.add(name)
         try:
             yield
@@ -344,6 +351,28 @@ async def test_a_held_lease_returns_with_nothing_read(world: _World) -> None:
     world.held.add(catalog_section.index_lease(ORG, NS))
     assert not await _refresh()
     assert world.reads == 0 and world.ch.calls == []
+
+
+async def test_changes_while_a_refresh_waits_cost_one_more_refresh(world: _World) -> None:
+    """Fails when each change of a burst starts a refresh of its own, each waiting for the
+    lease and then reading every card again, or when a change that came while the
+    refresh waited is lost."""
+    lease = catalog_section.index_lease(ORG, NS)
+    world.held.add(lease)
+    for _ in range(5):
+        catalog_section.start_refresh(ORG, NS)
+    for _ in range(5):
+        await asyncio.sleep(0)
+    assert world.waits == [catalog_section.INDEX_LEASE_TTL_S]  # one refresh waits
+    world.lines = [*world.lines, _line("runbooks")]
+    world.held.discard(lease)
+    world.freed.set()
+    assert await background.drain_task_sets(timeout_s=5)
+    assert world.reads == 2
+    assert sorted(r["card_key"] for r in world.ch.rows()) == ["chat", "handbook", "runbooks"]
+    catalog_section.start_refresh(ORG, NS)  # a change after it ended starts another
+    assert await background.drain_task_sets(timeout_s=5)
+    assert world.reads == 3
 
 
 async def test_nothing_is_read_until_the_fleet_runs_the_migration(world: _World) -> None:

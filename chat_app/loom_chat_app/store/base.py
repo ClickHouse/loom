@@ -120,6 +120,9 @@ class Store(Protocol):
 
     async def turn(self, turn_id: str) -> Turn | None: ...
 
+    async def set_request_id(self, turn_id: str, request_id: str) -> str:
+        """Give the turn `request_id` unless it has one; the id the turn holds."""
+
     async def renew(self, turn_ids: Sequence[str], holder: str, ttl_s: int) -> set[str]:
         """Extend the leases this holder still has; the ids renewed."""
 

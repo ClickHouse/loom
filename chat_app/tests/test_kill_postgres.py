@@ -93,7 +93,7 @@ async def test_a_killed_replicas_turns_are_answered_once(
             key,
             key,
             f"member-{i}",
-            "mention",
+            "direct",
             T0 + timedelta(seconds=i),
         )
         assert await backend.store.put(new)

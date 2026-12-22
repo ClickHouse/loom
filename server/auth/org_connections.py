@@ -304,10 +304,11 @@ async def write(
         enabled,
     )
     try:
-        if connection_id:
-            row = await pg.fetchrow(_UPDATE, org, connection_id, *args)
-        else:
-            row = await pg.fetchrow(_INSERT, org, str(uuid.uuid4()), *args)
+        async with pg.transaction() as conn:
+            if connection_id:
+                row = await conn.fetchrow(_UPDATE, org, connection_id, *args)
+            else:
+                row = await conn.fetchrow(_INSERT, org, str(uuid.uuid4()), *args)
     except pg.PostgresRefusedError as e:
         if e.constraint == "org_oidc_connections_admin_group":
             raise NoAdminGroup from None
@@ -325,7 +326,7 @@ async def delete(org: str, connection_id: str) -> bool:
     if not _is_id(connection_id):
         return False
     try:
-        done = await pg.execute(_DELETE, org, connection_id)
+        done = await pg.execute_in_transaction(_DELETE, org, connection_id)
     finally:
         note_change(org)
     return done.endswith(" 1")

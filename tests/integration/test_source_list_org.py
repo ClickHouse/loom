@@ -4,9 +4,10 @@ this process on a server that requires a token: an org admin's pages over two na
 (namespace, name) order; a restricted namespace listed only to an org admin its gate admits
 (a claim naming it and a grant on it), with a rate to its admin alone, and a mirror's
 sources never; a cursor read back for another org or the other table refused; a namespace
-admin refused and a platform admin listed; a live leg out of the caller's scope left out;
-and a registration whose breaker three failing `live.query` calls opened in this process,
-listed open with its outcomes by another server process on the same stores."""
+admin refused and a platform admin listed; a standing registration's live leg out of the
+caller's scope left out; and a registration whose breaker three failing `live.query` calls
+opened in this process, listed open with its outcomes by another server process on the
+same stores."""
 
 from __future__ import annotations
 
@@ -274,12 +275,28 @@ async def test_a_live_leg_out_of_the_scope_is_not_listed(
 ) -> None:
     """The live page keeps the leg states whose namespace the caller's scope admits: a leg
     in an open namespace is listed with its outcome, one in the restricted namespace the
-    token holds no grant on is not."""
+    token holds no grant on is not. Both legs' registrations stand, so the scope alone
+    leaves the restricted one out."""
     w = await _world(ch_client)
     org = w["org"]
 
     def leg(ns: str, name: str) -> list[Any]:
-        who = {"source_id": str(uuid.uuid4()), "source_name": name, "engine": "clickhouse"}
+        """A registration of `name` in `ns` and the audit row of one leg it ran."""
+        source_id = str(uuid.uuid4())
+        ch_client.insert(
+            "loom.live_sources",
+            [[org, w[ns], name, 1, source_id, "clickhouse", "service"]],
+            column_names=[
+                "org",
+                "namespace",
+                "source_name",
+                "version",
+                "source_id",
+                "engine",
+                "credential_mode",
+            ],
+        )
+        who = {"source_id": source_id, "source_name": name, "engine": "clickhouse"}
         subject = json.dumps({**who, "state": "searched", "reason": ""})
         return ["live.leg", org, w[ns], "sa:reader", subject, "req-live"]
 

@@ -402,7 +402,13 @@ def _take_tokens(
         # `add_secret_options` asks its command to declare the op.
         op: str = args.tokens_op
         fields = [*(f.field for f in cli_fields.forms(op)), *cli_fields.ANY_OP_KEYS]
-        if refused := cli_secrets.leftover_refusal(args.command, op, extra, secret, fields):
+        # The op's help reads no org: the server options alone.
+        listing = cli_output.printed_command(
+            ["loom", "call", op, "--help"], cli_output.server_words(args)
+        )
+        if refused := cli_secrets.leftover_refusal(
+            args.command, op, extra, secret, fields, listing
+        ):
             parser.exit(2, refused + "\n")
     takes = args.cmd == "call" or tokens_op is not None
     if extra and (not takes or any(x.startswith("-") for x in extra)):

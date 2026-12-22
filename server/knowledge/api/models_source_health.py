@@ -12,6 +12,11 @@ from pydantic import BaseModel, Field
 
 from server.core.read_envelope import Envelope, NextCall, SourceState
 from server.knowledge.api.models_catalog import KnowledgeSourceRate
+from server.knowledge.api.models_sources import (
+    DependencyHoldOut,
+    FailedCountsOut,
+    KnowledgeSourceDisabled,
+)
 
 # The most rows one page holds.
 LIST_ORG_PAGE_MAX = 200  # not a setting: a wire bound clients validate against
@@ -57,6 +62,27 @@ class OrgSourceRow(BaseModel):
     rate: KnowledgeSourceRate | None = None
     # Whether the caller administers the row's namespace.
     can_retry: bool = False
+    failed_counts: FailedCountsOut | None = Field(
+        default=None,
+        description="The source's failed items by class, as knowledge.source.list shows "
+        "them; null for a source a worker syncs, a mirrored source, and before a turn "
+        "that read its waits.",
+    )
+    status: str = Field(
+        "",
+        description="The last turn's sync status, as knowledge.source.list shows it: ok, "
+        "failed, rate_limited, upstream_disabled and the others; empty before any turn.",
+    )
+    disabled: KnowledgeSourceDisabled | None = Field(
+        None,
+        description="With status upstream_disabled: the reason, the admin action and when "
+        "it was recorded.",
+    )
+    dependency_hold: DependencyHoldOut | None = Field(
+        None,
+        description="With status dependency_hold: the dependency the sync waits for, as "
+        "knowledge.source.list shows it.",
+    )
 
 
 class OrgLiveRow(BaseModel):

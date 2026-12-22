@@ -23,7 +23,8 @@ from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
 from loom_extractor import service
-from server.knowledge.app import extractors
+from server.knowledge.app import dependency_checks, dependency_holds, extractors
+from server.knowledge.domain import failures
 from server.knowledge.domain.extract import (
     InvalidArtifact,
     format_of,
@@ -155,9 +156,116 @@ async def test_a_format_its_service_does_not_declare_is_unavailable(
 async def test_a_service_that_refuses_the_token_is_unavailable(
     hosts: _Hosts, settings_override: Any
 ) -> None:
+    """A refused token is the deployment's configuration, not an outage: no background
+    pass holds on it, and the check that confirms an outage counts the service as up."""
     settings_override(document_extractor_token="w" * 24)
-    with pytest.raises(extractors.ExtractorUnavailable, match="401"):
+    with pytest.raises(extractors.ExtractorRefused, match="401") as e:
         await extractors.extract(b"# a", name="a.md")
+    assert failures.dependency_of(e.value) is None
+    assert await extractors.answers({"http://ref"}, timeout_s=5) == {"http://ref": True}
+
+
+async def test_a_served_extraction_ends_its_service_s_hold_whoever_asked(
+    hosts: _Hosts,
+) -> None:
+    """A sync's extraction, an ingest's or a transcription: the service answered."""
+    reference = hosts.apps.pop("ref")
+    assert await dependency_checks.services_down({"http://ref"}) == {"http://ref"}
+    held = dependency_holds.hold_service("http://ref")
+    assert dependency_holds.service_held("http://ref") == held
+    hosts.apps["ref"] = reference
+    await extractors.extract(b"# a", name="a.md")
+    assert dependency_holds.service_held("http://ref") is None
+    assert dependency_holds.recovered_since(None) == {"extractor"}
+
+
+@pytest.mark.parametrize(
+    ("status", "body", "raised"),
+    [
+        (422, {"error": {"code": "corrupt", "message": "unreadable"}}, extractors.ExtractionFailed),
+        (
+            422,
+            {"error": {"code": "format_unavailable", "message": "no pdf"}},
+            extractors.FormatUnavailable,
+        ),
+        (429, {}, extractors.ExtractorBusy),
+        (401, {}, extractors.ExtractorRefused),
+    ],
+)
+async def test_any_answer_of_the_service_ends_the_release_of_its_hold(
+    hosts: _Hosts,
+    monkeypatch: pytest.MonkeyPatch,
+    status: int,
+    body: dict[str, Any],
+    raised: type[Exception],
+) -> None:
+    """Once a hold ran out, a refusal of the source, a busy answer or a refused credential
+    shows the service serving as an extraction does: the next call is no probe."""
+    hosts.apps["ref"] = _stub(lambda r: JSONResponse(body, status_code=status), ["markdown"])
+    await extractors.capabilities("http://ref")  # read before the hold
+    ended = dependency_holds.hold_service("http://ref").until
+    monkeypatch.setattr(dependency_holds, "utc_now", lambda: ended)
+    assert dependency_holds.service_released("http://ref")
+    with pytest.raises(raised):
+        await extractors.extract(b"# a", name="a.md")
+    assert not dependency_holds.service_released("http://ref")
+
+
+async def test_an_answer_of_a_proxy_on_the_way_does_not_end_the_release(
+    hosts: _Hosts, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A 5xx or a timeout on the way is no answer of the service: the run's failure asks
+    the outage check, which holds it again with its backoff doubled."""
+    hosts.apps["ref"] = _stub(lambda r: Response(status_code=503), ["markdown"])
+    await extractors.capabilities("http://ref")
+    ended = dependency_holds.hold_service("http://ref").until
+    monkeypatch.setattr(dependency_holds, "utc_now", lambda: ended)
+    with pytest.raises(extractors.ExtractorUnavailable):
+        await extractors.extract(b"# a", name="a.md")
+    assert dependency_holds.service_released("http://ref")
+
+
+async def test_a_capabilities_read_that_answers_ends_the_release(
+    hosts: _Hosts, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A transcription's run reads its route's capabilities before its call: their answer
+    shows the service back, so the route's other jobs run beside that call."""
+    ended = dependency_holds.hold_service("http://ref").until
+    monkeypatch.setattr(dependency_holds, "utc_now", lambda: ended)
+    await extractors.capabilities("http://ref")
+    assert not dependency_holds.service_released("http://ref")
+    assert dependency_holds.service_held("http://ref") is None
+
+
+async def test_an_extraction_says_whether_its_call_reached_the_service(
+    hosts: _Hosts, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A hold keeps the attempt of a call that reached its service, which may be what
+    knocked it out: a call that could not connect never did, one whose body the service
+    read before the connection dropped did, and so did one it answered."""
+    await extractors.capabilities("http://ref")  # read while it answered
+    hosts.apps.pop("ref")
+    with pytest.raises(extractors.ExtractorUnavailable) as unsent:
+        await extractors.extract(b"# a", name="a.md")
+    assert (unsent.value.url, unsent.value.sent) == ("http://ref", False)
+
+    class Drops(httpx.AsyncBaseTransport):
+        async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+            await request.aread()
+            raise httpx.RemoteProtocolError("the server disconnected", request=request)
+
+    monkeypatch.setattr(extractors, "transport", Drops())
+    with pytest.raises(extractors.ExtractorUnavailable) as dropped:
+        await extractors.extract(b"# a", name="a.md")
+    assert dropped.value.sent
+
+    def failing(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(503)
+
+    monkeypatch.setattr(extractors, "transport", httpx.MockTransport(failing))
+    with pytest.raises(extractors.ExtractorUnavailable) as answered:
+        await extractors.extract(b"# a", name="a.md")
+    assert answered.value.sent and "503" in str(answered.value)
 
 
 async def test_a_refused_source_keeps_the_extractors_code(hosts: _Hosts) -> None:
@@ -236,6 +344,8 @@ async def test_a_stub_services_answers_map_to_typed_errors(
         await extractors.extract(b"%PDF-1.7", name="a.pdf")
     if code is not None:
         assert e.value.code == code
+    else:  # the service answered the call: it was sent, and names its service
+        assert (e.value.url, e.value.sent) == ("http://stub", True)
 
 
 def _artifact(**changes: Any) -> dict[str, Any]:
@@ -616,6 +726,23 @@ def test_a_route_key_that_names_no_format_is_refused_at_load(key: str) -> None:
         Settings(document_extractors_json=json.dumps({key: "http://x"}))
 
 
+@pytest.mark.parametrize(
+    ("key", "routed"),
+    [
+        ("text/csv\u00a0", "text/csv"),
+        ("\ntext/csv", "text/csv"),
+        ("TEXT/MAR\u212aDOWN", "text/markdown"),
+    ],
+)
+def test_a_route_key_an_earlier_build_loaded_still_loads(key: str, routed: str) -> None:
+    """A key an earlier build accepted, with whitespace past spaces and tabs around it or
+    a capital beyond ASCII in it, still loads and routes its media type."""
+    from server.settings import Settings
+
+    loaded = Settings(document_extractors_json=json.dumps({key: "http://x"}))
+    assert loaded.document_extractor_routes() == {routed: "http://x"}
+
+
 def test_two_spellings_of_one_media_type_route_are_refused_at_load() -> None:
     from server.settings import Settings
 
@@ -736,27 +863,30 @@ async def test_a_compressed_answer_is_unavailable_and_never_inflated(
     hosts: _Hosts, settings_override: Any, status: int, path: str
 ) -> None:
     """A compressing proxy in front of the service: out of contract, so retried
-    later, and no source refused for it."""
+    later, and no source refused for it. Drawn by an extraction whose body went out,
+    the failure says its call reached the service; drawn by the capabilities read, not."""
     import gzip
 
     bomb = gzip.compress(b" " * 10_000_000)
     seen: list[str] = []
 
-    def gzipped(request: Request) -> Response:
+    async def gzipped(request: Request) -> Response:
         seen.append(request.headers.get("accept-encoding", ""))
+        await request.body()  # as a service reads the original before it answers
         return Response(bomb, status_code=status, headers={"Content-Encoding": "gzip"})
 
     async def capabilities(request: Request) -> Response:
-        return gzipped(request)
+        return await gzipped(request)
 
     app = _stub(gzipped)
     if path == "/v1/capabilities":
         app = Starlette(routes=[Route("/v1/capabilities", capabilities)])
     hosts.apps["stub"] = app
     settings_override(document_extractors_json='{"pdf": "http://stub"}')
-    with pytest.raises(extractors.ExtractorUnavailable, match="'gzip' encoding"):
+    with pytest.raises(extractors.ExtractorUnavailable, match="'gzip' encoding") as e:
         await extractors.extract(b"%PDF-1.7", name="a.pdf")
     assert seen and set(seen) == {"identity"}
+    assert e.value.sent is (path == "/v1/extract")
 
 
 # ---- audio and video: a transcriber's route, its declarations and a streamed call ----

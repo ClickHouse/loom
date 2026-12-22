@@ -30,6 +30,12 @@ Key rotation and LLM-only changes can activate without rebuilding vectors.
 Changing an embedding provider, endpoint, model or dimensions creates a queued
 transition. It must not activate against vectors from the previous space.
 
+During a rolling upgrade, wait until every replica runs a build that clears
+`knowledge_catalog_index` before changing or resetting the embedder in **Models & keys**.
+A different replica can take each step. A replica that omits the catalogue can
+refuse the snapshot or publish while leaving vectors from the previous endpoint.
+Let a pending change finish before rolling back any replica.
+
 The runtime closes its local model-work admission gate when it observes an
 unfinished transition, including a failed transition. Existing admitted work can
 finish; new data-plane requests receive a retryable maintenance response, and
@@ -188,12 +194,12 @@ identities, not a current lifecycle participant whose context was lost.
 
 ## Rebuild staging
 
-The rebuild inventory accounts for all known live vector columns. History vectors
-are preserved; caches and derived code prefixes have separate actions. The index
-table `chunk_vectors` has the `derive_index` action: its rows are copies of `chunks`
-vectors under a vector index of one width, so it gets no staging copy and no prepared
-table, and [publication](#publication-primitives) empties it. Unknown
-vector surfaces fail the preflight instead of being silently omitted.
+The rebuild inventory accounts for each live vector column. It preserves history
+vectors and treats caches and derived code prefixes separately. The `derive_index`
+tables `chunk_vectors` and `memory_vectors` hold copies under fixed-width indexes.
+The `refresh_catalog` table `knowledge_catalog_index` holds lines and vectors
+derived from catalogue cards. [Publication](#publication-primitives) empties all
+three without making staging copies. An unknown vector column fails preflight.
 
 The implemented staging primitives require an exclusive coordinator lease and
 drained writers:
@@ -337,16 +343,18 @@ way is not compared: its views follow the renamed backups, and the rebind's
 identity check guards the resume.
 
 After the last replacement table is live and before the views are re-created,
-publication resets the `derive_index` surface
-(`server/insights/store/provider_index.py`). `chunk_vectors` is truncated when it holds
-rows; the statement carries `max_table_size_to_drop = 0`, so the server's table-size
-limit does not refuse it. Its index is dropped and declared again when the declared
-dimension or quantization differs from the active model's width
-([the index table](clickhouse.md#where-there-is-a-vector-index-and-why-not-elsewhere)),
-and ClickHouse then refuses every insert of another width. Each statement is decided by
-what the table holds and declares, so a publication repeated after a lost response
-truncates nothing twice and leaves a declared index alone; at most it sends a
-`DROP INDEX IF EXISTS` that finds no index. No worker writes the table, so it stays empty afterwards.
+publication clears the derived indexes (`server/insights/store/provider_index.py`).
+It truncates each nonempty table with `max_table_size_to_drop = 0` so the server's
+table-size limit allows it. For `chunk_vectors` and `memory_vectors` it declares
+the [vector index](clickhouse.md#where-there-is-a-vector-index-and-why-not-elsewhere)
+again if its dimension or quantization differs from the target. A repeated
+publication after a lost response leaves empty tables and matching indexes alone.
+
+A catalogue vector alone requires this step. An endpoint can change while the
+model name and width stay the same, in which case the catalogue refresh would
+reuse the stored vector. Clearing the refresh markers with the lines makes each
+namespace with sources due for refresh. Catalogue hits return as the governance
+worker embeds the cards again.
 
 These one-way renames leave a temporary gap at the live name. All readers and
 writers must remain drained until every table is published and verified. The

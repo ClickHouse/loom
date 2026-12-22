@@ -18,7 +18,7 @@ from typing import Any, Literal, NamedTuple, NotRequired, TypedDict, cast
 from pydantic import BaseModel, ConfigDict, Field
 
 from server.core import ch_params, governance_journal
-from server.core.ch import own_write_reads, plain_reads, sequential_reads
+from server.core.ch import decision_settings, own_write_reads, plain_reads, sequential_reads
 from server.core.errors import (
     BackendUnavailableError,
     HoldsUnreadableError,
@@ -895,6 +895,17 @@ class StoredCopy(NamedTuple):
     path_segments: str = ""
 
 
+# One page of the live documents of a namespace whose address starts with a prefix,
+# whoever wrote them, in address order past a bound: one range of the sort key.
+_UNDER = (
+    "FROM loom.documents FINAL "
+    "WHERE org = {org:String} AND namespace = {ns:String} "
+    "AND startsWith(source_uri, {prefix:String}) AND source_uri > {after:String} "
+    "AND superseded_at IS NULL "
+    "ORDER BY source_uri LIMIT {limit:UInt32}"
+)
+
+
 async def copies_under(
     org: str,
     namespace: str,
@@ -913,12 +924,7 @@ async def copies_under(
         "source_link AS link, "
         "JSONExtractString(metadata, 'repo_commit') AS commit, "
         "JSONExtractString(metadata, 'source_created_at') AS created, "
-        "JSONExtractString(metadata, 'repo_path_segments') AS path_segments "
-        "FROM loom.documents FINAL "
-        "WHERE org = {org:String} AND namespace = {ns:String} "
-        "AND startsWith(source_uri, {prefix:String}) AND source_uri > {after:String} "
-        "AND superseded_at IS NULL "
-        "ORDER BY source_uri LIMIT {limit:UInt32}",
+        "JSONExtractString(metadata, 'repo_path_segments') AS path_segments " + _UNDER,
         params={"org": org, "ns": namespace, "prefix": prefix, "after": after, "limit": limit},
     )
     return [
@@ -930,6 +936,53 @@ async def copies_under(
             commit=str(r.get("commit") or ""),
             created=str(r.get("created") or ""),
             path_segments=str(r.get("path_segments") or ""),
+        )
+        for r in rows
+    ]
+
+
+class StoredFields(NamedTuple):
+    """What a writer that rebuilds whole documents compares of one live document under
+    an address prefix, besides its text: its address, who wrote it, the title,
+    description, tags and `metadata` a write sets, and its live revision, which a
+    retirement names so that it deletes nothing another write stored since the read."""
+
+    source_uri: str
+    actor: str
+    title: str
+    description: str
+    tags: tuple[str, ...]
+    metadata: str
+    revision: int = 0
+
+
+async def fields_under(
+    org: str,
+    namespace: str,
+    prefix: str,
+    after: str,
+    limit: int,
+    *,
+    ch: _CHClient | None = None,
+) -> list[StoredFields]:
+    """One page of the live documents under `prefix`, as `copies_under` pages them, each
+    with the fields a write sets beside its text rather than the keys of its `metadata`:
+    no document text is read. A decision statement: the page decides which documents a
+    writer that rebuilds them retires."""
+    rows = await (ch or _default_client()).query_all(
+        "SELECT source_uri, actor, title, description, tags, metadata, revision " + _UNDER,
+        params={"org": org, "ns": namespace, "prefix": prefix, "after": after, "limit": limit},
+        settings=decision_settings(),
+    )
+    return [
+        StoredFields(
+            source_uri=str(r["source_uri"]),
+            actor=str(r.get("actor") or ""),
+            title=str(r.get("title") or ""),
+            description=str(r.get("description") or ""),
+            tags=tuple(str(t) for t in r.get("tags") or ()),
+            metadata=str(r.get("metadata") or ""),
+            revision=int(r.get("revision") or 0),
         )
         for r in rows
     ]
