@@ -23,8 +23,9 @@ from typing import Any
 
 import pytest
 
-from server.core import pg
+from server.core import content_keys, pg
 from server.core.hashing import sha256_value
+from server.memory.domain.sealed_memory import seal_row
 from server.memory.store import pg_memory
 from tests.integration._indexed_repo import Repo, index_commit, registry_snapshot
 from tests.integration._pg_database import own_database
@@ -135,8 +136,9 @@ async def _commit(
     committed_at: datetime | None = None,
 ) -> int:
     """A `repo:`-tagged write as a commit stores it: the namespace's next seq, its journal
-    row and its head, and the delivery it owes ClickHouse, parked when `parked`; as its
-    publication, when `published`, its `loom.memory` row. Returns its seq."""
+    row and its head, sealed under the memory's content key, and the delivery it owes
+    ClickHouse, parked when `parked`; as its publication, when `published`, its
+    `loom.memory` row. Returns its seq."""
     from server.code.domain.index.remote import repo_tag
 
     when = committed_at or datetime.now(UTC)
@@ -148,7 +150,9 @@ async def _commit(
         "updated_at": when.replace(tzinfo=None, microsecond=0),
     }  # fmt: skip
     payload = pg_memory.sparse_row(pg_memory.encode_row(row))
+    ref = (world.org, ns, uuid.UUID(memory_id))
     async with world.pool.acquire() as conn, conn.transaction():
+        payload = seal_row(payload, (await content_keys.keys_for(conn, [ref]))[ref])
         seq = await conn.fetchval(
             "INSERT INTO loom.scope_generations (org, scope, generation) VALUES ($1, $2, 1) "
             "ON CONFLICT (org, scope) DO UPDATE "

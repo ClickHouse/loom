@@ -4,9 +4,9 @@ with them, scrubs every pending version of those heads out of its `shared.publis
 lists them for the ClickHouse steps; the user's jobs fence cancels a pending version of a
 key that moved on to another user; the residue census counts heads by namespace and by
 user; a user page takes a summary its memories fed with the summary's shared copies; a
-redaction scrubs the head holding the redacted version's copy, a sealed one too, and queues
-a job of every head the key's entry names, and its scrub of the memory empties a pending
-copy (server/memory/store/pg_shared.py, server/erasure/store/steps_pg.py)."""
+redaction scrubs the head holding the redacted version's copy, storing it sealed, and
+queues a job of every head the key's entry names, and its scrub of the memory empties a
+pending copy (server/memory/store/pg_shared.py, server/erasure/store/steps_pg.py)."""
 
 from __future__ import annotations
 
@@ -23,15 +23,18 @@ from server.core import jobs, pg
 from server.core.seal import SEALED
 from server.erasure.store import mutations, pg_ledger, steps_pg
 from server.memory.domain.redaction_lineage import REDACTED_VALUE
-from server.memory.domain.sealed_memory import seal_row
+from server.memory.domain.sealed_memory import VALUE_LEN, key_sql, open_row, seal_row
 from server.memory.store import pg_shared
 from server.memory.store.rows import SHARED_PERSISTED_COLS, version_over
 from server.settings import settings
 from tests.integration._pg_database import own_database
+from tests.integration._stored_memory import seal_as_boot
 
 pytestmark = pytest.mark.asyncio
 
 PROMOTED = datetime(2026, 1, 1)
+# Every head's content key: a promote seals each head under its own.
+KEY = b"k" * 32
 
 
 def _entry(user: str, key: str = "k", ns: str = "n") -> str:
@@ -82,21 +85,18 @@ async def _head(
     sources: Mapping[str, UUID | None],
     *,
     sha: str = "sha",
-    content_key: bytes | None = None,
     **over: Any,
 ) -> UUID:
-    """A head and its sources as a promote commits them, its row sealed under
-    `content_key` when one is given; its memory id."""
+    """A head and its sources as a promote commits them, its row sealed under its key;
+    its memory id."""
     mid = uuid4()
-    row = pg_shared.encode_row(_row(ns, key, version, list(sources), **over))
-    if content_key is not None:
-        row = seal_row(row, content_key)
-        await pg.execute(
-            "INSERT INTO loom.content_keys (org, namespace, key_id, key) VALUES ('o', $1, $2, $3)",
-            ns,
-            mid,
-            content_key,
-        )
+    row = seal_row(pg_shared.encode_row(_row(ns, key, version, list(sources), **over)), KEY)
+    await pg.execute(
+        "INSERT INTO loom.content_keys (org, namespace, key_id, key) VALUES ('o', $1, $2, $3)",
+        ns,
+        mid,
+        KEY,
+    )
     await pg.execute(
         "INSERT INTO loom.shared_current (org, namespace, memory_key, memory_id, version, "
         "content_sha256, row, actor, source_class, updated_at) "
@@ -323,8 +323,10 @@ async def test_a_redaction_scrubs_the_copy_of_the_version_and_republishes_every_
         assert await pg_shared.redact(conn, "o", entry, "redacted-sha", REDACTED_VALUE) == 2
     assert await _sendable(pending) is None
     stored = {
-        r["memory_key"]: r["row"]["value"]
-        for r in await pg.fetch("SELECT memory_key, row FROM loom.shared_current")
+        r["memory_key"]: open_row(r["row"], r["content_key"])["value"]
+        for r in await pg.fetch(
+            f"SELECT memory_key, row, {key_sql('c')} AS content_key FROM loom.shared_current c"
+        )
     }
     assert stored == {"copy": REDACTED_VALUE, "later": "value of later", "moved": "value of moved"}
     queued = await pg.fetch(
@@ -338,14 +340,14 @@ async def test_a_redaction_scrubs_the_copy_of_the_version_and_republishes_every_
     assert sent[str(later)].vector is not None and sent[str(later)].vector["embedding"] == []
 
 
-async def test_a_redaction_scrubs_a_sealed_copy_and_republishes_it_scrubbed(dsn: str) -> None:
+async def test_a_redaction_stores_the_scrubbed_copy_sealed_and_republishes_it(dsn: str) -> None:
     entry, source = _entry("alice"), uuid4()
-    copy = await _head("n", "copy", 3, {entry: source}, sha="redacted-sha", content_key=b"k" * 32)
+    copy = await _head("n", "copy", 3, {entry: source}, sha="redacted-sha")
     async with pg.transaction() as conn:
         assert await pg_shared.redact(conn, "o", entry, "redacted-sha", REDACTED_VALUE) == 1
     stored = await pg.fetchval("SELECT row FROM loom.shared_current WHERE memory_id = $1", copy)
-    assert SEALED not in stored and "value_len" not in stored
-    assert stored["value"] == REDACTED_VALUE
+    assert "value" not in stored and stored[VALUE_LEN] == len(REDACTED_VALUE)
+    assert open_row(stored, KEY)["value"] == REDACTED_VALUE
     (queued,) = await pg.fetch(
         "SELECT id FROM loom.jobs WHERE org = 'o' AND kind = $1", pg_shared.KIND
     )
@@ -499,7 +501,7 @@ async def test_a_definition_check_reads_the_live_definition_heads(dsn: str) -> N
 
     term = DEFINITION_KEY_PREFIX + "term"
     retired = DEFINITION_KEY_PREFIX + "retired"
-    sealed = DEFINITION_KEY_PREFIX + "sealed"
+    other = DEFINITION_KEY_PREFIX + "other"
     nan = DEFINITION_KEY_PREFIX + "nan"
     body = "x" * 10_000
     await _head(
@@ -514,10 +516,9 @@ async def test_a_definition_check_reads_the_live_definition_heads(dsn: str) -> N
     await _head("n", "plain", 3, {}, value='{"term": "T"}')
     await _head(
         "n",
-        sealed,
+        other,
         3,
         {},
-        content_key=b"k" * 32,
         memory_type="definition",
         value='{"term": "S"}',
         promoted_at=PROMOTED - timedelta(days=1),
@@ -535,27 +536,21 @@ async def test_a_definition_check_reads_the_live_definition_heads(dsn: str) -> N
     found = await pg_shared.definitions("o", "n", 10)
     assert [(d["memory_key"], d["term"], d["aliases"]) for d in found] == [
         (term, "T", ["t", "1"]),
-        (sealed, "S", []),
+        (other, "S", []),
         (nan, "N", ["\x00"]),
     ]
     assert found[0]["promoted_at"] == PROMOTED
     assert len(await pg_shared.definitions("o", "n", 1)) == 1
-    # A plain value's names alone leave the store; the sealed row and the one Postgres
-    # cannot read come whole.
-    rows = await pg.fetch(pg_shared._DEFINITION_NAMES, *pg_shared._definition_args("o", "n"))
-    whole = {r["memory_key"] for r in rows if r["row"] is not None}
-    assert whole == {sealed, nan}
-    assert body not in str([r["names"] for r in rows])
 
 
 # -- the readers ------------------------------------------------------------------------------
 
 
-async def test_the_readers_by_key_read_one_orgs_heads_a_sealed_one_opened(dsn: str) -> None:
+async def test_the_readers_by_key_read_one_orgs_heads_opened(dsn: str) -> None:
     from server.cli import instance_export
 
     await _head("n", "live", 3, {_entry("alice", "live"): None})
-    await _head("m", "sealed", 4, {_entry("bob", "sealed", "m"): None}, content_key=b"k" * 32)
+    await _head("m", "sealed", 4, {_entry("bob", "sealed", "m"): None})
     await _head("n", "demoted", 5, {_entry("alice", "demoted"): None}, tombstoned_at=PROMOTED)
     keys = [("n", "live"), ("m", "sealed"), ("n", "demoted"), ("n", "never"), ("n", "k\x00")]
     got = await pg_shared.head_rows("o", keys)
@@ -633,6 +628,8 @@ async def test_the_boot_copy_writes_each_head_once_with_its_sources_memory_ids(d
         assert await pg_shared.copy(conn, heads) == 2
     async with pg.transaction() as conn:
         assert await pg_shared.copy(conn, heads) == 0  # a page copied again adds nothing
+        # The copy stores the heads plain; the boot seals them before anything serves.
+        await seal_as_boot(conn)
     stored = await pg.fetch(
         "SELECT memory_key, version, content_sha256, actor, source_class "
         "FROM loom.shared_current ORDER BY memory_key"
