@@ -263,16 +263,13 @@ def test_an_export_in_another_letter_case_wins_over_the_file(
     assert held == ["shell"] and os.environ["ZZ_DOTENV_A"] == "file"
 
 
-@pytest.mark.parametrize("flag", ["1", "True", "t", "yes", "Y"])
-def test_python_dotenv_disabled_copies_nothing(
-    cwd: Path, monkeypatch: pytest.MonkeyPatch, flag: str
-) -> None:
-    """The copy reads the file as python-dotenv's `load_dotenv` does, which loads nothing
-    while PYTHON_DOTENV_DISABLED is true: fails when the copy ignores the flag."""
+def test_python_dotenv_disabled_copies_nothing(cwd: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The CLI's load copies nothing while PYTHON_DOTENV_DISABLED is true, as `load_dotenv`
+    loads nothing: fails when the load ignores the flag. The next test takes each value."""
     import os
 
     (cwd / ".env").write_text("ZZ_DOTENV_A=file\n")
-    monkeypatch.setenv("PYTHON_DOTENV_DISABLED", flag)
+    monkeypatch.setenv("PYTHON_DOTENV_DISABLED", "1")
     _load_dotenv_like_the_container()
     assert "ZZ_DOTENV_A" not in os.environ
 
