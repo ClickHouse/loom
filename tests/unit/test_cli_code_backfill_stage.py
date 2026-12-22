@@ -461,7 +461,7 @@ def test_a_full_backfill_keeps_the_abandoned_commits_until_one_run_reads_and_ret
     failing = [not resumed]
 
     async def tombstone(
-        _repo: Any, _org: str, _ns: str, *, path: str, embedding_model: str
+        _repo: Any, _org: str, _ns: str, *, path: str, embedding_model: str, **_: Any
     ) -> None:
         if failing[0]:
             raise TimeoutError("insert timed out")

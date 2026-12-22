@@ -511,6 +511,11 @@ def _manifest(live: dict[str, str]) -> Any:
     return file_manifest
 
 
+def _has_rows(repo: AsyncMock, *paths: str) -> None:
+    repo.file_identities.return_value = [(p, "", "") for p in paths]
+    repo.paths_without_file_row.return_value = set()
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("partial", [False, True], ids=["healed", "cut"])
 async def test_the_settle_reads_a_changed_path_again_and_tombstones_one_the_head_lacks(
@@ -547,6 +552,7 @@ async def test_the_settle_reads_a_changed_path_again_and_tombstones_one_the_head
     repo.get_states.side_effect = get_states
     live = {"x.py": _blob(tmp_path, f"{b}:x.py"), "new.py": _blob(tmp_path, f"{b}:new.py")}
     repo.file_manifest.side_effect = _manifest(live)
+    _has_rows(repo, *live)
     writes: list[str] = []
 
     async def symbol_keys(repo: Any, org: str, ns: str, paths: list[str]) -> dict[str, Any]:
@@ -601,6 +607,7 @@ async def test_the_settle_reads_the_paths_of_every_abandoned_commit(
         "x.py": _blob(tmp_path, f"{c}:x.py"),
     }
     repo.file_manifest.side_effect = _manifest(live)
+    _has_rows(repo, *live)
     repo.all_state.return_value = {}  # nothing owed yet
     heal = AsyncMock(return_value=reconcile.HealResult(files=1, attempted=1))
     gone = AsyncMock(
@@ -757,6 +764,7 @@ async def test_the_settle_keeps_the_row_until_it_reads_the_head_s_ignore_files(
     repo.file_manifest.side_effect = _manifest(
         {p: _blob(tmp_path, f"{b}:{p}") for p in ("x.py", "gen.py")}
     )
+    _has_rows(repo, "x.py", "gen.py")
     repo.all_state.return_value = {}  # nothing owed yet
     heal = AsyncMock(return_value=reconcile.HealResult(files=1, attempted=1))
     gone = AsyncMock(
@@ -870,6 +878,9 @@ async def test_the_settle_sees_the_abandoned_commit_s_rows_past_a_lagging_replic
             return {} if deleted else behind
         return {"y.py": y} if deleted else live
 
+    async def file_identities(*_a: Any) -> list[tuple[str, str, str]]:
+        return [(p, "", "") for p in (live if sequential_reads_active() else behind)]
+
     fresh: list[bool] = []
 
     async def heal(*_a: Any, **_k: Any) -> Any:
@@ -882,6 +893,8 @@ async def test_the_settle_sees_the_abandoned_commit_s_rows_past_a_lagging_replic
 
     healed, gone = AsyncMock(side_effect=heal), AsyncMock(side_effect=retire)
     repo.file_manifest.side_effect = file_manifest
+    repo.file_identities.side_effect = file_identities
+    repo.paths_without_file_row.return_value = set()
     monkeypatch.setattr(reconcile, "symbol_keys", AsyncMock(return_value={}))
     monkeypatch.setattr(dependents, "owe", AsyncMock())
     monkeypatch.setattr(reconcile, "heal", healed)
