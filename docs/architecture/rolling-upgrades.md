@@ -14688,7 +14688,7 @@ in ClickHouse as before.
      that a base build names the field, over HTTP and the MCP fetch tool
      (`fetch_fresh_across`).
 
-646. **A content read is narrowed to the audience it names once every process does**
+653. **A content read is narrowed to the audience it names once every process does**
      (`344_audience_gate.sql` and `pg_migrations/149_audience_gate.sql`;
      `reach.AUDIENCE_MIGRATION`). N takes `audience` on every content op, the
      `X-Loom-Audience` header on the op endpoint and `GET /v1/knowledge.download`, and a
@@ -14883,7 +14883,7 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   header is served by a base build without the audience gate for the caller alone, with
   no echo and the field in `ignored_args`, while this build narrows it, refuses the
   namespace as one that does not exist and reports `audience: pending`
-  (`audience_across`, rule 646; skipped where the base build has the gate);
+  (`audience_across`, rule 653; skipped where the base build has the gate);
 - a report filed through this build that cites a schema check's result is served by
   this build with the reference, and this build takes more evidence on it; a base build
   that does not know the reference kind serves the report without the reference and
