@@ -3417,18 +3417,24 @@ type CodeRepoAddBranchOutput = CodeRepoAddOutput
 
 // CodeRepoAddInput is the request to code.repo.add.
 type CodeRepoAddInput struct {
-	Org              string    `json:"org"`
-	Repo             string    `json:"repo"`
-	Branch           *string   `json:"branch,omitempty"`
-	JoinPolicy       *string   `json:"join_policy,omitempty"`
-	Classification   *string   `json:"classification,omitempty"`
-	AccessToken      *string   `json:"access_token,omitempty"`
-	GitProxyIdentity *string   `json:"git_proxy_identity,omitempty"`
-	PathPrefixes     *[]string `json:"path_prefixes,omitempty"`
-	Exclude          *[]string `json:"exclude,omitempty"`
-	ExcludeGenerated *bool     `json:"exclude_generated,omitempty"`
-	ScipProducer     *string   `json:"scip_producer,omitempty"`
-	Branches         *[]string `json:"branches,omitempty"`
+	Org                 string           `json:"org"`
+	Repo                string           `json:"repo"`
+	Branch              *string          `json:"branch,omitempty"`
+	JoinPolicy          *string          `json:"join_policy,omitempty"`
+	Classification      *string          `json:"classification,omitempty"`
+	AccessToken         *string          `json:"access_token,omitempty"`
+	GitProxyIdentity    *string          `json:"git_proxy_identity,omitempty"`
+	PathPrefixes        *[]string        `json:"path_prefixes,omitempty"`
+	Exclude             *[]string        `json:"exclude,omitempty"`
+	ExcludeGenerated    *bool            `json:"exclude_generated,omitempty"`
+	ScipProducer        *string          `json:"scip_producer,omitempty"`
+	EmbedExclude        *[]string        `json:"embed_exclude,omitempty"`
+	IncludeContrib      *bool            `json:"include_contrib,omitempty"`
+	IncludeContribPaths *[]string        `json:"include_contrib_paths,omitempty"`
+	IgnoreFile          Optional[string] `json:"ignore_file,omitempty"`
+	Branches            *[]string        `json:"branches,omitempty"`
+	Indexer             *string          `json:"indexer,omitempty"`
+	IndexNamespace      *string          `json:"index_namespace,omitempty"`
 }
 
 // CodeRepoAddOutput is the response from code.repo.add.

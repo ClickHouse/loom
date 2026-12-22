@@ -12158,7 +12158,13 @@ class CodeRepoAddInput(TypedDict, total=False):
     exclude: NotRequired[list[str]]
     exclude_generated: NotRequired[bool]
     scip_producer: NotRequired[Literal["", "go", "typescript", "clang", "python", "jvm"]]
+    embed_exclude: NotRequired[list[str]]
+    include_contrib: NotRequired[bool]
+    include_contrib_paths: NotRequired[list[str]]
+    ignore_file: NotRequired[Optional[str]]
     branches: NotRequired[list[str]]
+    indexer: NotRequired[Literal["local", "external"]]
+    index_namespace: NotRequired[str]
 
 
 class CodeRepoAddBody(TypedDict, total=False):
@@ -12175,7 +12181,13 @@ class CodeRepoAddBody(TypedDict, total=False):
     exclude: NotRequired[list[str]]
     exclude_generated: NotRequired[bool]
     scip_producer: NotRequired[Literal["", "go", "typescript", "clang", "python", "jvm"]]
+    embed_exclude: NotRequired[list[str]]
+    include_contrib: NotRequired[bool]
+    include_contrib_paths: NotRequired[list[str]]
+    ignore_file: NotRequired[Optional[str]]
     branches: NotRequired[list[str]]
+    indexer: NotRequired[Literal["local", "external"]]
+    index_namespace: NotRequired[str]
 
 
 class CodeRepoAddOutput(TypedDict, total=False):

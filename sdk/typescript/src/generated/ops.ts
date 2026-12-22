@@ -2772,7 +2772,13 @@ export interface CodeRepoAddInput {
   exclude?: string[];
   exclude_generated?: boolean;
   scip_producer?: "" | "go" | "typescript" | "clang" | "python" | "jvm";
+  embed_exclude?: string[];
+  include_contrib?: boolean;
+  include_contrib_paths?: string[];
+  ignore_file?: string | null;
   branches?: string[];
+  indexer?: "local" | "external";
+  index_namespace?: string;
 }
 
 export interface CodeRepoAddOutput {

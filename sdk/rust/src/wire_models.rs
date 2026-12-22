@@ -23938,6 +23938,15 @@ pub enum CodeRepoAddInputScipProducer {
     Jvm,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum CodeRepoAddInputIndexer {
+    #[serde(rename = "local")]
+    Local,
+    #[serde(rename = "external")]
+    External,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct CodeRepoAddInput {
@@ -24007,7 +24016,43 @@ pub struct CodeRepoAddInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub embed_exclude: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub include_contrib: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub include_contrib_paths: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub ignore_file: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub branches: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub indexer: Option<CodeRepoAddInputIndexer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub index_namespace: Option<String>,
 }
 impl CodeRepoAddInput {
     pub fn new(repo: impl Into<String>) -> Self {
@@ -24023,7 +24068,13 @@ impl CodeRepoAddInput {
             exclude: None,
             exclude_generated: None,
             scip_producer: None,
+            embed_exclude: None,
+            include_contrib: None,
+            include_contrib_paths: None,
+            ignore_file: None,
             branches: None,
+            indexer: None,
+            index_namespace: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -24069,8 +24120,43 @@ impl CodeRepoAddInput {
         self.scip_producer = Some(scip_producer);
         self
     }
+    pub fn embed_exclude(
+        mut self,
+        embed_exclude: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.embed_exclude = Some(embed_exclude.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn include_contrib(mut self, include_contrib: bool) -> Self {
+        self.include_contrib = Some(include_contrib);
+        self
+    }
+    pub fn include_contrib_paths(
+        mut self,
+        include_contrib_paths: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.include_contrib_paths =
+            Some(include_contrib_paths.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn ignore_file(mut self, ignore_file: impl Into<String>) -> Self {
+        self.ignore_file = Some(Some(ignore_file.into()));
+        self
+    }
+    pub fn ignore_file_null(mut self) -> Self {
+        self.ignore_file = Some(None);
+        self
+    }
     pub fn branches(mut self, branches: impl IntoIterator<Item = impl Into<String>>) -> Self {
         self.branches = Some(branches.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn indexer(mut self, indexer: CodeRepoAddInputIndexer) -> Self {
+        self.indexer = Some(indexer);
+        self
+    }
+    pub fn index_namespace(mut self, index_namespace: impl Into<String>) -> Self {
+        self.index_namespace = Some(index_namespace.into());
         self
     }
     pub async fn send(

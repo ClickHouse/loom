@@ -29,6 +29,7 @@ from typing import Any
 
 from server.code.domain.index.remote import parse_remote, repo_key
 from server.code.domain.index.repos import (
+    INDEXER_VALUES,
     WHOLE_TREE,
     RepoConfig,
     registry_repos,
@@ -38,7 +39,9 @@ from server.code.domain.index.repos import (
 )
 from server.code.domain.index.repos import reset_for_tests as reset_snapshot_for_tests
 from server.core import governance_journal, pg, readiness
+from server.core.diagnostics import public_diagnostics
 from server.core.listed_names import quoted_name
+from server.core.logging_config import log_value
 from server.core.secrets_at_rest import seal, unseal
 from server.observability import degradations
 from server.settings import settings
@@ -213,6 +216,7 @@ def row_to_config(r: dict[str, Any]) -> RepoConfig:
         row_kind=str(r.get("row_kind") or ""),
         # A branch added from the page copies the vectors of the namespace it came from.
         embed_reuse_from=str(r.get("base_namespace") or ""),
+        indexer=str(r.get("indexer", "local")),
         **_indexing(r),
     )
 
@@ -228,12 +232,42 @@ async def refresh_db_repos(*, force: bool = False, ch: Any | None = None) -> lis
     return registry_repos()
 
 
+# The rows `_known_indexer` left out, each logged once per process.
+_unknown_indexer_logged: set[tuple[str, str, str]] = set()
+
+
+def _known_indexer(r: dict[str, Any]) -> bool:
+    """Whether the row's `indexer` is one a build takes. Only a direct write to the table
+    stores another (`code.repo.add` takes `local` or `external`). Read as local, such an
+    entry would be cloned from a remote no add checked, so it is left out, and a warning
+    names it. A maintainer's access row is kept whatever it holds: it builds no entry,
+    and without it the operator entry it restricts would read as standard."""
+    indexer = str(r.get("indexer", "local"))
+    if indexer in INDEXER_VALUES or r.get("row_kind") == "access":
+        return True
+    key = (str(r.get("org")), str(r.get("namespace")), indexer)
+    # Where diagnostics are not public the line is dropped, and logged at a later read.
+    if key not in _unknown_indexer_logged and public_diagnostics():
+        _unknown_indexer_logged.add(key)
+        logger.warning(
+            "code repo %s/%s left out: its registry row's indexer %s is not local|external",
+            *map(log_value, key),
+        )
+    return False
+
+
 def _snapshot(rows: list[dict[str, Any]]) -> tuple[list[RepoConfig], frozenset[tuple[str, str]]]:
-    """The entries of the active rows, and the (org, namespace) of the page rows."""
+    """The entries of the active rows whose indexer a build takes, and the (org,
+    namespace) of the page rows, a row left out included, so no operator entry of its
+    name is listed in its place."""
     page = frozenset(
         (str(r["org"]), str(r["namespace"])) for r in rows if r.get("row_kind") == "page"
     )
-    active = [r for r in rows if r.get("active") and r.get("namespace") and r.get("repo")]
+    active = [
+        r
+        for r in rows
+        if r.get("active") and r.get("namespace") and r.get("repo") and _known_indexer(r)
+    ]
     return [row_to_config(r) for r in active], page
 
 
@@ -369,6 +403,7 @@ def reset_for_tests() -> None:
     reset_snapshot_for_tests()
     _LOADED_AT = -1e12
     _cursor, _reading = None, None
+    _unknown_indexer_logged.clear()
 
 
 async def active_count(org: str, ch: Any | None = None) -> int:
@@ -406,6 +441,7 @@ async def insert_entry(
     scip_producer: str = "",
     git_proxy_identity: str = "",
     base_namespace: str = "",
+    indexer: str = "local",
     columns: Mapping[str, Any] | None = None,
     ch: Any | None = None,
 ) -> None:
@@ -434,6 +470,7 @@ async def insert_entry(
             "github_token_enc": encrypt_token(github_token),
             "git_proxy_identity": git_proxy_identity,
             "base_namespace": base_namespace,
+            "indexer": indexer,
             "created_by": created_by,
             "active": True,
             "created_at": now,
