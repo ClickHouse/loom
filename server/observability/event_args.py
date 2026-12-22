@@ -799,6 +799,26 @@ def held_args(raw: dict[Any, Any], model: type[BaseModel]) -> dict[Any, Any]:
     )
 
 
+# The fields of a links read (`knowledge.get` with `links`) its row keeps: knobs, and how
+# many relations it named; never a relation name, an address or the cursor.
+_LINKS_KNOBS = ("authority", "depth", "direction", "limit")
+
+
+def _links_arg(value: Any) -> str | None:
+    """A links request as `authority=..,depth=..,direction=..,limit=..,relations=<n>`,
+    each field it sent."""
+    if not isinstance(value, dict):
+        return None
+    parts = [
+        f"{k}={_clip(str(value[k]))}"
+        for k in _LINKS_KNOBS
+        if isinstance(value.get(k), (str, int)) and not isinstance(value.get(k), bool)
+    ]
+    if isinstance(value.get("relations"), list):
+        parts.append(f"relations={len(value['relations'])}")
+    return ",".join(parts) or "default"
+
+
 def project_args(raw: Any, model: type[BaseModel] | None) -> dict[str, str]:
     """Return the bounded `args` map for one request's arguments.
 
@@ -821,7 +841,9 @@ def project_args(raw: Any, model: type[BaseModel] | None) -> dict[str, str]:
                 break
             value = stripped[key]
             rendered: str | None
-            if key in IDENTIFIER_KEYS:
+            if key == "links":
+                rendered = _links_arg(value)
+            elif key in IDENTIFIER_KEYS:
                 rendered = _identifier_of(key, value)
             elif key in TEXT_KEYS:
                 rendered = _text(value)
@@ -1314,6 +1336,18 @@ def _hits_column(op_name: str, result: dict[str, Any]) -> dict[str, str]:
     return {RESULT_PREFIX + "hits": "0" if result.get("abstain") is True else str(hits)}
 
 
+def _graph_columns(graph: Any) -> dict[str, str]:
+    """The deepest hop a links read's graph reached and its nodes: `out_links_depth`
+    and `out_links_nodes`; none for an answer with no graph."""
+    if not isinstance(graph, dict) or not isinstance(nodes := graph.get("nodes"), list):
+        return {}
+    hops = [n["hop"] for n in nodes if isinstance(n, dict) and isinstance(n.get("hop"), int)]
+    return {
+        RESULT_PREFIX + "links_depth": str(max(hops, default=0)),
+        RESULT_PREFIX + "links_nodes": str(len(nodes)),
+    }
+
+
 def _documents_columns(result: dict[str, Any]) -> dict[str, str]:
     """What a memory.for_file answer's documents part printed: `out_documents_shown`
     (covering rows), `out_document_tokens` and `out_document_marks`; nothing for an answer
@@ -1390,6 +1424,7 @@ def project_result(result: Any, *, op_name: str = "", names: bool = True) -> dic
             out.update(_deferred_column(result))
             out.update(_fresh_column(result))
             out.update(_fetch_range_columns(result))
+            out.update(_graph_columns(result.get("graph")))
         if op_name == "context.pack":
             out.update(_pack_size_columns(result))
         if op_name == "insights.query":

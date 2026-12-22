@@ -5449,7 +5449,7 @@ relevance order, which is not paged, carries no `next_cursor`.
 ```bash
 loom call knowledge.search query="deploy window" search_mode=lexical order=recent top_k=50
 loom call knowledge.search query="deploy window" search_mode=lexical order=recent top_k=50 \
-  cursor=<next_cursor of the page before>
+  cursor=<next_cursor>
 ```
 
 ```python
@@ -6090,6 +6090,61 @@ citable block, each named by its namespace when they come from several (per requ
 `knowledge=false` opts out). It routes a summary-shaped question to
 `knowledge.synthesize` when the knowledge search concentrates on a few documents of one
 namespace, and reads them there. See [search and ask](./memory/search-and-ask.md).
+
+### Reading an item's links
+
+`knowledge.get` with `links` also answers the document's links in `graph`: the document
+as its first node (`hop` 0), each item linked to it as a node (`hop` 1), and each link
+once as an edge, however many rows assert it.
+
+```bash
+loom call knowledge.get source_uri=<uri> links.relations=fixes links.direction=out
+loom call knowledge.get source_uri=<uri> links.limit:=50
+```
+
+`links` takes:
+
+- `relations`: 1 to 16 relation names, inverse names or upstream spellings the
+  namespace registers; unset follows every relation. A name the namespace does not
+  register answers 422 `relation_unknown`, naming the ones it does.
+- `direction`: `out` (links from the document), `in` (links to it) or `both`, the
+  default.
+- `authority`: `strong`, the default, serves the links a trusted rule states; `all` adds
+  the leads, each marked `lead`.
+- `limit`: links at most, 1 to 20,000. Unset serves every link up to the node cap,
+  `knowledge_links_traverse_max_nodes` nodes with the document's own.
+- `depth`: this server reads 1 hop. A deeper value is served as 1 and named in
+  `applied`.
+- `cursor`: the cursor of a cut's `next`; send the other fields as you first did.
+
+Each edge names `from` and `to` by node address, the `relation` as the document reads it
+(its inverse name for a link to the document), `direction`, `authority`, `basis`
+(`declared`, `stated`, `inferred` or `decided`), the `asserters` at the served
+authority, the link's `attributes` and its `validity`. Each node names its `address`
+(read it with `knowledge.get` in its `namespace`), `title`, `kind` (the kind of source
+that wrote it, `document`, or an entity's kind), `namespace` and `state`: `live`;
+`revised` when a link names an older revision of it; `gone` when it is deleted; or
+`unresolved` for an entity no item stands for. A node whose item moved names the address
+the link holds in `moved_from`.
+
+A link is served only when you read the item that asserts it and the item at its other
+end. A link you cannot read is left out before anything is counted: the document's
+`degree`, a cut's `remaining` and every cursor count only the links you read. The links
+come strong first, then newest first, over the document's first 20,000 links you read;
+any later ones follow in address order. The links are read in the namespaces a
+[knowledge search](#searching) reads for you; `namespaces_unread_count` counts those
+past its namespace cap, whose links were not read.
+
+When `limit` leaves links over, the document's node carries `truncated` and a `cut` with
+reason `limit`, the links not yet served in `remaining` and the `next` call that serves
+the rest. With `limit` unset and more nodes than the cap, the graph carries `cut` with
+reason `nodes` and its `next`. A node marked `degree_bounded` stopped counting before
+its links ended, and its cut has no `remaining`.
+
+A read with `known_as_of` or `revision` reads no links and names `links` in
+`ignored_args`; `links.as_of` and `links.derived` are named there too. A server a
+release behind names `links` in `ignored_args`, and the SDKs raise their not-applied
+error. A deleted document answers no `graph`.
 
 ### Hidden text
 

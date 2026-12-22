@@ -1,0 +1,175 @@
+"""The wire shapes of reading an item's links: the `links` request field and the `graph`
+an answer carries (docs/features/knowledge.md#reading-an-items-links).
+
+`LinksRequest` declares every field and bound a links read takes, so no build refuses a
+value another build serves: a field this build does not serve yet is named in
+`ignored_args`. A graph lists each logical link once as an edge and each linked item
+once as a node; an optional node or edge field is left out of the answer when unset.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Annotated, Any, Literal
+
+from pydantic import (
+    AwareDatetime,
+    BaseModel,
+    ConfigDict,
+    Field,
+    SerializerFunctionWrapHandler,
+    model_serializer,
+)
+
+from server.core.content_tag import CONTENT
+from server.core.input_bounds import ClosedModel
+from server.core.read_envelope import NextCall
+from server.knowledge.domain.item_links import (
+    CURSOR_CHARS_MAX,
+    LINKS_DEPTH_WIRE_MAX,
+    LINKS_LIMIT_WIRE_MAX,
+    RelationName,
+)
+from server.operations.base import MCP_HIDDEN
+
+# The one relations rule of a links read: 1 to 16 names; unset follows every relation.
+RelationNames = Annotated[list[RelationName], Field(min_length=1, max_length=16)]
+EdgeBasis = Literal["declared", "stated", "inferred", "decided"]
+NodeState = Literal["live", "revised", "gone", "unresolved"]
+
+
+class LinksRequest(ClosedModel):
+    """Which of an item's links to read into the answer's `graph`."""
+
+    # Relations to follow, by name, inverse name or upstream spelling; unset follows
+    # every relation.
+    relations: RelationNames | None = None
+    # out: links from this item; in: links to it; both (default).
+    direction: Literal["out", "in", "both"] = "both"
+    # strong (default): strong links only; all adds leads, each marked.
+    authority: Literal["strong", "all"] = Field(default="strong", json_schema_extra=MCP_HIDDEN)
+    # Hops to walk from the item; this server reads 1 and names a deeper value in
+    # `applied`.
+    depth: int = Field(default=1, ge=1, le=LINKS_DEPTH_WIRE_MAX)
+    # Links per item at most; unset serves every link up to the node cap
+    # (knowledge_links_traverse_max_nodes).
+    limit: int | None = Field(default=None, ge=1, le=LINKS_LIMIT_WIRE_MAX)
+    # The links as they stood at this time; this server reads the present and names it
+    # in `ignored_args`.
+    as_of: AwareDatetime | None = Field(default=None, json_schema_extra=MCP_HIDDEN)
+    # Also links derived from other links; this server names it in `ignored_args`.
+    derived: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
+    # The cursor a cut's `next` carried; send the other fields as first sent.
+    cursor: str | None = Field(default=None, min_length=1, max_length=CURSOR_CHARS_MAX)
+
+
+class _Sparse(BaseModel):
+    """A graph part that leaves its unset optional fields out of the answer."""
+
+    @model_serializer(mode="wrap")
+    def _without_nulls(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        return {k: v for k, v in handler(self).items() if v is not None}
+
+
+class Validity(_Sparse):
+    """When a link holds; an unset end is open."""
+
+    model_config = ConfigDict(populate_by_name=True, serialize_by_alias=True)
+
+    # When it starts holding.
+    from_: datetime | None = Field(default=None, alias="from")
+    # When it stops holding.
+    to: datetime | None = None
+
+
+class GraphEdge(BaseModel):
+    """One logical link, however many rows assert it."""
+
+    model_config = ConfigDict(populate_by_name=True, serialize_by_alias=True)
+
+    # The address of the node the link is from.
+    from_: str = Field(alias="from")
+    # The address of the node the link is to.
+    to: str
+    # The relation as the node it is listed under reads it: its inverse name for a link
+    # to that node.
+    relation: str
+    # out: from the node it is listed under; in: to it.
+    direction: Literal["out", "in"]
+    # strong, or lead (a link worth following that no trusted rule stated).
+    authority: Literal["strong", "lead"]
+    # How it was stated: declared (a field), stated (in text), inferred or decided.
+    basis: EdgeBasis
+    # Who asserts it at the served authority: field:<name>, stated:text,
+    # extractor:<source>/<id>@<version>, person:<principal>, ...
+    asserters: list[str]
+    # The link's typed attributes, as text.
+    attributes: Annotated[dict[str, str], CONTENT] = Field(default_factory=dict)
+    # When the link holds.
+    validity: Validity = Field(default_factory=Validity)
+    # Hops from the item read.
+    hop: int = Field(ge=1)
+
+
+class NodeCut(_Sparse):
+    """A node whose links were not all served, and the call that serves the rest."""
+
+    # limit: past the request's `limit`.
+    reason: Literal["limit", "hub"]
+    # Links not yet served; left out when the read stopped before counting them all.
+    remaining: int | None = Field(default=None, ge=0)
+    # The call that serves the rest.
+    next: NextCall
+
+
+class GraphCut(BaseModel):
+    """A graph cut short, and the call that serves the rest."""
+
+    # nodes: past the node cap (knowledge_links_traverse_max_nodes).
+    reason: Literal["nodes"]
+    # The call that serves the rest.
+    next: NextCall
+
+
+class GraphNode(_Sparse):
+    """One linked item, listed once however many links reach it."""
+
+    # Its address: knowledge.get with `namespace` and this `source_uri` reads it.
+    address: str
+    # Its title; '' for an entity.
+    title: Annotated[str, CONTENT] = ""
+    # The kind of source that wrote it, `document` for an item no source wrote, or an
+    # entity's kind.
+    kind: str
+    # The namespace to read it in; '' for an entity.
+    namespace: str = ""
+    # live; revised (changed since the link named a revision); gone (deleted); or
+    # unresolved (an entity no item stands for).
+    state: NodeState
+    # Hops from the item read: 0 for the item itself.
+    hop: int = Field(ge=0)
+    # The address a link named, when the item has moved from it since.
+    moved_from: str | None = None
+    # Whether the node has more links than a walk expands.
+    hub: bool | None = None
+    # The node's links counted, every one the reader may read.
+    degree: int | None = Field(default=None, ge=0)
+    # True: the count stopped before the node's links ended.
+    degree_bounded: bool | None = None
+    # True: not every link of the node was served.
+    truncated: bool | None = None
+    # Why its links were cut, and the call that serves the rest.
+    cut: NodeCut | None = None
+
+
+class Graph(_Sparse):
+    """An item's links: the item and each item linked to it, and each link once."""
+
+    # The item read first (hop 0), then each linked item.
+    nodes: list[GraphNode]
+    # Each logical link once.
+    edges: list[GraphEdge]
+    # True: a node or the graph was cut.
+    truncated: bool = False
+    # Where the graph was cut, and the call that serves the rest.
+    cut: GraphCut | None = None

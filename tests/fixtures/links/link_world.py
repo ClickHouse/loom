@@ -1,0 +1,317 @@
+"""An org's links, documents and reader in memory, for the unit tests of the links read.
+
+`LinkWorld` stands in for the stores a links read calls: the rows of `item_link_ends`
+(one per end of each link, as its view writes them, the newest version of each key
+alone, as FINAL reads), the aliases, the document heads, the reader's reach, the
+mirrored sources it is admitted to and the source kinds. `install` patches them in.
+`end_rows` keeps each key's order and its position as the statement does, and records
+every page it answers.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from server.auth.fanout import Split
+from server.core.label_scope import LabelScope
+from server.identity.domain import relations
+from server.knowledge.api.models_knowledge import KnowledgeGetInput
+from server.knowledge.app import item_links_read
+from server.knowledge.domain.addresses import canonical, key
+from server.knowledge.domain.item_links import (
+    DIRECTION_CODE,
+    EPOCH,
+    STATED_ASSERTER,
+    AuthorityTerms,
+    EndRow,
+    LinkPosition,
+    RowPosition,
+)
+from server.knowledge.store.documents import DocumentRow
+
+ORG = "acme"
+AT = datetime(2026, 12, 1, 12, 0)
+
+
+@dataclass
+class Head:
+    """A document's newest row, as a head read answers it."""
+
+    namespace: str
+    source_uri: str
+    title: str = ""
+    tags: tuple[str, ...] = ()
+    revision: int = 1
+    deleted: bool = False
+    reach_removed: tuple[str, ...] = ()
+
+    def row(self) -> dict[str, Any]:
+        return {
+            "namespace": self.namespace,
+            "source_uri": self.source_uri,
+            "version": 1,
+            "superseded_at": AT if self.deleted else None,
+            "title": self.title,
+            "tags": list(self.tags),
+            "revision": self.revision,
+            "access_json": "",
+            "label_set_id": 0,
+            "reach_removed": list(self.reach_removed),
+        }
+
+
+@dataclass
+class Page:
+    """One `end_rows` call: the keys it read, the position each read past and the rows."""
+
+    keys: list[int]
+    after: dict[int, LinkPosition | RowPosition]
+    per_end: int
+    rows: int
+
+
+@dataclass
+class LinkWorld:
+    """The stores of one org. `reach` holds the namespaces the reader reads, `withheld`
+    the documents there it may not read, and `admitted` the mirrored copies
+    `(mirror, source_uri)` its plan admits."""
+
+    reach: set[str] = field(default_factory=lambda: {"pub"})
+    withheld: set[tuple[str, str]] = field(default_factory=set)
+    skipped: list[str] = field(default_factory=list)
+    heads: dict[tuple[str, str], Head] = field(default_factory=dict)
+    ends: dict[tuple[Any, ...], EndRow] = field(default_factory=dict)
+    aliases: list[dict[str, Any]] = field(default_factory=list)
+    mirror_sources: dict[tuple[str, str], str] = field(default_factory=dict)
+    admitted: set[tuple[str, str]] = field(default_factory=set)
+    kinds: list[tuple[str, str, str, str]] = field(default_factory=list)
+    pages: list[Page] = field(default_factory=list)
+
+    # --- what the world holds ---------------------------------------------------------
+
+    def doc(self, uri: str, *, ns: str = "pub", **kw: Any) -> Head:
+        head = Head(ns, uri, title=kw.pop("title", uri), **kw)
+        self.heads[(ns, uri)] = head
+        return head
+
+    def link(
+        self,
+        owner: str,
+        source: str,
+        target: str,
+        *,
+        ns: str = "pub",
+        relation: str = "references",
+        asserter: str = STATED_ASSERTER,
+        authority: str = "strong",
+        basis: str = "stated",
+        at: datetime = AT,
+        attributes: Mapping[str, str] | None = None,
+        removed: bool = False,
+    ) -> None:
+        """`owner` in `ns` asserts `source -relation-> target`: its `out` row at the
+        source's key and its `in` row at the target's, the newest assertion of the key
+        replacing an older one."""
+        a, b = canonical(source), canonical(target)
+        ka, kb = key(ORG, a), key(ORG, b)
+        for end, other, end_address, other_address, direction in (
+            (ka, kb, a, b, "out"),
+            (kb, ka, b, a, "in"),
+        ):
+            row = EndRow(
+                end, relation, direction, ns, owner, asserter, other, end_address, other_address,
+                basis, authority, "", dict(attributes or {}), EPOCH, EPOCH, at,
+            )  # fmt: skip
+            k = (end, relation, DIRECTION_CODE[direction], other, ns, owner, asserter)
+            if removed:
+                self.ends.pop(k, None)
+            else:
+                self.ends[k] = row
+
+    def alias(
+        self, alias_address: str, canonical_address: str, *, ns: str = "pub", reason: str
+    ) -> None:
+        self.aliases.append(
+            {
+                "alias_key": key(ORG, alias_address),
+                "namespace": ns,
+                "canonical_address": canonical_address,
+                "alias_address": alias_address,
+                "owner_uri": canonical_address,
+                "reason": reason,
+                "asserted_at": AT,
+            }
+        )
+
+    def hub(self, seed: str, n: int, *, strong_every: int = 1, prefix: str = "t") -> list[str]:
+        """`n` documents the seed references, asserted a minute apart (the last newest),
+        every `strong_every`-th strong and the rest leads; their addresses."""
+        targets = [f"{prefix}/{i:05d}.md" for i in range(n)]
+        for i, t in enumerate(targets):
+            self.doc(t)
+            strong = i % strong_every == 0
+            self.link(
+                seed,
+                seed,
+                t,
+                authority="strong" if strong else "lead",
+                at=AT + timedelta(minutes=i),
+            )
+        return targets
+
+    # --- the stores, as a links read calls them ---------------------------------------
+
+    async def end_rows(
+        self,
+        org: str,
+        keys: Sequence[int],
+        owners: Sequence[str],
+        *,
+        pairs: Sequence[tuple[str, str]],
+        direction: str,
+        terms: AuthorityTerms,
+        after: Mapping[int, LinkPosition | RowPosition],
+        per_end: int,
+        ch: Any = None,
+    ) -> list[EndRow]:
+        assert org == ORG and terms.served == "if(0, 'lead', toString(authority))"
+        out: list[EndRow] = []
+        for k in keys:
+            rows = sorted(
+                (r for r in self.ends.values() if r.end_key == k and r.namespace in owners),
+                key=_row_key,
+            )
+            if pairs:
+                rows = [r for r in rows if (r.relation, r.direction) in set(pairs)]
+            elif direction != "both":
+                rows = [r for r in rows if r.direction == direction]
+            if terms.where:  # the strong rule with nothing downgraded
+                rows = [r for r in rows if r.authority == "strong"]
+            at = after.get(k)
+            if isinstance(at, LinkPosition):
+                rows = [r for r in rows if r.link > at.link]
+            elif at is not None:
+                rows = [r for r in rows if _row_key(r) > _row_key(at)]
+            out += rows[:per_end]
+        self.pages.append(Page(list(keys), dict(after), per_end, len(out)))
+        return out
+
+    async def alias_rows(
+        self, org: str, keys: Sequence[int], owners: Sequence[str], **_: Any
+    ) -> list[dict[str, Any]]:
+        return [a for a in self.aliases if a["alias_key"] in set(keys) and a["namespace"] in owners]
+
+    async def owned_alias_addresses(
+        self, org: str, namespace: str, owner_uri: str, **_: Any
+    ) -> list[str]:
+        return [
+            a["alias_address"]
+            for a in self.aliases
+            if a["namespace"] == namespace and a["owner_uri"] == owner_uri
+        ]
+
+    async def head_columns(
+        self, org: str, namespace: str, uris: Sequence[str], columns: Any, *, deleted: bool
+    ) -> dict[str, dict[str, Any]]:
+        found = {u: self.heads[(namespace, u)] for u in uris if (namespace, u) in self.heads}
+        return {u: h.row() for u, h in found.items() if deleted or not h.deleted}
+
+    async def readable(self, org: str, targets: Iterable[tuple[str, str]], **_: Any) -> set:
+        return {t for t in targets if t[0] in self.reach and t not in self.withheld}
+
+    async def source_kinds(
+        self, org: str, names: Sequence[tuple[str, str]], ids: Sequence[str], **_: Any
+    ) -> list[tuple[str, str, str, str]]:
+        return [k for k in self.kinds if (k[0], k[1]) in set(names) or k[2] in set(ids)]
+
+    async def prepare(self, org: str, namespaces: list[str], **_: Any) -> Any:
+        async def check(candidates: list[dict[str, Any]]) -> list[Any]:
+            return [
+                SimpleNamespace(candidate=c)
+                for c in candidates
+                if (c["namespace"], c["source_uri"]) in self.admitted
+            ]
+
+        return SimpleNamespace(sources=dict(self.mirror_sources), check=check)
+
+    async def namespaces_to_search(self, org: str, namespace: str, scope: str, **_: Any) -> Split:
+        return Split(sorted(self.reach), list(self.skipped))
+
+    def install(self, monkeypatch: pytest.MonkeyPatch, *, subject: str = "ana") -> None:
+        """Patch the stores and the caller of a links read with this world's."""
+        read = item_links_read
+
+        async def every_replica(_migration: int) -> bool:
+            return True
+
+        async def scope(org: str, targets: Iterable[str] | None) -> LabelScope:
+            return LabelScope(targets=tuple(sorted(targets or ())))
+
+        async def load_relations(org: str, namespace: str) -> relations.RelationIndex:
+            return relations.index(())
+
+        monkeypatch.setattr(read, "fleet_at_cached", every_replica)
+        monkeypatch.setattr(read, "load_relations", load_relations)
+        monkeypatch.setattr(read, "namespaces_to_search", self.namespaces_to_search)
+        monkeypatch.setattr(read, "current_auth", lambda: SimpleNamespace(subject=subject))
+        monkeypatch.setattr(read, "is_end_user", lambda _auth: False)
+        monkeypatch.setattr(read.label_scope, "scope", scope)
+        monkeypatch.setattr(read.source_access, "prepare", self.prepare)
+        monkeypatch.setattr(read.link_targets, "readable", self.readable)
+        monkeypatch.setattr(read.documents, "head_columns", self.head_columns)
+        monkeypatch.setattr(read.sources_store, "source_kinds", self.source_kinds)
+        monkeypatch.setattr(read.store, "end_rows", self.end_rows)
+        monkeypatch.setattr(read.store, "alias_rows", self.alias_rows)
+        monkeypatch.setattr(read.store, "owned_alias_addresses", self.owned_alias_addresses)
+
+    # --- a read -------------------------------------------------------------------------
+
+    def seed_row(self, uri: str, *, ns: str = "pub") -> DocumentRow:
+        head = self.heads[(ns, uri)]
+        return DocumentRow(
+            org=ORG,
+            namespace=ns,
+            source_uri=uri,
+            doc_id="d-" + uri,
+            title=head.title,
+            content="text",
+            tags=list(head.tags),
+            version=1,
+            ingested_at=AT,
+            revision=head.revision,
+        )
+
+    async def get(self, uri: str, *, ns: str = "pub", **links: Any) -> dict[str, Any]:
+        """The graph `knowledge.get` answers for `uri` with `links`, dumped as on the
+        wire, with `applied` and the unread count beside it."""
+        inp = KnowledgeGetInput(org=ORG, namespace=ns, source_uri=uri, links=links)
+        graph, applied, unread = await item_links_read.read_links(inp, self.seed_row(uri, ns=ns))
+        dumped = graph.model_dump(mode="json")
+        dumped["_applied"] = [a.model_dump(exclude_none=True) for a in applied]
+        dumped["_unread"] = unread
+        return dumped
+
+    async def follow(self, uri: str, *, ns: str = "pub", **links: Any) -> list[dict[str, Any]]:
+        """Every page of a links read: the first, then each `next` until none."""
+        pages = [await self.get(uri, ns=ns, **links)]
+        while (nxt := next_call(pages[-1])) is not None:
+            args = nxt["arguments"]
+            pages.append(await self.get(args["source_uri"], ns=args["namespace"], **args["links"]))
+        return pages
+
+
+def next_call(graph: Mapping[str, Any]) -> dict[str, Any] | None:
+    """The `next` of a graph's cut or of its first node's, if any."""
+    cut = graph.get("cut") or (graph["nodes"][0].get("cut") if graph["nodes"] else None)
+    return cut["next"] if cut else None
+
+
+def _row_key(r: EndRow | RowPosition) -> tuple[Any, ...]:
+    direction = DIRECTION_CODE[r.direction] if isinstance(r.direction, str) else r.direction
+    return (r.relation, direction, r.other_key, r.namespace, r.owner_uri, r.asserter)

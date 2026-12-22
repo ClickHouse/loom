@@ -1,0 +1,586 @@
+"""`knowledge.get` with `links`: the item's readable links at depth 1, each once, under
+one authority rule, with per-node cuts and cursors that serve every link once."""
+
+from __future__ import annotations
+
+from datetime import timedelta
+from typing import Any
+
+import pytest
+
+from server.core import cursor_envelope, cursors
+from server.core.errors import CursorFiltersChangedError, CursorInvalidError, ValidationError
+from server.knowledge.app import document_reads, item_links_read
+from server.knowledge.app.item_links_read import (
+    EVERY_EXTRACTOR,
+    LinkScope,
+    StrongOnly,
+    authority_terms,
+    node_links,
+)
+from server.knowledge.domain.addresses import key
+from server.knowledge.domain.item_links import (
+    LinkPosition,
+    RowPosition,
+    WalkCursor,
+    node_name,
+    walk_digest,
+)
+from server.knowledge.store import item_links as store
+from server.settings import settings
+from tests.fixtures.links.link_world import AT, ORG, LinkWorld, next_call
+from tests.unit.ch_fake import RecordingCH
+
+SEED = "docs/seed.md"
+
+
+@pytest.fixture
+def world(monkeypatch: pytest.MonkeyPatch) -> LinkWorld:
+    w = LinkWorld()
+    w.doc(SEED, title="Seed")
+    w.install(monkeypatch)
+    return w
+
+
+def targets(graph: dict[str, Any]) -> list[str]:
+    return [e["to"] if e["direction"] == "out" else e["from"] for e in graph["edges"]]
+
+
+def served(pages: list[dict[str, Any]]) -> list[str]:
+    return [t for page in pages for t in targets(page)]
+
+
+# --- what one link reads as -----------------------------------------------------------
+
+
+async def test_strong_both_directions_each_once_with_fields(world: LinkWorld) -> None:
+    world.doc("docs/issue.md", title="Issue")
+    world.doc("docs/change.md", title="Change")
+    world.link(
+        SEED, SEED, "docs/issue.md", relation="fixes", asserter="field:fixes", basis="declared"
+    )
+    world.link(SEED, SEED, "docs/issue.md", relation="fixes")  # a second asserter of one link
+    world.link("docs/change.md", "docs/change.md", SEED, relation="fixes")
+
+    graph = await world.get(SEED)
+
+    seed, *others = graph["nodes"]
+    assert seed == {
+        "address": SEED, "title": "Seed", "kind": "document", "namespace": "pub",
+        "state": "live", "hop": 0, "degree": 2,
+    }  # fmt: skip
+    assert {n["address"]: (n["title"], n["state"], n["hop"]) for n in others} == {
+        "docs/issue.md": ("Issue", "live", 1),
+        "docs/change.md": ("Change", "live", 1),
+    }
+    edges = {(e["from"], e["to"]): e for e in graph["edges"]}
+    assert len(graph["edges"]) == 2
+    out = edges[(SEED, "docs/issue.md")]
+    assert (out["relation"], out["direction"], out["authority"], out["basis"]) == (
+        "fixes", "out", "strong", "declared",
+    )  # fmt: skip
+    assert out["asserters"] == ["field:fixes", "stated:text"]
+    assert out["hop"] == 1 and out["validity"] == {}
+    inbound = edges[("docs/change.md", SEED)]
+    assert (inbound["relation"], inbound["direction"]) == ("fixed_by", "in")
+    assert graph["truncated"] is False and "cut" not in graph
+
+
+async def test_direction_and_relations_select_the_stored_pairs(world: LinkWorld) -> None:
+    for t in ("docs/a.md", "docs/b.md", "docs/c.md"):
+        world.doc(t)
+    world.link(SEED, SEED, "docs/a.md", relation="fixes")
+    world.link(SEED, SEED, "docs/b.md", relation="mentions")
+    world.link("docs/c.md", "docs/c.md", SEED, relation="fixes")
+
+    assert targets(await world.get(SEED, direction="out")) == ["docs/a.md", "docs/b.md"]
+    assert targets(await world.get(SEED, direction="in")) == ["docs/c.md"]
+    assert sorted(targets(await world.get(SEED, relations=["fixes"]))) == ["docs/a.md", "docs/c.md"]
+    # An inverse spelling reads its relation the other way.
+    assert targets(await world.get(SEED, relations=["fixed_by"], direction="out")) == ["docs/c.md"]
+
+
+async def test_unknown_relation_is_refused_before_any_read(world: LinkWorld) -> None:
+    with pytest.raises(ValidationError) as refused:
+        await world.get(SEED, relations=["shuts"])
+    assert refused.value.extra == {"reason": "relation_unknown", "field": "links.relations"}
+    assert "relation shuts is not registered here. Registered: " in str(refused.value)
+    assert world.pages == []
+
+
+async def test_all_adds_marked_leads_and_strong_lists_strong_asserters(world: LinkWorld) -> None:
+    world.doc("docs/a.md")
+    world.doc("docs/b.md")
+    world.link(SEED, SEED, "docs/a.md", asserter="field:x", basis="declared")
+    world.link(SEED, SEED, "docs/a.md", asserter="stated:text", authority="lead")
+    world.link(SEED, SEED, "docs/b.md", authority="lead")
+
+    strong = await world.get(SEED)
+    assert [(e["to"], e["asserters"], e["authority"]) for e in strong["edges"]] == [
+        ("docs/a.md", ["field:x"], "strong"),
+    ]
+    every = await world.get(SEED, authority="all")
+    assert [(e["to"], e["asserters"], e["authority"]) for e in every["edges"]] == [
+        ("docs/a.md", ["field:x", "stated:text"], "strong"),
+        ("docs/b.md", ["stated:text"], "lead"),
+    ]
+
+
+def test_authority_terms_one_rule() -> None:
+    def terms(downgraded: Any, authority: str) -> tuple[str, str, dict[str, Any]]:
+        scope = LinkScope(ORG, ("pub",), 0, None, (), None, downgraded)  # type: ignore[arg-type]
+        t = authority_terms(scope, authority)  # type: ignore[arg-type]
+        return t.where, t.served, dict(t.params)
+
+    assert terms(None, "all") == ("", "if(0, 'lead', toString(authority))", {})
+    assert terms(None, "strong")[0] == "authority = 'strong' AND NOT (0)"
+    every = terms(EVERY_EXTRACTOR, "strong")
+    assert every[0] == "authority = 'strong' AND NOT (startsWith(asserter, 'extractor:'))"
+    only = terms(StrongOnly(frozenset({("pub", "extractor:s/r@2")})), "all")
+    assert only[0] == ""
+    assert "{strong:Array(Tuple(String, String))}" in only[1]
+    assert only[2] == {"strong": [("pub", "extractor:s/r@2")]}
+
+
+# --- what the reader may read -----------------------------------------------------------
+
+
+async def test_a_link_is_served_only_to_a_reader_of_its_owner_and_both_ends(
+    world: LinkWorld,
+) -> None:
+    world.doc("docs/open.md")
+    world.doc("docs/secret.md")
+    world.withheld.add(("pub", "docs/secret.md"))  # an end the reader may not read
+    world.doc("docs/owner.md", ns="restricted")
+    world.link(SEED, SEED, "docs/open.md")
+    world.link(SEED, SEED, "docs/secret.md")
+    world.link("docs/owner.md", SEED, "docs/open.md", ns="restricted", relation="mentions")
+
+    graph = await world.get(SEED, limit=1)
+    assert targets(graph) == ["docs/open.md"]
+    assert graph["nodes"][0]["degree"] == 1 and "cut" not in graph["nodes"][0]
+
+    world.reach.add("restricted")
+    graph = await world.get(SEED)
+    assert sorted((e["relation"], e["to"]) for e in graph["edges"]) == [
+        ("mentions", "docs/open.md"),
+        ("references", "docs/open.md"),
+    ]
+    assert graph["nodes"][0]["degree"] == 2 and len(graph["nodes"]) == 2
+
+
+async def test_invisible_rows_never_fill_a_page(
+    world: LinkWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "knowledge_links_hub_degree", 10)
+    for i in range(30):
+        world.doc(f"a/{i:02d}.md", ns="restricted")
+        world.link(SEED, SEED, f"a/{i:02d}.md")
+    for t in ("z/1.md", "z/2.md", "z/3.md"):
+        world.doc(t)
+        world.link(SEED, SEED, t)
+
+    graph = await world.get(SEED, limit=5)
+
+    assert targets(graph) == ["z/1.md", "z/2.md", "z/3.md"]
+    assert graph["nodes"][0]["degree"] == 3 and "cut" not in graph["nodes"][0]
+
+
+async def test_an_entity_end_is_unresolved_and_a_deleted_one_gone(world: LinkWorld) -> None:
+    world.doc("docs/old.md", deleted=True)
+    world.doc("docs/new.md", revision=3)
+    world.link(SEED, SEED, "entity:error_code/62")
+    world.link(SEED, SEED, "docs/old.md", at=AT - timedelta(minutes=1))
+    world.link(
+        SEED, SEED, "docs/new.md", attributes={"revision": "2"}, at=AT - timedelta(minutes=2)
+    )
+
+    nodes = {n["address"]: n for n in (await world.get(SEED))["nodes"][1:]}
+
+    assert nodes["entity:error_code/62"]["state"] == "unresolved"
+    assert nodes["entity:error_code/62"]["kind"] == "error_code"
+    assert (
+        nodes["entity:error_code/62"]["title"] == ""
+        and nodes["entity:error_code/62"]["namespace"] == ""
+    )
+    assert nodes["docs/old.md"]["state"] == "gone"
+    assert nodes["docs/new.md"]["state"] == "revised"
+
+
+async def test_a_target_stored_after_its_link_resolves_on_the_next_read(world: LinkWorld) -> None:
+    world.link(SEED, SEED, "docs/later.md")
+    assert (await world.get(SEED))["edges"] == []
+
+    world.doc("docs/later.md")
+    assert targets(await world.get(SEED)) == ["docs/later.md"]
+
+
+async def test_a_moved_item_resolves_through_its_alias(world: LinkWorld) -> None:
+    world.doc("docs/now.md")
+    world.alias("docs/then.md", "docs/now.md", reason="moved")
+    world.link(SEED, SEED, "docs/then.md")
+
+    node = (await world.get(SEED))["nodes"][1]
+
+    assert (node["address"], node["moved_from"]) == ("docs/now.md", "docs/then.md")
+
+
+async def test_two_address_forms_of_the_seed_read_as_one_link(world: LinkWorld) -> None:
+    world.doc("docs/x.md")
+    world.alias("kb/seed", SEED, reason="lookup_form")
+    world.link("docs/x.md", "docs/x.md", SEED, asserter="field:refs", basis="declared")
+    world.link("docs/x.md", "docs/x.md", "kb/seed")
+
+    graph = await world.get(SEED)
+
+    assert [(e["from"], e["to"], e["asserters"]) for e in graph["edges"]] == [
+        ("docs/x.md", SEED, ["field:refs", "stated:text"]),
+    ]
+
+
+async def test_a_mirrored_node_shows_its_registration_and_bare_address(world: LinkWorld) -> None:
+    sid = "5f0c1d2e-3a4b-4c5d-8e9f-0a1b2c3d4e5f"
+    copy = f"drive/notes#{sid}"
+    world.mirror_sources[("acl-1", sid)] = "team"
+    world.doc(copy, ns="acl-1", tags=(f"source-id:{sid}",), title="Notes")
+    world.admitted.add(("acl-1", copy))
+    world.link(copy, "drive/notes", SEED, ns="acl-1")
+
+    graph = await world.get(SEED)
+
+    node = graph["nodes"][1]
+    assert (node["address"], node["namespace"], node["title"]) == ("drive/notes", "team", "Notes")
+    assert graph["edges"][0]["from"] == "drive/notes"
+    assert "acl-1" not in str(graph) and sid not in str(graph)
+    world.admitted.clear()  # the copy's access list no longer admits the reader
+    assert (await world.get(SEED))["edges"] == []
+
+
+async def test_namespaces_past_the_fan_out_cap_are_counted(world: LinkWorld) -> None:
+    world.skipped = ["far-1", "far-2"]
+    assert (await world.get(SEED))["_unread"] == 2
+
+
+# --- cuts, order and cursors ----------------------------------------------------------
+
+
+async def test_limit_cuts_with_what_remains_and_next_serves_the_rest(world: LinkWorld) -> None:
+    hub = world.hub(SEED, 120)
+
+    pages = await world.follow(SEED, limit=50)
+
+    first = pages[0]["nodes"][0]
+    assert first["truncated"] is True and first["degree"] == 120
+    assert (first["cut"]["reason"], first["cut"]["remaining"]) == ("limit", 70)
+    assert first["cut"]["next"]["op"] == "knowledge.get"
+    assert first["cut"]["next"]["arguments"]["links"]["limit"] == 50
+    assert [len(p["edges"]) for p in pages] == [50, 50, 20]
+    assert served(pages) == hub[::-1]  # newest first, each once
+
+
+async def test_limit_unset_serves_every_link(world: LinkWorld) -> None:
+    world.hub(SEED, 120)
+    graph = await world.get(SEED)
+    assert len(graph["edges"]) == 120 and graph["nodes"][0]["degree"] == 120
+    assert "cut" not in graph and "cut" not in graph["nodes"][0]
+
+
+async def test_limit_unset_past_the_node_cap_cuts_nodes(
+    world: LinkWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "knowledge_links_traverse_max_nodes", 100)
+    hub = world.hub(SEED, 150)
+
+    pages = await world.follow(SEED)
+
+    assert len(pages[0]["nodes"]) == 100 and pages[0]["cut"]["reason"] == "nodes"
+    assert pages[0]["truncated"] is True
+    assert [len(p["edges"]) for p in pages] == [99, 51]
+    assert served(pages) == hub[::-1]
+
+
+async def test_strong_links_come_first_then_the_newest(world: LinkWorld) -> None:
+    hub = world.hub(SEED, 300, strong_every=3)
+
+    pages = await world.follow(SEED, authority="all", limit=50)
+
+    order = served(pages)
+    strong = [t for i, t in enumerate(hub) if i % 3 == 0][::-1]
+    lead = [t for i, t in enumerate(hub) if i % 3][::-1]
+    assert order == strong + lead
+    assert [e["authority"] for p in pages for e in p["edges"]] == ["strong"] * 100 + ["lead"] * 200
+
+
+async def test_the_order_is_the_same_whatever_the_page_size(
+    world: LinkWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world.hub(SEED, 300, strong_every=3)
+    wide = served(await world.follow(SEED, authority="all", limit=50))
+    monkeypatch.setattr(settings, "knowledge_links_hub_degree", 10)
+    assert served(await world.follow(SEED, authority="all", limit=50)) == wide
+
+
+async def test_links_past_the_block_follow_in_key_order(
+    world: LinkWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(item_links_read, "SEED_ORDER_MAX", 99)
+    hub = world.hub(SEED, 250)
+
+    pages = await world.follow(SEED, limit=40)
+
+    assert [len(p["edges"]) for p in pages] == [40, 40, 20, 40, 40, 40, 30]
+    assert sorted(served(pages)) == sorted(hub) and len(served(pages)) == 250
+    block = served(pages[:3])
+    assert block == sorted(block, reverse=True)  # the block's links, newest first
+    third = pages[2]["nodes"][0]
+    assert third["degree_bounded"] is True and "remaining" not in third["cut"]
+    tail = served(pages[3:])
+    by_key = sorted(tail, key=lambda t: key(ORG, t))
+    assert tail == by_key  # the tail in key order
+    # Each tail page reads by whole-link position, never a row's.
+    tail_reads = [
+        p for p in world.pages if any(isinstance(a, LinkPosition) for a in p.after.values())
+    ]
+    assert tail_reads and all(
+        a.rank == 2 for p in tail_reads for a in p.after.values() if isinstance(a, LinkPosition)
+    )
+
+
+async def test_degree_bounded_omits_remaining(
+    world: LinkWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(item_links_read, "SEED_ORDER_MAX", 100)
+    world.hub(SEED, 500)
+
+    node = (await world.get(SEED, limit=50))["nodes"][0]
+
+    assert node["degree_bounded"] is True and node["degree"] == 101
+    assert node["cut"]["reason"] == "limit" and "remaining" not in node["cut"]
+
+
+async def test_a_link_longer_than_a_page_advances_and_is_served_whole(
+    world: LinkWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "knowledge_links_hub_degree", 10)
+    world.doc("docs/long.md")
+    for i in range(40):
+        world.doc(f"o/{i:02d}.md")
+        world.link(f"o/{i:02d}.md", SEED, "docs/long.md", relation="mentions")
+    for i in range(6):
+        world.doc(f"docs/s{i}.md")
+        world.link(
+            SEED, SEED, f"docs/s{i}.md", relation="mentions", at=AT + timedelta(hours=1, minutes=i)
+        )
+
+    pages = await world.follow(SEED, limit=5)
+
+    assert [len(p["edges"]) for p in pages] == [5, 2]
+    long = [e for p in pages for e in p["edges"] if e["to"] == "docs/long.md"]
+    assert len(long) == 1 and len(long[0]["asserters"]) == 1
+    assert sorted(served(pages)) == sorted(["docs/long.md", *(f"docs/s{i}.md" for i in range(6))])
+
+
+async def test_node_links_carries_a_link_across_pages(
+    world: LinkWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "knowledge_links_hub_degree", 10)
+    world.doc("docs/long.md")
+    for i in range(40):
+        world.doc(f"o/{i:02d}.md")
+        world.link(
+            f"o/{i:02d}.md", SEED, "docs/long.md", relation="mentions", asserter=f"person:p{i}"
+        )
+    for i in range(6):
+        world.doc(f"docs/s{i}.md")
+        world.link(SEED, SEED, f"docs/s{i}.md", relation="mentions")
+    scope = await item_links_read.scope_for(ORG, "pub")
+    seed = item_links_read.SeedRef("pub", SEED, SEED, "pub", (key(ORG, SEED),))
+
+    got = (await node_links(scope, [seed], [], authority_terms(scope, "strong"), 5))[seed]
+
+    assert len(got.links) == 7 and not got.degree_bounded
+    long = next(link for link in got.links if link.other_address == "docs/long.md")
+    assert len(long.asserters) == 40
+    assert len(world.pages) <= -(-46 // 11) + 1
+    # Each later page binds the last row the page before returned, all six columns.
+    assert all(isinstance(a, RowPosition) for p in world.pages[1:] for a in p.after.values())
+    assert all(p.per_end == 11 for p in world.pages)
+
+
+async def test_a_cursor_from_another_caller_or_request_is_refused(
+    world: LinkWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world.hub(SEED, 30)
+    nxt = next_call(await world.get(SEED, limit=10))
+    assert nxt is not None
+    cursor = nxt["arguments"]["links"]["cursor"]
+
+    with pytest.raises(CursorFiltersChangedError):
+        await world.get(SEED, limit=20, cursor=cursor)
+    world.doc("docs/other.md")
+    with pytest.raises(CursorFiltersChangedError):
+        await world.get("docs/other.md", limit=10, cursor=cursor)
+    world.install(monkeypatch, subject="bob")
+    with pytest.raises(ValidationError):
+        await world.get(SEED, limit=10, cursor=cursor)
+
+
+async def test_a_cursor_naming_another_node_is_refused(world: LinkWorld) -> None:
+    world.hub(SEED, 3)
+    req = {"limit": 1}
+    digest = walk_digest(
+        ["pub\n" + SEED], relations=None, authority="strong", direction="both", depth=1, limit=1
+    )
+    forged = WalkCursor("limit", 1, node_name(7), LinkPosition(0, -1, "references", 1, 9), AT)
+    packed = cursor_envelope.pack(forged.fields(), digest)
+    cursor = cursors.encode_bound_key(("knowledge.get", ORG, "pub", "ana"), packed)
+
+    with pytest.raises(CursorInvalidError):
+        await world.get(SEED, cursor=cursor, **req)
+
+
+async def test_a_reply_cursor_continues_as_nodes(world: LinkWorld) -> None:
+    hub = world.hub(SEED, 5)
+    first_link = key(ORG, hub[-1])
+    after = LinkPosition(
+        0, -int((AT + timedelta(minutes=4)).timestamp() * 1000), "references", 1, first_link
+    )
+    digest = walk_digest(
+        ["pub\n" + SEED], relations=None, authority="strong", direction="both", depth=1, limit=None
+    )
+    reply = WalkCursor("reply", 1, node_name(key(ORG, SEED)), after, AT)
+    cursor = cursors.encode_bound_key(
+        ("knowledge.get", ORG, "pub", "ana"), cursor_envelope.pack(reply.fields(), digest)
+    )
+
+    graph = await world.get(SEED, cursor=cursor)
+
+    assert targets(graph) == hub[-2::-1]
+
+
+async def test_depth_past_one_is_served_as_one_and_named_in_applied(world: LinkWorld) -> None:
+    graph = await world.get(SEED, depth=3)
+    assert graph["_applied"] == [{"field": "links.depth", "requested": 3, "served": 1}]
+
+
+async def test_before_every_replica_reads_the_tables_nothing_is_read(
+    world: LinkWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def behind(_migration: int) -> bool:
+        return False
+
+    world.hub(SEED, 3)
+    monkeypatch.setattr(item_links_read, "fleet_at_cached", behind)
+
+    assert await world.get(SEED) == {
+        "nodes": [],
+        "edges": [],
+        "truncated": False,
+        "_applied": [],
+        "_unread": 0,
+    }
+    assert world.pages == []
+
+
+# --- the knowledge.get answer -----------------------------------------------------------
+
+
+async def test_get_names_the_link_options_it_does_not_serve(
+    world: LinkWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.knowledge.api.models_knowledge import KnowledgeGetInput, KnowledgeGetOutput
+
+    world.skipped = ["far"]
+    inp = KnowledgeGetInput(
+        org=ORG, namespace="pub", source_uri=SEED,
+        links={"as_of": "2026-01-01T00:00:00Z", "derived": True, "depth": 2},
+    )  # fmt: skip
+    out = KnowledgeGetOutput(found=True, source_uri=SEED)
+
+    await document_reads._links(inp, world.seed_row(SEED), out)
+
+    assert out.graph is not None and out.graph.nodes[0].address == SEED
+    assert out.ignored_args == ["links.as_of", "links.derived"]
+    assert [a.field for a in out.applied] == ["links.depth"]
+    assert out.namespaces_unread_count == 1
+
+
+async def test_a_read_of_the_past_names_links_ignored(monkeypatch: pytest.MonkeyPatch) -> None:
+    from server.knowledge.api.models_knowledge import KnowledgeGetInput, KnowledgeGetOutput
+    from server.knowledge.app import past_time
+
+    async def get_past(inp: Any) -> KnowledgeGetOutput:
+        return KnowledgeGetOutput(found=True, source_uri=inp.source_uri)
+
+    monkeypatch.setattr(past_time, "get_past", get_past)
+    inp = KnowledgeGetInput(org=ORG, namespace="pub", source_uri=SEED, revision=1, links={})
+
+    out = await document_reads.handle_knowledge_get(inp)
+
+    assert out.ignored_args == ["links"] and out.graph is None
+
+
+def test_an_answer_without_links_carries_none_of_their_fields() -> None:
+    from server.knowledge.api.models_knowledge import KnowledgeGetOutput
+
+    dumped = KnowledgeGetOutput(found=True, source_uri=SEED).model_dump(mode="json")
+    assert not {"graph", "applied", "ignored_args", "namespaces_unread_count"} & dumped.keys()
+
+
+# --- the statements ---------------------------------------------------------------------
+
+
+async def test_end_rows_one_arm_per_key() -> None:
+    ch = RecordingCH(strict=False)
+    terms = authority_terms(
+        LinkScope(ORG, ("pub",), 0, None, (), None),  # type: ignore[arg-type]
+        "strong",
+    )
+    keys = list(range(1, 301))
+    after = {2: RowPosition("mentions", 2, 9, "pub", "docs/o.md", "stated:text"),
+             3: LinkPosition(2, 0, "fixes", 1, 7)}  # fmt: skip
+
+    await store.end_rows(
+        ORG, keys, ["pub"], pairs=[("fixes", "out")], direction="both", terms=terms,
+        after=after, per_end=11, ch=ch,
+    )  # fmt: skip
+
+    statements = ch.calls
+    assert len(statements) == 3
+    first = statements[0]
+    assert first.sql.count("UNION ALL") == store.END_ARMS_MAX - 1
+    arms = first.sql.split(" UNION ALL ")
+    assert "end_key = {k0:UInt64}" in arms[0] and "{p0_" not in arms[0]  # a first page
+    assert "LIMIT {per_end:UInt32}" in arms[0] and "FINAL" in arms[0]
+    row_arm, link_arm = arms[1], arms[2]
+    assert "(relation > {p1_0:String} OR (relation = {p1_0:String} AND" in row_arm
+    assert "asserter > {p1_5:String}" in row_arm and ") > (" not in row_arm
+    assert "other_key > {p2_2:UInt64}" in link_arm and "{p2_3" not in link_arm
+    assert first.params["p1_1"] == "in" and first.params["p2_1"] == "out"
+    assert "(relation, toString(direction)) IN {pairs:Array(Tuple(String, String))}" in arms[0]
+    assert "authority = 'strong' AND NOT (0)" in arms[0]
+    assert first.params["per_end"] == 11 and first.params["pairs"] == [("fixes", "out")]
+
+
+async def test_head_columns_reads_the_label_columns(monkeypatch: pytest.MonkeyPatch) -> None:
+    from server.knowledge.store import documents
+
+    seen: dict[str, Any] = {}
+
+    async def newest(
+        org: str, ns: str, uris: list[str], superseded: bool, ch: Any, columns: Any
+    ) -> Any:
+        seen.update(superseded=superseded, columns=columns)
+        return {"a": {"superseded_at": None}, "b": {"superseded_at": AT}}
+
+    monkeypatch.setattr(documents, "_newest", newest)
+
+    assert set(await documents.head_columns(ORG, "pub", ["a", "b"], ("title",), deleted=True)) == {
+        "a",
+        "b",
+    }
+    assert seen["superseded"] is True
+    assert {"namespace", "source_uri", "version", "title", "label_set_id", "reach_removed"} <= set(
+        seen["columns"]
+    )
+    assert set(await documents.head_columns(ORG, "pub", ["a", "b"], (), deleted=False)) == {"a"}

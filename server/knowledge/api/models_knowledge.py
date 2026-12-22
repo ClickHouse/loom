@@ -101,6 +101,7 @@ from server.knowledge.api.models_docset import (
     known_source_classes,
 )
 from server.knowledge.api.models_legal_holds import omit_none
+from server.knowledge.api.models_links import Graph, LinksRequest
 from server.knowledge.api.models_live_search import (
     KnowledgeLiveHit,
     KnowledgeLiveResults,
@@ -1411,6 +1412,11 @@ class KnowledgeGetInput(ReplyResume, PerItemInput, AudienceInput):
     # the trunk.
     draft_id: str | None = Field(default=None, min_length=36, max_length=36)
 
+    # Linked items: relations, direction, depth, limit per item and cursor; strong links
+    # unless authority says otherwise. The answer's `graph` holds them; unset reads none.
+    # Not with `items` (reason `items_with_source_uri`).
+    links: LinksRequest | None = None
+
     @model_validator(mode="after")
     def _unit_of_a_page(self) -> KnowledgeGetInput:
         # It names what a `reply_offset` counts: without one there is no page to count.
@@ -1924,11 +1930,26 @@ class KnowledgeGetOutput(DocumentAnswer, AudienceEcho):
     # document.
     items: list[FetchItemOut] | None = None
 
+    # Links, answered to a request that sent `links`
+    # The document's links the caller may read: the document and each linked item as
+    # nodes, each logical link once as an edge. Null when `links` was not sent.
+    graph: Graph | None = None
+    # The `links` fields served otherwise than sent: a deeper `depth` is read as 1.
+    applied: list[Applied] = Field(default_factory=list)
+    # The request fields this answer did not apply: `links` on a read at a past time, and
+    # `links.as_of` and `links.derived`, which this server does not serve.
+    ignored_args: list[str] | None = None
+    # The caller's namespaces past the fan-out cap, whose links the graph does not read.
+    namespaces_unread_count: int | None = Field(default=None, ge=0)
+
     def _shaped(self, data: dict[str, Any]) -> dict[str, Any]:
-        if self.items is None:
-            data.pop("items", None)
-            return data
-        return project(data, _ITEMS_ANSWER_FIELDS)
+        if self.items is not None:
+            return project(data, _ITEMS_ANSWER_FIELDS)
+        data.pop("items", None)
+        # The links fields ride only on an answer to a request that sent `links`.
+        if not self.applied:
+            data.pop("applied", None)
+        return omit_none(data, ("graph", "ignored_args", "namespaces_unread_count"))
 
 
 class KnowledgeListInput(ReplyChars, PerItemInput, AudienceInput):

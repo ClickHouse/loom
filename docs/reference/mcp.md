@@ -556,7 +556,8 @@ Every registry operation not in `_MCP_HIDDEN_OPS` is a tool:
 - **Input schema.** The op's Pydantic input model without the fields the
   server fills itself (`org`, `agent`, `user_id`, `session_id`, `consumer`),
   `audience`, the dashboard-only fields (`_HIDDEN_OP_PROPS` in
-  `server/transport/mcp_schemas.py`) and every field marked `MCP_HIDDEN`;
+  `server/transport/mcp_schemas.py`) and every field marked `MCP_HIDDEN`, a nested
+  model's too;
   `namespace` stays as an optional property. Hidden fields stay accepted by
   name: the continuation fields `reply_offset`, `reply_item_offset` and
   `reply_set` appear only inside a cut reply's rendered `next`

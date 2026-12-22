@@ -1536,6 +1536,24 @@ def test_marked_fields_are_unlisted_but_still_accepted():
         assert names <= props, (op_name, names - props)
 
 
+def test_a_nested_models_marked_fields_are_unlisted_too():
+    """`loom_fetch` lists the fields of `links` an agent sends, never the marked ones,
+    which the model still takes."""
+    tool = {t["name"]: t for t in _listing("all", True)}["loom_fetch"]
+    schema = tool["inputSchema"]
+    links = schema["$defs"]["LinksRequest"]["properties"]
+    assert set(links) == {"relations", "direction", "depth", "limit", "cursor"}
+    m = OPS["knowledge.get"].input_model.model_validate(
+        {
+            "org": "o",
+            "namespace": "n",
+            "source_uri": "u",
+            "links": {"authority": "all", "derived": True},
+        }
+    )
+    assert m.links is not None and m.links.authority == "all" and m.links.derived
+
+
 @pytest.mark.parametrize("toolset", ["core", "coding", "atomic"])
 def test_memory_set_explains_repository_tags_without_tagging_unrelated_facts(toolset):
     tools = {t["name"]: t for t in _listing(toolset, False)}

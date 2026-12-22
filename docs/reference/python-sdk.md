@@ -391,6 +391,10 @@ process.
   draft comes in an answer with `found: False`
   ([reading drafts](../features/living-documents.md#reading-drafts)). An answer that
   shows one of the three was not applied raises `NotAppliedError`.
+- **Links.** `knowledge.get` takes `links={...}` (`relations`, `direction`, `limit`,
+  `cursor`): the answer's `graph` holds the document's links
+  ([reading an item's links](../features/knowledge.md#reading-an-items-links)). An answer
+  that names `links` in `ignored_args` raises `NotAppliedError`.
 
 ### Answering for an audience
 

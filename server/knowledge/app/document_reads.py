@@ -73,6 +73,7 @@ from server.knowledge.app import (
     fetch_items,
     fresh_reads,
     hidden_reads,
+    item_links_read,
     legal_holds,
     lifecycle,
     links_read,
@@ -1192,6 +1193,8 @@ async def handle_knowledge_get(input: KnowledgeGetInput) -> KnowledgeGetOutput:
             await _drafts(input.org, output, row, reads)
         if row is not None and row.namespace == input.namespace:  # a mirrored copy is held by none
             await legal_holds.fill_document_rows(input.org, [output], namespace=row.namespace)
+        if input.links is not None and row is not None and row.superseded_at is None:
+            await _links(input, row, output)
         # Last, so the page is measured with every other field the answer carries.
         output._projection = keep
         _fit_page(output, input)
@@ -1205,10 +1208,13 @@ async def handle_knowledge_get(input: KnowledgeGetInput) -> KnowledgeGetOutput:
 async def _past_answer(input: KnowledgeGetInput, keep: frozenset[str] | None) -> KnowledgeGetOutput:
     """The namespace's own document as recorded at `known_as_of` or `revision`
     (`past_time.get_past`), projected to `keep`, paged by characters when that is its text
-    and a passage at a time when it is the passages of an earlier ingestion."""
+    and a passage at a time when it is the passages of an earlier ingestion. `links` is
+    named in `ignored_args`: links are read as they stand now."""
     from server.knowledge.app import past_time
 
     output = await past_time.get_past(input)
+    if input.links is not None:  # links are read as they stand now
+        output.ignored_args = ["links"]
     output._projection = keep
     unit = _PAST_UNITS.get(output.as_recorded)
     if unit is not None and input.reply_unit not in (None, unit):
@@ -1221,6 +1227,27 @@ async def _past_answer(input: KnowledgeGetInput, keep: frozenset[str] | None) ->
     elif unit == "passages":
         _fit_passages(output, input)
     return output
+
+
+async def _links(input: KnowledgeGetInput, row: DocumentRow, output: KnowledgeGetOutput) -> None:
+    """The served item's links in `output.graph`, as `input.links` asks; the options this
+    build does not serve are named in `ignored_args`."""
+    links = input.links
+    assert links is not None
+    output.graph, applied, skipped = await item_links_read.read_links(input, row)
+    output.applied.extend(applied)
+    ignored = [
+        name
+        for name, sent in (
+            ("links.as_of", links.as_of is not None),
+            ("links.derived", links.derived),
+        )
+        if sent
+    ]
+    if ignored:
+        output.ignored_args = [*(output.ignored_args or []), *ignored]
+    if skipped:
+        output.namespaces_unread_count = skipped
 
 
 async def _fetched(
@@ -1466,6 +1493,7 @@ def _single_document_fields(input: KnowledgeGetInput) -> tuple[tuple[str, bool],
         ("turns_cursor", input.turns_cursor is not None),
         ("draft", input.draft is not None),
         ("draft_id", input.draft_id is not None),
+        ("links", input.links is not None),
         ("reply_offset", input.reply_offset is not None),
         ("reply_set", input.reply_set is not None),
         ("reply_unit", input.reply_unit is not None),
@@ -1792,7 +1820,8 @@ def _card_answer(
     card: KnowledgeGetOutput, input: KnowledgeGetInput, keep: frozenset[str] | None
 ) -> KnowledgeGetOutput:
     """The answer of `card`, the catalogue card the read addresses, once the fields a card
-    refuses are checked: projected to `keep` and paged as a document's answer is."""
+    refuses are checked: projected to `keep` and paged as a document's answer is. `links`
+    is named in `ignored_args`: no link names a card."""
     from server.knowledge.app import catalog_fetch
 
     catalog_fetch.check(input)
@@ -1800,6 +1829,8 @@ def _card_answer(
     _check_chars(input)
     if input.fresh:  # Loom's own description of a source: no upstream holds it
         fresh_reads.unbound(card)
+    if input.links is not None:
+        card.ignored_args = ["links"]
     card._projection = keep
     _fit_page(card, input)
     return card
