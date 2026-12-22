@@ -90,11 +90,9 @@ def claude_settings_path() -> Path:
 
 def claude_config_path() -> Path:
     """Claude Code's user MCP config (`claude mcp add -s user` writes this)."""
-    spec = CONFIG_PATHS["claude-code"]
-    osname = sys.platform
-    key = "darwin" if osname == "darwin" else "win32" if osname == "win32" else "linux"
-    raw = os.path.expandvars(os.path.expanduser(spec[key]))
-    return Path(raw)
+    from server.cli.doctor_client import _claude_config_file
+
+    return _claude_config_file(Path(os.path.expanduser("~")), os.environ, ".claude.json")[0]
 
 
 def loom_config_path() -> Path:

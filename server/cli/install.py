@@ -302,8 +302,8 @@ def _preview_codex_config(preview: InstallPreview, path: Path, *, name: str, mcp
     before = path.read_bytes().decode("utf-8") if existed else ""
     try:
         doc = tomllib.loads(before) if before else {}
-    except ValueError:
-        doc = {}
+    except ValueError as exc:
+        raise ValueError("cannot preview invalid Codex TOML") from exc
     servers = _toml_table(_toml_table(doc, "mcp_servers"), name)
     missing = [tool for tool in LARGE_REPLY_TOOLS if tool not in _toml_table(servers, "tools")]
     if not servers.keys() & {"url", "command"}:
@@ -332,6 +332,7 @@ def _preview_codex_config(preview: InstallPreview, path: Path, *, name: str, mcp
             raise ValueError("cannot preview replacement of this Codex server safely")
         if missing:
             after += ("" if after.endswith("\n") else "\n") + codex_tool_tables(name, missing)
+    tomllib.loads(after)
     preview.add(path, before if existed else None, after, "codex")
 
 
@@ -406,8 +407,8 @@ def _install_codex_mcp(
     )
     if preview is not None:
         preview.note(f"codex: would run: {line}")
-        if shutil.which("codex"):
-            _preview_codex_config(preview, path, name=name, mcp_url=mcp_url)
+    if shutil.which("codex"):
+        _preview_codex_config(preview or InstallPreview(), path, name=name, mcp_url=mcp_url)
     ok = True
     if dry_run:
         print(f"would run: {line}")
@@ -917,27 +918,37 @@ def _check_install_conflicts(
 
     planned_args = argparse.Namespace(**vars(args))
     planned_args.dry_run = True
+    planned_args._blocked_mcp = set()
     try:
-        recorder = ReceiptRecorder(preview=InstallPreview())
-        recorder.snapshot_paths(clients)
-        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
-            mcp_failed, hook_failed = _perform_install(
-                planned_args,
-                token=token,
-                clients=clients,
-                hook=hook,
-                carried=carried,
-                record_sessions=getattr(args, "record_sessions", None),
-                preview=recorder.preview,
-            )
-        if mcp_failed & {"claude-code", "codex"}:
-            print(
-                "ERROR: could not safely preview CLI registration; no files were changed",
-                file=sys.stderr,
-            )
-            return False
+        for _attempt in range(2):
+            recorder = ReceiptRecorder(preview=InstallPreview())
+            recorder.snapshot_paths(clients)
+            with (
+                contextlib.redirect_stdout(io.StringIO()),
+                contextlib.redirect_stderr(io.StringIO()),
+            ):
+                mcp_failed, hook_failed = _perform_install(
+                    planned_args,
+                    token=token,
+                    clients=clients,
+                    hook=hook,
+                    carried=carried,
+                    record_sessions=getattr(args, "record_sessions", None),
+                    preview=recorder.preview,
+                )
+            failed_cli = (mcp_failed & {"claude-code", "codex"}) - planned_args._blocked_mcp
+            if not failed_cli:
+                break
+            planned_args._blocked_mcp.update(failed_cli)
+            for client in sorted(failed_cli):
+                print(
+                    f"ERROR ({client}): could not safely preview CLI registration; "
+                    "skipping this client",
+                    file=sys.stderr,
+                )
+        args._blocked_mcp = planned_args._blocked_mcp
         recorder.collect(
-            clients,
+            [client for client in clients if client not in args._blocked_mcp],
             server_url=args.server_url,
             name=args.name,
             toolset=args.toolset,
@@ -1041,7 +1052,7 @@ def _cmd_install(args: argparse.Namespace) -> int:
     if recorder is not None:
         try:
             recorder.collect(
-                clients,
+                [client for client in clients if client not in args._blocked_mcp],
                 server_url=args.server_url,
                 name=args.name,
                 toolset=args.toolset,
@@ -1068,8 +1079,10 @@ def _perform_install(
     record_sessions: bool | None,
     preview: InstallPreview | None = None,
 ) -> tuple[set[str], set[str]]:
-    mcp_failed: set[str] = set()
-    for client in clients:
+    blocked: set[str] = getattr(args, "_blocked_mcp", set())
+    active = [client for client in clients if client not in blocked]
+    mcp_failed: set[str] = set(clients) & blocked
+    for client in active:
         try:
             ok = _install_one(
                 client,
@@ -1089,7 +1102,7 @@ def _perform_install(
     # Claude Code also has a capture *plugin* (conversation hooks); wire its env
     # (LOOM_BASE_URL + LOOM_API_KEY) so background recording works, not just the tools.
     capture_failed: set[str] = set()
-    if "claude-code" in clients:
+    if "claude-code" in active:
         try:
             captured = _install_claude_code_capture(
                 args.server_url,
@@ -1119,7 +1132,7 @@ def _perform_install(
     ):
         print(install_hooks.cursor_capture_line(record_sessions, carried))
     # Codex's capture, and Cursor's when its hooks are installed, take one answer a run.
-    sessions = RecordSessions(record_sessions, [c for c in clients if c != "cursor" or c in chosen])
+    sessions = RecordSessions(record_sessions, [c for c in active if c != "cursor" or c in chosen])
     # Codex's capture plugin reads ~/.loom/config.json, as the code hook does: a run writes
     # the file once.
     config = (
@@ -1130,7 +1143,7 @@ def _perform_install(
             record_sessions=sessions,
             preview=preview,
         )
-        if "codex" in clients
+        if "codex" in active
         else None
     )
     hook_failed = set(

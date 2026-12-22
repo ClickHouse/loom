@@ -106,7 +106,7 @@ def merge_changes(old: list[dict[str, Any]], new: list[dict[str, Any]]) -> list[
         combined = dict(change)
         if previous.get("file_created"):
             combined["file_created"] = True
-        for flag in ("previous_present", "hooks_present", "event_present"):
+        for flag in ("previous_present", "hooks_present", "event_present", "version_created"):
             if flag in previous:
                 combined[flag] = previous[flag]
         directories = set(previous.get("created_dirs", [])) | set(change.get("created_dirs", []))
@@ -515,6 +515,43 @@ class ReceiptRecorder:
                                     list,
                                 ),
                                 "fingerprint": fingerprint(entry),
+                                "nested_fingerprints": (
+                                    [
+                                        fingerprint(hook)
+                                        for hook in entry.get("hooks", [])
+                                        if install_hooks._ours(hook, install_hooks._OURS)
+                                    ]
+                                    if client == "gemini" and isinstance(entry, dict)
+                                    else []
+                                ),
+                                "command_fingerprints": (
+                                    [
+                                        fingerprint(hook.get("command"))
+                                        for hook in entry.get("hooks", [])
+                                        if isinstance(hook, dict)
+                                        and install_hooks._ours(hook, install_hooks._OURS)
+                                    ]
+                                    if client == "gemini" and isinstance(entry, dict)
+                                    else []
+                                ),
+                                "group_fingerprint": (
+                                    fingerprint(
+                                        {
+                                            key: value
+                                            for key, value in entry.items()
+                                            if key != "hooks"
+                                        }
+                                    )
+                                    if client == "gemini" and isinstance(entry, dict)
+                                    else None
+                                ),
+                                "version_created": (
+                                    _nested(
+                                        _parse_client_json("", self._before_text(path)), ["version"]
+                                    )
+                                    is _MISSING
+                                    and doc.get("version") == 1
+                                ),
                                 "file_created": file_created,
                             }
                         )
@@ -582,10 +619,32 @@ class ReceiptRecorder:
                             sections.append(section)
         previous = next((old for old in existing if _identity(old) == identity), None)
         if previous is not None:
-            for flag in ("previous_present", "hooks_present", "event_present"):
+            for flag in ("previous_present", "hooks_present", "event_present", "version_created"):
                 if flag in previous:
                     change[flag] = previous[flag]
         return previous
+
+    def _managed_file(
+        self,
+        change: dict[str, Any],
+        previous: dict[str, Any] | None,
+        before: str | None,
+        identity: str,
+    ) -> bool:
+        if previous is None:
+            change["file_created"] = before is None
+            change["previous_present"] = before is not None
+        mutated = before is None or fingerprint_text(before) != change["fingerprint"]
+        if mutated:
+            if previous is None and before is not None and change["kind"] == "plugin_file":
+                self.conflicts.append(
+                    f"{change['path']}: conflicting unowned plugin file; "
+                    "preserve it before installing"
+                )
+            self._mutated.add(identity)
+        if previous is not None and not mutated:
+            change["fingerprint"] = previous["fingerprint"]
+        return previous is not None or mutated
 
     def _managed(self, change: dict[str, Any], *, client: str) -> bool:
         identity = _identity(change)
@@ -596,15 +655,7 @@ class ReceiptRecorder:
         if kind == "bundle":
             return False
         if kind in ("plugin_file", "capture_wrapper", "bundle_file"):
-            if previous is None:
-                change["file_created"] = before is None
-                change["previous_present"] = before is not None
-            mutated = before is None or fingerprint_text(before) != change["fingerprint"]
-            if mutated:
-                self._mutated.add(identity)
-            if previous is not None and not mutated:
-                change["fingerprint"] = previous["fingerprint"]
-            return previous is not None or mutated
+            return self._managed_file(change, previous, before, identity)
         if kind == "hook_entry":
             doc = _parse_client_json("", before)
             entries = _nested(doc, ["hooks", change["event"]])
@@ -612,6 +663,9 @@ class ReceiptRecorder:
                 if any(fingerprint(entry) == change["fingerprint"] for entry in entries):
                     if previous is not None:
                         change["fingerprint"] = previous["fingerprint"]
+                        change["nested_fingerprints"] = previous.get("nested_fingerprints", [])
+                        change["group_fingerprint"] = previous.get("group_fingerprint")
+                        change["command_fingerprints"] = previous.get("command_fingerprints", [])
                     return previous is not None
                 from server.cli import install_hooks
 
@@ -680,6 +734,10 @@ class ReceiptRecorder:
                     if _identity(old) == _identity(change):
                         if old.get("fingerprint") != change.get("fingerprint"):
                             old["fingerprint"] = change.get("fingerprint")
+                            if "nested_fingerprints" in change:
+                                old["nested_fingerprints"] = change["nested_fingerprints"]
+                                old["group_fingerprint"] = change.get("group_fingerprint")
+                                old["command_fingerprints"] = change.get("command_fingerprints", [])
                             changed = True
         return changed
 

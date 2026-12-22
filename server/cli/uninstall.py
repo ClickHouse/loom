@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -24,6 +25,7 @@ from server.cli.install_receipt import (
     fingerprint_text,
     install_entries,
     load_receipt,
+    merge_changes,
     receipt_path,
     save_receipt,
 )
@@ -151,9 +153,9 @@ class _Run:
                 ) from e
 
     def _is_codex_cli(self, path: Path) -> bool:
-        from server.cli._install_common import codex_config_path
-
-        return path == codex_config_path()
+        return any(
+            change.get("cli") == "codex" and Path(change["path"]) == path for change in self.changes
+        )
 
     def _drift(
         self, path: Path, label: str, value: Any, expected: Any, *, force: bool = False
@@ -241,6 +243,16 @@ class _Run:
             f"✓ {self.client}: {self.verb} output-limit table [{table}] from {_tilde(path)}",
         )
 
+    def _cli_environment(self, cli: str, path: Path) -> dict[str, str]:
+        env = dict(os.environ)
+        if cli == "codex":
+            env["CODEX_HOME"] = str(path.parent)
+        elif path == Path.home() / ".claude.json":
+            env.pop("CLAUDE_CONFIG_DIR", None)
+        else:
+            env["CLAUDE_CONFIG_DIR"] = str(path.parent)
+        return env
+
     def _remove_cli(self, change: dict[str, Any]) -> None:
         if not change.get("installed"):
             return
@@ -284,7 +296,13 @@ class _Run:
             return
         if shutil.which(cli):
             # The CLI unregisters the server; the text edit preserves the user's formatting.
-            proc = subprocess.run(argv, capture_output=True, text=True, check=False)
+            proc = subprocess.run(
+                argv,
+                capture_output=True,
+                text=True,
+                check=False,
+                env=self._cli_environment(cli, path),
+            )
             if proc.returncode:
                 raise UninstallError(f"{cli} mcp remove exited {proc.returncode}; receipt was kept")
         self._direct_cli(cli, path, name, change.get("created_sections", []))
@@ -351,24 +369,8 @@ class _Run:
                 )
             self.plan.texts[path] = updated
 
-    def _remove_hook(self, change: dict[str, Any]) -> bool:
-        path = Path(str(change["path"]))
-        text = self.plan.texts.get(path)
-        if text is None or not text.strip():
-            return False
-        try:
-            doc = json.loads(text)
-        except json.JSONDecodeError as e:
-            raise UninstallError(f"{_tilde(path)} could not be read ({e})") from e
-        if not isinstance(doc, dict):
-            raise UninstallError(f"{_tilde(path)} top level is not an object")
-        hooks = doc.get("hooks")
-        if not isinstance(hooks, dict):
-            return False
+    def _hook_indexes(self, entries: list[Any], change: dict[str, Any], path: Path) -> list[int]:
         event = str(change.get("event", ""))
-        entries = hooks.get(event)
-        if not isinstance(entries, list):
-            return False
         fingerprint_target = change.get("fingerprint")
         indexes = [i for i, entry in enumerate(entries) if fingerprint(entry) == fingerprint_target]
         if not indexes:
@@ -392,11 +394,119 @@ class _Run:
                     f"{_tilde(path)}: hook entry in {event} changed since install; left as it is "
                     "(use --force to remove)"
                 )
-                return False
+                return []
             if not indexes:
-                return False
-        for i in reversed(indexes):
-            del entries[i]
+                return []
+        return indexes
+
+    def _nested_command_indexes(self, entry: dict[str, Any], change: dict[str, Any]) -> list[int]:
+        commands = entry["hooks"]
+        expected = set(change.get("nested_fingerprints", []))
+        group_matches = fingerprint(entry) == change.get("fingerprint")
+        command_fingerprints = set(change.get("command_fingerprints", []))
+        return [
+            index for index, command in enumerate(commands)
+            if isinstance(command, dict) and install_hooks._ours(command, install_hooks._OURS)
+            and (
+                group_matches or fingerprint(command) in expected
+                or fingerprint(command.get("command")) in command_fingerprints
+            )
+        ]
+
+    def _gemini_hook_groups(
+        self, entries: list[Any], change: dict[str, Any], path: Path
+    ) -> list[int]:
+        candidates = [
+            (index, entry) for index, entry in enumerate(entries)
+            if isinstance(entry, dict) and isinstance(entry.get("hooks"), list)
+            and self._nested_command_indexes(entry, change)
+        ]
+        exact = [
+            index for index, entry in candidates
+            if fingerprint(entry) == change.get("fingerprint")
+            or fingerprint({key: value for key, value in entry.items() if key != "hooks"})
+            == change.get("group_fingerprint")
+        ]
+        if len(exact) == 1:
+            return exact
+        if len(candidates) > 1:
+            self.plan.kept_hooks = True
+            self.warn(f"{_tilde(path)}: multiple hook groups match the receipt; left as they are")
+            return []
+        return [index for index, _entry in candidates]
+
+    def _remove_nested_commands(
+        self, entry: dict[str, Any], change: dict[str, Any], path: Path
+    ) -> bool:
+        commands = entry["hooks"]
+        expected = set(change.get("nested_fingerprints", []))
+        group_matches = fingerprint(entry) == change.get("fingerprint")
+        targets = self._nested_command_indexes(entry, change)
+        if not targets:
+            return False
+        metadata = {key: value for key, value in entry.items() if key != "hooks"}
+        if (
+            not self.force
+            and not group_matches
+            and fingerprint(metadata) != change.get("group_fingerprint")
+        ):
+            self.plan.kept_hooks = True
+            self.warn(
+                f"{_tilde(path)}: hook group metadata changed since install; left as it is "
+                "(use --force to remove)"
+            )
+            return False
+        removed = False
+        for index in reversed(targets):
+            command = commands[index]
+            if not (group_matches or fingerprint(command) in expected or self.force):
+                self.plan.kept_hooks = True
+                self.warn(
+                    f"{_tilde(path)}: hook command changed since install; left as it is "
+                    "(use --force to remove)"
+                )
+                continue
+            del commands[index]
+            removed = True
+        return removed
+
+    def _remove_hook_entries(self, entries: list[Any], change: dict[str, Any], path: Path) -> bool:
+        if self.client != "gemini":
+            indexes = self._hook_indexes(entries, change, path)
+            for index in reversed(indexes):
+                del entries[index]
+            return bool(indexes)
+        removed = False
+        for index in reversed(self._gemini_hook_groups(entries, change, path)):
+            entry = entries[index]
+            if not isinstance(entry, dict) or not isinstance(entry.get("hooks"), list):
+                continue
+            if self._remove_nested_commands(entry, change, path):
+                removed = True
+                if not entry["hooks"]:
+                    del entries[index]
+        return removed
+
+    def _remove_hook(self, change: dict[str, Any]) -> bool:
+        path = Path(str(change["path"]))
+        text = self.plan.texts.get(path)
+        if text is None or not text.strip():
+            return False
+        try:
+            doc = json.loads(text)
+        except json.JSONDecodeError as e:
+            raise UninstallError(f"{_tilde(path)} could not be read ({e})") from e
+        if not isinstance(doc, dict):
+            raise UninstallError(f"{_tilde(path)} top level is not an object")
+        hooks = doc.get("hooks")
+        if not isinstance(hooks, dict):
+            return False
+        event = str(change.get("event", ""))
+        entries = hooks.get(event)
+        if not isinstance(entries, list):
+            return False
+        if not self._remove_hook_entries(entries, change, path):
+            return False
         if change.get("file_created"):
             self.plan.created.add(path)
         if entries:
@@ -409,7 +519,11 @@ class _Run:
         if not hooks and not change.get("hooks_present") and isinstance(doc, dict):
             doc.pop("hooks", None)
         if doc in ({}, {"version": 1}) and path not in self.plan.created:
-            empty = "{}" if self.client == "copilot" else json.dumps(doc, indent=2) + "\n"
+            empty = (
+                "{}"
+                if self.client == "copilot" and self._owns_hook_version(path)
+                else json.dumps(doc, indent=2) + "\n"
+            )
             self.plan.texts[path] = empty
         else:
             self.plan.texts[path] = json.dumps(doc, indent=2) + "\n"
@@ -491,6 +605,8 @@ class _Run:
                 )
                 if _nested(doc, keys) is _MISSING:
                     return
+            if change["kind"] == "hook_entry":
+                self.plan.kept_hooks = True
             if change["kind"] == "cli_server":
                 self.plan.kept_servers.add((Path(change["path"]), change["server_name"]))
             self.warn(
@@ -527,6 +643,14 @@ class _Run:
                 return
             self._remove_plugin(change)
 
+    def _owns_hook_version(self, path: Path) -> bool:
+        return any(
+            change.get("kind") == "hook_entry"
+            and change.get("version_created")
+            and Path(change["path"]) == path
+            for change in self.changes
+        )
+
     def _final_text(self, path: Path, original: str | None) -> str | None:
         if path in self.plan.unlinks:
             return None
@@ -541,8 +665,10 @@ class _Run:
             elif path in self.plan.created:
                 if stripped in ("", "{}", "[]"):
                     return None
-                if stripped.lstrip().startswith("{") and json.loads(final) in ({}, {"version": 1}):
-                    return None
+                if stripped.lstrip().startswith("{"):
+                    doc = json.loads(final)
+                    if doc == {} or doc == {"version": 1} and self._owns_hook_version(path):
+                        return None
         except ValueError:
             pass
         return final
@@ -727,6 +853,24 @@ def _report_missing(
             print(f"{client}: nothing to remove")
 
 
+def _receipt_after_removal(receipt: dict[str, Any], complete: set[str]) -> dict[str, Any]:
+    installs = {key: entry for key, entry in receipt["installs"].items() if key not in complete}
+    shared = [
+        change
+        for key, entry in install_entries(receipt)
+        if key in complete
+        for change in entry.get("changes", [])
+        if change.get("kind") == "config_key"
+    ]
+    if installs and shared:
+        owner = next(iter(installs))
+        installs[owner] = {
+            **installs[owner],
+            "changes": merge_changes(installs[owner]["changes"], shared),
+        }
+    return {**receipt, "installs": installs}
+
+
 def _save_selected(
     receipt: dict[str, Any],
     complete: set[str],
@@ -736,8 +880,7 @@ def _save_selected(
 ) -> None:
     if dry_run or not selected:
         return
-    for key in complete:
-        receipt.get("installs", {}).pop(key, None)
+    receipt["installs"] = _receipt_after_removal(receipt, complete)["installs"]
     path = receipt_path()
     if not receipt.get("installs"):
         path.unlink(missing_ok=True)
@@ -800,12 +943,7 @@ def uninstall(
         if cfg_drift or cfg_message:
             complete.clear()
     if preview is not None and selected:
-        remaining_receipt = {
-            **receipt,
-            "installs": {
-                key: entry for key, entry in receipt["installs"].items() if key not in complete
-            },
-        }
+        remaining_receipt = _receipt_after_removal(receipt, complete)
         target = receipt_path()
         preview.add(
             target,

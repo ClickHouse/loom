@@ -305,7 +305,9 @@ def _fake_binary(tmp_path: Path, name: str, body: str) -> Path:
 CLAUDE_FAKE = """
 import json, os, pathlib, sys
 home = pathlib.Path(os.environ["HOME"])
-path = home / ".claude.json"
+configured = os.environ.get("CLAUDE_CONFIG_DIR")
+path = pathlib.Path(configured) / ".claude.json" if configured else home / ".claude.json"
+path.parent.mkdir(parents=True, exist_ok=True)
 doc = json.loads(path.read_text()) if path.exists() else {}
 servers = doc.setdefault("mcpServers", {})
 args = sys.argv[1:]
@@ -597,10 +599,22 @@ def test_shared_config_fingerprints_follow_token_updates(home: Path) -> None:
 def test_cli_zero_exit_without_registration_is_failure(
     home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    binary = _fake_binary(tmp_path, "claude", "raise SystemExit(0)\n")
+    marker = tmp_path / "zero-exit.log"
+    monkeypatch.setenv("ZERO_EXIT_LOG", str(marker))
+    binary = _fake_binary(
+        tmp_path,
+        "claude",
+        (
+            "import os, pathlib\n"
+            "pathlib.Path(os.environ['ZERO_EXIT_LOG']).write_text('fake ran')\n"
+            "raise SystemExit(0)\n"
+        ),
+    )
+    monkeypatch.setenv("PATH", f"{binary.parent}:{os.environ.get('PATH', '')}")
     found = {"node": shutil.which("node"), "loom": shutil.which("loom"), "claude": str(binary)}
     monkeypatch.setattr(shutil, "which", found.get)
     assert _install("--client", "claude-code", "--no-record-sessions") == 1
+    assert marker.read_text() == "fake ran"
     receipt = json.loads((home / ".loom/install-receipt.json").read_text())
     assert all(c["kind"] != "cli_server" for c in receipt["installs"]["claude-code"]["changes"])
 
@@ -932,3 +946,362 @@ def test_conflicting_preexisting_jsonc_entry_is_refused_without_mutation(
     assert "conflicting unowned entry" in captured.err
     assert "user-private" not in captured.out + captured.err
     assert not (home / ".loom/install-receipt.json").exists()
+
+
+def test_uninstall_uses_the_receipt_codex_profile(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, _, log = _cli_home(home, tmp_path, monkeypatch)
+    recorded = home / "recorded-codex"
+    unrelated = home / "unrelated-codex"
+    monkeypatch.setenv("CODEX_HOME", str(recorded))
+    assert _install("--client", "codex", "--no-record-sessions") == 0
+    unrelated.mkdir()
+    other = unrelated / "config.toml"
+    other.write_text('[mcp_servers.loom]\nurl = "https://other.test/mcp"\n')
+    before = other.read_bytes()
+    monkeypatch.setenv("CODEX_HOME", str(unrelated))
+
+    assert _uninstall("--client", "codex") == 0
+    assert other.read_bytes() == before
+    assert not (recorded / "config.toml").exists()
+    assert "mcp remove loom" in log.read_text().splitlines()
+
+
+@pytest.mark.parametrize("force", [False, True])
+def test_gemini_removal_preserves_user_commands_in_a_managed_group(home: Path, force: bool) -> None:
+    assert _install("--client", "gemini", "--no-record-sessions") == 0
+    path = hooks.hook_config("gemini")
+    doc = json.loads(path.read_text())
+    group = doc["hooks"]["BeforeTool"][0]
+    mine = {"type": "command", "name": "user-hook", "command": "echo mine"}
+    group["hooks"].append(mine)
+    if force:
+        group["user_setting"] = "keep"
+        group["hooks"][0]["timeout"] = 999
+    path.write_text(json.dumps(doc, indent=2) + "\n")
+
+    assert _uninstall("--all", *(["--force"] if force else [])) == 0
+    remaining = json.loads(path.read_text())["hooks"]["BeforeTool"][0]
+    assert remaining == {**group, "hooks": [mine]}
+
+
+@pytest.mark.parametrize("preview", [False, True])
+def test_unowned_opencode_plugin_conflict_is_refused_before_writes(
+    home: Path, preview: bool, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path = hooks.hook_config("opencode")
+    path.parent.mkdir(parents=True)
+    original = b"// user plugin\nexport default () => ({ mine: true });\n"
+    path.write_bytes(original)
+    before = _snapshot(home)
+    assert (
+        _install("--client", "opencode", "--no-record-sessions", *(["--diff"] if preview else []))
+        == 1
+    )
+    assert path.read_bytes() == original
+    assert _snapshot(home) == before
+    assert "conflicting unowned plugin file" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("client", ["cursor", "gemini", "opencode", "vscode", "zed"])
+def test_uninstall_preserves_user_added_version_in_mcp_config(home: Path, client: str) -> None:
+    from server.cli.jsonc_edit import load_object
+
+    assert _install("--client", client, "--no-hook", "--no-record-sessions") == 0
+    path = cli.resolve_install_path(client)
+    doc = load_object(path.read_text())
+    doc["version"] = 1
+    path.write_text(json.dumps(doc, indent=2) + "\n")
+    assert _uninstall("--all") == 0
+    assert load_object(path.read_text()) == {"version": 1}
+
+
+@pytest.mark.parametrize("client", ["cursor", "copilot"])
+def test_uninstall_preserves_preexisting_hook_version(home: Path, client: str) -> None:
+    path = hooks.hook_config(client)
+    path.parent.mkdir(parents=True)
+    path.write_text('{"version": 1}\n')
+    assert _install("--client", client, "--no-record-sessions") == 0
+    assert _uninstall("--all") == 0
+    assert json.loads(path.read_text()) == {"version": 1}
+
+
+def test_codex_inline_tools_are_validated_before_cli_invocation(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, _, log = _cli_home(home, tmp_path, monkeypatch)
+    path = cli.codex_config_path()
+    path.parent.mkdir()
+    path.write_text(
+        '[mcp_servers.loom]\nurl = "https://loom.test/mcp?toolset=coding"\ntools = {}\n'
+    )
+    before = _snapshot(home)
+    assert _install("--client", "codex", "--no-record-sessions") == 1
+    assert _snapshot(home) == before
+    assert not log.exists()
+
+
+def test_printed_default_removal_preserves_custom_server(
+    home: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import shlex
+
+    assert _install("--client", "cursor", "--no-record-sessions") == 0
+    out = capsys.readouterr().out
+    removal = next(
+        line.strip().removeprefix("Remove: ")
+        for line in out.splitlines()
+        if line.strip().startswith("Remove: ")
+    )
+    assert "--name loom" in removal
+    assert _install("--client", "cursor", "--name", "custom", "--no-record-sessions") == 0
+    parser = argparse.ArgumentParser()
+    cli._add_install_flags(parser)
+    assert cli._cmd_install(parser.parse_args(shlex.split(removal)[2:])) == 0
+    servers = json.loads(cli.resolve_install_path("cursor").read_text())["mcpServers"]
+    assert set(servers) == {"custom"}
+
+
+def test_shared_config_ownership_survives_codex_then_vscode_removal(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _cli_home(home, tmp_path, monkeypatch)
+    assert _install("--client", "codex", "vscode", "--no-hook", "--no-record-sessions") == 0
+    config = home / ".loom/config.json"
+    before = config.read_bytes()
+    assert _uninstall("--client", "codex") == 0
+    assert config.read_bytes() == before
+    receipt = json.loads((home / ".loom/install-receipt.json").read_text())
+    assert set(receipt["installs"]) == {"vscode"}
+    assert any(
+        change["kind"] == "config_key" for change in receipt["installs"]["vscode"]["changes"]
+    )
+    assert _uninstall("--client", "vscode") == 0
+    assert not config.exists()
+
+
+def test_claude_profile_install_and_removal_leave_default_profile_untouched(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, _, log = _cli_home(home, tmp_path, monkeypatch)
+    default = home / ".claude.json"
+    default.write_text('{"mcpServers": {"loom": {"url": "https://other.test"}}}\n')
+    before = default.read_bytes()
+    profile = home / "claude-profile"
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(profile))
+    assert _install("--client", "claude-code", "--no-record-sessions") == 0
+    assert (profile / ".claude.json").exists()
+    assert (profile / "settings.json").exists()
+    assert default.read_bytes() == before
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR")
+    assert _uninstall("--client", "claude-code") == 0
+    assert default.read_bytes() == before
+    assert not (profile / ".claude.json").exists()
+    assert "mcp remove loom -s user" in log.read_text().splitlines()
+
+
+def test_install_diff_includes_capture_wrapper_deletion(
+    home: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert _install("--client", "cursor", "--record-sessions") == 0
+    wrapper = home / ".loom/code-hook" / hooks.bundle_version() / hooks._WRAPPER
+    before = wrapper.read_bytes()
+    capsys.readouterr()
+    assert _install("--client", "cursor", "--no-record-sessions", "--diff") == 0
+    out = capsys.readouterr().out
+    assert f"--- {wrapper}\n+++ /dev/null" in out
+    assert wrapper.read_bytes() == before
+
+
+@pytest.mark.parametrize("role", ["code", "capture"])
+def test_preserved_preexisting_hook_keeps_wrapper_and_bundle(home: Path, role: str) -> None:
+    assert _install("--client", "cursor", "--record-sessions") == 0
+    receipt_path = home / ".loom/install-receipt.json"
+    receipt = json.loads(receipt_path.read_text())
+    preserved = next(
+        change
+        for change in receipt["installs"]["cursor"]["changes"]
+        if change["kind"] == "hook_entry" and change["role"] == role
+    )
+    preserved["previous_present"] = True
+    receipt_path.write_text(json.dumps(receipt))
+    bundle = home / ".loom/code-hook" / hooks.bundle_version()
+    wrapper = bundle / hooks._WRAPPER
+    before = wrapper.read_bytes()
+    assert _uninstall("--all") == 1
+    assert wrapper.read_bytes() == before
+    assert (bundle / "code-hook.json").is_file()
+    remaining = json.loads(hooks.hook_config("cursor").read_text())["hooks"]
+    assert remaining[preserved["event"]]
+
+
+@pytest.mark.parametrize("failed_client", ["claude-code", "codex"])
+def test_cli_preview_failure_does_not_block_vscode(
+    home: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    failed_client: str,
+) -> None:
+    _, _, log = _cli_home(home, tmp_path, monkeypatch)
+    path = cli.codex_config_path() if failed_client == "codex" else cli.claude_config_path()
+    path.parent.mkdir(exist_ok=True)
+    path.write_text(
+        '[mcp_servers.loom]\ncommand = "user-command"\n' if failed_client == "codex" else "{invalid"
+    )
+    before = path.read_bytes()
+    assert _install("--client", failed_client, "vscode", "--no-hook", "--no-record-sessions") == 1
+    assert path.read_bytes() == before
+    assert not log.exists()
+    assert cli.resolve_install_path("vscode").is_file()
+    assert f"installed: vscode; failed: {failed_client}" in capsys.readouterr().err
+    receipt = json.loads((home / ".loom/install-receipt.json").read_text())
+    assert set(receipt["installs"]) == {"vscode"}
+
+
+def test_cli_preview_failure_still_refuses_shared_credential_conflicts(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, _, log = _cli_home(home, tmp_path, monkeypatch)
+    path = cli.codex_config_path()
+    path.parent.mkdir()
+    path.write_text('[mcp_servers.loom]\ncommand = "user-command"\n')
+    config = home / ".loom/config.json"
+    config.parent.mkdir()
+    config.write_text('{"url": "https://user.test", "token": "user-private"}\n')
+    before = _snapshot(home)
+    assert _install("--client", "codex", "cursor", "--no-record-sessions") == 1
+    assert _snapshot(home) == before
+    assert not log.exists()
+
+
+def test_gemini_group_metadata_drift_preserves_hooks_until_forced(home: Path) -> None:
+    assert _install("--client", "gemini", "--no-record-sessions") == 0
+    path = hooks.hook_config("gemini")
+    doc = json.loads(path.read_text())
+    group = doc["hooks"]["BeforeTool"][0]
+    mine = {"type": "command", "name": "user-hook", "command": "echo mine"}
+    group["hooks"].append(mine)
+    group["timeout"] = 999
+    path.write_text(json.dumps(doc))
+
+    assert _uninstall("--all") == 1
+    assert json.loads(path.read_text())["hooks"]["BeforeTool"][0] == group
+    assert _uninstall("--all", "--force") == 0
+    assert json.loads(path.read_text())["hooks"]["BeforeTool"][0] == {**group, "hooks": [mine]}
+
+
+@pytest.mark.parametrize("same_metadata", [False, True])
+def test_gemini_force_preserves_untracked_loom_group(home: Path, same_metadata: bool) -> None:
+    import copy
+
+    assert _install("--client", "gemini", "--no-record-sessions") == 0
+    path = hooks.hook_config("gemini")
+    doc = json.loads(path.read_text())
+    tracked = doc["hooks"]["BeforeTool"][0]
+    unrelated = copy.deepcopy(tracked)
+    unrelated["hooks"][0]["command"] += " --user-owned"
+    if not same_metadata:
+        unrelated["matcher"] = "user-matcher"
+    tracked["timeout"] = 999
+    tracked["hooks"][0]["timeout"] = 999
+    doc["hooks"]["BeforeTool"].append(unrelated)
+    path.write_text(json.dumps(doc))
+
+    assert _uninstall("--all", "--force") == 0
+    assert json.loads(path.read_text())["hooks"]["BeforeTool"] == [unrelated]
+
+
+@pytest.mark.parametrize("failed_client", ["claude-code", "codex"])
+def test_blocked_cli_receives_no_untracked_changes_with_hooks_enabled(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failed_client: str
+) -> None:
+    _, _, log = _cli_home(home, tmp_path, monkeypatch)
+    path = cli.codex_config_path() if failed_client == "codex" else cli.claude_config_path()
+    path.parent.mkdir(exist_ok=True)
+    path.write_text(
+        '[mcp_servers.loom]\ncommand = "user-command"\n' if failed_client == "codex" else '{invalid'
+    )
+    before = _snapshot(home)
+    assert _install("--client", failed_client, "gemini", "--hook", "--no-record-sessions") == 1
+    after = _snapshot(home)
+    assert path.read_bytes() == before[str(path.relative_to(home))]
+    assert not log.exists()
+    assert json.loads(hooks.hook_config("gemini").read_text())["hooks"]["BeforeTool"]
+    receipt_path = home / ".loom/install-receipt.json"
+    receipt = json.loads(receipt_path.read_text())
+    assert set(receipt["installs"]) == {"gemini"}
+    tracked = {change["path"] for change in receipt["installs"]["gemini"]["changes"]}
+    tracked.add(str(receipt_path))
+    assert all(
+        str(home / name) in tracked
+        for name, text in after.items() if before.get(name) != text
+    )
+
+
+def test_gemini_force_distinguishes_groups_with_the_same_loom_command(home: Path) -> None:
+    import copy
+
+    assert _install("--client", "gemini", "--no-record-sessions") == 0
+    path = hooks.hook_config("gemini")
+    doc = json.loads(path.read_text())
+    tracked = doc["hooks"]["BeforeTool"][0]
+    unrelated = copy.deepcopy(tracked)
+    unrelated["matcher"] = "user-matcher"
+    tracked["hooks"][0]["timeout"] = 999
+    doc["hooks"]["BeforeTool"].append(unrelated)
+    path.write_text(json.dumps(doc))
+
+    assert _uninstall("--all", "--force") == 0
+    assert json.loads(path.read_text())["hooks"]["BeforeTool"] == [unrelated]
+
+
+def test_gemini_force_preserves_ambiguous_loom_groups(home: Path) -> None:
+    import copy
+
+    assert _install("--client", "gemini", "--no-record-sessions") == 0
+    path = hooks.hook_config("gemini")
+    doc = json.loads(path.read_text())
+    tracked = doc["hooks"]["BeforeTool"][0]
+    unrelated = copy.deepcopy(tracked)
+    unrelated["matcher"] = "user-matcher"
+    tracked["timeout"] = 999
+    doc["hooks"]["BeforeTool"].append(unrelated)
+    path.write_text(json.dumps(doc))
+
+    assert _uninstall("--all", "--force") == 1
+    assert json.loads(path.read_text())["hooks"]["BeforeTool"] == [tracked, unrelated]
+
+
+@pytest.mark.parametrize("force", [False, True])
+def test_duplicate_exact_gemini_groups_preserve_ownership_and_dependencies(
+    home: Path, force: bool, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import copy
+
+    assert _install("--client", "gemini", "--no-record-sessions") == 0
+    path = hooks.hook_config("gemini")
+    doc = json.loads(path.read_text())
+    group = doc["hooks"]["BeforeTool"][0]
+    duplicate = copy.deepcopy(group)
+    doc["hooks"]["BeforeTool"].append(duplicate)
+    path.write_text(json.dumps(doc))
+    receipt_path = home / ".loom/install-receipt.json"
+    receipt = json.loads(receipt_path.read_text())
+    dependencies = {
+        Path(change["path"]): Path(change["path"]).read_bytes()
+        for change in receipt["installs"]["gemini"]["changes"]
+        if change["kind"] == "bundle_file"
+    }
+    assert dependencies
+    config = home / ".loom/config.json"
+    config_before = config.read_bytes()
+    capsys.readouterr()
+
+    assert _uninstall("--all", *(["--force"] if force else [])) == 1
+    assert "multiple hook groups match the receipt" in capsys.readouterr().err
+    assert json.loads(path.read_text())["hooks"]["BeforeTool"] == [group, duplicate]
+    assert "gemini" in json.loads(receipt_path.read_text())["installs"]
+    assert config.read_bytes() == config_before
+    assert all(dependency.read_bytes() == content for dependency, content in dependencies.items())
