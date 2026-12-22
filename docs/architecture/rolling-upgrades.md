@@ -13962,7 +13962,7 @@ in ClickHouse as before.
      that a base build that does not know it names it in `ignored_args`
      (`search_rerank_across`).
 
-621. **Catalogue card reads and card hit addresses** (no migration; wire change on
+625. **Catalogue card reads and card hit addresses** (no migration; wire change on
      `search.query`). N's `knowledge.get` of a card's `catalog://` address from its
      start leaves a `catalog_card` read receipt, which N-1 does not write, and N's
      `catalog` section counts the caller's own such receipts when
