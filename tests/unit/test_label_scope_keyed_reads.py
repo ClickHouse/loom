@@ -5,11 +5,12 @@ served as before.
 
 A defect these fail on: a reader of the keyed head (the outline, a download, a citation
 check, a section of a document under the Postgres authority, a read at a past time, the
-heads without text that held values, discussions, dataset queries and report references
-read, a discussion's texts, a dataset read, the addresses a report may name, the
-identifiers a citation check, a search at a past time, the passages a run was served and
-the listed drafts read) that serves the head without the condition, or that leaves out a
-head the condition keeps.
+heads without text that held values and discussions read, a discussion's texts, a dataset
+read, the versions a dataset query reads, the addresses a report may name, the
+identifiers a citation check, a report's references, a search at a past time and the
+passages a run was served read, and the drafts knowledge.get and knowledge.list serve)
+that serves the head without the condition, or that leaves out a head the condition
+keeps; and a read that sends the same label read twice.
 """
 
 from __future__ import annotations
@@ -26,12 +27,16 @@ from server.core import label_scope
 from server.core.label_scope import LabelScope
 from server.knowledge.api.models_citations import MAX_DOCUMENT_BYTES, CitationRef
 from server.knowledge.app import copy_freshness, source_access
+from server.knowledge.domain.drafts import DraftRow
 from server.knowledge.store import documents as documents_repo
+from server.knowledge.store import past_time as past_store
 from server.knowledge.store.documents import DocumentRow
 from tests.unit.ch_fake import RecordingCH
 
 ORG, NS, URI = "acme", "team", "notes/plan.md"
 ENTRY = "r#0:default_label"
+DRAFT_ID = "00000000-0000-4000-8000-000000000001"
+PROPOSED = "# Plan\n\nAn agent's edit held for review.\n"
 
 
 def _install(unheld: bool) -> None:
@@ -66,14 +71,20 @@ def _head_labels(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def _revision_heads(
-    monkeypatch: pytest.MonkeyPatch, *, revision: int = 2, text_bytes: int = 19
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    revision: int = 2,
+    text_bytes: int = 19,
+    entries: tuple[str, ...] = (ENTRY,),
 ) -> RecordingCH:
-    """ClickHouse holds a live head at URI, at `revision` and `text_bytes`, carrying the
-    entry, and no source withholds it: what a read of heads without text finds."""
+    """ClickHouse holds a live head at URI, at `revision` and `text_bytes`, carrying
+    `entries`, and no source withholds it: what a read of heads without text, or of the
+    live versions alone, finds."""
     head = {"source_uri": URI, "version": 3, "revision": revision, "text_bytes": text_bytes}
-    labels = {"source_uri": URI, "version": 3, "label_set_id": 0, "reach_removed": [ENTRY]}
+    labels = {"source_uri": URI, "version": 3, "label_set_id": 0, "reach_removed": [*entries]}
     ch = RecordingCH().on("content.size AS text_bytes", [head | {"deleted": 0}])
-    ch.on("reach_removed", [labels]).install(monkeypatch)
+    ch.on("reach_removed", [labels]).on("SELECT source_uri, version FROM", [head])
+    ch.install(monkeypatch)
 
     async def served(org: str, ns: str, uris: Any, **_k: Any) -> list[str]:
         return list(uris)
@@ -197,8 +208,7 @@ async def test_a_read_at_a_past_time_of_a_hidden_head_answers_as_missing(
 async def test_the_admitted_heads_leave_a_hidden_head_out(
     unheld: bool, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The heads without text that a source's held values, a discussion's facts, a
-    dataset query's versions and a report's references read."""
+    """The heads without text that a source's held values and a discussion's facts read."""
     _head_labels(monkeypatch)
     assert (await documents_repo.admitted_heads(ORG, NS, [URI]) == {}) is unheld
 
@@ -223,12 +233,15 @@ async def test_a_dataset_of_a_hidden_head_is_not_found(
 async def test_a_dataset_query_reads_no_version_of_a_hidden_head(
     unheld: bool, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """The version is ClickHouse's live row's, read alone; the label columns are read only
+    while the condition leaves rows of the namespace out."""
     from server.knowledge.app import query
 
-    _head_labels(monkeypatch)
+    ch = _revision_heads(monkeypatch)
     asked = SimpleNamespace(org=ORG, namespace=NS)
     versions = await query._live_versions(asked, [URI])  # type: ignore[arg-type]
     assert versions == ({} if unheld else {URI: 3})
+    assert bool(ch.statements("reach_removed")) is unheld
 
 
 async def test_a_report_reference_to_a_hidden_head_finds_nothing(
@@ -236,12 +249,12 @@ async def test_a_report_reference_to_a_hidden_head_finds_nothing(
 ) -> None:
     from server.knowledge.app import report_refs
 
-    _head_labels(monkeypatch)
+    _revision_heads(monkeypatch)
     ref = f"document:{URI}"
     now = await report_refs.revisions_now(
         {"org": ORG, "namespace": NS}, [ref], admin=False, person=None
     )
-    assert now == {ref: None if unheld else 1}
+    assert now == {ref: None if unheld else 2}
 
 
 async def test_a_hidden_head_is_no_address_a_report_may_name(unheld: bool) -> None:
@@ -324,7 +337,7 @@ async def test_a_search_at_a_past_time_keeps_no_hit_of_a_hidden_head(
         return False
 
     _revision_heads(monkeypatch)
-    monkeypatch.setattr(past_time.store, "ingestions_at", ingestions_at)
+    monkeypatch.setattr(past_store, "ingestions_at", ingestions_at)
     monkeypatch.setattr(past_time, "_fenced", not_fenced)
     asked = SimpleNamespace(org=ORG, namespace=NS)
     at = SimpleNamespace(k=2, k_s=1)
@@ -361,8 +374,8 @@ async def test_the_passages_a_run_was_served_of_a_hidden_head_answer_as_never_st
         return False
 
     _revision_heads(monkeypatch)
-    monkeypatch.setattr(past_time.store, "passages_named", passages_named)
-    monkeypatch.setattr(past_time.store, "retirements", retirements)
+    monkeypatch.setattr(past_store, "passages_named", passages_named)
+    monkeypatch.setattr(past_store, "retirements", retirements)
     monkeypatch.setattr(past_time, "_fenced", not_fenced)
     read = await past_time.passages_as_served(ORG, NS, {URI: [(2, 0)]})
     if unheld:
@@ -371,14 +384,118 @@ async def test_the_passages_a_run_was_served_of_a_hidden_head_answer_as_never_st
         assert read.text == {(URI, 2, 0): "The plan."} and read.live == {URI: (2, 3)}
 
 
-async def test_a_listed_draft_of_a_hidden_head_finds_its_document_not_live(
-    unheld: bool, monkeypatch: pytest.MonkeyPatch
+async def test_a_narrowed_read_of_the_passages_a_run_was_served_reads_the_labels_once(
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """As the effective-open reads find it: the draft lists as overtaken by a deletion,
-    with no revision of the hidden head."""
-    from server.knowledge.app import drafts
-    from server.knowledge.domain.drafts import Live
+    """The condition leaves rows of the namespace out, and today's head carries no entry:
+    the head the passages are kept by is not read for its labels a second time."""
+    from server.knowledge.app import past_time
+
+    async def passages_named(*_a: Any, **_k: Any) -> list[Any]:
+        return []
+
+    async def retirements(*_a: Any, **_k: Any) -> dict[Any, Any]:
+        return {}
+
+    _install(unheld=True)
+    ch = _revision_heads(monkeypatch, entries=())
+    monkeypatch.setattr(past_store, "passages_named", passages_named)
+    monkeypatch.setattr(past_store, "retirements", retirements)
+    read = await past_time.passages_as_served(ORG, NS, {URI: [(2, 0)]})
+    assert read.live == {URI: (2, 3)}
+    assert len(ch.statements("reach_removed")) == 1
+
+
+def _draft(**over: Any) -> DraftRow:
+    """The caller's open draft of URI with its text, built on revision 1 of the head."""
+    at = datetime(2026, 1, 2)
+    fields: dict[str, Any] = {
+        "org": ORG,
+        "namespace": NS,
+        "source_uri": URI,
+        "draft_id": DRAFT_ID,
+        "agent": "ci-bot",
+        "user_id": "-",
+        "session_id": "s1",
+        "actor": "",
+        "token_creator": "",
+        "title": "Plan",
+        "description": "",
+        "content": PROPOSED,
+        "tags": (),
+        "metadata": "{}",
+        "source_class": "direct",
+        "content_sha256": "a" * 64,
+        "change_note": "",
+        "base_revision": 1,
+        "replaces": (),
+        "derived_from": "",
+        "state": "open",
+        "state_note": "",
+        "decided_by": "",
+        "decided_channel": "",
+        "decided_at": None,
+        "published_revision": 0,
+        "clears": (),
+        "keeps_open": (),
+        "anchor_commits": (),
+        "created_at": at,
+        "updated_at": at,
+        "version": 1,
+        "bytes": len(PROPOSED),
+    }
+    return DraftRow(**(fields | over))
+
+
+@pytest.mark.document_drafts
+async def test_knowledge_get_serves_no_draft_of_a_hidden_head(
+    head: DocumentRow, unheld: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A draft is written over the head's revision: named by `draft_id`, its text is not
+    served for a hidden head, and a writer is listed none of its drafts."""
+    from server.knowledge.api.models_knowledge import KnowledgeGetInput
+    from server.knowledge.app import document_reads
+    from server.knowledge.store import document_drafts as drafts_store
+
+    draft = _draft(base_revision=0)  # overtaken by the head: no review read
+
+    async def get(*_a: Any, **_k: Any) -> DraftRow:
+        return draft
+
+    async def of_document(*_a: Any, **_k: Any) -> list[DraftRow]:
+        return [draft]
 
     _revision_heads(monkeypatch)
-    lives = await drafts._lives(ORG, [SimpleNamespace(namespace=NS, source_uri=URI)])  # type: ignore[list-item]
-    assert lives == {(NS, URI): Live(False, 0) if unheld else Live(True, 2)}
+    monkeypatch.setattr(drafts_store, "get", get)
+    monkeypatch.setattr(drafts_store, "of_document", of_document)
+    out = await document_reads.handle_knowledge_get(
+        KnowledgeGetInput(org=ORG, namespace=NS, source_uri=URI, draft_id=DRAFT_ID)
+    )
+    if unheld:
+        assert (out.found, out.your_draft, out.draft, out.drafts) == (False, None, None, [])
+    else:
+        assert out.draft is not None and out.draft.content == PROPOSED
+        assert [d.draft_id for d in out.drafts or []] == [DRAFT_ID]
+
+
+async def test_knowledge_list_leaves_out_the_drafts_of_a_hidden_head(
+    unheld: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The listed draft names the hidden head's revision and title; it is left out, with
+    one label read for the drafts' documents."""
+    from server.knowledge.app import drafts
+    from server.knowledge.store import document_drafts as drafts_store
+
+    async def listed(*_a: Any, **_k: Any) -> list[DraftRow]:
+        return [_draft(content="")]
+
+    async def withheld(*_a: Any, **_k: Any) -> copy_freshness.Withheld:
+        return copy_freshness.Withheld()
+
+    ch = _revision_heads(monkeypatch, revision=1)
+    monkeypatch.setattr(drafts_store, "of_namespaces", listed)
+    monkeypatch.setattr(drafts_store, "of_actor", listed)
+    monkeypatch.setattr(copy_freshness, "withheld", withheld)
+    out = await drafts.listed(ORG, actor="", mine=[NS], writer_namespaces=[NS])
+    assert [(d.draft_id, d.state) for d in out] == ([] if unheld else [(DRAFT_ID, "open")])
+    assert len(ch.statements("reach_removed")) == int(unheld)

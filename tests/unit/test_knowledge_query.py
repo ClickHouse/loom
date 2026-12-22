@@ -330,15 +330,13 @@ class Stores:
         self.own_reads: list[bool] = []  # each lookup's and the scan's read-your-writes
         self.served = {7}  # the document versions whose catalog rows serve the datasets
         self.raises: BaseException | None = None
-        monkeypatch.setattr(app.documents_repo, "admitted_heads", self.admitted_heads)
+        monkeypatch.setattr(app.documents_repo, "live_versions", self.live_versions)
         monkeypatch.setattr(app.datasets_repo, "at_version", self.at_version)
         monkeypatch.setattr(app.dataset_query, "run", self.run)
 
-    async def admitted_heads(
-        self, org: str, namespace: str, uris: list[str]
-    ) -> dict[str, dict[str, Any]]:
+    async def live_versions(self, org: str, namespace: str, uris: list[str]) -> dict[str, int]:
         self.own_reads.append(sequential_reads_var.get())
-        return {u: {"version": v} for u in uris if (v := self.versions.get(u)) is not None}
+        return {u: v for u in uris if (v := self.versions.get(u)) is not None}
 
     async def at_version(
         self, org: str, ns: str, uri: str, v: int, *, dataset_id: str
@@ -451,14 +449,14 @@ def test_a_publish_that_lands_as_the_query_looks_a_dataset_up_is_a_retry(
     """A publish writes the document's new version, then deletes the catalog rows
     of the one the query read: the lookup finds none, and that is a change."""
     stores.served = set()
-    real = stores.admitted_heads
+    real = stores.live_versions
 
-    async def publishing(org: str, namespace: str, uris: list[str]) -> dict[str, dict[str, Any]]:
+    async def publishing(org: str, namespace: str, uris: list[str]) -> dict[str, int]:
         found = await real(org, namespace, uris)
         stores.versions["repo://orders.csv"] = 8  # lands after this read
         return found
 
-    monkeypatch.setattr(app.documents_repo, "admitted_heads", publishing)
+    monkeypatch.setattr(app.documents_repo, "live_versions", publishing)
     with pytest.raises(PreconditionFailedError, match="published again as the query read it"):
         _run()
 
@@ -505,15 +503,13 @@ def test_a_withheld_copy_answers_as_a_missing_document(
     stores.versions[uri] = 7
     stores.catalogs["orders"] = {**stores.catalogs["orders"], "source_uri": uri}
     asked: list[list[str]] = []
-    read = stores.admitted_heads
+    read = stores.live_versions
 
-    async def admitted_heads(
-        org: str, namespace: str, uris: list[str]
-    ) -> dict[str, dict[str, Any]]:
+    async def live_versions(org: str, namespace: str, uris: list[str]) -> dict[str, int]:
         asked.append(list(uris))
         return await read(org, namespace, uris)
 
-    monkeypatch.setattr(app.documents_repo, "admitted_heads", admitted_heads)
+    monkeypatch.setattr(app.documents_repo, "live_versions", live_versions)
     datasets = [{"alias": "o", "source_uri": uri, "dataset_id": "orders"}]
     with pytest.raises(NotFoundError, match="no live dataset"):
         _run(datasets=datasets)

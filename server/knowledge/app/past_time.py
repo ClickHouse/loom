@@ -490,7 +490,7 @@ async def passages_as_served(
             retired = await store.retirements(
                 org, namespace, uris, sorted({v for _, v, _ in passages} | {v for _, v in wholes})
             )
-            heads = await documents_repo.revision_heads(org, namespace, uris)
+            heads = await documents_repo.revision_heads(org, namespace, uris, hidden=unseen)
     oldest: dict[str, datetime] = {}
     for r in rows:
         user = str(r["user_id"])

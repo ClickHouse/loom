@@ -1148,11 +1148,13 @@ async def revision_heads(
     source_uris: list[str],
     *,
     own_write: bool = False,
+    hidden: Collection[str] | None = None,
     ch: _CHClient | None = None,
 ) -> dict[str, RevisionHead]:
     """Each source's live document as a `RevisionHead`, read without its text; a source
     with no live document, or whose newest row the label condition leaves out
-    (`label_hidden`), is absent.
+    (`label_hidden`), is absent. `hidden` is that set when the caller already read it
+    over `source_uris`, so it is not read again.
 
     Under the Postgres authority the newer of the source's head and its latest
     ClickHouse row answers, as in `get_many_by_uris`, so a commit ClickHouse does not
@@ -1187,7 +1189,8 @@ async def revision_heads(
                 confirmed = await _revision_rows(ch, org, namespace, headless, authority)
             _adopt(newest, headless, confirmed)
     found = {uri: head for uri, (head, deleted) in newest.items() if not deleted}
-    hidden = await label_hidden(org, namespace, list(found), own_write=own_write, ch=ch)
+    if hidden is None:
+        hidden = await label_hidden(org, namespace, list(found), own_write=own_write, ch=ch)
     return {uri: head for uri, head in found.items() if uri not in hidden}
 
 

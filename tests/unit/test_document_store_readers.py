@@ -286,6 +286,7 @@ APPLIES = frozenset(
         "knowledge.app.document_state.head_states",
         "knowledge.app.download_routes._download",
         "knowledge.app.drafts._replaced",
+        "knowledge.app.drafts.get_reads",
         "knowledge.app.grep.run_grep",
         "knowledge.app.held_items._admitted_item",
         "knowledge.app.held_items._listable",

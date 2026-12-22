@@ -184,7 +184,8 @@ scanned rather than read through its graph. The search reports that namespace un
 Every other candidate is re-read on `chunks` under the condition. A keyed read of a
 document head applies `admits` to the row it returns, and a read of heads without text
 (`documents.revision_heads`, `admitted_heads`) leaves out a head the condition hides, so
-a hidden document answers as missing, at every time. An org-wide read never serves a
+a hidden document answers as missing, at every time, and none of its drafts is served.
+An org-wide read never serves a
 shadow row; a member reads a labelled row by naming its namespace. Write paths read every
 row, so each rewrite carries the row's label columns.
 

@@ -1426,9 +1426,9 @@ def test_the_revisions_now_are_read_once_a_kind(monkeypatch: pytest.MonkeyPatch)
         calls.append(("memory", asked))
         return {ids[0]: 7}
 
-    async def heads(org: str, namespace: str, uris: list[str]) -> Any:
+    async def heads(org: str, namespace: str, uris: list[str], **_: Any) -> Any:
         calls.append(("documents", uris))
-        return {"docs/a.md": {"source_uri": "docs/a.md", "version": 1, "revision": 9}}
+        return {"docs/a.md": documents_store.RevisionHead(9, 1, 10)}
 
     async def read(scope: Any, ref: str, **_: Any) -> RefRead | None:
         calls.append(("point", ref))
@@ -1436,7 +1436,7 @@ def test_the_revisions_now_are_read_once_a_kind(monkeypatch: pytest.MonkeyPatch)
 
     monkeypatch.setattr(reports_store, "latest_many", latest_many)
     monkeypatch.setattr(handlers, "live_versions_by_ids", versions)
-    monkeypatch.setattr(documents_store, "admitted_heads", heads)
+    monkeypatch.setattr(documents_store, "revision_heads", heads)
     monkeypatch.setattr(report_refs, "_read", read)
     refs = [
         "report:r1",
