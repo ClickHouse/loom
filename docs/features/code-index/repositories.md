@@ -140,12 +140,19 @@ Rules:
   with `REPO_EXISTS`; join an index instead. A branch of an operator-configured entry
   with no first index yet is refused with `REPO_NOT_INDEXED` until `loom code backfill`
   has run for it.
-- A branch takes what its entry holds when the branch is added, read at that moment: a
-  server whose copy of the registry is older decides none of it. A branch added from a
+- A branch takes what its entry holds when the branch is registered: the entry's access,
+  token and path rules are read once the remote has answered, and no access change or
+  removal of the entry lands between that read and the registration. A server whose copy
+  of the registry is older decides none of it. Where the entry's remote, token or git
+  proxy identity changed while the remote was asked, `code.repo.add_branch` registers
+  nothing and answers 503 `GRANT_BUSY`; send it again. A branch added from a
   self-service entry takes that entry's registry row: its remote, classification, whether
   it is open to join, path rules and access token. A branch of an operator-configured
   entry takes the entry's configuration, token included, under the classification and
-  join rule a maintainer has set for it with `code.repo.set_access`. When neither
+  join rule a maintainer has set for it with `code.repo.set_access`. Either branch is
+  also restricted where the entry's directory row is. It is open to join only where
+  neither the entry nor its directory row asks for more, and `closed` where the directory
+  row is; otherwise a join waits for approval. When neither
   the sealing root nor `LOOM_SEALING_SECRET_PREVIOUS` opens the stored token,
   `code.repo.add_branch` answers `CREDENTIAL_REFUSED` before it asks the remote: the
   branch would be registered without a token. Ask the operator to set
@@ -1198,13 +1205,17 @@ branch that takes its readers, in one `code.repo.set_access` call. Of the branch
 that keep their own readers in `left_unchanged`. A branch that stops taking the trunk's
 readers while the call runs keeps its own access too. A narrowing change writes the
 branches before the trunk, so a call that stops part way leaves no branch wider than its
-trunk; repeat it. A widening change writes the trunk first, so a call that stops part way
-leaves each branch it had not reached with its own, narrower access: repeated, the call
-names those branches in `left_unchanged` and leaves them, and each is opened or loosened
-on its own. A call that finds the trunk's access changed while it ran answers 503
-`GRANT_BUSY`; send it again. The audit row names every branch the call changed, and
-`audit.list` names to each reader only the branches `code.repos` lists to that reader,
-counting the others in `hidden_branches`.
+trunk; repeat it. It also reaches a branch whose `inheritance_blocked_by` is `unknown`, as
+one registered seconds before the call, where that branch takes the trunk's readers by its
+own rows. A widening change writes the trunk first, so a call that stops part way leaves
+each branch it had not reached with its own, narrower access: repeated, the call names
+those branches in `left_unchanged` and leaves them, and each is opened or loosened on its
+own. A call that finds the trunk's access changed while it ran answers 503 `GRANT_BUSY`;
+send it again. So does a call that finds, as it writes the trunk, a branch registered
+since it found the trunk's branches: sent again, it finds that branch, changes it where
+the branch takes the trunk's readers and leaves it otherwise. The audit row names every
+branch the call changed, and `audit.list` names to each reader only the branches
+`code.repos` lists to that reader, counting the others in `hidden_branches`.
 
 `code.repos` names each row's trunk in `trunk_namespace`: the row's own namespace on the
 trunk, and empty where the repository has no trunk, on a branch registered before its

@@ -41,6 +41,8 @@ from server.identity.app import namespace_classification as nc
 
 ORG = "acme"
 TRUNK, B1, B3 = "code-app", "code-app-1-0", "code-app-1-3"
+# A branch registered while a call runs (`World.register`).
+B2 = "code-app-2-0"
 # The snapshot's own readers, which the world stands in for.
 BRANCH_ACCESS, RESET = nc.branch_access, nc.reset
 
@@ -67,7 +69,10 @@ class World:
     the trunk's readers and B1 is set not to. `classes` and `policies` are each namespace's
     access; `grants` its live grants; `events` the registry writes, reads and maintainer
     syncs in order; `hidden` the branches `code.repos` hides from the caller; `on_read`
-    what another call changes once a namespace's directory row has been read."""
+    what another call changes once a namespace's directory row has been read; `branches`
+    the trunk's branches as the registry lists them; `registry_unread` whether the
+    registry read a trunk's write makes under its claims fails; `unread` the namespaces
+    whose join rule the classification snapshot does not hold."""
 
     classes: dict[str, str] = field(
         default_factory=lambda: dict.fromkeys((TRUNK, B1, B3), "standard")
@@ -81,6 +86,9 @@ class World:
     events: list[Any] = field(default_factory=list)
     hidden: set[str] = field(default_factory=set)
     on_read: dict[str, Callable[[], object]] = field(default_factory=dict)
+    branches: list[str] = field(default_factory=lambda: [B1, B3])
+    registry_unread: bool = False
+    unread: set[str] = field(default_factory=set)
     fail_on: str = ""
     org_admin: bool = True
     own_admin: bool = True
@@ -88,8 +96,15 @@ class World:
     def classify(self, classification: str) -> None:
         self.classes = dict.fromkeys(self.classes, classification)
 
+    def register(self, ns: str) -> None:
+        """Another call registers the branch `ns` from the trunk as the trunk stands: with
+        its access, taking its readers."""
+        self.classes[ns], self.policies[ns] = self.classes[TRUNK], self.policies[TRUNK]
+        self.fields[ns] = inheritance.YES
+        self.branches.append(ns)
+
     def cfg(self, ns: str) -> Any:
-        branch = {TRUNK: "main", B1: "1.0", B3: "1.3"}[ns]
+        branch = {TRUNK: "main", B1: "1.0", B3: "1.3", B2: "2.0"}[ns]
         held = self.fields[ns]
         return _cfg(
             ns,
@@ -102,7 +117,7 @@ class World:
         return BranchAccess(
             field=cfg.inherits_trunk_access,
             classification=self.classes[cfg.namespace],
-            join_policy=self.policies[cfg.namespace],
+            join_policy=None if cfg.namespace in self.unread else self.policies[cfg.namespace],
             configured=False,
         )
 
@@ -136,6 +151,10 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
         w.events.append("refresh")
         return []
 
+    async def read_registry(*_a: Any, **_k: Any) -> bool:
+        w.events.append("read")
+        return not w.registry_unread
+
     async def sync(_org: str, ns: str, **_k: Any) -> None:
         w.events.append(("sync", ns))
 
@@ -151,8 +170,12 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
 
     async def trunk_branches(_org: str, trunk: str) -> tuple[tuple[str, ...], tuple[str, ...]]:
         given = w.access(w.cfg(trunk))
-        taking = tuple(ns for ns in (B1, B3) if inheritance.inherits(w.access(w.cfg(ns)), given))
-        return taking, tuple(ns for ns in (B1, B3) if ns not in taking)
+        found = tuple(w.branches)
+        taking = tuple(ns for ns in found if inheritance.inherits(w.access(w.cfg(ns)), given))
+        return taking, tuple(ns for ns in found if ns not in taking)
+
+    def entries() -> list[Any]:
+        return [w.cfg(ns) for ns in (TRUNK, *w.branches)]
 
     async def namespace_grants(_org: str, ns: str, *, limit: int | None = None) -> Any:
         return list(w.grants.get(ns, []))
@@ -171,9 +194,11 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     monkeypatch.setattr(h, "_directory_row", directory_row)
     monkeypatch.setattr(h, "_write_directory_access", none)
     monkeypatch.setattr(reg, "refresh_db_repos", refresh)
+    monkeypatch.setattr(reg, "read_registry", read_registry)
     monkeypatch.setattr(reg, "live_row", live_row)
     monkeypatch.setattr(reg, "upsert_access", upsert)
     monkeypatch.setattr(repos, "repo_for_namespace", lambda org, ns: w.cfg(ns))
+    monkeypatch.setattr(repos, "configured_repos", entries)
     monkeypatch.setattr(
         identity_directory, "branch_trunk", lambda org, ns: None if ns == TRUNK else w.cfg(TRUNK)
     )
@@ -372,17 +397,101 @@ async def test_a_trunk_changed_after_its_own_write_stops_the_branches(world: Wor
 
 @pytest.mark.asyncio
 async def test_a_trunk_call_reads_the_registry_once_after_every_write(world: World) -> None:
-    """Fails when each namespace's write reads the whole registry again, or a sync runs
-    before the snapshot holds every write."""
+    """Fails when a branch's write reads the whole registry, when the trunk's write does
+    not read it before it writes, or when a sync runs before the snapshot holds every
+    write."""
     await _call(TRUNK, join_policy="closed")
     assert world.events == [
         "refresh",
         ("write", B3),
+        "read",
         ("write", TRUNK),
         "refresh",
         ("sync", B3),
         ("sync", TRUNK),
     ]
+
+
+@pytest.mark.asyncio
+async def test_a_branch_registered_since_the_call_found_the_branches_refuses_the_trunk_s_write(
+    world: World,
+) -> None:
+    """Fails when a trunk call restricts the trunk although a branch was registered from
+    it since the call found its branches: the branch, which no write of the call reached,
+    would stay standard under a restricted trunk. Sent again, the call restricts that
+    branch before the trunk."""
+    world.on_read = {TRUNK: lambda: world.register(B2)}
+    with pytest.raises(GrantBusyError):
+        await _call(TRUNK, classification="restricted")
+    assert world.writes == [(B3, "restricted", "approval", None)]
+    assert (world.classes[TRUNK], world.classes[B2]) == ("standard", "standard")
+    out = await _call(TRUNK, classification="restricted")
+    assert world.writes[1:] == [
+        (B2, "restricted", "approval", None),
+        (TRUNK, "restricted", "approval", None),
+    ]
+    assert (out.applied_to, out.left_unchanged) == ([B2], [B1, B3])
+
+
+@pytest.mark.asyncio
+async def test_a_widening_refuses_before_its_first_write_where_a_branch_was_registered_since(
+    world: World,
+) -> None:
+    """Fails when an opening writes the trunk although a branch was registered from it
+    since the call found its branches: the answer would name neither that branch nor that
+    it stays restricted."""
+    world.classify("restricted")
+    world.on_read = {TRUNK: lambda: world.register(B2)}
+    with pytest.raises(GrantBusyError):
+        await _call(TRUNK, classification="standard", confirm=TRUNK)
+    assert world.writes == []
+    out = await _call(TRUNK, classification="standard", confirm=TRUNK)
+    assert [ns for ns, *_ in world.writes] == [TRUNK, B3, B2]
+    assert (out.applied_to, out.left_unchanged) == ([B3, B2], [B1])
+
+
+@pytest.mark.asyncio
+async def test_a_narrowing_decides_by_its_rows_a_branch_the_snapshot_holds_no_join_rule_for(
+    world: World,
+) -> None:
+    """Fails when a trunk is restricted past a branch whose join rule the classification
+    snapshot does not hold, as one registered since the snapshot was read: the branch
+    would stay standard under a restricted trunk, and take no reader of the trunk once the
+    snapshot holds its rule. Its rows decide: the one set to take the trunk's readers is
+    restricted with it, and the one set not to is left."""
+    world.unread = {B1, B3}
+    out = await _call(TRUNK, classification="restricted")
+    assert world.writes == [
+        (B3, "restricted", "approval", None),
+        (TRUNK, "restricted", "approval", None),
+    ]
+    assert (out.applied_to, out.left_unchanged) == ([B3], [B1])
+
+
+@pytest.mark.asyncio
+async def test_a_widening_leaves_a_branch_the_snapshot_holds_no_join_rule_for(
+    world: World,
+) -> None:
+    """Fails when an opening writes a branch the classification snapshot cannot decide:
+    the trunk's confirm opens only a branch known to take the trunk's readers."""
+    world.classify("restricted")
+    world.unread = {B3}
+    out = await _call(TRUNK, classification="standard", confirm=TRUNK)
+    assert [ns for ns, *_ in world.writes] == [TRUNK]
+    assert (out.applied_to, out.left_unchanged) == ([], [B1, B3])
+
+
+@pytest.mark.asyncio
+async def test_a_registry_that_cannot_be_read_under_the_trunk_s_claims_refuses_its_write(
+    world: World,
+) -> None:
+    """Fails when a trunk is written although the registry read under its claims failed:
+    the snapshot kept may miss a branch registered since."""
+    world.registry_unread = True
+    with pytest.raises(GrantBusyError):
+        await _call(TRUNK, classification="restricted")
+    assert world.writes == [(B3, "restricted", "approval", None)]
+    assert world.classes[TRUNK] == "standard"
 
 
 @pytest.mark.asyncio

@@ -27,6 +27,7 @@ import pytest
 from server.auth import alias_rows, aliases, authz, consent, revocation, scim, scim_people
 from server.auth.alias_rows import AliasClaim
 from server.auth.reader_identity import ReaderIdentity
+from server.code.api.models_repos import CodeRepoAddBranchInput
 from server.code.app import repo_admin
 from server.code.app.index import mirrors, repo_registry, retire
 from server.code.app.index import registry as code_registry
@@ -1051,6 +1052,23 @@ async def _page_entry_retirement(client: _SettingsRecorder) -> None:
     assert [sql.split()[0] for sql, _ in client.sent] == ["SELECT", "INSERT"]
 
 
+async def _branch_entry_directory_row(client: _SettingsRecorder) -> None:
+    """The directory row of the entry a branch is added from, read for the access the
+    branch takes; the classification snapshot answers with no statement."""
+
+    async def unrestricted(org: str, namespace: str) -> bool:
+        return False
+
+    entry = repo_registry.row_to_config({"org": "acme", "namespace": "code-app", "repo": "o/x"})
+    asked = CodeRepoAddBranchInput(
+        org="acme", namespace="code-app", branch="dev", inherits_trunk_access=False
+    )
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(namespace_classification, "is_restricted", unrestricted)
+        await repo_admin._taken_from(asked, entry)
+    assert "loom.namespaces" in client.sent[-1][0]
+
+
 # The registry's other reads that decide, each driven against the recording client, and
 # whether the function reads at sequential consistency itself.
 REGISTRY_READS: dict[str, tuple[Callable[[_SettingsRecorder], Awaitable[Any]], bool]] = {
@@ -1060,6 +1078,11 @@ REGISTRY_READS: dict[str, tuple[Callable[[_SettingsRecorder], Awaitable[Any]], b
     # `code.repo.add_branch` refuses on it, or seals the branch's row from its token.
     "row an access change replaces and a branch add opens": (
         lambda c: repo_registry.live_row(_ENTRY, c),
+        True,
+    ),
+    # `code.repo.add_branch` registers the branch restricted or closed by it.
+    "directory row a branch takes its entry's access from": (
+        _branch_entry_directory_row,
         True,
     ),
     # The registrar registers, opens, narrows or widens the namespace's directory row by

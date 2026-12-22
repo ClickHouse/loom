@@ -29,6 +29,7 @@ from server.auth.directory import ClassificationUnavailable
 from server.auth.grant_claims import (
     NotClaimed,
     account_change,
+    accounts_change,
     admins_change,
     to_its_end_within_claims,
 )
@@ -427,6 +428,16 @@ def _branch_claim_key(repo: str, git_remote: str, branch: str) -> str:
     return "branch:" + json.dumps([repo_key(repo, git_remote), branch])
 
 
+@dataclass(frozen=True)
+class _AddedFrom:
+    """The entry a branch is added from, for `_register`: its `namespace`, whose account
+    claim the registration holds beside the branch's own, and `read`, called under both
+    for the keywords of `_store_entry` the branch takes from the entry."""
+
+    namespace: str
+    read: Callable[[], Awaitable[dict[str, Any]]]
+
+
 @asynccontextmanager
 async def _branch_claimed(
     org: str, repo: str, git_remote: str, branch: str, by_path: bool
@@ -434,10 +445,11 @@ async def _branch_claimed(
     """Hold the claim of the repository's branch, with the branch found free under it.
     One add of a repository's branch at a time, whatever namespace each would get: the
     claim on the namespace alone lets two names for one branch both pass the duplicate
-    check. Taken before the namespace's own claim in every add path, so none waits on
-    another. An entry added by path (`by_path`) first claims its name with no branch,
-    which no branch's claim is: two paths can get one name, and of two such adds at
-    once, on whatever branches, one finds the name free."""
+    check. Taken before the account claims in every add path, the namespace's own and
+    that of the entry a branch is added from, so none waits on another. An entry added
+    by path (`by_path`) first claims its name with no branch, which no branch's claim
+    is: two paths can get one name, and of two such adds at once, on whatever branches,
+    one finds the name free."""
     named = (
         account_change(org, _branch_claim_key(repo, git_remote, "")) if by_path else nullcontext()
     )
@@ -466,110 +478,48 @@ async def _register(
     git_remote: str,
     provider: str,
     branch: str,
-    classification: str,
-    join_policy: str,
-    github_token: str,
-    path_prefixes: list[str],
-    exclude: list[str],
     remote_head: str,
-    exclude_generated: bool = True,
-    scip_producer: str = "",
-    git_proxy_identity: str = "",
-    base_namespace: str = "",
     indexer: str = "local",
-    name_stem: str = "",
-    inherits_trunk_access: int = inheritance.UNDECIDED,
-    columns: Mapping[str, Any] | None = None,
     by_path: bool = False,
+    added_from: _AddedFrom | None = None,
+    **entry: Any,
 ) -> CodeRepoAddOutput:
+    """Register `repo` @ `branch` as `namespace`, under the repository branch's claim
+    (`_branch_claimed`; `by_path` for an entry added by path) and the account claims.
+    `entry`: the other keywords of `_store_entry`. A branch added from an entry
+    (`added_from`) takes those the entry gives from the entry's read under its claim, so
+    its caller passes none of them."""
     from server.auth.default_namespace import auth_off_subject
-    from server.code.app.index import erasing
     from server.code.app.index.bootstrap import set_stage
-    from server.code.app.index.registry import ensure_registered, sync_maintainers
+    from server.code.app.index.registry import sync_maintainers
     from server.code.store.index import CodeRepo
     from server.core.ch import get_client
 
     subject = current_caller()[0] or auth_off_subject()
     async with _branch_claimed(org, repo, git_remote, branch, by_path):
-        # Checked again under the account claim sign-up and register hold: the probe took time.
-        async with account_change(org, namespace):
-            if await _namespace_taken(org, namespace):
-                raise ValidationError(
-                    f"{repo} @ {branch} is {namespace}, already in use here "
-                    "(join it if it is indexed)",
-                    code="REPO_EXISTS",
-                )
-            await _require_branch_claim_fleet(name_stem)
-            await erasing.refuse_erased(org, namespace, "the add")
-            from server.identity.app.registration import namespace_row, put_back
-            from server.identity.domain.take_back import kept_join_rule, soft_deleted
-
-            row = await namespace_row(org, namespace)
-            if kept := kept_join_rule(row):  # widening is code.repo.set_access's, confirmed
-                classification = "restricted"
-                join_policy = "closed" if "closed" in (kept, join_policy) else "approval"
-            # Rows a removed namespace of this name left (N-1 clears none; the purge is
-            # detached), emptied only once the name is this caller's.
-            await _empty_tracker_links(org, namespace, detail="stale row of a removed namespace")
-            # The grant first: a replica that has not loaded the entry yet sees the name in use.
-            if subject:
-                from server.identity.app.registration import grant_self_admin
-
-                await grant_self_admin(org, namespace, subject)
-            stored = False
-
-            async def _store() -> None:
-                nonlocal stored
-                if soft_deleted(row):  # before the entry: no pass writes a soft-deleted row again
-                    from server.code.app.index.registry import describe, register_taken_back
-
-                    await register_taken_back(
-                        org,
-                        namespace,
-                        describe(repo, branch),
-                        row,
-                        restricted=classification == "restricted",
-                        join_policy=join_policy,
-                    )
-                await reg.insert_entry(
-                    org=org,
-                    namespace=namespace,
-                    repo=repo,
-                    git_remote=git_remote,
-                    branch=branch,
-                    classification=classification,
-                    join_policy=join_policy,
-                    github_token=github_token,
-                    path_prefixes=path_prefixes,
-                    exclude=exclude,
-                    created_by=subject,
-                    exclude_generated=exclude_generated,
-                    scip_producer=scip_producer,
-                    git_proxy_identity=git_proxy_identity,
-                    base_namespace=base_namespace,
-                    indexer=indexer,
-                    name_stem=name_stem,
-                    inherits_trunk_access=inherits_trunk_access,
-                    columns=columns,
-                )
-                stored = True
-
-            # To its end within the claims: a put-back is sent only once the take-back ended,
-            # and an add cut short once its entry landed keeps the name.
-            try:
-                await to_its_end_within_claims(_store(), name=f"code.repo.add {namespace}")
-            except BaseException:
-                if not stored:  # deleted again, so the add can be retried
-                    await put_back([row])
-                raise
-            await reg.refresh_db_repos(force=True)
-            cfg = next(
-                (c for c in registry_repos() if c.org == org and c.namespace == namespace),
-                None,
+        # A branch added from an entry holds that entry's account claim too, as each change
+        # of the entry's access and its removal do. The two are taken by name
+        # (`accounts_change`), as each holder of several account claims takes them, so no
+        # two wait on each other.
+        claim = (
+            account_change(org, namespace)
+            if added_from is None
+            else accounts_change(org, [namespace, added_from.namespace])
+        )
+        async with claim:
+            if added_from is not None:
+                # The entry as it reads under its claim.
+                entry = {**entry, **await added_from.read()}
+            cfg, classification, join_policy = await _store_entry(
+                org=org,
+                namespace=namespace,
+                repo=repo,
+                git_remote=git_remote,
+                branch=branch,
+                subject=subject,
+                indexer=indexer,
+                **entry,
             )
-            if cfg is not None:
-                # Synced after the claim.
-                await ensure_registered(cfg, sync=False, account_held=True)
     if cfg is not None:  # outside the account claim, as the fan-out's own claims wait
         await sync_maintainers(cfg, get_client())
     # Nothing here builds an external entry's index, so it has no stage to start at.
@@ -589,6 +539,111 @@ async def _register(
         my_role="admin" if subject else "",
         remote_head=remote_head,
     )
+
+
+async def _store_entry(
+    *,
+    org: str,
+    namespace: str,
+    repo: str,
+    git_remote: str,
+    branch: str,
+    subject: str,
+    classification: str,
+    join_policy: str,
+    github_token: str,
+    path_prefixes: list[str],
+    exclude: list[str],
+    exclude_generated: bool = True,
+    scip_producer: str = "",
+    git_proxy_identity: str = "",
+    base_namespace: str = "",
+    indexer: str = "local",
+    name_stem: str = "",
+    inherits_trunk_access: int = inheritance.UNDECIDED,
+    columns: Mapping[str, Any] | None = None,
+) -> tuple[Any, str, str]:
+    """`_register`'s checks and writes under its account claims: the name is free and not
+    being erased, the caller's admin grant, the entry's row, and its directory row.
+    Answers the entry as this process then lists it (None when it does not), with the
+    classification and join policy registered: a name taken back restricted stays so."""
+    from server.code.app.index import erasing
+    from server.code.app.index.registry import ensure_registered
+    from server.identity.app.registration import namespace_row, put_back
+    from server.identity.domain.take_back import kept_join_rule, soft_deleted
+
+    # Checked again under the account claim sign-up and register hold: the probe took time.
+    if await _namespace_taken(org, namespace):
+        raise ValidationError(
+            f"{repo} @ {branch} is {namespace}, already in use here (join it if it is indexed)",
+            code="REPO_EXISTS",
+        )
+    await _require_branch_claim_fleet(name_stem)
+    await erasing.refuse_erased(org, namespace, "the add")
+    row = await namespace_row(org, namespace)
+    if kept := kept_join_rule(row):  # widening is code.repo.set_access's, confirmed
+        classification = "restricted"
+        join_policy = "closed" if "closed" in (kept, join_policy) else "approval"
+    # Rows a removed namespace of this name left (N-1 clears none; the purge is
+    # detached), emptied only once the name is this caller's.
+    await _empty_tracker_links(org, namespace, detail="stale row of a removed namespace")
+    # The grant first: a replica that has not loaded the entry yet sees the name in use.
+    if subject:
+        from server.identity.app.registration import grant_self_admin
+
+        await grant_self_admin(org, namespace, subject)
+    stored = False
+
+    async def _store() -> None:
+        nonlocal stored
+        if soft_deleted(row):  # before the entry: no pass writes a soft-deleted row again
+            from server.code.app.index.registry import describe, register_taken_back
+
+            await register_taken_back(
+                org,
+                namespace,
+                describe(repo, branch),
+                row,
+                restricted=classification == "restricted",
+                join_policy=join_policy,
+            )
+        await reg.insert_entry(
+            org=org,
+            namespace=namespace,
+            repo=repo,
+            git_remote=git_remote,
+            branch=branch,
+            classification=classification,
+            join_policy=join_policy,
+            github_token=github_token,
+            path_prefixes=path_prefixes,
+            exclude=exclude,
+            created_by=subject,
+            exclude_generated=exclude_generated,
+            scip_producer=scip_producer,
+            git_proxy_identity=git_proxy_identity,
+            base_namespace=base_namespace,
+            indexer=indexer,
+            name_stem=name_stem,
+            inherits_trunk_access=inherits_trunk_access,
+            columns=columns,
+        )
+        stored = True
+
+    # To its end within the claims: a put-back is sent only once the take-back ended,
+    # and an add cut short once its entry landed keeps the name.
+    try:
+        await to_its_end_within_claims(_store(), name=f"code.repo.add {namespace}")
+    except BaseException:
+        if not stored:  # deleted again, so the add can be retried
+            await put_back([row])
+        raise
+    await reg.refresh_db_repos(force=True)
+    cfg = next((c for c in registry_repos() if c.org == org and c.namespace == namespace), None)
+    if cfg is not None:
+        # Synced after the claim.
+        await ensure_registered(cfg, sync=False, account_held=True)
+    return cfg, classification, join_policy
 
 
 async def _indexed_branches(org: str, repo: str, git_remote: str) -> list[dict[str, str]]:
@@ -1519,7 +1574,7 @@ async def _remove_mirror(cfg: Any) -> bool:
 
 
 def inherited_rules(src: code_repos.RepoConfig) -> dict[str, Any]:
-    """How a branch added from `src` is indexed, the keywords of `_register`: the path
+    """How a branch added from `src` is indexed, keywords of `_store_entry`: the path
     prefixes and exclusion rules of the index it is added from (`embed_exclude` among the
     `columns`), so the two index the same paths and embed the same chunks, its compiler
     tier (`scip_producer`; in `columns` the further tiers and the TypeScript projects: a
@@ -1535,14 +1590,15 @@ def inherited_rules(src: code_repos.RepoConfig) -> dict[str, Any]:
     }
 
 
-async def _branch_source(input: CodeRepoAddBranchInput) -> tuple[Any, str]:
-    """The entry a branch is added from (`reg.branch_base`: as its row reads now, not as
-    this process's snapshot holds it), with the stem the branch inherits from it, once the
-    entry can be added from at all: a repository index whose stored token opens, one this
-    deployment fetches, the rule of an entry added by path (`_require_path_entry_read`,
-    asked of the row as read; such an entry stores no token, so none is opened and none
-    is missed), every build taking the branch claim when a stem is inherited, a sandbox,
-    and the platform admin a git proxy identity asks for."""
+async def _branch_source(input: CodeRepoAddBranchInput) -> tuple[Any, Any, str]:
+    """The entry a branch is added from, as this process lists it and as its row reads at
+    the call (`reg.branch_base`: not as this process's snapshot holds it), with the stem
+    the branch inherits from it, once the entry can be added from at all: a repository
+    index whose stored token opens, one this deployment fetches, the rule of an entry
+    added by path (`_require_path_entry_read`, asked of the row as read; such an entry
+    stores no token, so none is opened and none is missed), every build taking the branch
+    claim when a stem is inherited, a sandbox, and the platform admin a git proxy identity
+    asks for."""
     from server.code.domain.index.repos import repo_for_namespace
 
     await reg.refresh_db_repos(force=True)
@@ -1567,18 +1623,78 @@ async def _branch_source(input: CodeRepoAddBranchInput) -> tuple[Any, str]:
         src.git_proxy_identity,
         f"{input.namespace} carries a git proxy identity: a platform admin adds its branches",
     )
-    return src, stem
+    return listed, src, stem
+
+
+def _asked_with(src: Any) -> tuple[Any, ...]:
+    """What a branch add stands on before it holds its entry's claim: the repository,
+    remote, token and git proxy identity its remote is asked with, whether another
+    instance indexes the entry, and the stem the branch's namespace is named with.
+    Whether the entry was added by path follows from its repository and remote
+    (`gitrepo.is_path_entry`), so those two stand for it."""
+    return (
+        src.repo,
+        src.git_remote,
+        src.github_token,
+        src.git_proxy_identity,
+        code_repos.externally_indexed(src),
+        reg.inherited_stem(src),
+    )
+
+
+async def _taken_from(input: CodeRepoAddBranchInput, src: Any) -> dict[str, Any]:
+    """What a branch added from the entry `src` takes from it, keywords of `_store_entry`:
+    its token, git proxy identity and indexing rules (`inherited_rules`), whether it takes
+    its trunk's readers, and the entry's access. The entry may be restricted by its
+    directory row alone, and that row holds the join rule a join reads. So the branch is
+    restricted where either says so, and its join rule is the stricter of that row's and
+    the entry's own (open or approval). The directory row is read in order and as a
+    decision statement: a lagging or a short answer would register the branch wider than
+    its entry."""
+    from server.core.ch import decision_reads, get_client
+    from server.identity.app.namespace_classification import is_restricted
+    from server.identity.domain.join_policy import effective_join_policy
+
+    try:
+        restricted = await is_restricted(input.org, input.namespace)
+    except ClassificationUnavailable:
+        raise BackendUnavailableError(
+            f"the classification of {input.namespace} cannot be read; retry"
+        ) from None
+    # A failed read raises the client's own backend error: nothing is registered.
+    with sequential_reads(), decision_reads():
+        row = await _directory_row(get_client(), input.org, input.namespace)
+    # The row read here may be newer than the classification snapshot.
+    restricted = restricted or (row is not None and row.get("classification") == "restricted")
+    by_entry = "open" if src.public and not restricted else "approval"
+    by_row = by_entry if row is None else effective_join_policy(row)
+    return {
+        "classification": "restricted" if restricted else src.classification,
+        "join_policy": by_row if inheritance.stricter(by_row, by_entry) else by_entry,
+        "github_token": src.github_token,
+        "git_proxy_identity": src.git_proxy_identity,
+        "inherits_trunk_access": _branch_inheritance(src, input.inherits_trunk_access),
+        **inherited_rules(src),
+    }
 
 
 @pg_registry.landing()
 async def handle_code_repo_add_branch(input: CodeRepoAddBranchInput) -> CodeRepoAddOutput:
+    """An admin of an entry adds another branch of its repository, which takes the entry's
+    remote, token, git proxy identity, access and indexing rules. The entry is read
+    twice: before the remote is asked, for what it is asked with, and under the entry's
+    account claim, which each change of the entry's access and its removal hold, for what
+    the branch is registered with (`_AddedFrom`). NOT_A_REPO where the entry was removed
+    or retired while the remote answered; GRANT_BUSY, with nothing registered, where the
+    remote was asked with another repository or credential than the entry holds under the
+    claim."""
     require_code_intel()
     _require_self_service()
     _require_platform_admin()
     _require_same_org(input.org)
     from server.code.store.index import CodeRepo
 
-    src, stem = await _branch_source(input)
+    listed, src, stem = await _branch_source(input)
     _require_reachable(remote := src.git_remote or reg.remote_for(src.repo))
     branch = input.branch.strip()
     if not reg.valid_branch(branch):
@@ -1591,28 +1707,9 @@ async def handle_code_repo_add_branch(input: CodeRepoAddBranchInput) -> CodeRepo
             "`loom code backfill`",
             code="REPO_NOT_INDEXED",
         )
-    from server.core.ch import get_client
-    from server.identity.app.namespace_classification import is_restricted
-    from server.identity.domain.join_policy import effective_join_policy
-
-    # The entry may be restricted or closed by its directory row alone; the branch
-    # is too. Read before any remote call, so an outage refuses with no traffic.
-    try:
-        restricted = await is_restricted(input.org, input.namespace)
-    except ClassificationUnavailable:
-        raise BackendUnavailableError(
-            f"the classification of {input.namespace} cannot be read; retry"
-        ) from None
-    # A failed read raises the client's own backend error: nothing is registered.
-    row = await _directory_row(get_client(), input.org, input.namespace)
-    # The row read here may be newer than the classification snapshot.
-    restricted = restricted or (row is not None and row.get("classification") == "restricted")
-    if row is not None and effective_join_policy(row) == "closed":
-        join_policy = "closed"
-    elif src.public and not restricted:
-        join_policy = "open"
-    else:
-        join_policy = "approval"
+    # Before any remote call, so an outage refuses with no traffic. The registration
+    # takes none of this answer: it reads the entry again under its claim.
+    await _taken_from(input, src)
     namespace = reg.namespace_for(src.repo, branch, stem)
     from server.code.app.index.gitrepo import is_path_entry
 
@@ -1641,6 +1738,17 @@ async def handle_code_repo_add_branch(input: CodeRepoAddBranchInput) -> CodeRepo
     except ValueError as e:
         raise ValidationError(str(e), code="REMOTE_REFUSED") from None
     await _require_repo_room(input.org)  # again, after the remote call
+
+    async def _under_claim() -> dict[str, Any]:
+        entry = await reg.branch_base(listed)  # NOT_A_REPO: removed or retired meanwhile
+        if _asked_with(entry) != _asked_with(src):
+            # The remote answered for another repository or credential than the entry's.
+            raise GrantBusyError(
+                f"{quoted_name(input.namespace)} changed while its remote was asked, so the "
+                "branch was not registered; send the call again"
+            )
+        return await _taken_from(input, entry)
+
     out = await _register(
         org=input.org,
         namespace=namespace,
@@ -1649,16 +1757,11 @@ async def handle_code_repo_add_branch(input: CodeRepoAddBranchInput) -> CodeRepo
         # The one the entry's index status gives: normalize_remote raises for most paths.
         provider=src.provider,
         branch=branch,
-        classification="restricted" if restricted else src.classification,
-        join_policy=join_policy,
-        github_token=src.github_token,
-        **inherited_rules(src),
         remote_head=head,
-        git_proxy_identity=src.git_proxy_identity,
         base_namespace=src.namespace,
         name_stem=stem,
-        inherits_trunk_access=_branch_inheritance(src, input.inherits_trunk_access),
         by_path=by_path,
+        added_from=_AddedFrom(input.namespace, _under_claim),
     )
     await _inherit_tracker_links(input.org, input.namespace, namespace)
     return out
@@ -1911,11 +2014,14 @@ class _TrunkRead:
     # The trunk's directory row as the next write expects to find it (`_row_access`): as
     # read before the trunk's own write, as that write left it after.
     row: tuple[str, str] | None
+    # The trunk's branches the call found, those that take its readers and those that
+    # keep their own: the trunk is written only while it has no other.
+    listed: frozenset[str]
 
 
 class _LeftAlone(Exception):
-    """A branch of a trunk call that no longer takes the trunk's readers by the time its
-    claims are held: the call leaves it as it is."""
+    """A branch of a trunk call that, by its rows once its claims are held, does not take
+    the trunk's readers: the call leaves it as it is."""
 
 
 async def _set_trunk_access(
@@ -1924,8 +2030,10 @@ async def _set_trunk_access(
     """A trunk's access, and the same access on every branch that takes its readers,
     never on another. Those branches are found before the first write, whether or not
     every replica applies inheritance yet: once the trunk is classified anew none would
-    match, and one left out would be wider than its trunk. A widening writes the trunk
-    first and a narrowing the branches first, so a call cut short leaves a branch
+    match, and one left out would be wider than its trunk. A narrowing also tries each
+    branch the classification snapshot cannot decide (`_undecided_by_snapshot`): its
+    write decides by its rows whether it takes the trunk's readers. A widening writes the
+    trunk first and a narrowing the branches first, so a call cut short leaves a branch
     narrower than its trunk, never wider. A narrowing sent again finishes it: each branch
     it wrote takes the trunk's readers again once the trunk is written. A widening cut
     short after the trunk's write leaves each branch it had not reached set apart, which
@@ -1933,9 +2041,11 @@ async def _set_trunk_access(
     by a call of its own. The trunk's access as read here fills what the call omits and
     decides the order, so each write refuses the call (`GrantBusyError`) where the trunk
     changed since, and leaves alone a branch that stopped taking the trunk's readers. The
-    answer names the branches written and those left as they are that `code.repos` lists
-    to the caller. The audit row names every branch written, and each of its readers
-    only those `code.repos` lists to that reader (`caller_audit_subject`)."""
+    trunk's own write refuses the call where the trunk has a branch that was not found
+    here (`_require_branches_listed`): one registered since would keep the access the
+    call replaces. The answer names the branches written and those left as they are that
+    `code.repos` lists to the caller. The audit row names every branch written, and each
+    of its readers only those `code.repos` lists to that reader (`caller_audit_subject`)."""
     from server.code.app.repos import listed
     from server.code.domain.index.repos import repo_for_namespace
     from server.core.ch import get_client
@@ -1945,9 +2055,11 @@ async def _set_trunk_access(
         taking, keeping = await trunk_branches(cfg.org, cfg.namespace)
     except ClassificationUnavailable as e:
         raise _classification_unread() from e
+    # By the snapshot that split them: before any await, so no read has replaced it.
+    undecided = _undecided_by_snapshot(cfg, keeping)
     with sequential_reads():
         row = await _directory_row(get_client(), cfg.org, cfg.namespace)
-    read = _TrunkRead(cfg, _standing(cfg, row), _row_access(row))
+    read = _TrunkRead(cfg, _standing(cfg, row), _row_access(row), frozenset((*taking, *keeping)))
     was_class, was_policy = read.access
     cls, pol = cls or was_class, pol or was_policy
     _require_not_restricted_open(cls, pol)
@@ -1956,7 +2068,9 @@ async def _set_trunk_access(
     # writes the branches first whatever its join policy.
     opening = was_class == "restricted" and cls == "standard"
     widening = opening or (cls == was_class and inheritance.stricter(was_policy, pol))
-    branches = [b for ns in taking if (b := repo_for_namespace(cfg.org, ns)) is not None]
+    # A narrowing also tries each branch the snapshot cannot decide: its write decides.
+    tried = taking if widening else (*taking, *undecided)
+    branches = [b for ns in tried if (b := repo_for_namespace(cfg.org, ns)) is not None]
     before, after = ([], branches) if widening else (branches, [])
     first = await _write_branches(input, before, cls, pol, read, opened=False)
     out = await _write_access(input, cfg, cls, pol, opened=False, trunk_read=read)
@@ -1965,7 +2079,7 @@ async def _set_trunk_access(
     await _settle([*first, cfg, *last])
     applied = [b.namespace for b in (*first, *last)]
     request_work.note_audit(applied_to=applied)
-    kept = [*keeping, *(ns for ns in taking if ns not in applied)]
+    kept = [ns for ns in (*keeping, *taking) if ns not in applied]
     shown = await listed(current_auth(), cfg.org, [*applied, *kept])
     return out.model_copy(
         update={
@@ -1973,6 +2087,24 @@ async def _set_trunk_access(
             "left_unchanged": [ns for ns in kept if ns in shown],
         }
     )
+
+
+def _undecided_by_snapshot(trunk: Any, keeping: Sequence[str]) -> list[str]:
+    """Those of `keeping`, the trunk's branches that keep their own readers, that the
+    classification snapshot cannot decide: classified as the trunk, with no join rule held
+    for them or for the trunk, as for a branch registered since the snapshot was read.
+    Left out of a narrowing, one that takes the trunk's readers by its rows would be wider
+    than its trunk."""
+    from server.code.domain.index.repos import repo_for_namespace
+    from server.identity.app import namespace_classification as nc
+
+    given = nc.branch_access(trunk)
+    return [
+        ns
+        for ns in keeping
+        if (branch := repo_for_namespace(trunk.org, ns)) is not None
+        and inheritance.blocked_by(nc.branch_access(branch), given) == "unknown"
+    ]
 
 
 async def _write_branches(
@@ -2008,9 +2140,10 @@ async def _hold_to(
     """Under `cfg`'s claims, that a write of the trunk call `read` still holds to what the
     call read. The trunk's directory row must be as the call expects (`row` on the trunk
     itself), else GrantBusyError: what the call filled in from it, and its order, are
-    stale. A branch, as its `row` and registry row `current` stand, must still take the
-    trunk's readers as the call read them, else `_LeftAlone`: one turned off or set apart
-    since keeps its own access, and the trunk's confirm never opens it."""
+    stale. The trunk itself must have no branch the call did not list
+    (`_require_branches_listed`). A branch, as its `row` and registry row `current` stand,
+    must take the trunk's readers as the call read them, else `_LeftAlone`: one turned
+    off or set apart keeps its own access, and the trunk's confirm never opens it."""
     top = read.trunk
     on_trunk = top.namespace == cfg.namespace
     trunk_row = row if on_trunk else await _directory_row(ch, top.org, top.namespace)
@@ -2019,6 +2152,7 @@ async def _hold_to(
             f"the access of {quoted_name(top.namespace)} changed while this call ran; send it again"
         )
     if on_trunk:
+        await _require_branches_listed(read, ch)
         return
     cls, pol = _standing(cfg, row)
     branch = inheritance.BranchAccess(
@@ -2029,6 +2163,40 @@ async def _hold_to(
     )
     if not inheritance.inherits(branch, inheritance.BranchAccess(None, *read.access, False)):
         raise _LeftAlone
+
+
+async def _require_branches_listed(read: _TrunkRead, ch: Any) -> None:
+    """Under the trunk's claims, that the trunk has no branch the call `read` did not
+    list, by the registry as it reads there, else GrantBusyError: the call wrote no such
+    branch, and sent again it lists it. A branch is registered under the account claim of
+    the entry it is added from. So this read holds each branch registered from the trunk,
+    or from a branch this call wrote before the trunk, with the access that entry held
+    before this call's write; one registered after that write is no wider than the access
+    written."""
+    top = read.trunk
+    # A failed read keeps the old snapshot, which can miss a branch registered since.
+    if not await reg.read_registry(ch):
+        raise GrantBusyError("the self-service registry cannot be read; retry shortly")
+    # Listed with no I/O after the read: another task's read may replace the snapshot.
+    if not read.listed.issuperset(_branches_of(top)):
+        raise GrantBusyError(
+            f"the branches of {quoted_name(top.namespace)} changed while this call ran; "
+            "send it again"
+        )
+
+
+def _branches_of(top: Any) -> frozenset[str]:
+    """The namespaces of the trunk `top`'s branches as this process lists them, those that
+    take its readers and those that keep their own. No I/O."""
+    from server.identity.app.directory import branch_trunk
+
+    return frozenset(
+        c.namespace
+        for c in code_repos.configured_repos()
+        if c.org == top.org
+        and (of := branch_trunk(c.org, c.namespace)) is not None
+        and of.namespace == top.namespace
+    )
 
 
 async def _write_access(

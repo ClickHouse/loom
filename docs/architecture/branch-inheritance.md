@@ -202,17 +202,20 @@ from one the branch's own access blocks.
 every branch that takes its readers, in the same call. The branches are the ones
 `trunk_branches` (`server/identity/app/directory.py`) finds before the first write: a
 branch the gate does not let inherit, by its value, classification or join rule, keeps its
-own access. The answer names the changed branches in `applied_to` and those left as they
-are in `left_unchanged`, each holding only the branches `code.repos` lists to the caller,
-so it never names a restricted branch the listing hides. The call's audit row stores
-every branch it changed in `applied_to` (`request_work.note_audit`), and each reader is
-named only those `code.repos` lists to that reader: `audit.list` and `erasure.export`
-count the others in `hidden_branches` (`caller_audit_subject`), and the audit tail of
-`namespace.snapshot` names none. The set does not wait for the fleet gate, since the
-trunk's readers are what the branches would take. The trunk is the one `branch_trunk`
-names, grouped by repository as the gate groups entries; `code.repos` lists it on each
-row as `trunk_namespace` (`access_trunk`), which is how the card knows which row's
-controls reach the others.
+own access. A narrowing change also tries each branch whose reason is `unknown`
+(`_undecided_by_snapshot`), as for one registered since the org's classification snapshot
+was read: its write decides, by the branch's rows under its own claims, whether it takes
+the trunk's readers. A widening change leaves such a branch as it is. The answer names the
+changed branches in `applied_to` and those left as they are in `left_unchanged`, each
+holding only the branches `code.repos` lists to the caller, so it never names a restricted
+branch the listing hides. The call's audit row stores every branch it changed in
+`applied_to` (`request_work.note_audit`), and each reader is named only those `code.repos`
+lists to that reader: `audit.list` and `erasure.export` count the others in
+`hidden_branches` (`caller_audit_subject`), and the audit tail of `namespace.snapshot`
+names none. The set does not wait for the fleet gate, since the trunk's readers are what
+the branches would take. The trunk is the one `branch_trunk` names, grouped by repository
+as the gate groups entries; `code.repos` lists it on each row as `trunk_namespace`
+(`access_trunk`), which is how the card knows which row's controls reach the others.
 
 The trunk's access, read once before any claim, fills a classification or join rule the
 call leaves out and decides the order. Each write checks it again under its own claims
@@ -221,9 +224,18 @@ call leaves out and decides the order. Each write checks it again under its own 
 - The trunk's directory row must be as the call read it, or, after the trunk's own write,
   as that write left it. Otherwise the call answers 503 `GRANT_BUSY` and writes nothing
   more; sent again, it reads the new access.
-- A branch must still take the trunk's readers by the access the call read. One whose
-  value was turned off, or that was set apart, since the call found the branches keeps
-  its own access and is named in `left_unchanged`: the trunk's `confirm` never opens it.
+- A branch must take the trunk's readers by the access the call read, as its rows stand
+  under its claims. One whose value is off, or that is set apart, keeps its own access
+  and is named in `left_unchanged`: the trunk's `confirm` never opens it.
+- The trunk must have no branch the call did not find. The trunk's own write reads the
+  registry again under the trunk's claims, in order (`_require_branches_listed`), and
+  where it lists a branch of the trunk that the call did not find, the call answers 503
+  `GRANT_BUSY` before it writes the trunk; so does a registry read that fails. Sent
+  again, the call finds that branch. `code.repo.add_branch` registers a branch under the
+  account claim of the entry it is added from, so a branch registered from the trunk, or
+  from a branch a narrowing wrote before the trunk, with the access that entry held
+  before the call's write, is in that read. A branch registered after that write is no
+  wider than the access written.
 
 The writes run one target at a time, each under its own account claim, in the order that
 never leaves a branch wider than its trunk:

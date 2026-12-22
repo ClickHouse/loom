@@ -14961,6 +14961,29 @@ in ClickHouse as before.
      serves `insights.query` only once it opens the analyst secrets N sealed
      (`Scenario.analysis_across`).
 
+659. **A branch is registered from its entry as the entry reads under its account
+     claim** (no migration, no stored form, no wire field): N's `code.repo.add_branch`
+     reads what the branch takes from its entry (classification, join rule, token, git
+     proxy identity and indexing rules) once the remote has answered, under the entry's
+     account claim, and registers the branch under that claim. It answers `NOT_A_REPO`
+     where the entry was removed or retired while the remote was asked. It answers 503
+     `GRANT_BUSY`, with nothing registered, where the entry's repository, remote, token
+     or git proxy identity changed meanwhile, where another instance took over its index
+     or the stem its branches are named with changed, and where the entry's account
+     claim is not free within the claim wait. N's `code.repo.set_access` on a trunk
+     reads the registry again under the trunk's claims and answers 503 `GRANT_BUSY`,
+     before it writes the trunk, where the trunk has a branch the call did not find. A
+     narrowing of a trunk that N serves also writes a branch whose join rule the
+     classification snapshot does not hold, where the branch's rows take the trunk's
+     readers. An N-1 replica makes none of these reads and gives none of these answers.
+     The access change, the removal and the registrar of either build hold the entry's
+     account claim, so a branch add N serves is ordered with each of them, whichever
+     build serves it. A call is answered by the build of the replica it reaches, so this
+     holds for every call once every replica runs N. Nothing is stored, so a rollback
+     needs no step. `tests/unit/test_code_repo_self_service.py` and
+     `tests/unit/test_set_access_inheritance.py` check N's side; the mixed-version gate
+     does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
