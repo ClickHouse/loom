@@ -432,14 +432,16 @@ For each source, under its turn lease:
 Before the sources, the leg retracts the item links that a source
 `knowledge.source.remove` retired in the last day still holds: what a sync wave that
 raced the removal wrote when the removal's last retraction failed or was cut. It takes
-at most a tenth of the leg's time, oldest removal first, so a backlog of sources never
-starves it. Only a source whose sync state carries the removal's mark is taken: any
-other retirement (with its namespace, for its owner, a disconnected account) is left
-alone. Each such source costs one read of its namespace's derivation records while it
-holds nothing; one that holds items is retracted under its turn lease and cut at the end
-of that tenth, a cut letting the lease expire rather than releasing it, and a busy lease
-or a cut retraction marks the pass behind ([links](links.md#writing-links)). After the
-sources, the leg settles the governance rows of removed sources.
+at most a tenth of the leg's time, so a backlog of sources never starves it. Only a
+source whose sync state carries the removal's mark is taken: any other retirement (with
+its namespace, for its owner, a disconnected account) is left alone. The marks cost one
+keyed read per namespace, counted against the tenth; those not done are taken oldest
+removal first, each under its turn lease, where the source's items are probed and, when
+any is held, retracted, cut at the end of that tenth. A cut lets the lease expire rather
+than releasing it. Once the source holds nothing its mark records the repair done, and
+later passes skip it; a busy lease, a cut retraction or a mark the tenth did not reach
+marks the pass behind ([links](links.md#writing-links)). After the sources, the leg
+settles the governance rows of removed sources.
 
 A source the pass cannot finish (its budget ran out) is first in the next pass. The
 pass's public counts are `removed`, `deferred`, `shortened`, `candidates_cancelled`,

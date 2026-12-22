@@ -575,8 +575,8 @@ tenths of what is left of the lease's block, a wave's at half of what is left of
 claim's. A cut pass ends as a failed one does and leaves the rest of the block its time:
 the removal's is logged, and a wave's fails the wave as any of its failed steps does.
 For a day after a removal, the governance pass retracts what the removed source still
-holds (`source_governance._retired_links`). Only a removal retracts a source's links,
-so the pass takes a retired source only while its sync state carries the mark
+holds (`source_governance._retired_links`). Only a removal retracts a source's links, so
+the pass takes a retired source only while its sync state carries the mark
 `knowledge.source.remove` writes once the source's row is retired: the source's id and
 the removal's time. Every other retirement writes no mark and is left alone whatever its
 namespace reads now: a source retired with its namespace (deleted, erased, or its
@@ -585,20 +585,28 @@ because its owner's authority is gone, whose links stay with its copies until ea
 deleted; and one whose connected account was disconnected. A marked source whose
 namespace reads inactive, or that an open erasure may cover, is left to the namespace's
 collector or the erasure. The pass runs first in its sources leg, within a tenth of the
-leg's time, and takes the marked sources oldest removal first, so each is reached once
-those removed before it are done: every attempt keeps the pages it finished. Each costs
-one read of its namespace's derivation records, filtered by the source, while it holds
-nothing. One that holds an item whose record reads `pending` or `current` is retracted
-under the source's turn lease, so no turn of the source still writes, once the reads
-under the lease find no active source of the name, the mark still there and no erasure
-opened since that may cover the namespace (an erasure's first step waits for that lease
-before its later steps delete). The retraction is cut at the end of the tenth, and a cut
-or failed one lets the lease expire by its two-minute TTL rather than release it: a
-statement already sent runs on to its deadline, within the TTL, and lands before any
-erasure can start. A busy lease, a cut retraction or a source the pass did not reach
-marks the pass behind, and a later pass that day takes it up; by the day's end every
-turn that raced the removal has long ended. A mirrored source added again under its name
-gets a new id, and its row replaces the removed one's: the removed id's leftovers are not
+leg's time. It reads the marks with one keyed read of the sync state for each active
+namespace that has a source retired in the last day, each counted against the tenth, and
+takes the marks not done, oldest removal first, so each is reached once those removed
+before it are done: every attempt keeps the pages it finished. Each is taken under the
+source's turn lease, which every turn of the source holds, so no turn that raced the
+removal still writes, once the reads under the lease find no active source of the name,
+the mark still there and not done, and no erasure opened since that may cover the
+namespace. The pass then reads the namespace's derivation records, filtered by the
+source, and retracts the source when one of its items has a record that reads `pending`
+or `current`, cut at the end of the tenth. Once the source holds nothing, the mark
+records the repair done (`done_at`), and later passes skip it for the cost of its
+namespace's keyed read. A cut or failed retraction leaves the mark open and lets the
+lease expire by its two-minute TTL rather than release it: a statement already sent runs
+on to its deadline, within the TTL, and an erasure's first step (`retire_sources_of`)
+waits for the lease, so the erasure's later deletes run after that statement has ended.
+A busy lease, a cut retraction, or a namespace or source the pass did not reach marks
+the pass behind, and a later pass that day takes it up. What holds: within the day, a
+removed source whose namespace stays active and that no erasure may cover holds no live
+link once a pass has finished it, and each removal costs one probe under its lease while
+nothing interrupts it; a source no pass finished within the day keeps what is left until
+each item is written again or purged. A mirrored source added again under its name gets
+a new id, and its row replaces the removed one's: the removed id's leftovers are not
 read again, and stay until each item is written again or purged.
 A declarer's links survive the removal; only their item's deletion removes them. A
 moved item's live links and aliases are written again under its new address at new
@@ -619,12 +627,15 @@ takes up, in address order, the items whose record the source wrote that read `p
 (`pending_items`): a failed wave's, and a deleted copy's, which no listing names. It
 reads them once the copies behind are derived and only while the pass's bound has room,
 and a failed read leaves those copies derived. The set index on `state` skips every
-granule that holds no `pending` version, so the read costs the granules of those
-records and of the recent writes, not the namespace's. Each wave derives the live items
-and retracts, by the row before it, each one whose head was deleted or is absent. A
-wave that fails once its heads are read marks its copies `pending`, as a failed document
-wave does. A `slack` or `linear` source, a mirrored source and a worker source mark no
-copy behind, so their catch-up takes up only their `pending` records.
+granule that holds no `pending` version, so the read costs the granules of those records
+and of the recent writes, not the namespace's. Each wave derives the live items and
+retracts, by the row before it, each one whose head was deleted or is absent. A wave
+that fails once its heads are read marks its copies `pending`, as a failed document wave
+does. A failure no retry would pass, such as a contributor's error on one item's text or
+a refused insert, fails that wave alone, and the waves after it run, since it would fail
+the same way at every turn; any other failure stops the turn's waves. A `slack` or
+`linear` source, a mirrored source and a worker source mark no copy behind, so their
+catch-up takes up only their `pending` records.
 
 Every write counts the rows it stored and tombstoned, the links refused as invalid (an
 attribute, an address, the validity, or an asserter outside the writer's classes or of no

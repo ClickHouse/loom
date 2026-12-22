@@ -292,7 +292,7 @@ def _unmarked(fake: _Store, name: str) -> dict[str, str]:
     out of it: a removal adds the mark and leaves the rest of the state as it was."""
     state = dict(fake.states[name])
     detail = json.loads(state["detail"])
-    assert domain.removed_at(state["detail"], fake.rows[(ORG, NS, name)].source_id) is not None
+    assert domain.removal_mark(state["detail"], fake.rows[(ORG, NS, name)].source_id) is not None
     del detail[domain.REMOVAL_MARK]
     return {**state, "detail": json.dumps(detail)}
 
@@ -623,8 +623,9 @@ def test_remove_needs_the_name_and_keeps_documents_by_default(fake: _Store) -> N
     assert fake.rows[(ORG, NS, "design-decks")].active is False
     # the add's reset, and the removal's mark
     assert _unmarked(fake, "design-decks") == {"state_value": "", "detail": "{}"}
-    # The name is free again.
+    # The name is free again, and the add's fresh state carries no removal's mark.
     asyncio.run(app.handle_knowledge_source_add(_add()))
+    assert domain.REMOVAL_MARK not in json.loads(fake.states["design-decks"]["detail"])
 
 
 @pytest.mark.parametrize(

@@ -42,7 +42,7 @@ async def test_every_source_of_the_namespaces_is_named_active_or_not() -> None:
 
 
 @pytest.mark.asyncio
-async def test_the_sources_retired_since_a_time_are_read_newest_first() -> None:
+async def test_the_sources_retired_since_a_time_are_read() -> None:
     ch = LocalCH(
         ddl("knowledge_sources"),
         _row("team-a", "decks", True, 1),
@@ -60,7 +60,7 @@ async def test_the_sources_retired_since_a_time_are_read_newest_first() -> None:
     )
     since = datetime.now(UTC) - timedelta(days=1)
     retired = await store.retired_since(since, ch=ch)
-    assert [(s.namespace, s.name, s.active) for s in retired] == [
+    assert sorted((s.namespace, s.name, s.active) for s in retired) == [
         ("team-a", "decks", False),
         ("team-b", "wiki", False),
     ]

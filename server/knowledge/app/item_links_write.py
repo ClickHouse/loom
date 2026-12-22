@@ -33,6 +33,7 @@ from typing import TYPE_CHECKING, Any, Final, Literal, Protocol
 from server.auth.machines import ROLLOUT_INCOMPLETE, fleet_at_cached, fleet_state
 from server.core import rmt_carry
 from server.core.ch import decision_reads, get_client, query_tag, sequential_reads
+from server.core.ch_errors import retry_may_pass
 from server.core.datetimes import naive_utc_now_ms
 from server.core.errors import OverloadedError
 from server.identity.app.namespace_ontology import load_relations
@@ -1043,9 +1044,12 @@ async def catch_up(src: KnowledgeSource, uris: Sequence[str], exhausted: Callabl
     `exhausted()`. The copies derived. Re-raises `ClaimNested`, which a caller that
     already holds a claim gets: a programming error. Any other failure is logged; a wave
     that fails once its heads are read marks its copies `pending`, as a failed document
-    wave does, and every later turn takes them up again; the copies of that wave and of
-    the ones after it are counted deferred, and the copies the waves before it derived
-    are answered."""
+    wave does, and every later turn takes them up again, its copies counted deferred. A
+    failure no retry would pass (`retry_may_pass`), such as a contributor's error on one
+    item's text or a refused insert, fails that wave alone, and the waves after it run: it
+    would fail the same way at every turn. Any other stops the turn's waves, since the
+    ones after it would meet it too: the copies of that wave and of the ones after it are
+    counted deferred, and the copies the waves before it derived are answered."""
     if not await links_open():
         return 0
     todo = list(dict.fromkeys(uris))[: WAVE_MAX * CATCH_UP_WAVES]
@@ -1056,7 +1060,15 @@ async def catch_up(src: KnowledgeSource, uris: Sequence[str], exhausted: Callabl
         for wave in batched(items, WAVE_MAX):
             if exhausted():
                 return
-            derived += await _caught_up(src.org, namespace, list(wave))
+            try:
+                derived += await _caught_up(src.org, namespace, list(wave))
+            except ClaimNested:
+                raise
+            except Exception as e:
+                if retry_may_pass(e):
+                    raise
+                record_links_deferred(len(wave))
+                log.warning("links of copies in %s deferred: %s", src.org, type(e).__name__)
             done += len(wave)
 
     with query_tag("knowledge.links.catch_up"):

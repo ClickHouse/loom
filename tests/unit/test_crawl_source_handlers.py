@@ -29,7 +29,7 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceUpdateInput,
 )
 from server.knowledge.app import crawl_sources, item_links_write, source_push, sources
-from server.knowledge.domain.sources import REMOVAL_MARK, KnowledgeSource, removed_at
+from server.knowledge.domain.sources import REMOVAL_MARK, KnowledgeSource, removal_mark
 from server.knowledge.store import sources as source_store
 from server.knowledge.store.source_retirements import Retirement
 
@@ -167,9 +167,10 @@ async def test_a_removal_marks_the_retired_source_for_the_link_repair(
     await sources.handle_knowledge_source_remove(_REMOVE)
     (mark,) = [change[REMOVAL_MARK] for change in world["state"] if REMOVAL_MARK in change]
     assert mark["source_id"] == _SOURCE.source_id
-    at = removed_at(json.dumps({REMOVAL_MARK: mark}), _SOURCE.source_id)
-    assert at is not None and abs((datetime.now(UTC) - at).total_seconds()) < 60
-    assert removed_at(json.dumps({REMOVAL_MARK: mark}), "another source") is None
+    read = removal_mark(json.dumps({REMOVAL_MARK: mark}), _SOURCE.source_id)
+    assert read is not None and abs((datetime.now(UTC) - read.at).total_seconds()) < 60
+    assert not read.done  # the repair has yet to find the source holding nothing
+    assert removal_mark(json.dumps({REMOVAL_MARK: mark}), "another source") is None
 
 
 @pytest.mark.asyncio

@@ -62,9 +62,10 @@ from server.knowledge.domain.item_links import (
 )
 from server.knowledge.domain.sources import (
     MIRRORED_ACCESS,
-    REMOVAL_MARK,
     SYNC_WORKER_ACTOR,
     KnowledgeSource,
+    RemovalMark,
+    removal_mark,
     turn_lease_name,
 )
 from server.knowledge.store import item_links as store
@@ -1456,6 +1457,30 @@ async def test_a_wave_that_fails_defers_its_copies_and_keeps_the_ones_before_it(
     assert deferred == [150]
 
 
+async def test_a_wave_no_retry_would_pass_leaves_the_waves_after_it_to_run(
+    links: Store, heads: dict[str, DocumentRow], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A contributor that fails on one item's text fails its wave the same way at every
+    turn: its copies read pending and are counted deferred, and the waves after it are
+    derived, so its pending items never keep the source's others from the catch-up."""
+    heads.update({f"kb://docs/{n:03}.md": doc(f"kb://docs/{n:03}.md") for n in range(250)})
+
+    def fails_on_one(i: DeriveInput) -> Contribution:
+        if i.owner_address == "kb://docs/042.md":
+            raise ValueError("a text this step cannot read")
+        return Contribution()
+
+    deferred: list[int] = []
+    monkeypatch.setattr(item_links_write, "record_links_deferred", deferred.append)
+    monkeypatch.setattr(
+        item_links_write, "_CONTRIBUTORS", (Contributor(("field:",), fails_on_one),)
+    )
+    assert await catch_up(_source(), list(heads), lambda: False) == 150
+    assert deferred == [100]
+    assert {links.record(f"kb://docs/{n:03}.md")["state"] for n in range(100)} == {"pending"}
+    assert {links.record(f"kb://docs/{n:03}.md")["state"] for n in range(100, 250)} == {"current"}
+
+
 async def test_a_failed_catch_up_defers_each_copy_once(
     links: Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1586,37 +1611,81 @@ WIKI = KnowledgeSource(
 )
 
 
-def _marks(*marked: KnowledgeSource) -> Any:
-    """A sync-state read that answers the removal's mark of each of `marked`, removed in
-    that order a minute apart, the last a minute ago, and no state for any other source."""
-    now = datetime.now(UTC)
-    at = {s.source_id: now - timedelta(minutes=len(marked) - i) for i, s in enumerate(marked)}
+class _States:
+    """Sync states as `store.write_state` writes them and `store.read_states` reads them
+    back, a state written for another source id being none; `reads` holds the namespace
+    of each read. The namespace's sources lease is always free."""
 
-    async def read(org: str, namespace: str, sources: Any, **_: Any) -> dict[str, Any]:
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.rows: dict[tuple[str, str, str], dict[str, str]] = {}
+        self.reads: list[str] = []
+
+        @asynccontextmanager
+        async def free(*_: Any, **__: Any) -> AsyncIterator[None]:
+            yield
+
+        monkeypatch.setattr(source_ops.store, "read_states", self.read)
+        monkeypatch.setattr(source_ops.store, "write_state", self.write)
+        monkeypatch.setattr(source_ops, "sources_lease", free)
+
+    async def read(
+        self, org: str, namespace: str, sources: Any, **_: Any
+    ) -> dict[str, dict[str, str]]:
+        self.reads.append(namespace)
         return {
-            name: {
-                "state_value": "",
-                "detail": json.dumps({REMOVAL_MARK: {"source_id": sid, "at": at[sid].isoformat()}}),
-            }
+            name: {"state_value": row["state_value"], "detail": row["detail"]}
             for name, sid in sources.items()
-            if sid in at
+            if (row := self.rows.get((org, namespace, name))) and row["source_id"] == sid
         }
 
-    return read
+    async def write(
+        self,
+        org: str,
+        namespace: str,
+        name: str,
+        *,
+        source_id: str,
+        state_value: str,
+        detail: dict[str, Any],
+        **_: Any,
+    ) -> None:
+        self.rows[(org, namespace, name)] = {
+            "source_id": source_id,
+            "state_value": state_value,
+            "detail": json.dumps(detail),
+        }
+
+    def removal(self, src: KnowledgeSource) -> RemovalMark | None:
+        """`src`'s removal's mark as its sync state holds it."""
+        row = self.rows.get((src.org, src.namespace, src.name), {})
+        return removal_mark(row.get("detail", ""), src.source_id)
 
 
-def _retired(
+@pytest.fixture
+def states(monkeypatch: pytest.MonkeyPatch) -> _States:
+    return _States(monkeypatch)
+
+
+async def _retired(
     monkeypatch: pytest.MonkeyPatch,
+    states: _States,
     *removed: KnowledgeSource,
     busy: bool = False,
     marked: Sequence[KnowledgeSource] | None = None,
 ) -> list[str]:
     """`removed`, newest row first, are the sources retired in the last day, and no active
     source holds their names; each of `marked` (all of them unless given) carries the
-    removal's mark, in the order given; their namespaces are active and no erasure is
-    open. The turn leases the pass takes are recorded in the list answered, each followed
-    by "<name>: left to expire" when the pass let it expire; they are free, or with `busy`
-    held by a turn still running."""
+    removal's mark as the removal writes it in `states`, removed in the order given a
+    minute apart, the last a minute ago, and `states.reads` then holds the pass's reads
+    only; their namespaces are active and no erasure is open. The turn leases the pass
+    takes are recorded in the list answered, each followed by "<name>: left to expire"
+    when the pass let it expire; they are free, or with `busy` held by a turn still
+    running."""
+    marked = removed if marked is None else marked
+    now = datetime.now(UTC)
+    for i, src in enumerate(marked):
+        await source_ops._mark_removed(src, now - timedelta(minutes=len(marked) - i))
+    states.reads.clear()
     taken: list[str] = []
 
     async def since(after: datetime, **_: Any) -> list[KnowledgeSource]:
@@ -1641,9 +1710,6 @@ def _retired(
     monkeypatch.setattr(source_governance.store, "retired_since", since)
     monkeypatch.setattr(source_governance.store, "get_source", no_source)
     monkeypatch.setattr(source_governance.store, "inactive_namespaces", none_inactive)
-    monkeypatch.setattr(
-        source_governance.store, "read_states", _marks(*(removed if marked is None else marked))
-    )
     monkeypatch.setattr(source_governance.ledger_reads, "open_namespace_erasures", no_erasure)
     monkeypatch.setattr(source_governance.leases, "cluster_lease", turn)
     return taken
@@ -1663,45 +1729,84 @@ async def _governance_pass(budget: PassBudget | None = None) -> source_governanc
     return tally
 
 
+def _probes(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """The names of the sources the pass probes for items, in order."""
+    probed: list[str] = []
+    holds = item_links_write.holds_items
+
+    async def probe(src: KnowledgeSource) -> bool:
+        probed.append(src.name)
+        return await holds(src)
+
+    monkeypatch.setattr(item_links_write, "holds_items", probe)
+    return probed
+
+
 async def test_a_governance_pass_retracts_what_a_racing_wave_left_under_a_removed_source(
-    links: Store, contributing: None, monkeypatch: pytest.MonkeyPatch
+    links: Store, contributing: None, monkeypatch: pytest.MonkeyPatch, states: _States
 ) -> None:
     """A wave that wrote after the removal's first pass and read the registry before the
     source was retired leaves its rows under a `current` record, which a failed or cut
     late pass never reached. The next governance pass finds the source among those
-    removed in the last day still holding items and retracts them under its turn lease;
-    the pass after it writes nothing and takes no lease."""
+    removed in the last day and retracts them under its turn lease, then records the
+    removal's repair done: the pass after it reads the mark only, writes nothing, probes
+    nothing and takes no lease."""
     racing = doc("kb://docs/e.md", refs=["kb://docs/x.md"])
     await on_wave([stored(doc("kb://docs/d.md", refs=["kb://docs/x.md"]))])
     await retract_source(_source())  # the removal's first pass
     await on_wave([stored(racing)])  # its registry check reads the source still active
     assert links.record(racing.source_uri)["state"] == "current"
-    taken = _retired(monkeypatch, _source())  # retired; its late pass failed
+    taken = await _retired(monkeypatch, states, _source())  # retired; its late pass failed
+    probed = _probes(monkeypatch)
     tally = await _governance_pass()
     assert (links.live(racing.source_uri), links.live_alias_reasons(racing.source_uri)) == ({}, {})
     assert links.record(racing.source_uri)["state"] == "retracted"
     assert (tally.retired_links, tally.behind) == (1, False)
-    assert taken == [turn_lease_name(ORG, NS, "docs")]
-    mark = links.mark()
+    assert (taken, probed) == ([turn_lease_name(ORG, NS, "docs")], ["docs"])
+    assert (mark := states.removal(_source())) is not None and mark.done
+    write, read = links.mark(), len(states.reads)
     again = await _governance_pass()
-    assert (links.since(mark), again.retired_links, taken[1:]) == ([], 0, [])
+    assert (links.since(write), again.retired_links, taken[1:], probed[1:]) == ([], 0, [], [])
+    assert states.reads[read:] == [NS]  # one keyed read of the namespace's marks
+
+
+async def test_a_removed_source_that_holds_nothing_is_marked_done_after_one_probe(
+    links: Store, contributing: None, monkeypatch: pytest.MonkeyPatch, states: _States
+) -> None:
+    """A removal whose late pass finished leaves nothing: the first pass probes the
+    source once under its turn lease, retracts nothing and records the repair done, so
+    the passes after it neither probe it nor take its lease."""
+    row = doc("kb://docs/d.md", refs=["kb://docs/x.md"])
+    await on_wave([stored(row)])
+    await retract_source(_source())  # the removal's passes, both finished
+    taken = await _retired(monkeypatch, states, _source())
+    probed = _probes(monkeypatch)
+    write = links.mark()
+    first = await _governance_pass()
+    assert (first.retired_links, first.behind, links.since(write)) == (0, False, [])
+    assert (taken, probed) == ([turn_lease_name(ORG, NS, "docs")], ["docs"])
+    assert (mark := states.removal(_source())) is not None and mark.done
+    again = await _governance_pass()
+    assert (again.retired_links, again.behind, taken[1:], probed[1:]) == (0, False, [], [])
 
 
 async def test_a_retired_sources_pass_is_bounded_and_leaves_the_rest_behind(
-    links: Store, contributing: None, monkeypatch: pytest.MonkeyPatch
+    links: Store, contributing: None, monkeypatch: pytest.MonkeyPatch, states: _States
 ) -> None:
     """A source starts only while the pass has budget, a source whose turn still runs is
     left, and a retraction is cut at the budget's end: each marks the pass behind, and the
-    rows it did not reach stay live for the next pass."""
+    rows it did not reach stay live, their removal's mark open, for the next pass."""
     docs = doc("kb://docs/d.md", refs=["kb://docs/x.md"])
     wiki = doc("kb://wiki/w.md", tags=("source:wiki",), refs=["kb://docs/x.md"])
     await on_wave([stored(docs), stored(wiki)])
-    _retired(monkeypatch, _source(), WIKI)
-    spent = await _governance_pass(_budget(False, True))
+    await _retired(monkeypatch, states, _source(), WIKI)
+    # the namespace's marks, then docs, then wiki
+    spent = await _governance_pass(_budget(False, False, True))
     assert links.live(docs.source_uri) == {} and links.live(wiki.source_uri) != {}
     assert (spent.retired_links, spent.behind) == (1, True)
+    assert (mark := states.removal(WIKI)) is not None and not mark.done
 
-    taken = _retired(monkeypatch, WIKI, busy=True)
+    taken = await _retired(monkeypatch, states, WIKI, busy=True)
     busy = await _governance_pass()
     assert links.live(wiki.source_uri) != {}
     assert (busy.retired_links, busy.behind, taken) == (0, True, [turn_lease_name(ORG, NS, "wiki")])
@@ -1710,24 +1815,63 @@ async def test_a_retired_sources_pass_is_bounded_and_leaves_the_rest_behind(
         await asyncio.sleep(3600)  # a source too large for what the pass has left
         return 0
 
-    taken = _retired(monkeypatch, WIKI)
+    taken = await _retired(monkeypatch, states, WIKI)
     monkeypatch.setattr(item_links_write, "retract_source", slow)
     cut = await _governance_pass(_budget(seconds=0.05))
     assert links.live(wiki.source_uri) != {}
     assert (cut.retired_links, cut.behind) == (0, True)
-    # its statement in flight may still land: no erasure may take the lease before it has
+    assert (mark := states.removal(WIKI)) is not None and not mark.done
+    # its statement in flight may still land: an erasure's first step waits for the lease
     lease = turn_lease_name(ORG, NS, "wiki")
     assert taken == [lease, f"{lease}: left to expire"]
 
 
-async def test_a_failed_retraction_lets_its_turn_lease_expire(
-    links: Store, contributing: None, monkeypatch: pytest.MonkeyPatch
+async def test_the_oldest_removal_is_repaired_first(
+    links: Store, contributing: None, monkeypatch: pytest.MonkeyPatch, states: _States
 ) -> None:
-    """A statement that failed may still run on the server to its class deadline, within
-    the lease's TTL: the lease is left to expire, not released, and the failure noted."""
+    """The removals are taken by their marks' times, not the registry's order, so a
+    source removed before another is reached first, and a budget that ends between them
+    leaves the newer one to the next pass."""
+    docs = doc("kb://docs/d.md", refs=["kb://docs/x.md"])
+    wiki = doc("kb://wiki/w.md", tags=("source:wiki",), refs=["kb://docs/x.md"])
+    await on_wave([stored(docs), stored(wiki)])
+    # the registry answers docs first; wiki was removed a minute before it
+    taken = await _retired(monkeypatch, states, _source(), WIKI, marked=(WIKI, _source()))
+    tally = await _governance_pass(_budget(False, False, True))
+    assert links.live(wiki.source_uri) == {} and links.live(docs.source_uri) != {}
+    assert (tally.retired_links, tally.behind, taken) == (
+        1,
+        True,
+        [turn_lease_name(ORG, NS, "wiki")],
+    )
+
+
+async def test_the_marks_are_read_within_the_pass_budget(
+    links: Store, contributing: None, monkeypatch: pytest.MonkeyPatch, states: _States
+) -> None:
+    """Each namespace's marks are one keyed read, counted against the budget as a source
+    is: a budget that ends before every namespace is read takes no lease and marks the
+    pass behind."""
     row = doc("kb://docs/d.md", refs=["kb://docs/x.md"])
     await on_wave([stored(row)])
-    taken = _retired(monkeypatch, _source())
+    elsewhere = KnowledgeSource(
+        org=ORG, namespace="zz", name="decks", kind="web", source_id=WIKI.source_id
+    )
+    taken = await _retired(monkeypatch, states, _source(), elsewhere)
+    tally = await _governance_pass(_budget(False, True))
+    assert (tally.retired_links, tally.behind, taken, states.reads) == (0, True, [], [NS])
+    assert list(links.live(row.source_uri)) == [("field:refs", "references", "kb://docs/x.md")]
+
+
+async def test_a_failed_retraction_lets_its_turn_lease_expire(
+    links: Store, contributing: None, monkeypatch: pytest.MonkeyPatch, states: _States
+) -> None:
+    """A statement that failed may still run on the server to its class deadline, within
+    the lease's TTL: the lease is left to expire, not released, the failure noted, and
+    the removal's mark left open."""
+    row = doc("kb://docs/d.md", refs=["kb://docs/x.md"])
+    await on_wave([stored(row)])
+    taken = await _retired(monkeypatch, states, _source())
     links.fail["links"] = 1  # the retraction's link tombstones
     noted: list[str] = []
     monkeypatch.setattr(
@@ -1737,14 +1881,15 @@ async def test_a_failed_retraction_lets_its_turn_lease_expire(
     lease = turn_lease_name(ORG, NS, "docs")
     assert (taken, noted) == ([lease, f"{lease}: left to expire"], ["retired source links"])
     assert (tally.retired_links, tally.behind) == (0, False)
+    assert (mark := states.removal(_source())) is not None and not mark.done
 
 
 async def test_a_name_added_again_is_left_to_the_new_sources_turns(
-    links: Store, contributing: None, monkeypatch: pytest.MonkeyPatch
+    links: Store, contributing: None, monkeypatch: pytest.MonkeyPatch, states: _States
 ) -> None:
     row = doc("kb://docs/d.md", refs=["kb://docs/x.md"])
     await on_wave([stored(row)])
-    _retired(monkeypatch, _source())
+    await _retired(monkeypatch, states, _source())
 
     async def added(org: str, namespace: str, name: str, **_: Any) -> KnowledgeSource:
         return _source()
@@ -1784,38 +1929,42 @@ async def _wiki_retired_with_its_namespace(monkeypatch: pytest.MonkeyPatch) -> K
     return row
 
 
-@pytest.mark.parametrize("namespace", ["deleted", "registered again"])
+@pytest.mark.parametrize(
+    "retired", ["with its namespace", "with its namespace, registered again", "before it"]
+)
 async def test_a_source_retired_with_its_namespace_keeps_its_links(
-    links: Store, contributing: None, monkeypatch: pytest.MonkeyPatch, namespace: str
+    links: Store, contributing: None, monkeypatch: pytest.MonkeyPatch, states: _States, retired: str
 ) -> None:
     """A namespace's deletion retires its sources and retracts no link: its rows are the
     namespace's, which a restore keeps and an erasure deletes. No removal marked them, so
     the pass leaves them alone whatever the namespace reads now, a namespace registered
-    again within the day included: it neither probes them nor takes their leases."""
+    again within the day included: it neither probes them nor takes their leases. A
+    source removed before its namespace was deleted carries the removal's mark, and its
+    inactive namespace leaves it alone too, without a read of its state."""
     wiki = doc("kb://wiki/w.md", tags=("source:wiki",), refs=["kb://docs/x.md"])
     await on_wave([stored(wiki)])
-    row = await _wiki_retired_with_its_namespace(monkeypatch)
-    taken = _retired(monkeypatch, row, marked=())
-    probed: list[str] = []
+    if retired == "before it":
+        taken = await _retired(monkeypatch, states, WIKI)
+    else:
+        # the marks the pass could read are the ones the retirement itself wrote
+        row = await _wiki_retired_with_its_namespace(monkeypatch)
+        taken = await _retired(monkeypatch, states, row, marked=())
+    probed = _probes(monkeypatch)
 
     async def deleted_namespace(pairs: Any, **_: Any) -> set[tuple[str, str]]:
         return {(ORG, NS)}
 
-    async def holds(src: KnowledgeSource) -> bool:
-        probed.append(src.name)
-        return True
-
-    if namespace == "deleted":
+    if retired != "with its namespace, registered again":
         monkeypatch.setattr(source_governance.store, "inactive_namespaces", deleted_namespace)
-    monkeypatch.setattr(item_links_write, "holds_items", holds)
     tally = await _governance_pass()
     assert list(links.live(wiki.source_uri)) == [("field:refs", "references", "kb://docs/x.md")]
     assert (tally.retired_links, tally.behind, taken, probed) == (0, False, [], [])
+    assert states.reads == ([NS] if retired == "with its namespace, registered again" else [])
 
 
 @pytest.mark.parametrize("opened", ["before the pass", "under the lease"])
 async def test_a_source_an_open_erasure_may_cover_is_left_to_its_steps(
-    links: Store, contributing: None, monkeypatch: pytest.MonkeyPatch, opened: str
+    links: Store, contributing: None, monkeypatch: pytest.MonkeyPatch, states: _States, opened: str
 ) -> None:
     """An erasure's first step retires the namespace's sources so nothing writes back what
     its later steps delete: a tombstone or record the pass wrote after those deletes
@@ -1824,7 +1973,7 @@ async def test_a_source_an_open_erasure_may_cover_is_left_to_its_steps(
     turn lease the pass holds, and the pass reads the ledger again under it."""
     row = doc("kb://docs/d.md", refs=["kb://docs/x.md"])
     await on_wave([stored(row)])
-    taken = _retired(monkeypatch, _source())
+    taken = await _retired(monkeypatch, states, _source())
     reads = 0
 
     async def erasures(org: str, **_: Any) -> list[dict[str, Any]]:
@@ -1840,28 +1989,30 @@ async def test_a_source_an_open_erasure_may_cover_is_left_to_its_steps(
     assert links.record(row.source_uri)["state"] == "current"
     assert (tally.retired_links, tally.behind) == (0, False)
     assert taken == ([] if opened == "before the pass" else [turn_lease_name(ORG, NS, "docs")])
+    assert (mark := states.removal(_source())) is not None and not mark.done
 
 
 async def test_the_removal_mark_is_read_again_under_the_turn_lease(
-    links: Store, contributing: None, monkeypatch: pytest.MonkeyPatch
+    links: Store, contributing: None, monkeypatch: pytest.MonkeyPatch, states: _States
 ) -> None:
-    """The mark read before the probe only picks the sources to probe: the decision rests
+    """The marks read before the lease only pick the sources to take: the decision rests
     on the read under the turn lease, beside the registry's. A state written between the
-    two that no longer carries the source's mark leaves it alone."""
+    two that no longer carries the source's mark leaves it alone, unprobed."""
     row = doc("kb://docs/d.md", refs=["kb://docs/x.md"])
     await on_wave([stored(row)])
-    taken = _retired(monkeypatch, _source())
-    first = _marks(_source())
-    reads: list[int] = []
+    taken = await _retired(monkeypatch, states, _source())
+    probed = _probes(monkeypatch)
+    read = states.read
 
-    async def rewritten(org: str, namespace: str, sources: Any, **kw: Any) -> dict[str, Any]:
-        reads.append(len(sources))
-        return await first(org, namespace, sources, **kw) if len(reads) == 1 else {}
+    async def then_rewritten(org: str, namespace: str, sources: Any, **kw: Any) -> Any:
+        found = await read(org, namespace, sources, **kw)
+        states.rows.clear()  # a state written after this read, with no mark
+        return found
 
-    monkeypatch.setattr(source_governance.store, "read_states", rewritten)
+    monkeypatch.setattr(source_governance.store, "read_states", then_rewritten)
     tally = await _governance_pass()
     assert list(links.live(row.source_uri)) == [("field:refs", "references", "kb://docs/x.md")]
-    assert (tally.retired_links, tally.behind, reads) == (0, False, [1, 1])
+    assert (tally.retired_links, tally.behind, states.reads, probed) == (0, False, [NS, NS], [])
     assert taken == [turn_lease_name(ORG, NS, "docs")]
 
 
@@ -1886,14 +2037,14 @@ def _quiet_deployment(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 async def test_the_sources_leg_retracts_the_removed_sources_links_within_its_share(
-    links: Store, contributing: None, monkeypatch: pytest.MonkeyPatch
+    links: Store, contributing: None, monkeypatch: pytest.MonkeyPatch, states: _States
 ) -> None:
     """Every pass of the sources leg runs the retraction first, within RETIRED_LINKS_SHARE
     of its time, so the sources after it cannot starve it and it cannot take theirs."""
     racing = doc("kb://docs/e.md", refs=["kb://docs/x.md"])
     await on_wave([stored(racing)])
     _quiet_deployment(monkeypatch)
-    _retired(monkeypatch, _source())
+    await _retired(monkeypatch, states, _source())
     tally = await source_governance.run_once(stop_at=time.monotonic() + 60, reads=PassReads())
     assert (links.live(racing.source_uri), links.record(racing.source_uri)["state"]) == (
         {},
@@ -1908,6 +2059,7 @@ async def test_the_sources_leg_retracts_the_removed_sources_links_within_its_sha
     async def holds(src: KnowledgeSource) -> bool:
         return True
 
+    await _retired(monkeypatch, states, _source())  # removed again: its mark open
     monkeypatch.setattr(item_links_write, "retract_source", slow)
     monkeypatch.setattr(item_links_write, "holds_items", holds)
     started = time.monotonic()

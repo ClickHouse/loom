@@ -686,18 +686,16 @@ async def pending_delete_sources(*, ch: _CHClient | None = None) -> list[Knowled
 
 
 async def retired_since(after: datetime, *, ch: _CHClient | None = None) -> list[KnowledgeSource]:
-    """The retired sources whose inactive row was written at or after `after`, newest
-    first; a name added again since has an active row and is left out. A decision
-    statement: it chooses which removed sources the governance pass retracts."""
+    """The retired sources whose inactive row was written at or after `after`, in no set
+    order: the caller orders them by their removals. A name added again since has an
+    active row and is left out. A decision statement: it chooses which removed sources
+    the governance pass retracts."""
     if pg.enabled():
-        rows = await pg_sources.rows(
-            "NOT active AND updated_at >= $1", after, order="updated_at DESC, org, namespace, name"
-        )
-        return [_source(r) for r in rows]
+        return [_source(r) for r in await pg_sources.rows("NOT active AND updated_at >= $1", after)]
     with decision_reads():
         rows = await (ch or _default_client()).query_all(
             f"SELECT {_COLUMNS} FROM {TABLE} FINAL WHERE NOT active "
-            "AND updated_at >= {after:DateTime} ORDER BY updated_at DESC, org, namespace, name",
+            "AND updated_at >= {after:DateTime}",
             params={"after": to_naive_utc(after)},
         )
     return [_source(r) for r in rows]

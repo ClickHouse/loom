@@ -23,7 +23,7 @@ import re
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta
-from typing import Any, Literal
+from typing import Any, Literal, NamedTuple
 
 from server.core.errors import BadConfigError
 from server.knowledge.domain.access_list import AccessList
@@ -1148,10 +1148,17 @@ def json_object(raw: str) -> dict[str, Any]:
     return data if isinstance(data, dict) else {}
 
 
-def removed_at(detail: str, source_id: str) -> datetime | None:
-    """When the stored sync state `detail` says `knowledge.source.remove` retired the
-    source `source_id` (`REMOVAL_MARK`); None when it names no removal, another source's,
-    or a time it cannot read."""
+class RemovalMark(NamedTuple):
+    """A removal's mark as a sync state holds it (`REMOVAL_MARK`)."""
+
+    at: datetime
+    done: bool  # the link repair left the source holding no item
+
+
+def removal_mark(detail: str, source_id: str) -> RemovalMark | None:
+    """The mark in the stored sync state `detail` that `knowledge.source.remove` retired
+    the source `source_id` (`REMOVAL_MARK`); None when it names no removal, another
+    source's, or a time it cannot read."""
     mark = json_object(detail).get(REMOVAL_MARK)
     if not isinstance(mark, dict) or mark.get("source_id") != source_id:
         return None
@@ -1159,7 +1166,9 @@ def removed_at(detail: str, source_id: str) -> datetime | None:
         at = datetime.fromisoformat(str(mark.get("at")))
     except ValueError:
         return None
-    return at if at.tzinfo is not None else None
+    if at.tzinfo is None:
+        return None
+    return RemovalMark(at, isinstance(mark.get("done_at"), str))
 
 
 # The key of a source's stored options (`options_json`) that turns `discover_org_wide`
@@ -1203,8 +1212,9 @@ CHECKS_HELD_RECORDED = 500  # not a setting: it bounds one source's stored sync 
 CHECKS_HELD_SHOWN = 20  # not a setting: a wire bound the status's readers rely on
 
 # The sync state's mark of a source `knowledge.source.remove` retired: its id and when, as
-# {"source_id": ..., "at": ISO time}. Only a removal writes it, so the governance pass's
-# link repair (`source_governance._retired_links`) reaches no other retirement.
+# {"source_id": ..., "at": ISO time}, and "done_at" once the governance pass's link repair
+# (`source_governance._retired_links`) left the source holding no item. Only a removal
+# writes it, so the repair reaches no other retirement.
 REMOVAL_MARK = "removal"
 
 # The parts of a stored sync state a reader sees, with their types. The rest
