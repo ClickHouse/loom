@@ -163,7 +163,7 @@ def test_search_fold_counts_drop_private_work_and_marked_requests(monkeypatch):
 
 def test_root_log_handler_flushes_only_public_records_on_shutdown(monkeypatch):
     # The SDK allows only one global provider per process. The handler uses its own.
-    monkeypatch.setattr("opentelemetry._logs.set_logger_provider", Mock())
+    monkeypatch.setattr("opentelemetry.logs.set_logger_provider", Mock())
     for name in ("_logger_provider", "_log_handler", "_tracer_provider", "_meter_provider"):
         monkeypatch.setattr(otel, name, None)
     client = OtelEncodingClient()
@@ -185,7 +185,9 @@ def test_root_log_handler_flushes_only_public_records_on_shutdown(monkeypatch):
     assert handler not in logging.getLogger().handlers
     client.close.assert_called_once_with()
     rows = [row for table, batch in client.inserts if table == "otel_logs" for row in batch]
-    assert [row["Body"] for row in rows if row["ScopeName"] == __name__] == ["ordinary"]
+    (public,) = [row for row in rows if row["ScopeName"] == __name__]
+    assert public["Body"] == "ordinary"
+    assert public["LogAttributes"]["code.file.path"] == __file__
 
 
 def test_batch_export_after_owner_reset_contains_only_ordinary_spans(local_traces):
@@ -254,6 +256,7 @@ def test_meter_preserves_identity_histogram_arguments_and_records():
         unit="s",
         description="Elapsed time",
         explicit_bucket_boundaries_advisory=(0.1, 1.0),
+        _attributes_advisory=("http.route",),
     )
     raw = inner.get_meter.return_value.create_histogram.return_value
     inner.get_meter.return_value.create_histogram.assert_called_once_with(
@@ -261,6 +264,7 @@ def test_meter_preserves_identity_histogram_arguments_and_records():
         unit="s",
         description="Elapsed time",
         explicit_bucket_boundaries_advisory=(0.1, 1.0),
+        _attributes_advisory=("http.route",),
     )
     context = object()
     with request_work.http_owner({}):
