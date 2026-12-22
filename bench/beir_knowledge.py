@@ -260,8 +260,7 @@ def search(
     rows = []
     reranked = lexical_fired = literal_ran = 0
     sent = sent_params(op, params)
-    # Each document is scored once already. `search.query` keeps its default (module
-    # docstring).
+    # Each document scores once already; `search.query` keeps its default, as an agent gets it.
     fixed = {"collapse_sections": False} if op == "knowledge.search" else {}
     for qid, text in queries.items():
         body = {
@@ -301,8 +300,7 @@ def search(
 
 
 def arm_params(pairs: list[str], op: Op = "knowledge.search") -> dict:
-    """`parse_params`, refusing `collapse_sections` too, which the harness holds (module
-    docstring)."""
+    """`parse_params`, refusing `collapse_sections`, which the harness holds on either op."""
     params = parse_params(pairs, op)
     if "collapse_sections" in params:
         held = "false" if op == "knowledge.search" else f"{op}'s default"
