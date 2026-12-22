@@ -53,6 +53,8 @@ _MEMORY_KEY = ", ".join(IDENTITY_COLUMNS)
 # The FINAL read pairs the statement's column list with each key's values, so both come
 # from loom.memory_embeddings' sort key.
 _STUB_KEY = ", ".join(EMBEDDING_KEY_COLUMNS)
+# The type a list of those keys binds as: every key column is a String.
+_STUB_KEYS = f"Array(Tuple({', '.join(['String'] * len(EMBEDDING_KEY_COLUMNS))}))"
 
 
 async def find_expired_candidates(
@@ -284,8 +286,7 @@ async def _stub_rows(
                source_class, verified, conflict_checked_at, content_sha256,
                label_set_id, reach_removed, version
         FROM loom.memory_embeddings FINAL
-        WHERE ({_STUB_KEY}) IN {{keys:Array(Tuple(String, String, String, String,
-                                                  String, String, String, String))}}
+        WHERE ({_STUB_KEY}) IN {{keys:{_STUB_KEYS}}}
           AND embedding_dim = 0
           AND tombstoned_at IS NULL
           AND embed_failed_at IS NULL
