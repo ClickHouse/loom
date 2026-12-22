@@ -18,6 +18,7 @@ module ClickHouse
         "agents.connected" => OpSpec.new("agents.connected", "agents", "connected", true, true, "viewer", "stable", %w[reply_chars reply_offset reply_item_offset reply_set org namespace window_hours count_only].freeze, %w[org].freeze),
         "assistant.ask" => OpSpec.new("assistant.ask", "assistant", "ask", false, false, "viewer", "experimental", %w[audience org namespace question history answer_chars turn_key history_budget_chars include_per_item].freeze, %w[org namespace question].freeze, false),
         "audit.list" => OpSpec.new("audit.list", "audit", "list", true, true, "viewer", "experimental", %w[reply_chars reply_offset reply_item_offset reply_set org namespace event_type actor since limit cursor fields document document_source document_day].freeze, %w[org].freeze),
+        "audit.reads" => OpSpec.new("audit.reads", "audit", "reads", true, true, "viewer", "experimental", %w[reply_chars org namespace actor bot person source_id item request_id since until limit cursor].freeze, %w[org].freeze),
         "blacklist.add" => OpSpec.new("blacklist.add", "blacklist", "add", true, false, "writer", "experimental", %w[org namespace pattern pattern_type scope reason created_by sweep].freeze, %w[org namespace pattern].freeze),
         "blacklist.list" => OpSpec.new("blacklist.list", "blacklist", "list", true, true, "viewer", "stable", %w[audience reply_chars reply_offset reply_item_offset reply_set org namespace scope limit include_per_item].freeze, %w[org namespace].freeze),
         "blacklist.remove" => OpSpec.new("blacklist.remove", "blacklist", "remove", true, false, "admin", "experimental", %w[org pattern_id removed_by reason].freeze, %w[org pattern_id].freeze),
@@ -1072,6 +1073,13 @@ module ClickHouse
         # Required: org.
         def list(body = nil, request_options: nil, **fields)
           call_op("audit.list", body, fields, request_options)
+        end
+
+        # `audit.reads` (viewer, read-only, experimental).
+        # List the read receipts of the namespaces the caller administers, a page at a time.
+        # Required: org.
+        def reads(body = nil, request_options: nil, **fields)
+          call_op("audit.reads", body, fields, request_options)
         end
       end
 

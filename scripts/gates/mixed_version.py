@@ -59,6 +59,9 @@ Then it writes from each build and reads from the other, and checks:
   "users"`) with a 503 `OVERLOADED` `rollout_incomplete` and a 30-second retry; once N-1
   has stopped, N takes the add past the gate to its probe, which refuses the placeholder
   credential with a 422 `CREDENTIAL_REFUSED` (skipped where N-1 carries the migration);
+- while N-1 serves without the private receipt store, N answers `audit.reads` with a 503
+  `OVERLOADED` `rollout_incomplete` and a 30-second retry; once N-1 has stopped, N serves
+  it (beside an N-1 with the store, at once);
 - while N-1 serves, N refuses `outbound_hosts_mode=enforce` with a 409
   `fleet_not_ready` and stores nothing, so `ops.capabilities` still answers `egress: off`
   (skipped where N-1 carries the egress gate migration);
@@ -892,6 +895,7 @@ class Scenario:
         self.required_receipts_wait_for_the_fleet()
         self.sealed_values_across()
         self.access_lists_wait_for_the_fleet()
+        self.receipt_reads_wait_for_the_fleet()
         self.bot_rows_across()
         self.flagged_bots_wait_for_the_fleet()
         self.person_sources_wait_for_the_fleet()
@@ -1879,6 +1883,40 @@ class Scenario:
                 "N takes a recording source by scope to its probe once N-1 has stopped "
                 f"({status} {detail.get('code')})",
             )
+        finally:
+            base.start()
+
+    def receipt_reads_wait_for_the_fleet(self) -> None:
+        """N lists no read receipt while a replica of a base build without the private
+        receipt store serves: that build writes receipts with no reader columns, and a
+        mirror leg's into the ordinary table. N answers `audit.reads` 503 `OVERLOADED`
+        `rollout_incomplete` with a 30-second retry before it reads anything, and serves
+        the page once every process runs the store's migration: beside a base build that
+        carries it at once, and otherwise after the base build stops."""
+        op = "audit.reads"
+        probe = {"org": self.org, "namespace": self.ident["namespace"]}
+
+        def served() -> bool:
+            status, _ = self.answer("N", op, probe)
+            return status == 200
+
+        if self.receipts_beside_base():
+            self.check(served(), "N lists read receipts beside an N-1 with the private store")
+            return
+        status, detail = self.answer("N", op, probe)
+        self.check(
+            (status, detail.get("code"), detail.get("retry_after_s"), detail.get("reason"))
+            == (503, "OVERLOADED", 30, "rollout_incomplete"),
+            "N refuses audit.reads with a 503 OVERLOADED rollout_incomplete and a 30-second "
+            "retry while N-1 serves",
+        )
+        base = self.builds["N-1"]
+        base.stop()
+        try:
+            deadline = time.monotonic() + REOPEN_WAIT_S
+            while self.refusal("N", op, probe)[0] == 503 and time.monotonic() < deadline:
+                time.sleep(2)
+            self.check(served(), "N lists read receipts once N-1 has stopped")
         finally:
             base.start()
 

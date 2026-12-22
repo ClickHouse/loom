@@ -34,6 +34,7 @@ export {
   MembershipCheck,
   WITHHELD_FOR_AUDIENCE,
 } from "./audience.js";
+export { auditReads, auditReadsPage } from "./audit-reads.js";
 export type { ProbeResult } from "./capabilities.js";
 export { Capabilities, capabilities, probe } from "./capabilities.js";
 export type {

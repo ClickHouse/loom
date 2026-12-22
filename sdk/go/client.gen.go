@@ -167,6 +167,12 @@ type AuditListOutput = wire.AuditListOutput
 // AuditListRow is a model used by Loom operations.
 type AuditListRow = wire.AuditListRow
 
+// AuditReadsInput is the request to audit.reads.
+type AuditReadsInput = wire.AuditReadsInput
+
+// AuditReadsOutput is the response from audit.reads.
+type AuditReadsOutput = wire.AuditReadsOutput
+
 // AutomaticJoin is a model used by Loom operations.
 type AutomaticJoin = wire.AutomaticJoin
 
@@ -2329,6 +2335,9 @@ type InventorySection = wire.InventorySection
 
 // InviteEntry is a model used by Loom operations.
 type InviteEntry = wire.InviteEntry
+
+// ItemFilter is a model used by Loom operations.
+type ItemFilter = wire.ItemFilter
 
 // KeepCall is a model used by Loom operations.
 type KeepCall = wire.KeepCall
@@ -5126,6 +5135,9 @@ type RecallByAgent = wire.RecallByAgent
 // RecallTurn is a model used by Loom operations.
 type RecallTurn = wire.RecallTurn
 
+// ReceiptRow is a model used by Loom operations.
+type ReceiptRow = wire.ReceiptRow
+
 // RecentMessage is a model used by Loom operations.
 type RecentMessage = wire.RecentMessage
 
@@ -6935,6 +6947,19 @@ func (s AuditService) List(ctx context.Context, opts ...Option[AuditListInput]) 
 		in.Org = s.client.identity.Org
 	}
 	return callOperation[AuditListOutput](s.client, ctx, "audit.list", in)
+}
+
+// Reads calls audit.reads.
+// Use WithInput to supply additional request fields.
+func (s AuditService) Reads(ctx context.Context, opts ...Option[AuditReadsInput]) (*AuditReadsOutput, error) {
+	in := applyOptions(opts)
+	if len(in.Namespace) == 0 && s.client.identity.Namespace != "" {
+		in.Namespace = Some(s.client.identity.Namespace)
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[AuditReadsOutput](s.client, ctx, "audit.reads", in)
 }
 
 // Add calls blacklist.add.
@@ -14682,6 +14707,7 @@ var operationPolicies = map[string]operationPolicy{
 	"agents.connected":                       {idempotent: true, readOnly: true, replays: true},
 	"assistant.ask":                          {idempotent: false, readOnly: false, replays: false},
 	"audit.list":                             {idempotent: true, readOnly: true, replays: true},
+	"audit.reads":                            {idempotent: true, readOnly: true, replays: true},
 	"blacklist.add":                          {idempotent: true, readOnly: false, replays: true},
 	"blacklist.list":                         {idempotent: true, readOnly: true, replays: true},
 	"blacklist.remove":                       {idempotent: true, readOnly: false, replays: true},

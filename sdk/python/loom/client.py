@@ -91,6 +91,12 @@ class AuditOps:
         """`audit.list`."""
         return cast("_ops.AuditListOutput", await self._agent.call("audit.list", body, **options))
 
+    async def reads(
+        self, body: _ops.AuditReadsBody | None = None, /, **options: Any
+    ) -> _ops.AuditReadsOutput:
+        """`audit.reads`."""
+        return cast("_ops.AuditReadsOutput", await self._agent.call("audit.reads", body, **options))
+
 
 class BlacklistOps:
     """The `blacklist.*` operations."""

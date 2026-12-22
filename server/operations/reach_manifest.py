@@ -21,6 +21,11 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
+    "audit.reads": (
+        "sdk_method",
+        "sdk_example",
+        "dashboard",
+    ),
     "blacklist.add": (
         "sdk_method",
         "dashboard",

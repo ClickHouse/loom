@@ -493,6 +493,9 @@ _INSTEAD: dict[str, str] = {
     "credentials.list": operator_read(
         "on the dashboard's Users → Credentials", "the CLI's `loom call` with this operation"
     ),
+    "audit.reads": operator_read(
+        "on the dashboard's Audit log → Reads tab", "the CLI's `loom call` with this operation"
+    ),
     # Each erases the namespace it removes, and no call here starts an erasure wider than
     # one session: the row names where its admin does it.
     "collection.delete": person_decision(

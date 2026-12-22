@@ -170,6 +170,12 @@ class ValidationError(LoomServerError):
     subject `public`: no grant is written under it, which includes a grant to an email
     whose account signs in under the handle `public`, and no new account takes it as its
     owner or its name (self-signup and an org claim too); nothing was written.
+    `audit.reads` answers it with `reason` `window_invalid` for a window that ends at or
+    before it starts once `since` is moved up to the receipt retention, or for a `since`
+    or `until` a DateTime column does not hold (before 1970-01-01 or past 2106-02-07,
+    before or after its rounding up to a whole second), and with `page_expired` for a
+    continuation sent later than the continuation lifetime after its page: start again
+    from the first page.
     Every read op, and `erasure.speaker_preview`, answers it with `reason`
     `reply_budget_too_small` (`ReplyBudgetTooSmallError`) when the reply does not fit its
     reply budget with one item kept, clipped where it can be, or its text through its first

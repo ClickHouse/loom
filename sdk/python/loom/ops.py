@@ -56,6 +56,7 @@ OpName = Literal[
     "agents.connected",
     "assistant.ask",
     "audit.list",
+    "audit.reads",
     "blacklist.add",
     "blacklist.list",
     "blacklist.remove",
@@ -640,6 +641,7 @@ OP_NAMES: tuple[str, ...] = (
     "agents.connected",
     "assistant.ask",
     "audit.list",
+    "audit.reads",
     "blacklist.add",
     "blacklist.list",
     "blacklist.remove",
@@ -1267,6 +1269,18 @@ OPS: dict[str, OpSpec] = {
         "viewer",
         "experimental",
         200,
+        False,
+        True,
+    ),
+    "audit.reads": OpSpec(
+        "audit.reads",
+        "AuditReadsInput",
+        "AuditReadsBody",
+        "AuditReadsOutput",
+        True,
+        "viewer",
+        "experimental",
+        2000,
         False,
         True,
     ),
@@ -9403,6 +9417,123 @@ class AuditListRow(TypedDict, total=False):
     row_hash: Required[str]
 
 
+class AuditReadsInput(TypedDict, total=False):
+    "List the read receipts of the namespaces the caller administers, a page at a time."
+
+    reply_chars: NotRequired[Optional[int]]
+    org: Required[str]
+    namespace: NotRequired[Optional[str]]
+    actor: NotRequired[Optional[list[str]]]
+    bot: NotRequired[Optional[str]]
+    person: NotRequired[Optional[str]]
+    source_id: NotRequired[Optional[str]]
+    item: NotRequired[Optional["ItemFilter"]]
+    request_id: NotRequired[Optional[str]]
+    since: NotRequired[Optional[str]]
+    until: NotRequired[Optional[str]]
+    limit: NotRequired[int]
+    cursor: NotRequired[Optional[str]]
+
+
+class ItemFilter(TypedDict, total=False):
+    kind: Required[str]
+    key: Required[str]
+
+
+class AuditReadsBody(TypedDict, total=False):
+    "List the read receipts of the namespaces the caller administers, a page at a time."
+
+    reply_chars: NotRequired[Optional[int]]
+    org: NotRequired[str]
+    namespace: NotRequired[Optional[str]]
+    actor: NotRequired[Optional[list[str]]]
+    bot: NotRequired[Optional[str]]
+    person: NotRequired[Optional[str]]
+    source_id: NotRequired[Optional[str]]
+    item: NotRequired[Optional["ItemFilter"]]
+    request_id: NotRequired[Optional[str]]
+    since: NotRequired[Optional[str]]
+    until: NotRequired[Optional[str]]
+    limit: NotRequired[int]
+    cursor: NotRequired[Optional[str]]
+
+
+class AuditReadsOutput(TypedDict, total=False):
+    coverage: NotRequired[Optional["Coverage"]]
+    applied: NotRequired[list["Applied"]]
+    truncated: NotRequired[bool]
+    cut: NotRequired[Optional["Cut"]]
+    ignored_args: NotRequired[Optional[list[str]]]
+    namespaces_unread_count: NotRequired[Optional[int]]
+    set_changed: NotRequired[Optional[bool]]
+    rows: Required[list["ReceiptRow"]]
+    since: Required[str]  # date-time as ISO-8601 text
+    until: Required[str]  # date-time as ISO-8601 text
+    private_read: NotRequired[bool]
+    next: NotRequired[Optional["NextCall"]]
+
+
+class Applied(TypedDict, total=False):
+    "A request option the read served differently from how it was asked."
+
+    field: Required[str]
+    requested: Required[Any]
+    served: Required[Any]
+    setting: NotRequired[Optional[str]]
+    reason: NotRequired[Optional[str]]
+    left_out: NotRequired[Optional[int]]
+
+
+class Cut(TypedDict, total=False):
+    "Where a reply was cut, what it left out and the call that reads the rest."
+
+    reason: Required[
+        Literal["deadline", "cap", "limit", "hub", "nodes", "reply_budget", "transport_ceiling"]
+    ]
+    dropped: NotRequired[Optional[int]]
+    clipped: NotRequired[Optional[int]]
+    remaining: NotRequired[Optional[int]]
+    next: NotRequired[Optional["NextCall"]]
+    next_live: NotRequired[Optional["NextCall"]]
+
+
+class NextCall(TypedDict, total=False):
+    "The one call that continues or completes a read."
+
+    op: Required[str]
+    arguments: NotRequired[dict[str, Any]]
+
+
+class ReceiptRow(TypedDict, total=False):
+    ts: Required[str]  # date-time as ISO-8601 text
+    receipt_id: Required[str]
+    store: Required[Literal["ordinary", "private"]]
+    request_id: Required[str]
+    operation: Required[str]
+    namespace: Required[str]
+    kind: Required[str]
+    item_key: Required[str]
+    version: NotRequired[Optional[int]]
+    content_sha256: NotRequired[Optional[str]]
+    chunk_idx: NotRequired[int]
+    source_id: NotRequired[str]
+    leg: NotRequired[str]
+    credential_mode: NotRequired[str]
+    op_digest: NotRequired[str]
+    rows: NotRequired[int]
+    bytes: NotRequired[int]
+    actor: NotRequired[str]
+    bot: NotRequired[str]
+    person: NotRequired[str]
+    audience: NotRequired[list[str]]
+    agent: NotRequired[str]
+    user_id: NotRequired[str]
+    session_id: NotRequired[str]
+    run_id: NotRequired[str]
+    token_id: NotRequired[str]
+    consumer: NotRequired[str]
+
+
 class BlacklistAddInput(TypedDict, total=False):
     "Refuse future memory writes whose value matches a pattern."
 
@@ -15704,17 +15835,6 @@ class VocabularyKey(TypedDict, total=False):
     alias: NotRequired[str]
 
 
-class Applied(TypedDict, total=False):
-    "A request option the read served differently from how it was asked."
-
-    field: Required[str]
-    requested: Required[Any]
-    served: Required[Any]
-    setting: NotRequired[Optional[str]]
-    reason: NotRequired[Optional[str]]
-    left_out: NotRequired[Optional[int]]
-
-
 class ConversationAppendInput(TypedDict, total=False):
     org: Required[str]
     namespace: Required[str]
@@ -20460,26 +20580,6 @@ class KnowledgeCatalogOutput(TypedDict, total=False):
     pushed_sets: NotRequired[list["PushedSet"]]
     summary: NotRequired[list[str]]
     next: NotRequired[Optional["NextCall"]]
-
-
-class Cut(TypedDict, total=False):
-    "Where a reply was cut, what it left out and the call that reads the rest."
-
-    reason: Required[
-        Literal["deadline", "cap", "limit", "hub", "nodes", "reply_budget", "transport_ceiling"]
-    ]
-    dropped: NotRequired[Optional[int]]
-    clipped: NotRequired[Optional[int]]
-    remaining: NotRequired[Optional[int]]
-    next: NotRequired[Optional["NextCall"]]
-    next_live: NotRequired[Optional["NextCall"]]
-
-
-class NextCall(TypedDict, total=False):
-    "The one call that continues or completes a read."
-
-    op: Required[str]
-    arguments: NotRequired[dict[str, Any]]
 
 
 class CatalogCard(TypedDict, total=False):
