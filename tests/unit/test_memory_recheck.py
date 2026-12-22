@@ -485,7 +485,7 @@ async def test_a_postgres_head_serves_its_recheck_time_to_the_guidance_as_a_time
             )
         )
         typed = {**identity, "memory_id": "m", "version": 1, "content_sha256": "0"}
-        return [{**typed, "row": stored, "procedure_fields": None}]
+        return [{**typed, "procedural": False, "row": stored, "content_key": None}]
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg, "fetch", fetch)
