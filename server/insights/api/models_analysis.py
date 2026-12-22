@@ -8,7 +8,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field, field_validator
 
-from server.core.read_envelope import Coverage, Cut
+from server.core.read_envelope import Coverage
 from server.knowledge.api.models_docset import DocSetSpec
 from server.operations.arguments import PerItemInput
 from server.operations.reply_shape import ReplyChars
@@ -68,6 +68,14 @@ class AnalysisColumn(BaseModel):
     type: str
 
 
+class DocSetCut(BaseModel):
+    """Why a document set holds fewer documents than matched; no call reads the rest."""
+
+    # `cap` (its document or byte cap) or `deadline` (it was still resolving when the
+    # resolve timeout passed).
+    reason: Literal["cap", "deadline"]
+
+
 class DocSetReport(BaseModel):
     """What one named set held when the statement read it."""
 
@@ -82,9 +90,8 @@ class DocSetReport(BaseModel):
     form: Literal["external", "parameter"] = "external"
     # More documents matched than the set holds.
     truncated: bool = False
-    # Why it holds fewer: `cap` (its document or byte cap) or `deadline` (it was still
-    # resolving when the resolve timeout passed).
-    cut: Cut | None = None
+    # Why it holds fewer; null when it holds every match.
+    cut: DocSetCut | None = None
     # How long the set took to resolve, in milliseconds.
     resolve_ms: int = 0
 

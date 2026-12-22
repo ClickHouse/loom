@@ -61,7 +61,6 @@ from server.knowledge.api.models_knowledge import KnowledgeSearchInput
 from server.knowledge.app import catalog
 from server.knowledge.app.knowledge_search import resolve_search
 from server.knowledge.app.repo_docs import RepoSearchRequest
-from server.knowledge.app.search import RRF_K
 from server.knowledge.domain.catalog_card import (
     INDEX_CARD_TYPES,
     INDEX_LINE_MAX,
@@ -82,6 +81,7 @@ from server.memory.app.loom_search.sections import (
     SectionResult,
     filter_skip,
     order_skip,
+    time_skip,
 )
 from server.memory.app.search import date_window
 from server.settings import settings
@@ -96,6 +96,7 @@ CARDS_PER_HIT = 3  # not a setting: ranked rows read as cards per hit asked, for
 NAMES_MAX = 32  # not a setting: the query's words matched as source names, and as shared words
 TERM_MIN = 3  # not a setting: a shorter word orders no line
 INDEX_EMBED_BATCH = 64  # not a setting: lines one embed call takes
+RRF_K = 60.0  # not a setting: the k of the fusion of a card's two ranks (`rank`)
 # not a setting: lines of one namespace, its cards' own first; past it the rest is not
 # indexed, which bounds the vectors one search compares in the namespace
 INDEX_LINES_MAX = 2_000
@@ -182,7 +183,7 @@ def rank(cards: Sequence[RankedCard], *, min_similarity: float) -> list[RankedCa
     """The admitted `cards`, best first. A card is admitted when it is named exactly or
     its similarity reaches `min_similarity`: shared words alone admit none, or a common
     word would bring every card. Its score is the reciprocal rank fusion of its rank by
-    similarity and, when it shares a word with the query, by shared words (RRF_K). Exact
+    similarity and, when it shares a word with the query, by shared words (`RRF_K`). Exact
     names first, then by score, then by namespace, type and key."""
     kept = [
         c for c in cards if c.exact or (c.similarity is not None and c.similarity >= min_similarity)
@@ -204,7 +205,8 @@ class CatalogSection:
     """The catalogue cards the query names or means, over the namespaces of the knowledge
     section's scope (`scope`). It needs words, and a request that filters by literal
     text, tags, dates, review or source, or orders by date, is left out: a card holds
-    none of them and is ranked by relevance alone. It runs beside the other sections
+    none of them and is ranked by relevance alone. A request at another time is left out
+    too, since a card is read as it is now. It runs beside the other sections
     (`run_sections`), and `mcp_loom_search_catalog_enabled` turns it off."""
 
     name = SECTION
@@ -212,6 +214,8 @@ class CatalogSection:
     def applies(self, plan: SearchPlan) -> LegCoverage | None:
         if not settings.mcp_loom_search_catalog_enabled:
             return LegCoverage(leg=self.name, state="skipped", reason="not_configured")
+        if (skipped := time_skip(self.name, plan)) is not None:
+            return skipped
         asked = plan.input
         if asked.reviewed_only or asked.tags or asked.exclude_tags or date_window.asked(asked):
             return LegCoverage(leg=self.name, state="skipped", reason="filtered_out")

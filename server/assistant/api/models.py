@@ -11,6 +11,7 @@ from server.assistant.domain.limits import MAX_HISTORY, MAX_MESSAGE_CHARS
 from server.assistant.domain.outcomes import AnswerOutcome
 from server.core.content_tag import CONTENT
 from server.core.read_envelope import Coverage
+from server.knowledge.api.models_docset import DateBasis
 from server.operations.arguments import PerItemInput
 
 # What one request carries: the chat route holds its messages to the same bounds.
@@ -72,6 +73,65 @@ class _AskFields(PerItemInput):
 # the options, so every option follows the fields a caller must fill.
 class AssistantAskInput(AskOptions, _AskFields):
     pass
+
+
+class DocSetWindow(BaseModel):
+    """The dates a document set kept its documents between."""
+
+    since: str = Field(default="", description="The earliest date kept, ISO UTC; '' for none.")
+    until: str = Field(default="", description="The latest date kept, ISO UTC; '' for none.")
+    date: DateBasis = Field(
+        default="modified", description="The date compared: modified or created."
+    )
+
+
+class CitationDocSet(BaseModel):
+    """One document set that a sql citation's statement read.
+
+    It holds every filter of the set as the op applied it, each empty or false when not
+    sent, and what the statement's answer reported the set held."""
+
+    name: str = Field(description="The set's name: the statement read it as `docs_<name>`.")
+    predicate: str = Field(
+        default="", description="The literal text its documents hold (`contains`); '' for none."
+    )
+    contains_whole: bool = Field(
+        default=False, description="True when `predicate` matched whole identifiers only."
+    )
+    query: str = Field(
+        default="", description="The words its documents hold (`query`); '' for none."
+    )
+    match: Literal["any", "all"] = Field(
+        default="any", description="With `query`: any word kept a document, or all of them."
+    )
+    tags: list[str] = Field(
+        default_factory=list,
+        description="The tags its documents carry: one of them, or each with `tags_every`.",
+    )
+    tags_every: bool = Field(
+        default=False, description="True when its documents carry every tag of `tags`."
+    )
+    prefix: list[str] = Field(
+        default_factory=list,
+        description="The address prefixes its documents start with (`uri_prefix`).",
+    )
+    sources: list[str] = Field(
+        default_factory=list, description="The sources its documents came from; empty for all."
+    )
+    kinds: list[str] = Field(
+        default_factory=list,
+        description="The kinds of source its documents came from; empty for all.",
+    )
+    window: DocSetWindow | None = Field(
+        default=None, description="The dates its documents fall between; null for no date filter."
+    )
+    documents: int = Field(default=0, ge=0, description="How many documents it held.")
+    truncated: bool = Field(
+        default=False, description="True when more documents matched than it held."
+    )
+    cut: str = Field(
+        default="", description="Why it held fewer: cap or deadline; '' when it held every match."
+    )
 
 
 class AssistantCitation(BaseModel):
@@ -143,6 +203,10 @@ class AssistantCitation(BaseModel):
     )
     sql_digest: str = Field(
         default="", description="For sql: the digest of the statement the read ran."
+    )
+    doc_sets: list[CitationDocSet] = Field(
+        default_factory=list,
+        description="For sql: the document sets the statement read, in name order.",
     )
 
 

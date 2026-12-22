@@ -1732,20 +1732,23 @@ describe("LibraryPassages: whole identifier, sources, dates and evidence", () =>
     expect(await axeViolations(document.body)).toEqual([]);
   });
 
-  // Fails when the date basis is no radio group of its own name, the arrows do not move it,
-  // or the choice is not sent.
-  it("Dates by is a radio group the arrows move, and Created is sent with a day", async () => {
+  // Fails when the date basis is no radio group of its own name, Default sends a basis or
+  // loses its help, the arrows do not move it, or Modified and Created are not sent.
+  it("Dates by is a radio group the arrows move: Default sends no date, Modified and Created send theirs", async () => {
     vi.mocked(searchKnowledge).mockResolvedValue({ results: [HIT] });
     history.replaceState(null, "", "/?passage_from=2026-03-01");
     const { user } = await openAndFind("events");
     await screen.findByRole("list", { name: "Passages found" });
     const group = within(filterRow()).getByRole("radiogroup", { name: "Dates by" });
+    const unset = within(group).getByRole("radio", { name: "Default" });
     const modified = within(group).getByRole("radio", { name: "Modified" });
     const created = within(group).getByRole("radio", { name: "Created" });
-    expect(modified).toHaveAttribute("aria-checked", "true");
-    expect(created).toHaveAttribute("aria-checked", "false");
+    expect(unset).toHaveAttribute("aria-checked", "true");
+    expect(unset).toHaveAccessibleDescription("Meetings by their start, everything else by its last change");
+    expect(modified).toHaveAttribute("aria-checked", "false");
     expect(sentFields()).toEqual({ since: dayBound("2026-03-01") });
     await user.click(modified);
+    await waitFor(() => expect(sentFields()).toEqual({ since: dayBound("2026-03-01"), date: "modified" }));
     await user.keyboard("{ArrowRight>}");
     await waitFor(() => expect(created).toHaveAttribute("aria-checked", "true"));
     await user.keyboard("{/ArrowRight}");

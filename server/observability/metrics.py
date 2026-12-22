@@ -138,6 +138,7 @@ _assistant_refusals: Any = None
 _assistant_cost_status: Any = None
 _assistant_first_step: Any = None
 _agents_provisioned: Any = None
+_delegation: Any = None
 _orgs_signed_up: Any = None
 _jit_orgs_created: Any = None
 _identity_index_skips: Any = None
@@ -666,13 +667,17 @@ def _init_document_purge_instruments(meter: Any) -> None:
 
 
 def _init_rolling_instruments(meter: Any) -> None:
-    """The instrument of the copies a rolling source's turns derive again."""
+    """The instrument of the copies a rolling source's turns derive again and its
+    governance leg removes."""
     global _rolling_documents
     _rolling_documents = meter.create_counter(
         name="loom.knowledge.rolling.documents",
-        description="Copies of rolling sources a sync turn handled before their window "
-        "ended, by outcome: rederived (fetched, converted and embedded again), gone (the "
-        "file is gone, trashed or out of the source's reach, so it was not derived again)",
+        description="Copies of rolling sources by outcome: rederived (a sync turn fetched, "
+        "converted and embedded one again before its window ended), gone (the file is gone, "
+        "trashed or out of the source's reach, so it was not derived again), "
+        "purged_unrederived (the governance pass removed a live copy at its window less a "
+        "day, none derived again), expired_retired (it removed a retired copy at that age), "
+        "versions_purged (it purged the older versions below a newer copy)",
         unit="1",
     )
 
@@ -1004,7 +1009,7 @@ def _init_worker_instruments(meter: Any) -> None:
 
 def _init_auth_instruments(meter: Any) -> None:
     """The authentication instruments, and the refusals made before any route runs."""
-    global _auth_refusals, _agents_provisioned, _process_refusals, _orgs_signed_up
+    global _auth_refusals, _agents_provisioned, _process_refusals, _orgs_signed_up, _delegation
     global _jit_orgs_created, _identity_index_skips
     # A refused bearer has no op ledger row (the request has no principal yet;
     # a /v1/me/* route writes only its own me.* row) and never reaches the SLI
@@ -1049,6 +1054,17 @@ def _init_auth_instruments(meter: Any) -> None:
         description=(
             "First exchanges of an agent of a workload trust, by outcome: made (its"
             " namespace was made) or at_cap (refused, the trust had made --max-agents)"
+        ),
+        unit="1",
+    )
+    # The consent flow of bots that read as people: a burst of hint_mismatch is a link
+    # forwarded to, or opened by, someone else.
+    _delegation = meter.create_counter(
+        name="loom.auth.delegation",
+        description=(
+            "Steps of the delegation consent flow, by outcome: link_issued (a bot got a"
+            " consent link), approved, denied, or hint_mismatch (the link was opened by"
+            " another account than the one it was made for)"
         ),
         unit="1",
     )
@@ -1412,6 +1428,18 @@ def record_agent_provisioned(*, outcome: str) -> None:
         return
     try:
         _agents_provisioned.add(1, attributes={"outcome": outcome})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_delegation(*, outcome: str) -> None:
+    """One tick of `loom.auth.delegation`; `outcome` is link_issued, approved, denied or
+    hint_mismatch. Never raises."""
+    if _delegation is None:
+        return
+    try:
+        _delegation.add(1, attributes={"outcome": outcome})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 
@@ -2450,12 +2478,26 @@ def record_document_purge(*, purged: int, left: int) -> None:
         pass
 
 
-def record_rolling(*, rederived: int = 0, gone: int = 0) -> None:
-    """Count a rolling source's turn's copies by outcome: rederived or gone."""
+def record_rolling(
+    *,
+    rederived: int = 0,
+    gone: int = 0,
+    purged_unrederived: int = 0,
+    expired_retired: int = 0,
+    versions_purged: int = 0,
+) -> None:
+    """Count a rolling source's copies by outcome: a turn's rederived or gone, the
+    governance leg's purged_unrederived, expired_retired or versions_purged."""
     if _rolling_documents is None:
         return
     try:
-        for outcome, n in (("rederived", rederived), ("gone", gone)):
+        for outcome, n in (
+            ("rederived", rederived),
+            ("gone", gone),
+            ("purged_unrederived", purged_unrederived),
+            ("expired_retired", expired_retired),
+            ("versions_purged", versions_purged),
+        ):
             if n:
                 _rolling_documents.add(n, attributes={"outcome": outcome})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller

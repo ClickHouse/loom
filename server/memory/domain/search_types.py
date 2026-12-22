@@ -374,8 +374,9 @@ class RecentNote(NamedTuple):
     """Where a `search.query` ordered by date continues: the `knowledge.search` cursor of
     its next documents (None at the end), the digest of the scope its first page read
     (`parked_reads.scope_digest`, "" when it searched no documents), when that page was
-    read, the first call's arguments as sent, which every page reads with, and the
-    repository namespace its documents were searched beside."""
+    read, the first call's arguments as sent, a named set's readable names alone
+    (`continued`), which every page reads with, and the repository namespace its
+    documents were searched beside."""
 
     cursor: str | None
     scope: str

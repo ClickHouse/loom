@@ -186,6 +186,7 @@ async def test_an_operator_entry_over_an_inactive_access_row_writes_a_fresh_one(
         "include_contrib_paths": [],
         "ignore_file": None,
         "indexer": "local",
+        "name_stem": "",
     }
 
 
@@ -239,6 +240,7 @@ async def test_an_external_entry_reads_back_whole_as_an_entry_no_worker_clones(o
         "scip_extra_producers": [],
         "scip_ts_projects": [],
         "indexer": "external",
+        "name_stem": "",
         **columns,
     }
     assert await reg.read_registry()

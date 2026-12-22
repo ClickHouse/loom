@@ -1499,6 +1499,42 @@ def _report_shows_its_canary(s: _Seed, op: str, response: httpx.Response) -> boo
     return bool(canary) and canary in json.dumps(part)
 
 
+@pytest.mark.parametrize("who", ["b_writer", "b_viewer", "b_scoped"])
+def test_a_named_set_that_lists_namespace_a_counts_it_and_reads_nothing_of_it(
+    control_plane_url, seed, tokens, who
+) -> None:
+    """Fails when `search.query` with `namespaces` reads, names or tells apart a
+    namespace the caller cannot read: A's is left out and counted in
+    `namespaces_unread_count` exactly as a name that does not exist is, so the two
+    answers serve the same hits in the same order with the same coverage, but for the
+    time each leg took."""
+
+    def answer(other: str) -> dict[str, Any]:
+        body = {
+            "org": seed.org,
+            "namespace": seed.ns_b,
+            "query": seed.value_text,
+            "namespaces": [seed.ns_b, other],
+            "coverage": "full",
+            "min_similarity": 0,
+        }
+        r = _post(control_plane_url, tokens[who], "search.query", body)
+        assert r.status_code == 200, f"{who} {r.status_code}: {r.text[:200]}"
+        assert not seed.leaked(r.text), f"{who}: {seed.leaked(r.text)}"
+        assert other not in r.text, who
+        out = dict(r.json())
+        assert out["namespaces_unread_count"] == 1, who
+        hits = {
+            name: [(h.get("namespace"), h.get("ref") or h.get("memory_key")) for h in section]
+            for name in ("memory", "knowledge", "profile", "conversations")
+            if (section := (out.get(name) or {}).get("results"))
+        }
+        legs = [{k: v for k, v in leg.items() if k != "ms"} for leg in out["coverage"]["legs"]]
+        return {"hits": hits, "legs": legs, "complete": out["coverage"].get("complete")}
+
+    assert answer(seed.ns_a) == answer(f"no-such-{uuid.uuid4().hex[:8]}")
+
+
 @pytest.fixture
 def tokens(seed: _Seed, mint_test_token) -> dict[str, str]:
     return {
@@ -11649,6 +11685,79 @@ def test_a_source_of_another_orgs_same_named_namespace_is_an_unknown_source(
         detail = r.json()["detail"]
         assert (detail["reason"], detail["nearest"]) == ("unknown_source", []), detail
         assert nonce not in r.text and home not in r.text, r.text[:300]
+
+
+@pytest.mark.usefixtures("require_fake_llm")
+async def test_the_rewrite_leg_serves_and_counts_no_copy_its_access_list_leaves_out(
+    control_plane_url, mint_test_token
+) -> None:
+    """A mirrored copy's access list names its owner alone, on a deployment that allows
+    the rewrite leg. Fails when a search under `rewrite: "on"` serves the copy to a
+    viewer the list leaves out, or counts it in that viewer's `hits`, `trimmed` or
+    `withheld`, on `search.query` or on `knowledge.search`, or when the leg did not run
+    for that viewer (`applied` names the rewrite). The control: the owner is served the
+    copy, with the leg run, on a server that requires auth."""
+    from server.knowledge.domain.access_list import AccessList
+    from tests.integration import _mirrored_copy
+    from tests.integration._consolidation import process_stores
+    from tests.integration._document_search import setting_on
+
+    org, ns = unique_org("leak-rewrite"), f"team-{uuid.uuid4().hex[:6]}"
+    nonce = _canary()
+    text = f"{nonce} rollout notes for the harbour lights"
+    async with process_stores(control_plane_url):
+        await _mirrored_copy.install(org, ns, text, AccessList(owner="source-owner"))
+    asked = {
+        "org": org,
+        "namespace": ns,
+        "namespace_scope": "this",
+        "coverage": "full",
+        "query": text,
+        "rewrite": "on",
+    }
+    bodies = {
+        "search.query": {**asked, "sections": ["knowledge"], "min_similarity": 0},
+        "knowledge.search": asked,
+    }
+
+    def person(subject: str) -> str:
+        return str(
+            mint_test_token(
+                org=org,
+                namespaces=[ns],
+                roles=["viewer"],
+                subject=subject,
+                is_service_account=False,
+                session_id=str(uuid.uuid4()),
+            )
+        )
+
+    def search(token: str, op: str) -> tuple[str, list[dict[str, Any]], dict[str, Any]]:
+        r = _post(control_plane_url, token, op, bodies[op])
+        assert r.status_code == 200, r.text[:300]
+        answer = r.json()
+        rewrite = [a for a in answer.get("applied", []) if a["field"] == "rewrite"]
+        assert rewrite == [], (op, rewrite)
+        hits = answer["knowledge"]["results"] if op == "search.query" else answer["results"]
+        return r.text, hits, answer["coverage"]
+
+    def documents(coverage: dict[str, Any]) -> dict[str, Any]:
+        (leg,) = [leg for leg in coverage["legs"] if leg["leg"] == "knowledge"]
+        return dict(leg)
+
+    owner, outsider = person("source-owner"), person("outsider")
+    operator = mint_test_token(org="*", roles=["platform_admin"], subject="leak-operator")
+    async with (
+        httpx.AsyncClient(base_url=control_plane_url, timeout=30.0) as c,
+        setting_on(c, "search_rewrite_enabled", operator),
+    ):
+        for op in bodies:
+            _text, hits, _coverage = search(owner, op)
+            assert [h for h in hits if nonce in h["content"]], (op, hits)
+            text_seen, hits, coverage = search(outsider, op)
+            assert hits == [] and nonce not in text_seen, (op, text_seen[:300])
+            assert documents(coverage).get("hits", 0) == 0, (op, coverage)
+            assert (coverage["trimmed"], coverage["withheld"]) == ({}, {}), (op, coverage)
 
 
 async def test_a_refused_reply_names_one_least_budget_with_and_without_access_to_a_copy(

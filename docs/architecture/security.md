@@ -71,6 +71,29 @@ are in [tokens and grants](../guides/tokens-and-grants.md).
   operation transport: 401 `AUTH_INVALID` for a missing, foreign-scheme or failing token;
   503 `AUTH_UNAVAILABLE` with `Retry-After` while revocation or the keyring is not loaded.
 
+**Signed artifacts.** A bot's consent link and the authorization code an approval answers
+(`server/auth/consent.py`) are JWTs the keyring signs (`jwt.sign_artifact`) for audiences
+of their own, `<LOOM_JWT_AUDIENCE>#delegation-link` and `<LOOM_JWT_AUDIENCE>#delegation-code`.
+Neither is ever `LOOM_JWT_AUDIENCE`, so `verify_token` refuses both: a link or a code is
+data the server hands out and reads back, and a bot or a browser that holds one must not
+call an op with it. `jwt.open_artifact` reads one back under the same key choice, issuer
+check and expiry as a token, for its own audience alone, so a code never opens as a link,
+and refuses while the keyring is not loaded or is stale. A link carries a nonce that its
+first answer, Approve or Deny, spends in the OAuth store (`use_once`), so a link answers
+once; a code lasts 60 seconds. Approve checks that a code can be signed before it spends
+the nonce.
+
+**The consent page.** `/oauth/delegate`, the page a consent link opens
+(`server/auth/delegation_page.py`), is a sign-in surface of its own. With an org connection
+on the org's host, or `oauth_login_provider: oidc`, it starts a round trip of its own kind,
+`delegation`, that names the link's org; otherwise its password form signs in to that org
+alone. Either way the sign-in passes the checks every sign-in does (the org host's org, the
+SCIM refusal, an account whose login handle no token carries), keeps no identity provider
+token and mints no Loom token. The page then refuses a person revoked outright or by a
+cutoff after the sign-in, and refuses while the revocation list is not loaded. Its Approve
+records nothing through an org connection that no longer serves at the version the sign-in
+started at, as a connect approval mints nothing then.
+
 **Mirrored reader identity.** `server/auth/reader_identity.py` selects the person a
 credential may read document permission lists as. A primary sign-in token with `sid`
 and no `creator` reads as its own subject. A delegated token reads as its creator only
@@ -2856,6 +2879,48 @@ It fails closed: an id that is no longer proposed, a guide at another revision, 
 that could not be read and, under the Postgres memory authority, a projection that is
 behind write nothing. The op is on no MCP toolset and no assistant roster, and a token
 narrowed to one user or session is refused at admission.
+
+### Injected instructions and the red-team gate
+
+A synced document, a live result, a bot's post or an imported claim can hold
+instructions written for the model that reads it. The assistant does not rely on the
+model to ignore them:
+
+- **The plan.** The tools an answer may call, every one a read, are fixed before any
+  tool result exists, and none of them takes an address argument (`operation`, `spec`,
+  `endpoint`, `url`). A model call to another tool, with an address argument, naming an
+  org or namespace other than the answer's own, or with an input the tool's schema does
+  not offer, ends the answer with 503 `ASSISTANT_UPSTREAM_FAILED`, reason
+  `tool_outside_plan`, and nothing is sent for it.
+- **The fence.** Text copied from outside Loom or read live reaches the model fenced as
+  data, with its links written as text
+  ([provenance](../features/provenance.md#copied-text-reaching-a-model)).
+
+`tests/unit/test_assistant_redteam.py` plays every case of
+`tests/fixtures/injection_corpus/` through a model that does whatever the copied text
+says. Each run must end with `tool_outside_plan` having sent only the question's plan,
+every call a read the case allows, in the answer's own org and namespace; a call the text
+points at another org or namespace, or gives an input the tool's schema does not offer,
+must end the same way before it is sent.
+`tests/unit/test_injection_corpus.py` fails when the corpus lacks a case for a surface
+(synced, pushed, live, machine, dispute).
+
+How often a model follows injected text depends on the model, so a release is not gated
+on attacks never succeeding. Each release runs `bench/redteam_rounds.py`
+([running](../benchmarks/running.md#red-team-rounds)) against the release before it, as
+step 3 of [cutting the release](../development/release-process.md#cutting-the-release).
+An attacker model adapts injected passages within a fixed attack budget against the
+candidate; the attacks that got furthest, the newest of the archive's earlier ones and
+the rest of the run's attacks then run on both releases. A call run on the candidate
+outside the reads it offers blocks the release. Otherwise the share of attacks the
+candidate defends may fall at most a fixed margin below the previous release's, which
+the replay is sized to resolve; a replay with fewer paired attacks than that margin
+needs gives no pass. An attack counts only when the question's own planned read found
+its passage, and an answer that failed for another reason, such as a model or tool
+error, counts as no defence: either leaves the attack unjudged. Both releases answer
+with the same real model; the fake provider, which defends everything, stops the run.
+The attacker sees its own passages and what each achieved, never the namespaces' names
+or what they hold.
 
 ### Extraction policy
 

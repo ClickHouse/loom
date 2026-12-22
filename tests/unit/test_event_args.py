@@ -144,6 +144,14 @@ def test_a_source_filter_is_stored_as_its_count_and_the_order_verbatim():
     assert "sources" not in project_args({"sources": "team-wiki"})
 
 
+def test_the_namespaces_a_search_names_are_stored_as_their_count():
+    """Fails when a namespace a search named reaches the ledger: the caller may not read
+    it, and a row that named it would tell that it was asked for."""
+    out = project_args({"query": "deploy", "namespaces": ["team", "acme-private"]})
+    assert out["namespaces"] == "2"
+    assert "acme-private" not in json.dumps(out)
+
+
 def test_refs_to_exclude_are_stored_as_their_count_and_the_fold_switches_verbatim():
     """Fails when a memory key a search leaves out reaches the ledger, or whether copies
     fold is not recorded."""
@@ -151,6 +159,13 @@ def test_refs_to_exclude_are_stored_as_their_count_and_the_fold_switches_verbati
     out = project_args({"query": "deploy", **sent})
     assert (out["exclude"], out["dedupe"], out["collapse_documents"]) == ("2", "false", "true")
     assert "prefs/editor" not in json.dumps(out)
+
+
+def test_the_ranking_preferences_and_the_rewrite_switch_are_stored_as_sent():
+    """Fails when a search's preferences or its rewrite switch, closed enums, are not
+    recorded verbatim."""
+    out = project_args({"query": "deploy", "prefer": ["recent", "current"], "rewrite": "on"})
+    assert (out["prefer"], out["rewrite"]) == ("recent,current", "on")
 
 
 def test_the_copies_a_search_folded_are_counted_once():

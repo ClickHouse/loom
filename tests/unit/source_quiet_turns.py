@@ -48,6 +48,8 @@ KINDS = (
     Kind("notion", 3, 74, 1 / notion.DOCUMENTED.rps, False, SHARED_QUOTA),
     Kind("linear", 2, 100, linear.PAGE_PACE_S, False, SHARED_QUOTA),
     Kind("recording", 2, 150, 0.0, False, SHARED_QUOTA),  # its client keeps no pace
+    # A recording source read by scope, three people: the token and one listing each.
+    Kind("recording_users", 4, 75, 0.0, False, SHARED_QUOTA),
     # The token check draws at the unknown-limit rate; the list of the app's channels and
     # leg 1's history page at one documented rate.
     Kind("slack", 3, 45, 1 / slack._DOCUMENTED["conversations.history"].rps, False, SHARED_QUOTA),

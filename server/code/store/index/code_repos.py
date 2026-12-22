@@ -14,6 +14,7 @@ from typing import Any
 
 from server.code.store.index.base import CodeRepoBase
 from server.core import governance_journal, pg, pg_code_repos
+from server.core.cell_ch import WHOLE_SQL
 from server.core.ch import decision_reads
 
 
@@ -33,7 +34,7 @@ class CodeReposMixin(CodeRepoBase):
             rows: list[dict[str, Any]] = await self._ch.query_all(
                 """
                 -- A removed row's repository, remote, branch, paths, token, git proxy
-                -- identity and base namespace read empty.
+                -- identity, base namespace and name stem read empty.
                 SELECT org, namespace, if(active, repo, '') AS repo,
                        if(active, git_remote, '') AS git_remote,
                        if(active, git_branch, '') AS git_branch,
@@ -45,6 +46,7 @@ class CodeReposMixin(CodeRepoBase):
                        if(active, github_token_enc, '') AS github_token_enc,
                        if(active, git_proxy_identity, '') AS git_proxy_identity,
                        if(active, base_namespace, '') AS base_namespace,
+                       if(active, name_stem, '') AS name_stem,
                        exclude_generated, toString(scip_producer) AS scip_producer,
                        if(active, toString(forge), '') AS forge,
                        if(active, depends_on, []) AS depends_on,
@@ -57,6 +59,8 @@ class CodeReposMixin(CodeRepoBase):
                 WHERE active OR row_kind = 'page'
                 ORDER BY org, namespace
                 """
+                # A partial snapshot could let an add register the same branch twice.
+                + WHOLE_SQL
             )
         return rows
 

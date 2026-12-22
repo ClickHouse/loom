@@ -502,11 +502,12 @@ async def passages_as_served(
 # ------------------------------------------------------------------- knowledge.search
 
 
-def _check_search(input: KnowledgeSearchInput) -> None:
+def check_search(input: KnowledgeSearchInput) -> None:
     """Refuse what a search at a past time cannot honour: more than one namespace, an
     order by date (its page reads today's rows), live sources, the glossary (it reads
     today's definitions), and a filter by source or by creation date, which its legs do
-    not apply."""
+    not apply. `search.query` runs it before any of its sections reads, so a refusal
+    answers the whole request."""
     refused = ""
     if input.namespaces:
         refused = "namespaces"
@@ -543,7 +544,7 @@ async def search_past(input: KnowledgeSearchInput) -> KnowledgeSearchOutput:
     from server.knowledge.app import knowledge_search as live
 
     assert input.known_as_of is not None
-    _check_search(input)
+    check_search(input)
     asked = _Asked.at(input.known_as_of)
     request = await live.resolve_search(input.model_copy(update={"namespace_scope": "this"}))
     input = request.input
@@ -646,9 +647,9 @@ def _query_at(
 
 async def _ranked_at(input: KnowledgeSearchInput, query: search.HybridSearchQuery) -> list[Any]:
     """The legs' fused hits over the chunks `query` reads."""
-    from server.knowledge.app.search_legs import collect
+    from server.knowledge.app.search_legs import collect, read_fusion
 
-    legs = await collect(query, input.search_mode, lexical_weight=input.lexical_weight)
+    legs = await collect(query, input.search_mode, fusion=read_fusion(input.lexical_weight))
     hits, _ = await legs.read(await legs.ranked())
     return hits
 
@@ -771,4 +772,4 @@ async def _mark(
     found.unrecorded = len({hit.source_uri for hit in top if hit.restored_since})
 
 
-__all__ = ["get_past", "history_start", "search_past"]
+__all__ = ["check_search", "get_past", "history_start", "search_past"]

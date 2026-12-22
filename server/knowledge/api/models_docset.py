@@ -44,6 +44,11 @@ SeenRef = Annotated[str, Field(min_length=1, max_length=512)]
 EXCLUDE_WIRE_MAX = 2000  # not a setting: the wire bound of the setting
 # The date `since` and `until` compare: a document's last change, or its creation.
 DateBasis = Literal["modified", "created"]
+# A bounded ranking preference of a search (`prefer`): a newer passage, a passage of a
+# document neither replaced nor archived, a passage by its source's grade.
+Preference = Literal["recent", "current", "authoritative"]
+# Whether a search also ranks by a model's hypothetical answer to its query (`rewrite`).
+Rewrite = Literal["off", "on"]
 # The most `uri_prefix` entries a search takes, and the longest one.
 URI_PREFIXES_MAX = 8  # not a setting: one OR arm each in every leg's statement
 _URI_PREFIX_MAX_CHARS = 1024  # not a setting: a stored address is no longer
@@ -93,11 +98,24 @@ class DocSetSpec(ClosedModel):
     # Keep documents dated at or before this time, by `date`; one earlier than `since` is
     # refused.
     until: AwareDatetime | None = None
-    # The date `since` and `until` compare: modified (the source's last change, else the
-    # write time) or created (a document with no creation time is left out).
-    date: DateBasis = "modified"
+    # The date `since` and `until` compare: unset, each document's own (a recording copy's
+    # meeting start, every other document's last change); modified, the source's last
+    # change, else the write time; created, when the document was created at its source (a
+    # document with no creation time is left out).
+    date: DateBasis | None = None
 
     @field_validator("uri_prefix")
     @classmethod
     def _clean_prefixes(cls, v: list[str]) -> list[str]:
         return clean_uri_prefixes(v)
+
+
+def known_source_classes(classes: list[str]) -> list[str]:
+    """`source_classes` as a search reads it: each named once, in order. A name outside
+    the provenance classes is refused."""
+    from server.memory.domain.provenance import SOURCE_CLASSES
+
+    unknown = sorted(set(classes) - set(SOURCE_CLASSES))
+    if unknown:
+        raise ValueError(f"source_classes {unknown} are not among {sorted(SOURCE_CLASSES)}")
+    return list(dict.fromkeys(classes))

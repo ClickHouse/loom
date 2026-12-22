@@ -410,6 +410,9 @@ type Citation = wire.Citation
 // CitationAnswer is a model used by Loom operations.
 type CitationAnswer = wire.CitationAnswer
 
+// CitationDocSet is a model used by Loom operations.
+type CitationDocSet = wire.CitationDocSet
+
 // CitationRef is a model used by Loom operations.
 type CitationRef = wire.CitationRef
 
@@ -1625,6 +1628,18 @@ type DefinitionEntry = wire.DefinitionEntry
 // DefinitionException is a model used by Loom operations.
 type DefinitionException = wire.DefinitionException
 
+// DelegationConsentLinkInput is the request to delegation.consent_link.
+type DelegationConsentLinkInput = wire.DelegationConsentLinkInput
+
+// DelegationConsentLinkOutput is the response from delegation.consent_link.
+type DelegationConsentLinkOutput = wire.DelegationConsentLinkOutput
+
+// DelegationGrantInput is the request to delegation.grant.
+type DelegationGrantInput = wire.DelegationGrantInput
+
+// DelegationGrantOutput is the response from delegation.grant.
+type DelegationGrantOutput = wire.DelegationGrantOutput
+
 // DemonstrationRow is a model used by Loom operations.
 type DemonstrationRow = wire.DemonstrationRow
 
@@ -1655,11 +1670,17 @@ type DiscussionHit = wire.DiscussionHit
 // DiscussionParticipant is a model used by Loom operations.
 type DiscussionParticipant = wire.DiscussionParticipant
 
+// DocSetCut is a model used by Loom operations.
+type DocSetCut = wire.DocSetCut
+
 // DocSetReport is a model used by Loom operations.
 type DocSetReport = wire.DocSetReport
 
 // DocSetSpec is a model used by Loom operations.
 type DocSetSpec = wire.DocSetSpec
+
+// DocSetWindow is a model used by Loom operations.
+type DocSetWindow = wire.DocSetWindow
 
 // DocumentChecksHeld is a model used by Loom operations.
 type DocumentChecksHeld = wire.DocumentChecksHeld
@@ -6456,6 +6477,7 @@ type Client struct {
 	Cost             CostService
 	Curator          CuratorService
 	Decision         DecisionService
+	Delegation       DelegationService
 	Entity           EntityService
 	Erasure          ErasureService
 	Experiment       ExperimentService
@@ -6516,6 +6538,7 @@ func (c *Client) initServices() {
 	c.Cost = CostService{client: c.clientTransport}
 	c.Curator = CuratorService{client: c.clientTransport}
 	c.Decision = DecisionService{client: c.clientTransport}
+	c.Delegation = DelegationService{client: c.clientTransport}
 	c.Entity = EntityService{client: c.clientTransport}
 	c.Erasure = ErasureService{client: c.clientTransport}
 	c.Experiment = ExperimentService{client: c.clientTransport}
@@ -6604,6 +6627,9 @@ type CuratorService struct{ client *clientTransport }
 
 // DecisionService provides the operations on Client.Decision.
 type DecisionService struct{ client *clientTransport }
+
+// DelegationService provides the operations on Client.Delegation.
+type DelegationService struct{ client *clientTransport }
 
 // EntityService provides the operations on Client.Entity.
 type EntityService struct{ client *clientTransport }
@@ -8625,6 +8651,22 @@ func (s DecisionService) ReviewQueue(ctx context.Context, opts ...Option[Decisio
 		in.Org = s.client.identity.Org
 	}
 	return callOperation[DecisionReviewQueueOutput](s.client, ctx, "decision.review_queue", in)
+}
+
+// ConsentLink calls delegation.consent_link.
+func (s DelegationService) ConsentLink(ctx context.Context, in DelegationConsentLinkInput) (*DelegationConsentLinkOutput, error) {
+	if len(in.Org) == 0 && s.client.identity.Org != "" {
+		in.Org = Some(s.client.identity.Org)
+	}
+	return callOperation[DelegationConsentLinkOutput](s.client, ctx, "delegation.consent_link", in)
+}
+
+// Grant calls delegation.grant.
+// Use WithInput to supply additional request fields.
+func (s DelegationService) Grant(ctx context.Context, state string, opts ...Option[DelegationGrantInput]) (*DelegationGrantOutput, error) {
+	in := applyOptions(opts)
+	in.State = state
+	return callOperation[DelegationGrantOutput](s.client, ctx, "delegation.grant", in)
 }
 
 // Decide calls entity.decide.
@@ -14573,6 +14615,8 @@ var operationPolicies = map[string]operationPolicy{
 	"decision.record":                        {idempotent: true, readOnly: false, replays: true},
 	"decision.review":                        {idempotent: true, readOnly: false, replays: true},
 	"decision.review_queue":                  {idempotent: true, readOnly: true, replays: true},
+	"delegation.consent_link":                {idempotent: true, readOnly: false, replays: false},
+	"delegation.grant":                       {idempotent: false, readOnly: false, replays: false},
 	"entity.decide":                          {idempotent: true, readOnly: false, replays: true},
 	"entity.history":                         {idempotent: true, readOnly: true, replays: true},
 	"erasure.export":                         {idempotent: true, readOnly: false, replays: true},
@@ -15113,7 +15157,7 @@ var appliedFieldOperations = map[string][]appliedField{
 	"namespace.tune":                         {{"code_repos", ""}, {"max_code_proposals", ""}, {"sources", ""}},
 	"knowledge.source.add":                   {{"repo", ""}, {"members_notified", ""}, {"backfill_days", ""}, {"recording_links", ""}, {"archived_on", ""}, {"authority", "card"}, {"description", "card"}, {"item_descriptions", "card"}, {"item_tags", "card"}, {"kind_options", ""}, {"preferred_sources", ""}, {"tags", "card"}, {"discover_org_wide", ""}},
 	"knowledge.source.sync_now":              {{"qualify", ""}, {"profile_digest", ""}},
-	"knowledge.source.update":                {{"repo", ""}, {"members_notified", ""}, {"read_again", ""}, {"backfill_days", ""}, {"recording_links", ""}, {"confirm", ""}, {"optout_reaction", ""}, {"archived_on", ""}, {"authority", "card"}, {"description", "card"}, {"examples", ""}, {"item_descriptions", "card"}, {"item_tags", "card"}, {"kind_options", ""}, {"preferred_sources", ""}, {"tags", "card"}, {"discover_org_wide", ""}, {"modes", "contract"}, {"lag_bounds", "contract"}, {"terms", "contract"}, {"deletion_lag_action", "contract"}},
+	"knowledge.source.update":                {{"repo", ""}, {"config", ""}, {"members_notified", ""}, {"read_again", ""}, {"backfill_days", ""}, {"recording_links", ""}, {"confirm", ""}, {"optout_reaction", ""}, {"archived_on", ""}, {"authority", "card"}, {"description", "card"}, {"examples", ""}, {"item_descriptions", "card"}, {"item_tags", "card"}, {"kind_options", ""}, {"preferred_sources", ""}, {"tags", "card"}, {"discover_org_wide", ""}, {"modes", "contract"}, {"lag_bounds", "contract"}, {"terms", "contract"}, {"deletion_lag_action", "contract"}},
 	"knowledge.add":                          {{"change_note", ""}, {"decisions", ""}, {"derived_from", ""}, {"expected_draft_sha256", ""}, {"expected_revision", "outcome"}, {"replaces", ""}},
 	"knowledge.bulk_add":                     {{"entries[].derived_from", "sources_linked"}, {"entries[].expected_revision", "outcomes"}, {"entries[].replaces", "replaces_linked"}},
 	"knowledge.delete":                       {{"expected_revision", "outcome"}},
@@ -15140,7 +15184,7 @@ var appliedFieldOperations = map[string][]appliedField{
 	"namespace.worklist":                     {{"upstream_key", ""}},
 	"ops.capabilities":                       {{"cursor", ""}},
 	"run.active":                             {{"my_repos", ""}, {"pr_number", ""}},
-	"search.query":                           {{"collapse_documents", ""}, {"contains", ""}, {"contains_whole", ""}, {"date", ""}, {"exclude", ""}, {"exclude_tags", ""}, {"include_turns", ""}, {"kinds", ""}, {"lifecycle", ""}, {"live_deadline_ms", ""}, {"match", ""}, {"order", ""}, {"reply_chars", ""}, {"since", ""}, {"sources", ""}, {"tags_every", ""}, {"until", ""}, {"uri_prefix", ""}},
+	"search.query":                           {{"block_types", ""}, {"collapse_documents", ""}, {"contains", ""}, {"contains_whole", ""}, {"date", ""}, {"exclude", ""}, {"exclude_tags", ""}, {"formats", ""}, {"include_turns", ""}, {"kinds", ""}, {"lifecycle", ""}, {"live_deadline_ms", ""}, {"match", ""}, {"namespaces", ""}, {"order", ""}, {"reply_chars", ""}, {"session_ids", ""}, {"since", ""}, {"source_classes", ""}, {"sources", ""}, {"tags_every", ""}, {"until", ""}, {"uri_prefix", ""}},
 	"session.brief_list":                     {{"branch", ""}, {"key_prefixes", ""}, {"repo", ""}, {"saved_within_days", ""}, {"state", ""}},
 	"skill.decide":                           {{"dry_run", "dry_run"}},
 	"task.counts":                            {{"question_namespaces", ""}},

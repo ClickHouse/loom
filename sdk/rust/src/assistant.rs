@@ -58,7 +58,9 @@ pub enum AssistantSupport {
 /// (empty for a step the server took itself, such as starting the text), whether
 /// it succeeded, who started it (`host_context`, `model_tool` or `host`), how long
 /// it took, its phase (such as `searching`, `reading` or `answering`) and its
-/// label, one line of at most 80 characters.
+/// label, one line of at most 80 characters. A SQL query's step also carries the
+/// statement it ran, one comment line per document set leading it; empty on any
+/// other step and from an older server.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
 #[serde(default)]
 #[non_exhaustive]
@@ -69,6 +71,7 @@ pub struct AssistantStep {
     pub duration_ms: u64,
     pub phase: String,
     pub label: String,
+    pub statement: String,
 }
 
 /// A complete answer, emitted only after the server's completion marker.

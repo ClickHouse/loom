@@ -115,14 +115,17 @@ IDENTIFIER_KEYS: frozenset[str] = frozenset(
         "date",
         # A search's enum and numeric knobs, never text: whether a literal matched as a
         # whole identifier, whether every query word must match, whether the literal
-        # passes ran, the similarity floor asked for, and whether copies fold and one hit
-        # per document is kept.
+        # passes ran, the similarity floor asked for, whether copies fold and one hit
+        # per document is kept, the ranking preferences and whether the rewrite leg was
+        # asked for.
         "contains_whole",
         "match",
         "literal",
         "min_similarity",
         "dedupe",
         "collapse_documents",
+        "prefer",
+        "rewrite",
         "as_of",
         "as_of_basis",
         "from_org",
@@ -414,6 +417,8 @@ UNPLACED_ROW_KEYS: frozenset[str] = frozenset(
         "min_similarity",
         "dedupe",
         "collapse_documents",
+        "prefer",
+        "rewrite",
         "read_scope",
         "namespace_scope",
         "as_of",
@@ -556,8 +561,9 @@ TEXT_KEYS: frozenset[str] = frozenset(
 )
 
 # Stored as their count: the names a search filters by may name a customer or a team,
-# and the refs it excludes name memory keys.
-COUNTED_KEYS: frozenset[str] = frozenset({"sources", "kinds", "exclude"})
+# the refs it excludes name memory keys, and the namespaces a search names may be ones the
+# caller cannot read, which no row names.
+COUNTED_KEYS: frozenset[str] = frozenset({"sources", "kinds", "exclude", "namespaces"})
 
 _MAX_IDENT_CHARS = 200
 _MAX_LIST_ITEMS = 20

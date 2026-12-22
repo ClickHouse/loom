@@ -56,6 +56,10 @@ _tags_pending: list[tuple[int, float]] = []
 # The active sources whose newest card probe flags their card, and when the catalogue
 # leg's pass counted them (Unix seconds), set and reported as the pending tags.
 _cards_probe_failing: list[tuple[int, float]] = []
+# The active rolling sources whose oldest copy waits past its re-derive age, and when the
+# governance pass's rolling leg counted them (Unix seconds), set and reported as the
+# pending tags (`server/knowledge/app/rolling_sweep.py`).
+_rolling_overdue: list[tuple[int, float]] = []
 # (unit, orgs at or past the near share of a limit, when the pass counted them (Unix
 # seconds)), set by `org_usage_recount` (`server/identity/workers/org_usage_recount.py`) and
 # reported as long as the purge lag.
@@ -320,6 +324,22 @@ def _register_requalify_gauge(meter: Any, probe: Callable[[], CodeSeries] | None
         "run no longer proves a capability word an earlier run under the same spec proved, "
         "as their newest catalogue contract row says",
         unit="{source}",
+    )
+
+
+def _register_recording_stall_gauge(meter: Any, probe: Callable[[], CodeSeries] | None) -> None:
+    """How long the recording sources that read by scope have advanced no window. No
+    probe, no gauge. Cached five minutes."""
+    if probe is None:
+        return
+    meter.create_observable_gauge(
+        name="loom.knowledge.recording_window_stall_ratio",
+        callbacks=[_cached_series(_TTLCache(300.0, probe), "recording_window_stall")],
+        description="The longest time since an active recording source that reads by scope "
+        "listed a window to its end (window_advanced_at), in "
+        "knowledge_source_sync_full_interval_seconds; nothing while source sync is off, when "
+        "no such source holds a time, or under the Postgres authority",
+        unit="1",
     )
 
 
@@ -1233,6 +1253,16 @@ def _register_worker_gauges(meter: Any) -> None:
     )
 
     meter.create_observable_gauge(
+        name="loom.knowledge.rolling_overdue_sources",
+        callbacks=[_rolling_overdue_sources],
+        description="Active rolling sources whose oldest copy waits past its re-derive age, "
+        "as the knowledge_source_governance pass last counted them; each such copy is "
+        "removed at its window less a day. Reported for an hour after that pass, by its "
+        "process.",
+        unit="{source}",
+    )
+
+    meter.create_observable_gauge(
         name="loom.quota.orgs_near",
         callbacks=[_quota_near_orgs],
         description="Orgs holding 80% or more of their memories or documents limit under the "
@@ -1725,6 +1755,7 @@ def register_state_gauges(
     index_cache_probe: Callable[[], CodeSeries] | None = None,
     slack_follow_probe: Callable[[], CodeSeries] | None = None,
     requalify_probe: Callable[[], CodeSeries] | None = None,
+    recording_stall_probe: Callable[[], CodeSeries] | None = None,
 ) -> None:
     """Register observable gauges for system state.
 
@@ -1752,6 +1783,7 @@ def register_state_gauges(
         _register_agent_trust_gauges(meter, agent_trusts_probe)
         _register_slack_follow_gauge(meter, slack_follow_probe)
         _register_requalify_gauge(meter, requalify_probe)
+        _register_recording_stall_gauge(meter, recording_stall_probe)
         _register_index_cache_gauges(meter, index_cache_probe)
         _register_backlog_gauges(meter, reading)
         _register_process_gauges(meter)
@@ -1885,6 +1917,16 @@ def set_cards_probe_failing(sources: int) -> None:
         pass
 
 
+def set_rolling_overdue(sources: int) -> None:
+    """Publish how many active rolling sources the governance pass counted overdue. Never
+    raises."""
+    try:
+        with _worker_failure_lock:
+            _rolling_overdue[:] = [(int(sources), time.time())]
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
 def set_quota_near(counts: Mapping[str, int]) -> None:
     """Publish how many orgs are near a limit in each unit. Never raises."""
     try:
@@ -1951,6 +1993,15 @@ def _cards_probe_failing_sources(_options: Any) -> Any:
 
     with _worker_failure_lock:
         items = list(_cards_probe_failing)
+    now = time.time()
+    return [Observation(n) for n, at in items if now - at <= _PURGE_LAG_FRESH_S]
+
+
+def _rolling_overdue_sources(_options: Any) -> Any:
+    from opentelemetry.metrics import Observation
+
+    with _worker_failure_lock:
+        items = list(_rolling_overdue)
     now = time.time()
     return [Observation(n) for n, at in items if now - at <= _PURGE_LAG_FRESH_S]
 
