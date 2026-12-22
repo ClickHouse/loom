@@ -143,8 +143,9 @@ DESCRIPTIONS = {
         "column's type and meaning, and the caps a statement runs under."
     ),
     "insights.query": (
-        "Run one read-only SQL SELECT over the cataloged tables, held to this namespace; "
-        "show the statement exactly as sent in a fenced sql block, which is its citation."
+        "Run one read-only SQL SELECT over the cataloged tables and any named document "
+        "sets, held to this namespace; show the statement its result returns, comment "
+        "lines included, else the SQL as sent, in a fenced sql block, which is its citation."
     ),
     "namespace.get": (
         "Read this namespace's metadata and settings: its owner, visibility, features "

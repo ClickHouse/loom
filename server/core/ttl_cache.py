@@ -168,6 +168,7 @@ CACHE_NAMES = frozenset(
         "code.table_counts",
         "code.tsconfig",
         "code.unit_risk",
+        "code.unknown_indexer_logged",
         "code.unsandboxed_logged",
         "code.why_horizon",
         "code.workspace",

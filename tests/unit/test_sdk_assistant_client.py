@@ -343,6 +343,15 @@ def test_steps_ride_the_answer_and_loom_events_yield_nothing() -> None:
         "phase": "searching",
         "label": "A search failed",
     }
+    query = {
+        "op": "insights.query",
+        "ok": True,
+        "origin": "model_tool",
+        "duration_ms": 9,
+        "phase": "counting",
+        "label": "Running a SQL query",
+        "statement": "-- doc_set a: {}\nSELECT count() FROM docs_a",
+    }
     # A step as an older server sends it, with no label, is left out.
     older = {"op": "help.get", "text": "Read a page of Loom's docs", "ok": True}
     stream = _sse(
@@ -355,7 +364,7 @@ def test_steps_ride_the_answer_and_loom_events_yield_nothing() -> None:
             "id": "chatcmpl-1",
             "citations": [],
             "support": "unchecked",
-            "steps": [step, failed, older],
+            "steps": [step, failed, query, {**query, "statement": 7}, older],
             "steps_cut": True,
         },
     )
@@ -370,6 +379,17 @@ def test_steps_ride_the_answer_and_loom_events_yield_nothing() -> None:
     assert answer.steps == (
         AssistantStep("namespace.audit", True, "host_context", 12, "reading", "Reading the audit"),
         AssistantStep("memory.search", False, "model_tool", 4, "searching", "A search failed"),
+        AssistantStep(
+            "insights.query",
+            True,
+            "model_tool",
+            9,
+            "counting",
+            "Running a SQL query",
+            "-- doc_set a: {}\nSELECT count() FROM docs_a",
+        ),
+        # A statement that is not text reads as none.
+        AssistantStep("insights.query", True, "model_tool", 9, "counting", "Running a SQL query"),
     )
     assert answer.steps_cut is True
 
@@ -530,6 +550,22 @@ def test_display_fields_of_the_wrong_shape_read_as_empty() -> None:
 def test_a_citation_with_a_locator_stays_hashable() -> None:
     (cited,) = _cited(SHOWN)
     assert {cited, cited} == {cited}
+
+
+def test_a_statement_citation_carries_the_document_sets_it_read() -> None:
+    doc_set = {"name": "a", "predicate": "out of memory", "documents": 4, "window": None}
+    (cited,) = _cited(
+        {
+            "kind": "sql",
+            "text": "```sql\nSELECT 1\n```",
+            "verified": True,
+            "doc_sets": [doc_set, "a"],
+        }
+    )
+    assert cited.doc_sets == (doc_set,)
+    assert {cited, cited} == {cited}
+    (older,) = _cited({"kind": "sql", "text": "```sql\nSELECT 1\n```", "verified": True})
+    assert older.doc_sets == ()
 
 
 # The completion an answer's `loom.done` carries, every field set.

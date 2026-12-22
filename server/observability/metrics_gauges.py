@@ -327,6 +327,22 @@ def _register_requalify_gauge(meter: Any, probe: Callable[[], CodeSeries] | None
     )
 
 
+def _register_recording_stall_gauge(meter: Any, probe: Callable[[], CodeSeries] | None) -> None:
+    """How long the recording sources that read by scope have advanced no window. No
+    probe, no gauge. Cached five minutes."""
+    if probe is None:
+        return
+    meter.create_observable_gauge(
+        name="loom.knowledge.recording_window_stall_ratio",
+        callbacks=[_cached_series(_TTLCache(300.0, probe), "recording_window_stall")],
+        description="The longest time since an active recording source that reads by scope "
+        "listed a window to its end (window_advanced_at), in "
+        "knowledge_source_sync_full_interval_seconds; nothing while source sync is off, when "
+        "no such source holds a time, or under the Postgres authority",
+        unit="1",
+    )
+
+
 def _register_agent_trust_gauges(meter: Any, probe: Callable[[], CodeSeries] | None) -> None:
     """The workload trusts' deployment totals. No probe, no gauges. Cached five minutes."""
     if probe is None:
@@ -1739,6 +1755,7 @@ def register_state_gauges(
     index_cache_probe: Callable[[], CodeSeries] | None = None,
     slack_follow_probe: Callable[[], CodeSeries] | None = None,
     requalify_probe: Callable[[], CodeSeries] | None = None,
+    recording_stall_probe: Callable[[], CodeSeries] | None = None,
 ) -> None:
     """Register observable gauges for system state.
 
@@ -1766,6 +1783,7 @@ def register_state_gauges(
         _register_agent_trust_gauges(meter, agent_trusts_probe)
         _register_slack_follow_gauge(meter, slack_follow_probe)
         _register_requalify_gauge(meter, requalify_probe)
+        _register_recording_stall_gauge(meter, recording_stall_probe)
         _register_index_cache_gauges(meter, index_cache_probe)
         _register_backlog_gauges(meter, reading)
         _register_process_gauges(meter)

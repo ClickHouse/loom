@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field
 
 from server.core.content_tag import CONTENT
 from server.operations.arguments import PerItemInput
+from server.operations.base import MCP_HIDDEN
 from server.operations.reply_shape import ReplyChars
 
 PatternType = Literal["substring", "regex"]
@@ -27,8 +28,8 @@ class BlacklistAddInput(BaseModel):
     # `substring` (plain text) or `regex` (RE2, on writes and in the sweep; bounded at add).
     pattern_type: PatternType = "substring"
     # Reach: `namespace` (this one), `org` (every namespace; needs org admin) or
-    # `global` (every tenant; needs platform admin).
-    scope: Scope = "namespace"
+    # `global` (every tenant; needs platform admin); MCP serves `namespace` only.
+    scope: Scope = Field("namespace", json_schema_extra=MCP_HIDDEN)
     # Why the pattern exists; stored and listed.
     reason: str = ""
     # Author recorded only when the call has no authenticated principal to stamp.

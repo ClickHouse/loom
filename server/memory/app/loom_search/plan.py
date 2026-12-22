@@ -14,27 +14,39 @@ any section runs.
 The request's order (`search_order.order_for`) and its source filter are settled
 first: a query with no word lists newest first under a filter, and a source name the
 caller cannot read is refused before any section runs. Its limits are checked by the
-handler, before a first call is planned or served at another time. The refs of
-`exclude` go to the section that serves them, told apart by their form (`seen_refs`).
+handler, before a first call is planned. The refs of `exclude` go to the section that
+serves them, told apart by their form (`seen_refs`).
+
+A request that names its namespaces (`namespaces`) reads the readable ones alone, in
+every section, each up to its own cap (`named_scope`); the others, whether unreadable or
+unknown, are only counted. A time field reads memory and, at a record time, the
+addressed namespace's documents: what only today's state answers is refused beside one
+before any section runs (`instants_asked`, `past_time.check_search`).
 """
 
 from __future__ import annotations
 
+import dataclasses
 import logging
 from collections.abc import Sequence
+from datetime import datetime
 from typing import TYPE_CHECKING, Final, Literal, NamedTuple, get_args
 
+from server.auth.fanout import named_scope
 from server.code.app.repo_scope import repo_namespace_in_scope
 from server.core.errors import ValidationError
 from server.core.evidence import is_hit_ref
+from server.core.past_time import Instants
 from server.core.read_envelope import Applied
 from server.identity.app.request_scope import request_scope
 from server.knowledge.app import repo_docs
+from server.knowledge.app.readable import readable_named
 from server.knowledge.app.source_access import ReadPlan, prepare
 from server.knowledge.domain.catalog_card import CARD_URI_SCHEME
 from server.knowledge.domain.search_order import Order, listing_filters, order_for, recent_words
 from server.knowledge.domain.session_refs import parse_ref
 from server.memory.api.models_loom_search import SearchInput, SectionName
+from server.memory.app import past_time
 from server.memory.app.loom_search.sections import SearchPlan, Seen, plan_filters
 from server.memory.app.loom_search.tracker_leg import TrackerSearchPlan, prepare_tracker_search
 from server.memory.app.search import date_window
@@ -56,6 +68,76 @@ SOURCES_WITHOUT_SECTION: Final = (
     "sources and kinds filter the knowledge and live sections; add knowledge to sections "
     "or leave sources and kinds out."
 )
+# The knowledge options `search.query` passes to its knowledge section as sent.
+PASSTHROUGH: Final = (
+    "search_mode",
+    "lexical_weight",
+    "narrow_spans",
+    "collapse_sections",
+    "session_ids",
+    "source_classes",
+    "formats",
+    "block_types",
+    "brute_force",
+)
+
+
+class Named(NamedTuple):
+    """The namespaces a request names (`namespaces`): those the caller reads, in its
+    order, and how many others it named, unreadable and unknown alike; both None when it
+    names none."""
+
+    readable: tuple[str, ...] | None = None
+    unread: int | None = None
+
+
+async def named_set(input: SearchInput) -> Named:
+    """The readable names of `input.namespaces`, each checked as a read of its own
+    (`readable_named`)."""
+    if not input.namespaces:
+        return Named()
+    readable, unread = await readable_named(input.org, input.namespace, list(input.namespaces))
+    return Named(tuple(readable), unread)
+
+
+def instants_asked(input: SearchInput, order: Order) -> Instants | None:
+    """The instants `input`'s time fields ask for, None for none. Memory answers at
+    another time, and the addressed namespace's documents at a record time alone; an
+    argument only today's state answers is refused beside a time field, as is a
+    selection of sections none of which answers then, or a document filter at a validity
+    time, when no section that answers then reads documents (`instants_of`)."""
+    validity = input.as_of is not None
+    answering = {"memory"} if validity else {"memory", "knowledge"}
+    return past_time.instants_of(
+        "search.query",
+        known_as_of=input.known_as_of,
+        as_of=input.as_of,
+        todays={
+            "namespaces": bool(input.namespaces),
+            "namespace_scope": input.namespace_scope == "all_mine",
+            "live": input.live,
+            "page": input.page.strip(),
+            "bodies": input.bodies == "unit",
+            "reviewed_only": input.reviewed_only,
+            "since": input.since is not None,
+            "until": input.until is not None,
+            # The literal filters read today's chunks.
+            "contains": input.contains is not None,
+            "match": input.match == "all",
+            "uri_prefix": bool(input.uri_prefix),
+            "sections": input.sections is not None and not answering & set(input.sections),
+            # The source filters read today's registry, and a listing by date today's rows.
+            "sources": bool(input.sources),
+            "kinds": bool(input.kinds),
+            "date": input.date == "created",
+            "order": order == "recent",
+            # The document filters, which only the knowledge section honours.
+            "session_ids": validity and bool(input.session_ids),
+            "source_classes": validity and bool(input.source_classes),
+            "formats": validity and bool(input.formats),
+            "block_types": validity and bool(input.block_types),
+        },
+    )
 
 
 class ServedOrder(NamedTuple):
@@ -121,6 +203,7 @@ async def build_plan(
     cursor: str | None = None,
     continued: bool = False,
     served: ServedOrder | None = None,
+    named: Named | None = None,
 ) -> SearchPlan:
     """The plan of `input`, addressed to the namespace the transport authorized, with the
     page its `page` names as the handler read it (`parked`), in the order `served` (the
@@ -129,24 +212,30 @@ async def build_plan(
     `cursor`, by date, and selects what is left of its sources: a source gone since its
     first page selects nothing instead of being refused. An `all_mine` search also reads
     the caller's memory-kind namespaces; when they cannot be resolved it narrows to
-    `namespace`, never widens.
+    `namespace`, never widens. A request that names its namespaces reads the readable
+    ones instead (`named`, when the caller checked them already), the addressed namespace
+    only when listed, no repository a code scope would add (a listed one is read as any
+    other name) and the tracker namespaces among them; with none readable nothing is read
+    and every section is skipped.
 
     The tracker search is prepared here when the request selects it, so its targets
     share the consent; its error is kept for the tracker section to report. A caller
     with no readable tracker namespace has no tracker corpus, so the section is not
-    listed. Under `reviewed_only`, a narrowed read or a literal filter (`plan_filters`)
-    the search is not prepared, so no discovery tells whether the caller reads one: the
-    section is listed and reports itself skipped. The knowledge scope and source access
-    are prepared after the consent is narrowed, unless the knowledge section does not
-    run."""
-    from server.auth.fanout import namespaces_to_search
+    listed. Under `reviewed_only`, a narrowed read, a literal or document filter
+    (`plan_filters`) or a time field the search is not prepared, so no discovery tells
+    whether the caller reads one: the section is listed and reports itself skipped. The
+    knowledge scope and source access are prepared after the consent is narrowed,
+    unless the knowledge section does not run; at a record time the knowledge section
+    reads the addressed namespace's passages then, and what that read cannot honour is
+    refused here."""
+    from server.knowledge.app import past_time as knowledge_past
     from server.knowledge.app.knowledge_search import resolve_scope
-    from server.observability.capture_consent import narrow_to
 
     if served is None:
         # A page continues its first call's order: the order rule refuses none.
         served = continued_order(input, "recent") if continued else served_order(input)
     order, order_applied, listing = served
+    instants = instants_asked(input, order)
     sections = set(input.sections or SECTION_NAMES)
     # A live hit is undated and carries no tag: under a window, required or excluded tags
     # or a later page the live sources are not asked, nor under `reviewed_only`.
@@ -165,18 +254,27 @@ async def build_plan(
             reason="sources_without_section",
             field="sources" if input.sources else "kinds",
         )
-    namespace_scope: Literal["this", "all_mine"] = input.namespace_scope or "all_mine"
-    try:
-        read, skipped = await namespaces_to_search(input.org, input.namespace, namespace_scope)
-    except Exception as e:  # noqa: BLE001 — no fan-out namespaces narrows the search, never widens
-        degradations.partial("loom_search", "namespaces_unresolved", e)
-        log.warning("search namespace resolution failed (non-fatal): %s", e)
-        # Consent is narrowed below over the addressed namespace (plus the code
-        # scope's repository namespace), so no section reads wider than its consent.
-        read, skipped, namespace_scope = [input.namespace], [], "this"
+    seen = seen_refs(input.exclude)
+    knowledge_at = None
+    if instants is not None and instants.world is None and "knowledge" in sections:
+        knowledge_at = knowledge_input(
+            input, "this", order=order, exclude=seen.documents, known_as_of=input.known_as_of
+        )
+        knowledge_past.check_search(knowledge_at)
+    if named is None:
+        named = await named_set(input)
+    names = named.readable
+    # False for a named set the caller reads none of: no fan-out, repository, source,
+    # tracker or knowledge scope is read for it, and every section it selects is listed
+    # skipped (`run_sections`).
+    reads = names != ()
+    read, skipped, namespace_scope = await _fanout(input, names, instants)
     # Under a code scope the repository's documents and decisions are read too (on a later
-    # page, its documents only).
-    repo_namespace = await repo_namespace_in_scope(input.org)
+    # page, its documents only); at another time no section reads them, and a named set
+    # reads a listed repository as any other of its names.
+    repo_namespace = ""
+    if instants is None and names is None:
+        repo_namespace = await repo_namespace_in_scope(input.org)
     narrowed = request_scope().narrowed
     if input.page.strip() or (
         input.sections is None and not settings.mcp_loom_search_catalog_enabled
@@ -186,34 +284,35 @@ async def build_plan(
         # and one that names them hears it (`CatalogSection.applies`).
         sections.discard("catalog")
     filters = plan_filters(input)
-    seen = seen_refs(input.exclude)
     # Refused here, before any section reads, alike for a name that does not exist and
     # one the caller cannot read; the knowledge section searches the scope resolved here.
     know_input = knowledge_input(
         input, namespace_scope, order=order, cursor=cursor, exclude=seen.documents
     )
-    scope = await resolve_scope(know_input, refuse=not continued) if sourced else None
+    with named_scope(input.org, names):
+        scope = await resolve_scope(know_input, refuse=not continued) if sourced and reads else None
     selection = scope.sources if scope is not None else None
-    # Under a literal or source filter, or an order by date, the tracker section is
-    # skipped (`filter_skip`, `order_skip`): no discovery.
-    skips_tracker = filters or sourced or order == "recent"
-    prepared = "tracker" in sections and not (input.reviewed_only or narrowed or skips_tracker)
+    # Under a literal or source filter, an order by date or a time field, the tracker
+    # section is skipped (`filter_skip`, `order_skip`, `time_skip`): no discovery.
+    skips_tracker = filters or sourced or order == "recent" or instants is not None
+    prepared = (
+        reads and "tracker" in sections and not (input.reviewed_only or narrowed or skips_tracker)
+    )
     tracker = await _tracker(input) if prepared else None
-    consent = [*read, repo_namespace] if repo_namespace else list(read)
-    if isinstance(tracker, TrackerSearchPlan) and tracker.org == input.org:
-        consent.extend(ns for ns in tracker.namespaces if ns not in consent)
-    await narrow_to(input.org, consent)
-    if isinstance(tracker, TrackerSearchPlan) and tracker.org != input.org:
-        await narrow_to(tracker.org, list(tracker.namespaces))
     if prepared and tracker is None:
         sections.discard("tracker")
+    if names is not None and isinstance(tracker, TrackerSearchPlan):
+        tracker = _tracker_within(tracker, input.org, names)
+    # A named set's every readable name is read, each section up to its own cap.
+    if reads:
+        await _narrow_consent(input.org, read if names is None else names, repo_namespace, tracker)
     # The knowledge plane records no review by another person: under `reviewed_only` its
-    # section is skipped, and no scope is resolved for it.
-    knowledge = (
-        await _prepare_knowledge(know_input, repo_namespace, scope)
-        if "knowledge" in sections and not input.reviewed_only
-        else None
-    )
+    # section is skipped, and no scope is resolved for it. At another time it reads the
+    # addressed namespace alone, as `knowledge_at` asks.
+    knowledge = None
+    if reads and "knowledge" in sections and not input.reviewed_only and instants is None:
+        with named_scope(input.org, names):
+            knowledge = await _prepare_knowledge(know_input, repo_namespace, scope)
     live_deadline_s, live_applied = _live_deadline(
         input.live_deadline_ms if "live" in sections else None
     )
@@ -247,7 +346,76 @@ async def build_plan(
         order_applied=order_applied,
         selection=selection,
         exclude=seen,
+        named=names,
+        unread_count=named.unread,
+        instants=instants,
+        knowledge_at=knowledge_at,
     )
+
+
+async def _fanout(
+    input: SearchInput, names: tuple[str, ...] | None, instants: Instants | None
+) -> tuple[list[str], list[str], Literal["this", "all_mine"]]:
+    """The namespaces `input`'s sections read, those its fan-out's limit left unread, and
+    the scope they were read under: the readable names of a named set (`names`), or the
+    request's scope. A fan-out that cannot be resolved narrows to the addressed
+    namespace."""
+    from server.auth.fanout import namespaces_to_search
+
+    if names == ():
+        return [], [], "all_mine"  # a named set the caller reads none of reads no fan-out
+    # A request that sets no scope reads `all_mine`, or `this` at another time, which
+    # reads the addressed namespace alone.
+    unset: Literal["this", "all_mine"] = "all_mine" if instants is None else "this"
+    namespace_scope: Literal["this", "all_mine"] = (
+        "all_mine" if names is not None else input.namespace_scope or unset
+    )
+    try:
+        with named_scope(input.org, names):
+            read, skipped = await namespaces_to_search(input.org, input.namespace, namespace_scope)
+    except Exception as e:  # noqa: BLE001 — no fan-out namespaces narrows the search, never widens
+        degradations.partial("loom_search", "namespaces_unresolved", e)
+        log.warning("search namespace resolution failed (non-fatal): %s", e)
+        # Consent is narrowed over the addressed namespace (plus the code scope's
+        # repository namespace), so no section reads wider than its consent.
+        return [input.namespace], [], "this"
+    return list(read), list(skipped), namespace_scope
+
+
+async def _narrow_consent(
+    org: str,
+    read: Sequence[str],
+    repo_namespace: str,
+    tracker: TrackerSearchPlan | BaseException | None,
+) -> None:
+    """Narrow the request's capture consent over every namespace its sections read:
+    `read`, the code scope's repository and the prepared tracker's namespaces, each
+    under its own org."""
+    from server.observability.capture_consent import narrow_to
+
+    consent = list(read)
+    if repo_namespace and repo_namespace not in consent:
+        consent.append(repo_namespace)
+    if isinstance(tracker, TrackerSearchPlan) and tracker.org == org:
+        consent.extend(ns for ns in tracker.namespaces if ns not in consent)
+    await narrow_to(org, consent)
+    if isinstance(tracker, TrackerSearchPlan) and tracker.org != org:
+        await narrow_to(tracker.org, list(tracker.namespaces))
+
+
+def _tracker_within(
+    tracker: TrackerSearchPlan, org: str, names: Sequence[str]
+) -> TrackerSearchPlan | None:
+    """`tracker` reading only the tracker namespaces of `org` among `names`, a duplicate
+    check's targets too; None when it holds none of them, for the section to report
+    itself skipped."""
+    held = tuple(ns for ns in tracker.namespaces if ns in names) if tracker.org == org else ()
+    if not held:
+        return None
+    duplicate = tracker.duplicate
+    if duplicate is not None:
+        duplicate = dataclasses.replace(duplicate, targets=held)
+    return dataclasses.replace(tracker, namespaces=held, duplicate=duplicate)
 
 
 def _live_deadline(requested: int | None) -> tuple[float, Applied | None]:
@@ -283,11 +451,13 @@ def knowledge_input(
     order: Order,
     cursor: str | None = None,
     exclude: Sequence[str] = (),
+    known_as_of: datetime | None = None,
 ) -> KnowledgeSearchInput:
     """The `knowledge.search` input the knowledge section of `input` searches with, over
     `namespace_scope`, in `order`, from `cursor` when given, leaving out the document hit
-    refs `exclude` (`seen_refs`); a parked page reads its document refs under the same
-    filters."""
+    refs `exclude` (`seen_refs`), at the record time `known_as_of` when given, with the
+    knowledge options `input` sends (`PASSTHROUGH`); a parked page reads its document refs
+    under the same filters."""
     from server.knowledge.api.models_knowledge import KnowledgeSearchInput
 
     return KnowledgeSearchInput(
@@ -318,6 +488,8 @@ def knowledge_input(
         collapse_documents=input.collapse_documents,
         prefer=list(input.prefer),
         rewrite=input.rewrite,
+        known_as_of=known_as_of,
+        **{name: getattr(input, name) for name in PASSTHROUGH},
     )
 
 
