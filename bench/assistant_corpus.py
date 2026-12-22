@@ -368,7 +368,7 @@ def run_time_scoped(
 
 def holds_corpus(post: Post, org: str, namespace: str) -> bool:
     """Whether `namespace`'s catalogue holds a document source or repository set card,
-    read as an answer reads it."""
+    read with the card part an answer reads, its items counted and not listed."""
     body = {"org": org, "namespace": namespace, "include_items": False, "fields": ["items"]}
     out = post("/v1/knowledge.catalog", body)
     cards = [*(out.get("sources") or []), *(out.get("repository_sets") or [])]

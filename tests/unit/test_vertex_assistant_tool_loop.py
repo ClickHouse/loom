@@ -125,6 +125,7 @@ async def test_vertex_assistant_replays_parallel_and_sequential_calls(
                     "viewer",
                     [{"role": "user", "content": question}],
                     state,
+                    reader_digest="reader",
                 )
             ]
 

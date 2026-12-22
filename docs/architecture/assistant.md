@@ -629,10 +629,10 @@ queue's Curator tab." The answer reads nothing for them.
 ### Corpus mode
 
 Before it plans, an answer reads its namespace's catalogue: `knowledge.catalog`, posted
-to `/v1/knowledge.catalog` under the answer's token with the `items` part alone and
-`include_items: false` (`server/assistant/app/catalogue.py`), the least that lists a
-repository's document sets beside the sources: items are counted, not listed. The read
-is the host's own: the model is not offered it, and it leaves no receipt and no step. A
+to `/v1/knowledge.catalog` under the answer's token with the `items` part alone
+(`server/assistant/app/catalogue.py`), the least that lists a repository's document
+sets beside the sources and each source's items, which a corpus answer's catalogue
+names ([corpus context](#corpus-context)). The read is the host's own: the model is not offered it, and it leaves no receipt and no step. A
 request names at most 21 namespaces, the first as `namespace` and the rest as
 `namespaces`. The answer runs in corpus mode when the catalogue holds a `source` card or
 a `repository_set` card: a document source registered on the namespace, or a

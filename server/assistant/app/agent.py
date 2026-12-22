@@ -462,7 +462,7 @@ async def _corpus_system(tools: Tools, instructed: str, read: CatalogueRead) -> 
     and the guide are fenced as data under headings that say so, each with a nonce drawn
     from the text it fences alone, so the block stays the same while they do."""
     named = {op: tools.name_of(op) for op in ("search.query", "knowledge.get")}
-    searchable = [c for c in read.cards if c.get("type") in catalogue.SEARCHABLE_CARDS]
+    searchable = [c for c in read.cards if c.get("type") in corpus.CORPUS_CARDS]
     parts = [
         instructed,
         instructions.corpus_block(named),

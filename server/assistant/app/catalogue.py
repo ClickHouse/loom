@@ -1,10 +1,10 @@
 """The catalogue an answer reads before it plans: the cards of the sources, registrations
 and repository document sets its namespaces hold, as `knowledge.catalog` serves them to
 the answer's token. The cards decide whether the answer runs in corpus mode
-(`corpus_of`), and a corpus answer's system block lists the searchable ones
-(`SEARCHABLE_CARDS`) beside the namespace's guide (`guide`). Both reads are the answer's
-own and leave no receipt; a catalogue read that fails leaves the answer outside corpus
-mode, never in a wider one.
+(`corpus_of`), and a corpus answer's system block lists those of a corpus type
+(`corpus.CORPUS_CARDS`) beside the namespace's guide (`guide`). Both reads are the
+answer's own and leave no receipt; a catalogue read that fails leaves the answer outside
+corpus mode, never in a wider one.
 
 Each process keeps what it read for `_CONTEXT_TTL_S`, so answers asked together read the
 catalogue and the guide once and send the same prompt prefix, and an edit of either
@@ -38,9 +38,6 @@ log = logging.getLogger(__name__)
 _FIELDS: Final = ("items",)
 # not a setting: a guard on a malformed reply, larger than any catalogue the op serves
 _MAX_BYTES: Final = 2_000_000
-# The cards a corpus answer lists as sources it can search: a source's and a
-# repository document set's, not a live registration's.
-SEARCHABLE_CARDS: Final = frozenset({"source", "repository_set"})
 # The coverage reason of a reply that left a part of a namespace unread and will again
 # while the namespace stays as it is: a stats read cut at its bound. Every other reason
 # passes (a part whose read failed, reach not verified, document sets not counted yet),
@@ -178,4 +175,4 @@ def corpus_of(catalogue: CatalogueRead) -> bool:
     )
 
 
-__all__ = ["SEARCHABLE_CARDS", "CatalogueRead", "corpus_of", "guide", "read"]
+__all__ = ["CatalogueRead", "corpus_of", "guide", "read"]
