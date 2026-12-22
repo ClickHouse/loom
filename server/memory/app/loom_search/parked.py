@@ -4,16 +4,16 @@
 A cut reply's continuation names a page, `page/<sha>@<offset>`, of one parked list: a
 version 3 blob in `loom.context_blobs` under the request's org, namespace and identity
 (`search_pages.store_page`), bound to the digest of who asked (`principal_of`). A
-knowledge, conversation or tracker ref holds the hit's address alone; a memory ref holds
-the row a `memory.search` page parks (`search_pages.parked_row`), since a chunk hit and a
-hit with no row identity have no key to read again. A catalogue hit a cut leaves out is
-counted with the others and parked as none: the next search names it again.
+knowledge, conversation, tracker or catalogue ref holds the hit's address alone; a memory
+ref holds the row a `memory.search` page parks (`search_pages.parked_row`), since a chunk
+hit and a hit with no row identity have no key to read again.
 
 A page runs no retrieval. Each ref is read again by its key through its own plane's app,
 under the caller's current access and the scope the fresh search would read with: a
 document chunk at its parked version (`knowledge.app.parked_reads`), a memory row under
 `memory.search`'s own page checks (`output.serve_parked_rows`), a conversation turn by its
-ref and a tracker record by its number (`tracker.app.parked_reads`). A ref that fails is
+ref, a tracker record by its number (`tracker.app.parked_reads`) and a catalogue card by
+its key, as the caller is shown it now (`catalog_section.serve_parked`). A ref that fails is
 counted `withheld.changed_since_page`; the others are served in parked order. A section
 whose read raises is listed `unavailable`, or `refused` when the caller may not read it,
 and its refs are not counted. Under a reply budget a page reads its refs in two bounded
@@ -111,10 +111,7 @@ PAGE_VERSION_RECENT: Final = 4
 PAGE_TAG: Final = "search.page"
 # The sections whose hits a cut parks, in the order a `search.query` reply serves them.
 # Live hits are never parked.
-PARKABLE: Final = ("memory", "knowledge", "conversations", "tracker")
-# The sections served after PARKABLE whose hits a cut counts and drops with the others but
-# never parks: a catalogue hit says where to look, and the next search names it again.
-UNPARKED: Final = ("catalog",)
+PARKABLE: Final = ("memory", "knowledge", "conversations", "tracker", "catalog")
 # The call arguments a parked list leaves out: the page itself, and the budget, which each
 # page call sends again.
 _NOT_CONTINUED: Final = frozenset({"page", "reply_chars"})
@@ -146,6 +143,7 @@ FIRST_WINDOW_MIN_REFS: Final = 4
 class ParkedRef(TypedDict, total=False):
     section: str  # one of PARKABLE
     ns: str  # the namespace the caller read the hit in
+    card: list[str]  # catalog: the card's [type, index key, item key]
     uri: str  # knowledge: the source_uri served
     stored: list[str]  # knowledge: [namespace, source_uri] of a mirrored copy's row
     chunk: int
@@ -216,12 +214,12 @@ def note(section: str, key: Hashable, ref: ParkedRef) -> None:
 
 
 def section_ref(section: str, hit: Any) -> Hashable | None:
-    """The key a served hit of `section` is noted under: a document hit's `ref`, a tracker
-    record's namespace, kind and number; None for a hit of any other section, which needs
-    no note."""
+    """The key a served hit of `section` is noted under: a document or catalogue hit's
+    `ref`, a tracker record's namespace, kind and number; None for a hit of any other
+    section, which needs no note."""
     if section == "tracker":
         return _record_key(hit)
-    if section != "knowledge":
+    if section not in ("knowledge", "catalog"):
         return None
     ref = _field(hit, "ref")
     return ref if isinstance(ref, str) and ref else None
@@ -290,14 +288,21 @@ def chunk_ref(
     return ref
 
 
+def catalog_ref(namespace: str, card_type: str, card_key: str, item_key: str) -> ParkedRef:
+    """The ref of a catalogue hit of the card `card_key` of `namespace`, an item's line
+    with its `item_key`. How it matched is taken from the hit as served when it is
+    parked."""
+    return ParkedRef(section="catalog", ns=namespace, card=[card_type, card_key, item_key])
+
+
 # ------------------------------------------------------------------------------ parking
 
 
 def _served_items(op: str, result: Any) -> list[tuple[str, Any]]:
     """The items of `result` as the reply serves them, each with its section: a memory hit
-    as its search model, any other as the handler answered it, a catalogue hit last, as
-    the reply shape's paths count it. No items of an answer that is no output model, such
-    as a stored answer replayed, which parks nothing."""
+    as its search model, any other as the handler answered it, in the order the reply
+    shape's paths count them. No items of an answer that is no output model, such as a
+    stored answer replayed, which parks nothing."""
     if op == "knowledge.search":
         if not isinstance(result, KnowledgeSearchOutput):
             return []
@@ -309,16 +314,15 @@ def _served_items(op: str, result: Any) -> list[tuple[str, Any]]:
     out: list[tuple[str, Any]] = [
         ("memory", models[i] if i < len(models) else None) for i in range(len(rows))
     ]
-    for section in (*PARKABLE[1:], *UNPARKED):
+    for section in PARKABLE[1:]:
         value = getattr(result, section, None) or {}
         out += [(section, hit) for hit in value.get("results") or []]
     return out
 
 
 def _ref_of(section: str, hit: Any, input: BaseModel, book: RefBook | None) -> ParkedRef | None:
-    """The ref a dropped hit parks as; None for one that cannot be read again by key, and
-    for a hit of a section no cut parks (UNPARKED)."""
-    if hit is None or section in UNPARKED:
+    """The ref a dropped hit parks as; None for one that cannot be read again by key."""
+    if hit is None:
         return None
     if section == "memory":
         return ParkedRef(section="memory", row=search_pages.parked_row(hit))
@@ -341,6 +345,8 @@ def _ref_of(section: str, hit: Any, input: BaseModel, book: RefBook | None) -> P
         ref.update(_shown(hit))
         if alternates := _parked_alternates(hit, book):
             ref["alternates"] = alternates
+    elif section == "catalog":
+        ref["matched_by"] = [str(m) for m in _field(hit, "matched_by") or ()]
     return ref
 
 
@@ -730,6 +736,8 @@ async def _serve_section(
     assert isinstance(asked, SearchInput)
     if section == "memory":
         hits, missed = await _serve_memory(asked, blob, refs)
+    elif section == "catalog":
+        hits, missed = await _serve_catalog(_knowledge_input(asked, blob), refs)
     elif request_scope().narrowed:
         # As the fresh search: a read scoped below the namespace gets neither.
         hits, missed = [], len(refs)
@@ -738,6 +746,20 @@ async def _serve_section(
     else:
         hits, missed = await tracker_reads.serve_parked_records(refs)
     return hits, missed, []
+
+
+async def _serve_catalog(
+    asked: KnowledgeSearchInput, refs: list[tuple[int, ParkedRef]]
+) -> tuple[list[tuple[int, Any]], int]:
+    """Each parked card read again as the caller is shown it now, in the namespaces the
+    fresh search read (`catalog_section.scope`): the knowledge scope of `asked`, under its
+    `sources` and `kinds`, which narrow the namespaces before their limit applies. As on a
+    continued listing, a source gone since selects nothing instead of being refused."""
+    from server.knowledge.app import catalog_section
+    from server.knowledge.app.knowledge_search import resolve_scope
+
+    read = await resolve_scope(asked, refuse=False)
+    return await catalog_section.serve_parked(asked.org, frozenset(read.namespaces), refs)
 
 
 def _knowledge_input(asked: Asked, blob: Mapping[str, Any]) -> KnowledgeSearchInput:
@@ -885,6 +907,8 @@ def _page_sections(input: SearchInput, answer: PageAnswer) -> dict[str, Any]:
         "profile": {},
         "conversations": {"results": answer.hits("conversations")},
     }
+    if catalog := answer.hits("catalog"):
+        sections["catalog"] = {"results": catalog}
     if tracker := answer.hits("tracker"):
         # A duplicate check's records keep its verdict, over the trackers they come from.
         sections["tracker"] = (
@@ -1091,6 +1115,7 @@ __all__ = [
     "PageAnswer",
     "ParkedRef",
     "RefBook",
+    "catalog_ref",
     "chunk_ref",
     "continue_listing",
     "continued",

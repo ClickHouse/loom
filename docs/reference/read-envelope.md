@@ -509,8 +509,8 @@ record's number in its tracker namespace and org. A record of a duplicate check 
 with the check's reading of it (its relation, confidence, reasons, linked fixes by number
 and release), which a page cannot compute again. A memory hit is parked as a
 `memory.search` page parks it: the row with its identity, its version and its text. A
-catalogue hit the cut leaves out is counted in `dropped` and not parked: it says where to
-look, and the next search names it again. An answer at another time (`as_of` or
+catalogue hit is parked by its card (its namespace, card type, index key and item key)
+with how it matched, and holds no text. An answer at another time (`as_of` or
 `known_as_of`) parks nothing, since a page reads today's rows: its cut names no `next`. The list is kept for
 `search_page_ttl_s` (1,800 seconds by default), under the caller's org, namespace and
 identity, which the erasure of a namespace or a user covers as it covers a `memory.search`
@@ -525,6 +525,8 @@ access at that time and the filters of the first call:
 - a mirrored copy only while its access list admits the caller.
 - a memory row under the checks of a `memory.search` page.
 - a tracker record while the caller reads its tracker namespace.
+- a catalogue card as the caller is shown it then, in the namespaces the fresh search
+  would read under the first call's `sources` and `kinds`.
 
 A document chunk's write time met the first call's `since_seconds` when it was served, so
 the page does not count that window back again. A hit that changed since, was removed or
@@ -534,7 +536,7 @@ answer, in the shape it served them in: a document hit with its `matched_by`, it
 `ranked_by`, its `siblings_folded`, its `glossary_name`, the span `narrow_spans`
 narrowed it to and the `alternates` the caller still reads, each read again as the hit
 is, one that fails left out uncounted; a conversation turn with its `msg_id` and an
-excerpt centred on the first call's words. A duplicate check's records are served with the check's reading of each and
+excerpt centred on the first call's words; a catalogue card with its `matched_by`. A duplicate check's records are served with the check's reading of each and
 their linked fixes' titles as read now, under its verdict, or under `related` when none of
 the records on the page is a duplicate. A page that serves none of its hits counts them
 so and carries no `abstain_code`.

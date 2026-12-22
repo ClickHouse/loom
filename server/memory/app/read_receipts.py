@@ -56,6 +56,7 @@ from server.core.read_envelope import Coverage, current_budget
 from server.memory.app import read_batch, recall_credit
 from server.memory.app.served_reads import reader, stack_keys
 from server.memory.domain.read_receipts import (
+    CATALOG_CARD,
     CODE_CATCH_UP,
     DOCUMENT,
     LIST_ENTRY,
@@ -67,6 +68,7 @@ from server.memory.domain.read_receipts import (
     Notes,
     ReceiptedDocument,
     add_note,
+    card_receipt_key,
     every_noted,
     live_receipt_items,
     receipts,
@@ -383,6 +385,17 @@ def note_skill(namespace: str, name: str, *, revision: int, sha256: str) -> None
         add_note(notes, SKILL, namespace, name, noted)
 
 
+@_never_fails
+def note_card(namespace: str, card_type: str, name: str) -> None:
+    """Note a catalogue card the running op reads from its start, at its `catalog://`
+    address, for a request that reads as its token's subject alone (`_as_subject_alone`):
+    the usage prior counts the receipt as that subject's own read, so a read another party
+    makes under the subject leaves none."""
+    notes = _open_notes()
+    if notes is not None and namespace and name and _as_subject_alone():
+        add_note(notes, CATALOG_CARD, namespace, card_receipt_key(card_type, name), Noted())
+
+
 # ------------------------------------------------------------------------ the wrapper
 
 
@@ -554,6 +567,48 @@ async def recorded(
     if not settings.read_receipts_enabled or not items:
         return set()
     return await store.request_items(org, namespace, request_id, _caller_subject(), items)
+
+
+def _as_subject_alone() -> bool:
+    """Whether the request reads as its token's subject alone: no party acts for another
+    (a delegated token's creator, a bearer acting on the subject's behalf, an end user's
+    agent), and it reads as no end user (none its token pins and none other than the
+    subject it names to the transport, which `_read_as` files a receipt under), under no
+    read scope and for no person a trusted caller named."""
+    from server.auth import unmapped_person
+    from server.auth.context import current_auth
+    from server.observability.genai import admitted_identity
+
+    auth = current_auth()
+    acting = auth is not None and (
+        auth.creator
+        or auth.impersonated_by
+        or auth.agent_principal
+        or auth.read_user_id
+        or auth.read_scope
+    )
+    # The transports record a request that names no user as the token's subject.
+    named_user = named(admitted_identity().get("user_id"))
+    return not acting and named_user in (None, _caller_subject()) and not unmapped_person.person()
+
+
+def card_reads_readable() -> bool:
+    """Whether this request may read the caller's card reads (`card_reads`): read receipts
+    are on and it reads as its token's subject alone, as each counted read was made."""
+    return settings.read_receipts_enabled and _as_subject_alone()
+
+
+async def card_reads(
+    org: str, cards: Sequence[tuple[str, str]], *, days: int
+) -> dict[tuple[str, str], int]:
+    """How often the caller read each of `cards`, `(namespace, receipt key)`, from its
+    start in `org` in the last `days` days: its receipts of kind `catalog_card` under its
+    own token subject, filed for no end user, person, audience or bot. When
+    `card_reads_readable` is false nothing is read and every count is 0 ({}). A failed
+    read raises."""
+    if not cards or not card_reads_readable():
+        return {}
+    return await store.card_reads(org, cards, kind=CATALOG_CARD, actor=_caller_subject(), days=days)
 
 
 # ------------------------------------------------------------- catch-up positions

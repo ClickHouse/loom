@@ -109,14 +109,15 @@ error, writes none.
 | `code_catch_up` | the scope read                                                                            | the position                                                  | `code.catch_up` with `remember` ([cursors](#catch-up-cursors)) |
 | `list_entry`    | a listed document's source URI (a source's copy: its address in the mirror), a memory key | the revision or version the entry carries, 0 when it has none | each entry of `knowledge.list` and `memory.list`               |
 | `source_copy`   | the copy's address in the mirror that stores it                                           | its revision                                                  | a source's copy `knowledge.get` serves                         |
+| `catalog_card`  | `<card type>:<card name>`                                                                 | 0                                                             | a catalogue card `knowledge.get` reads from its start          |
 | `live_op`       | the operation id, empty for a source's own search                                         | 0                                                             | each live leg an answer served from                            |
 | `live_item`     | the hit's locator (`<namespace>/<source>/<id>`)                                           | 0                                                             | each hit a live leg served                                     |
 
-A list read's entry, a source's copy and a live leg are receipts of their own kinds.
-`run.reliance` lists the recalled memory rows, documents and skills and the kept
-catch-up positions (`RECALLED_KINDS` in `server/tasks/store/runs.py`), and a copy rule's
-`served_to` counts memory rows, so a run that listed a namespace's keys is not served
-each of them ([reading the table](#reading-the-table)). A `list_entry` and a
+A list read's entry, a source's copy, a catalogue card read and a live leg are receipts of
+their own kinds. `run.reliance` lists the recalled memory rows, documents and skills and
+the kept catch-up positions (`RECALLED_KINDS` in `server/tasks/store/runs.py`), and a copy
+rule's `served_to` counts memory rows, so a run that listed a namespace's keys is not
+served each of them ([reading the table](#reading-the-table)). A `list_entry` and a
 `source_copy` row carry the source's id (`source_id`) for a source's copy, empty for a
 namespace's own document or a memory row.
 
@@ -382,24 +383,24 @@ those filters. Neither table carries a projection: their erasure deletes are lig
 which a projection would refuse. Parts written before the indexes existed are not
 indexed; they are read whole until retention drops them.
 
-| Column                              | Meaning                                                                                                                                                                                                                                                                                                      |
-| ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `ts`                                | When the receipt was built, to the second.                                                                                                                                                                                                                                                                   |
-| `org`, `namespace`                  | The namespace that holds the item.                                                                                                                                                                                                                                                                           |
-| `kind`, `item_key`                  | `memory` and the memory key, `document` and the source URI, `skill` and the skill's name, `code_catch_up` and a catch-up scope ([catch-up cursors](#catch-up-cursors)), or a list entry, a source's copy or a live leg or hit ([kinds](#kinds)).                                                             |
-| `version`                           | Memory: the version of the stored row the read held. Document: its revision, `revision` in `loom.documents`, not that table's `version`. Skill: the revision served. Catch-up: the position. List entry: the revision or version listed. Source's copy: its revision. A live leg or hit: 0. 0: not recorded. |
-| `content_sha256`                    | Memory: the stored content hash. Skill: the content hash of the revision's files. Empty: not recorded.                                                                                                                                                                                                       |
-| `doc_version`, `chunk_idx`          | Document: the version of the stored document the read held, which its chunks carry as `doc_version` in `loom.chunks` (0: not recorded), and the chunk; `-1` is the whole.                                                                                                                                    |
-| `operation`, `request_id`, `run_id` | The op the caller invoked, its request, and the run the request is filed under (`-`: none).                                                                                                                                                                                                                  |
-| `actor`, `token_id`                 | The token's subject and id.                                                                                                                                                                                                                                                                                  |
-| `agent`, `user_id`, `session_id`    | The identity the read ran as: the input's, else the token's read scope, else the request's.                                                                                                                                                                                                                  |
-| `as_of_ns`                          | The record time the read answered for, in epoch nanoseconds, when the request carried a time field (`known_as_of`, `as_of`, `version` or `revision`). 0: a read of the current state.                                                                                                                        |
-| `consumer`                          | The client the request named ([the consumer](#the-consumer)). Empty: it named none.                                                                                                                                                                                                                          |
-| `receipt_id`                        | The row's id: a random UUID, or for a row an older build wrote, a hash of its identity columns, which reads the same each time.                                                                                                                                                                              |
-| `bot`, `person`, `audience`         | The service account a read ran as, the person it was made for, and who its answer was for (`user:<id>` entries). This build writes `person` only for [an unmapped person](#an-unmapped-person) (`unmapped:<id>`) and leaves `bot` and `audience` empty; erasure matches all three. Empty: none.              |
-| `source_id`, `leg`                  | The source an item came from (a source's copy, a live leg's registration; empty for a namespace's own item), and where it was read: `indexed` (Loom's stored copy) or `live` (the source itself, at read time; a cached or shared answer can be up to the leg's serve bound old: [live legs](#live-legs)).   |
-| `credential_mode`, `op_digest`      | For a live leg or hit: the credential the leg used, and a digest of its operation and parameters, which keeps apart two calls of one operation by one request. Empty: an indexed read.                                                                                                                       |
-| `rows`, `bytes`                     | What a live leg returned (on its `live_op` row). 0: any other row.                                                                                                                                                                                                                                           |
+| Column                              | Meaning                                                                                                                                                                                                                                                                                                                          |
+| ----------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ts`                                | When the receipt was built, to the second.                                                                                                                                                                                                                                                                                       |
+| `org`, `namespace`                  | The namespace that holds the item.                                                                                                                                                                                                                                                                                               |
+| `kind`, `item_key`                  | `memory` and the memory key, `document` and the source URI, `skill` and the skill's name, `code_catch_up` and a catch-up scope ([catch-up cursors](#catch-up-cursors)), or a list entry, a source's copy, a catalogue card (`<card type>:<card name>`) or a live leg or hit ([kinds](#kinds)).                                   |
+| `version`                           | Memory: the version of the stored row the read held. Document: its revision, `revision` in `loom.documents`, not that table's `version`. Skill: the revision served. Catch-up: the position. List entry: the revision or version listed. Source's copy: its revision. A catalogue card or a live leg or hit: 0. 0: not recorded. |
+| `content_sha256`                    | Memory: the stored content hash. Skill: the content hash of the revision's files. Empty: not recorded.                                                                                                                                                                                                                           |
+| `doc_version`, `chunk_idx`          | Document: the version of the stored document the read held, which its chunks carry as `doc_version` in `loom.chunks` (0: not recorded), and the chunk; `-1` is the whole.                                                                                                                                                        |
+| `operation`, `request_id`, `run_id` | The op the caller invoked, its request, and the run the request is filed under (`-`: none).                                                                                                                                                                                                                                      |
+| `actor`, `token_id`                 | The token's subject and id.                                                                                                                                                                                                                                                                                                      |
+| `agent`, `user_id`, `session_id`    | The identity the read ran as: the input's, else the token's read scope, else the request's.                                                                                                                                                                                                                                      |
+| `as_of_ns`                          | The record time the read answered for, in epoch nanoseconds, when the request carried a time field (`known_as_of`, `as_of`, `version` or `revision`). 0: a read of the current state.                                                                                                                                            |
+| `consumer`                          | The client the request named ([the consumer](#the-consumer)). Empty: it named none.                                                                                                                                                                                                                                              |
+| `receipt_id`                        | The row's id: a random UUID, or for a row an older build wrote, a hash of its identity columns, which reads the same each time.                                                                                                                                                                                                  |
+| `bot`, `person`, `audience`         | The service account a read ran as, the person it was made for, and who its answer was for (`user:<id>` entries). This build writes `person` only for [an unmapped person](#an-unmapped-person) (`unmapped:<id>`) and leaves `bot` and `audience` empty; erasure matches all three. Empty: none.                                  |
+| `source_id`, `leg`                  | The source an item came from (a source's copy, a live leg's registration; empty for a namespace's own item), and where it was read: `indexed` (Loom's stored copy) or `live` (the source itself, at read time; a cached or shared answer can be up to the leg's serve bound old: [live legs](#live-legs)).                       |
+| `credential_mode`, `op_digest`      | For a live leg or hit: the credential the leg used, and a digest of its operation and parameters, which keeps apart two calls of one operation by one request. Empty: an indexed read.                                                                                                                                           |
+| `rows`, `bytes`                     | What a live leg returned (on its `live_op` row). 0: any other row.                                                                                                                                                                                                                                                               |
 
 The reader comes from the request: `actor` and `token_id` from the token, `agent` as the
 served-reads log names it (`reader` in `server/memory/app/served_reads.py`). A read that
@@ -658,6 +659,23 @@ report states by serving the mark as a hint:
 - With authentication off every caller has the empty subject, so a receipt any caller
   left under the request id marks the hit.
 - With `read_receipts_enabled` off the statement does not run and nothing is marked.
+
+The `catalog` section of `search.query` reads the table for its usage prior
+([catalogue cards](../features/unified-search.md#catalogue-cards)) when
+`search_catalog_usage_prior_weight` is above 0 (`card_reads` in both modules). One
+statement counts the caller's `catalog_card` receipts of the last 30 days in the org it
+searches, for at most 20 `(namespace, item_key)` pairs: the cards the section ranked and
+showed the caller, never a card it cannot read. It matches `actor`, the token's subject,
+and counts only a receipt filed for no end user (`user_id` `-`) that names no `person`,
+`audience` or `bot`, so a read a trusted caller made for a person it named is not counted.
+A card read leaves its receipt, and the statement runs, only for a request that reads as
+that subject alone: a delegated call, one that reads as an end user (its token pins one, or
+it names one other than the subject) or under a read scope, and one that names a person
+leave no `catalog_card` receipt and read no prior, since the receipt names the subject
+whoever acts under it.
+Each pair with the window is a range of the sort key. A card read while the request read
+a mirror is in the private store, which the statement does not read, and with
+`read_receipts_enabled` off the statement does not run.
 
 Which runs were served a revision, by its hash:
 

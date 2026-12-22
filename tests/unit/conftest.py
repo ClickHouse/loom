@@ -2402,6 +2402,56 @@ def _pass_context_left_as_found() -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
+def _budget_shape_left_as_found() -> Iterator[None]:
+    """Start every test with no budget shape noted, put back what was there, and fail a
+    test that leaves one noted.
+
+    A handler notes its request's shape in the context it runs in (`note_budget_shape`),
+    and `decision_trust.row_trust` notes it when called, not when awaited. A sync test
+    that calls such a function outside a coroutine notes the main thread's shape, which
+    every later test inherits: a later test that checks the shape its call noted reads
+    the leaked one. Async tests run in a copy of the context, so this sees only what
+    sync code left.
+    """
+    from server.observability.budget_shape import budget_shape_var
+
+    token = budget_shape_var.set("")
+    yield
+    left = budget_shape_var.get()
+    budget_shape_var.reset(token)
+    if left:
+        pytest.fail(
+            f"test left the budget shape {left!r} noted: make the call that notes it "
+            "inside a coroutine, as a handler does"
+        )
+
+
+@pytest.fixture(autouse=True)
+def _postgres_wiring_left_as_found() -> Iterator[None]:
+    """Put back the registered security mirrors and ClickHouse statement guards after
+    every test.
+
+    `server.wiring.wire` registers both in Postgres mode only, and every in-process CLI
+    command runs it (`server.cli.dispatch.run_parsed`), as does the first import of
+    `server.main`. A test that runs one under a patched `pg.enabled` would leave the
+    session's ClickHouse-mode wiring in Postgres mode: every later test's publication
+    lanes would start mirror senders that open a Postgres pool with no DSN, and the
+    mirrors' statement guard would make a read of `loom.namespaces` or `loom.code_repos`
+    wait on its barrier, which reads the owed deliveries from Postgres, and refuse a
+    write to either with `MirrorWriteRefused`. Wiring is product behaviour, not the
+    test's own change, so it is put back here rather than failing the test that ran it.
+    """
+    from server.core import ch, pg_mirrors
+
+    mirrors, guards = pg_mirrors._mirrors, ch._STATEMENT_GUARDS
+    mirrors_before, guards_before = dict(mirrors), list(guards)
+    yield
+    mirrors.clear()
+    mirrors.update(mirrors_before)
+    guards[:] = guards_before
+
+
+@pytest.fixture(autouse=True)
 def _trace_tasks_left_as_found() -> Iterator[None]:
     """Drain `code_common._TRACE_TASKS` after every test.
 

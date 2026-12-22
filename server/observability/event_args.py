@@ -1071,6 +1071,13 @@ def _folded_column(op_name: str, result: dict[str, Any]) -> dict[str, str]:
     return {RESULT_PREFIX + "dedupe_collapsed": str(folded)} if folded else {}
 
 
+def _catalog_column(result: dict[str, Any]) -> dict[str, str]:
+    """`out_catalog_hits`: how many catalogue card hits a `search.query` answer served;
+    nothing for an answer without a catalogue section."""
+    hits = _at(result, "catalog.results")
+    return {RESULT_PREFIX + "catalog_hits": str(len(hits))} if isinstance(hits, list) else {}
+
+
 def _joined_within(entries: list[str], limit: int) -> str:
     """`entries` joined by `,`, as many as fit in `limit` characters with `,+N` counting
     the rest."""
@@ -1196,6 +1203,8 @@ def project_result(result: Any, *, op_name: str = "", names: bool = True) -> dic
             out.update(_rerank_columns(result))
         if op_name in _FOLDING_OPS:
             out.update(_folded_column(op_name, result))
+        if op_name == "search.query":
+            out.update(_catalog_column(result))
         if op_name == "context.pack":
             out.update(_pack_size_columns(result))
         if op_name == "insights.query":

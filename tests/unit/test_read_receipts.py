@@ -13,6 +13,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -22,6 +23,7 @@ from server.core.read_envelope import ReplyBudget, bind_budget
 from server.memory.app import after_write, read_batch, served_reads
 from server.memory.app import read_receipts as rr
 from server.memory.domain.read_receipts import (
+    CATALOG_CARD,
     DOCUMENT,
     LIST_ENTRY,
     MEMORY,
@@ -2849,6 +2851,334 @@ def test_the_match_and_the_receipt_name_one_subject(monkeypatch: pytest.MonkeyPa
     monkeypatch.setattr(settings, "read_receipts_enabled", False)
     assert asyncio.run(rr.recorded("o", "n", "req-1", items)) == set()
     assert len(asked) == 2
+
+
+# ------------------------------------------------------------------- catalogue card reads
+
+
+def _card_get(name: str, namespace: str = "n", **over: Any) -> Any:
+    """A receipted `knowledge.get` of the card `name` of `namespace`, of which the reader
+    is shown `chat` alone, not yet awaited: the address of any other is read as a
+    document's, and no document is stored there."""
+    from server.knowledge.api.models_knowledge import KnowledgeGetInput
+    from server.knowledge.app.read_receipts import receipted_knowledge_get
+    from server.knowledge.domain.catalog_card import card_uri
+
+    uri = card_uri(namespace, name)
+    return receipted_knowledge_get(
+        KnowledgeGetInput(org="o", namespace=namespace, source_uri=uri, **over)
+    )
+
+
+def _get_card(name: str, namespace: str = "n", **over: Any) -> None:
+    """`_card_get`, run with its receipts written."""
+
+    async def _go() -> None:
+        await _card_get(name, namespace, **over)
+        await after_write.drain()
+
+    asyncio.run(_go())
+
+
+@pytest.fixture
+def chat_card(monkeypatch: pytest.MonkeyPatch) -> None:
+    from server.knowledge.api.models_catalog import CatalogCard
+    from server.knowledge.app import catalog, source_access
+    from server.knowledge.store import documents
+
+    async def full_card(org: str, namespace: str, card: str) -> CatalogCard | None:
+        if card != "chat":
+            return None
+        return CatalogCard(
+            name="chat",
+            namespace=namespace,
+            kind="slack",
+            engine="native",
+            owner="namespace",
+            state="current",
+        )
+
+    monkeypatch.setattr(catalog, "full_card", full_card)
+    monkeypatch.setattr(
+        source_access, "prepare", AsyncMock(return_value=SimpleNamespace(marked=False))
+    )
+    monkeypatch.setattr(documents, "get_one", AsyncMock(return_value=None))
+
+
+@pytest.mark.usefixtures("chat_card")
+def test_a_card_knowledge_get_serves_leaves_a_receipt_and_one_it_does_not_none(
+    written: list[list[dict[str, Any]]],
+) -> None:
+    """Fails when a card served at its address leaves no `catalog_card` receipt under the
+    card it is, or when a card the reader is not shown, whose address is read as a
+    document's, leaves one."""
+    for name in ("chat", "absent"):
+        _get_card(name)
+    assert _receipts(written) == [_receipt(CATALOG_CARD, "n", "source:chat", 0)]
+
+
+@pytest.mark.usefixtures("chat_card")
+def test_only_a_read_from_a_cards_start_leaves_a_receipt(
+    written: list[list[dict[str, Any]]],
+) -> None:
+    """Fails when a later page of a card's read, or a span that starts further in, leaves
+    a receipt: each read of a card counts once, from its start."""
+    from server.knowledge.api.models_knowledge import CharRange, LineRange
+
+    later_page: dict[str, Any] = {"reply_offset": 40, "reply_set": "0" * 32}
+    _get_card("chat", chars=CharRange(start=0), **later_page)
+    _get_card("chat", **later_page)
+    _get_card("chat", chars=CharRange(start=5))
+    _get_card("chat", lines=LineRange(start=2, end=3))
+    assert _receipts(written) == []
+    _get_card("chat", chars=CharRange(start=0, end=10))
+    _get_card("chat", lines=LineRange(start=1, end=2))
+    assert _receipts(written) == [_receipt(CATALOG_CARD, "n", "source:chat", 0)] * 2
+
+
+@pytest.mark.usefixtures("chat_card")
+def test_a_card_read_of_a_mirror_leaves_its_receipt_in_the_private_store(
+    written: list[list[dict[str, Any]]],
+    private_written: list[list[dict[str, Any]]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a card read in a mirror's reserved namespace, or by a request that read a
+    mirror, leaves its receipt in the ordinary table, the one the usage prior counts."""
+    from server.knowledge.app import catalog
+
+    _get_card("chat", MIRROR)
+    full_card = catalog.full_card
+
+    async def mirrored(org: str, namespace: str, card: str) -> Any:
+        assert request_work.mark_mirrored()
+        return await full_card(org, namespace, card)
+
+    monkeypatch.setattr(catalog, "full_card", mirrored)
+
+    async def _go() -> None:
+        with request_work.bind(request_work.begin()):
+            await _card_get("chat")
+        await after_write.drain()
+
+    asyncio.run(_go())
+    assert written == []
+    assert _receipts(private_written) == [
+        _receipt(CATALOG_CARD, MIRROR, "source:chat", 0),
+        _receipt(CATALOG_CARD, "n", "source:chat", 0),
+    ]
+
+
+def _auth(**over: Any) -> Any:
+    from server.auth.jwt import AuthInfo
+
+    fields: dict[str, Any] = {
+        "subject": "alice",
+        "org": "o",
+        "namespaces": ("n",),
+        "roles": ("viewer",),
+        "session_id": "sid",
+        "is_service_account": False,
+    }
+    return AuthInfo(**(fields | over))
+
+
+@pytest.fixture
+def card_reads(monkeypatch: pytest.MonkeyPatch) -> list[tuple[Any, ...]]:
+    """Receipts on, a token of `alice` asking as itself, and the store's reads recorded."""
+    from server.auth import context as auth_context
+
+    asked: list[tuple[Any, ...]] = []
+
+    async def reads(org: str, cards: Any, **kw: Any) -> dict[Any, int]:
+        asked.append((org, list(cards), kw))
+        return {("n", "source:chat"): 2}
+
+    monkeypatch.setattr(store, "card_reads", reads)
+    monkeypatch.setattr(settings, "read_receipts_enabled", True)
+    monkeypatch.setattr(auth_context, "current_auth", lambda: _auth())
+    return asked
+
+
+def test_the_card_reads_are_the_subjects_own_receipts_of_cards(
+    card_reads: list[tuple[Any, ...]],
+) -> None:
+    cards = [("n", "source:chat"), ("n", "source:mail")]
+    assert rr.card_reads_readable()
+    assert asyncio.run(rr.card_reads("o", cards, days=30)) == {("n", "source:chat"): 2}
+    assert card_reads == [("o", cards, {"kind": CATALOG_CARD, "actor": "alice", "days": 30})]
+
+
+# The token claims of a request another party makes for the subject, or one that reads as
+# an end user.
+_ACTING = [
+    {"creator": "root"},
+    {"impersonated_by": "operator"},
+    {"agent_principal": "agent:planner"},
+    {"read_user_id": "u1"},
+    {"read_scope": "own_user"},
+]
+
+
+@pytest.mark.parametrize("acting", _ACTING)
+def test_a_request_that_asks_for_another_cannot_read_card_reads(
+    card_reads: list[tuple[Any, ...]], monkeypatch: pytest.MonkeyPatch, acting: dict[str, str]
+) -> None:
+    """Fails when a request another party makes for the subject, or one that reads as an
+    end user, may read the subject's receipts: they can be another person's reads."""
+    from server.auth import context as auth_context
+
+    monkeypatch.setattr(auth_context, "current_auth", lambda: _auth(**acting))
+    assert not rr.card_reads_readable()
+    assert asyncio.run(rr.card_reads("o", [("n", "source:chat")], days=30)) == {}
+    assert card_reads == []
+
+
+def test_card_reads_cannot_be_read_for_a_named_person_or_with_receipts_off(
+    card_reads: list[tuple[Any, ...]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.auth import unmapped_person
+
+    monkeypatch.setattr(unmapped_person, "person", lambda: "unmapped:U0ACME42")
+    assert not rr.card_reads_readable()
+    monkeypatch.setattr(unmapped_person, "person", lambda: None)
+    assert rr.card_reads_readable()
+    monkeypatch.setattr(settings, "read_receipts_enabled", False)
+    assert not rr.card_reads_readable()
+    assert asyncio.run(rr.card_reads("o", [("n", "source:chat")], days=30)) == {}
+    assert card_reads == []
+
+
+@pytest.mark.parametrize("acting", _ACTING)
+@pytest.mark.usefixtures("chat_card")
+def test_a_card_read_another_party_makes_under_the_subject_leaves_no_receipt(
+    written: list[list[dict[str, Any]]], monkeypatch: pytest.MonkeyPatch, acting: dict[str, str]
+) -> None:
+    """Fails when a card read by a request another party makes for the subject, or by one
+    that reads as an end user, leaves a `catalog_card` receipt: it names the subject, whose
+    usage prior would count it."""
+    from server.auth import context as auth_context
+
+    monkeypatch.setattr(auth_context, "current_auth", lambda: _auth(**acting))
+    _get_card("chat")
+    assert written == []
+
+
+@pytest.mark.usefixtures("chat_card")
+def test_a_card_read_as_the_subject_alone_leaves_a_receipt_and_one_for_a_named_person_none(
+    written: list[list[dict[str, Any]]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.auth import context as auth_context
+    from server.auth import unmapped_person
+
+    monkeypatch.setattr(auth_context, "current_auth", lambda: _auth())
+    monkeypatch.setattr(unmapped_person, "person", lambda: "unmapped:U0ACME42")
+    _get_card("chat")
+    assert written == []
+    monkeypatch.setattr(unmapped_person, "person", lambda: None)
+    _get_card("chat")
+    [[row]] = written
+    assert (row["kind"], row["item_key"], row["actor"]) == (CATALOG_CARD, "source:chat", "alice")
+
+
+@pytest.mark.usefixtures("chat_card")
+def test_a_request_that_names_an_end_user_reads_no_card_reads_and_leaves_no_card_receipt(
+    card_reads: list[tuple[Any, ...]],
+    written: list[list[dict[str, Any]]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a request that names an end user to the transport, on an op whose input
+    declares none, reads the subject's card reads or leaves a `catalog_card` receipt: it
+    reads as that user, under whom the receipt would be filed. Naming the subject itself
+    is reading as the subject alone."""
+    from server.observability import genai
+
+    monkeypatch.setattr(genai, "admitted_identity", lambda: {"user_id": "carol"})
+    assert not rr.card_reads_readable()
+    assert asyncio.run(rr.card_reads("o", [("n", "source:chat")], days=30)) == {}
+    _get_card("chat")
+    assert card_reads == [] and written == []
+    monkeypatch.setattr(genai, "admitted_identity", lambda: {"user_id": "alice"})
+    assert rr.card_reads_readable()
+    _get_card("chat")
+    [[row]] = written
+    assert (row["kind"], row["actor"], row["user_id"]) == (CATALOG_CARD, "alice", "-")
+
+
+def test_the_card_reads_statement_is_scoped_to_the_cards_and_the_window() -> None:
+    """The statement reads the asked cards' receipts of one kind, actor and window, filed
+    for no end user, a prefix of the sort key each, one row per card at most; none is sent
+    for no card."""
+    ch = _Statements()
+    cards = [("n", "source:chat"), ("m", "source:chat"), ("n", "source:chat")]
+    asyncio.run(store.card_reads("o", cards, kind=CATALOG_CARD, actor="alice", days=30, ch=ch))
+    [(sql, params)] = ch.sent
+    for predicate in (
+        "FROM loom.read_receipts WHERE",
+        "org = {org:String} AND kind = {kind:String}",
+        "(namespace, item_key) IN {cards:Array(Tuple(String, String))}",
+        "actor = {actor:String} AND user_id = {no_user:String}",
+        "person = '' AND empty(audience) AND bot = ''",
+        "ts >= now() - toIntervalDay({days:UInt16})",
+        "GROUP BY namespace, item_key LIMIT {n:UInt32}",
+    ):
+        assert predicate in sql, predicate
+    assert params == {
+        "org": "o",
+        "kind": CATALOG_CARD,
+        "cards": [("n", "source:chat"), ("m", "source:chat")],
+        "actor": "alice",
+        "no_user": "-",
+        "days": 30,
+        "n": 2,
+    }
+    empty = store.card_reads("o", [], kind=CATALOG_CARD, actor="alice", days=30, ch=ch)
+    assert asyncio.run(empty) == {}
+    assert len(ch.sent) == 1
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_the_card_reads_count_only_the_callers_receipts_of_the_window() -> None:
+    """Run against the table: a card's reads are the receipts of the kind, org,
+    namespace and actor asked for, from the window, filed for no end user and made for no
+    person, audience or bot; a card with none is left out."""
+
+    def receipt(key: str, **other: Any) -> str:
+        row = {
+            "ts": "now() - INTERVAL 1 DAY",
+            "org": "'o'",
+            "namespace": "'n'",
+            "kind": f"'{CATALOG_CARD}'",
+            "item_key": f"'{key}'",
+            "operation": "'knowledge.get'",
+            "actor": "'alice'",
+            **other,
+        }
+        return (
+            f"INSERT INTO loom.read_receipts ({', '.join(row)}) VALUES ({', '.join(row.values())})"
+        )
+
+    ch = LocalCH(
+        ddl("read_receipts"),
+        receipt("source:chat"),
+        receipt("source:chat", request_id="'req-2'"),  # a second read
+        receipt("source:mail"),
+        receipt("source:mail", actor="'bob'"),
+        receipt("source:mail", org="'o2'"),
+        receipt("source:mail", namespace="'n2'"),
+        receipt("source:mail", kind=f"'{DOCUMENT}'"),
+        receipt("source:mail", ts="now() - INTERVAL 31 DAY"),
+        # Reads the actor made for another party: an end user, a person it named, an
+        # audience, a bot.
+        receipt("source:mail", user_id="'u-1'"),
+        receipt("source:mail", person="'unmapped:U0ACME42'"),
+        receipt("source:mail", audience="['group:acme']"),
+        receipt("source:mail", bot="'bot:helper'"),
+    )
+    cards = [("n", "source:chat"), ("n", "source:mail"), ("n", "source:none")]
+    found = asyncio.run(
+        store.card_reads("o", cards, kind=CATALOG_CARD, actor="alice", days=30, ch=ch)
+    )
+    assert found == {("n", "source:chat"): 2, ("n", "source:mail"): 1}
 
 
 # ------------------------------------------------------------------- under a reply budget

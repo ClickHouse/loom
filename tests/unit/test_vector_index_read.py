@@ -35,6 +35,7 @@ from server.knowledge.app.search import HybridSearchQuery, hybrid_search
 from server.knowledge.domain import vector_index as docs
 from server.knowledge.domain.date_range import DateRange
 from server.knowledge.domain.docset import DocSetFilter
+from server.knowledge.domain.kinds import created_date_kinds
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.observability import degradations, provider_health
 from tests.unit.clickhouse_local import CLICKHOUSE, ddl, run
@@ -357,6 +358,7 @@ _NOT_A_FILTER = {
     "query_vec",
     "top_k",
     "tags_every",  # narrows only a search that names `tags`
+    "created_kinds",  # how `dated` compares a row: narrows only a search that names `dated`
     "keys",
     "tokens",
     "idfs",
@@ -397,6 +399,7 @@ def test_every_field_of_the_query_is_a_filter_or_named_as_none() -> None:
     fields = {f.name for f in dataclasses.fields(HybridSearchQuery)}
     assert fields == _NOT_A_FILTER | set(_FILTERS)
     assert not search.filtered(_q())
+    assert not search.filtered(_q(created_kinds=created_date_kinds()))
     for name, value in _FILTERS.items():
         assert search.filtered(_q(**{name: value})), name
     # The literal leg's own scan filters on its terms; it never reads an index.
