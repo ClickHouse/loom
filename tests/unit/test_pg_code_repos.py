@@ -27,9 +27,9 @@ from server.erasure.store import steps_pg
 
 ROOT = Path(__file__).resolve().parents[2]
 MIGRATION = ROOT / "schemas" / "pg_migrations" / "098_code_repos.sql"
-# A later file adds the column ClickHouse took after the head was made, in its order.
-EXCLUDED = MIGRATION.with_name("143_code_repo_excluded_producers.sql")
 ORG = "acme"
+_ALTER = re.compile(r"ALTER TABLE loom\.code_repos\s([^;]*);")
+_ADDED = re.compile(r"ADD COLUMN IF NOT EXISTS (\w+) ")
 
 
 def _clickhouse_columns() -> list[tuple[str, str]]:
@@ -44,6 +44,8 @@ def _clickhouse_columns() -> list[tuple[str, str]]:
 
 
 def _postgres_columns() -> list[str]:
+    """The table's columns as the Postgres migrations leave it: the ones it is created
+    with, then each a later file adds, in file order."""
     body = MIGRATION.read_text().split("CREATE TABLE IF NOT EXISTS loom.code_repos (", 1)[1]
     body = body.split("\n)", 1)[0]
     created = [
@@ -51,12 +53,9 @@ def _postgres_columns() -> list[str]:
         for line in body.splitlines()
         if (m := re.match(r" {4}(\w+) ", line)) and m.group(1) != "PRIMARY"
     ]
-    added = re.findall(
-        r"^ALTER TABLE loom\.code_repos\s+ADD COLUMN IF NOT EXISTS (\w+) ",
-        EXCLUDED.read_text(),
-        re.M,
-    )
-    return created + added
+    later = sorted(p for p in MIGRATION.parent.glob("*.sql") if p.name > MIGRATION.name)
+    alters = [a for p in later for a in _ALTER.findall(p.read_text())]
+    return created + [c for a in alters for c in _ADDED.findall(a)]
 
 
 def test_the_head_has_the_clickhouse_columns_in_their_order() -> None:
@@ -66,7 +65,8 @@ def test_the_head_has_the_clickhouse_columns_in_their_order() -> None:
     assert pg_code_repos.MIRRORED == tuple(c for c, _ in clickhouse if c != "github_token_enc")
     assert "PRIMARY KEY (org, namespace)" in MIGRATION.read_text()
     # The added column takes ClickHouse's default and is never null.
-    assert "scip_excluded_producers text[] NOT NULL DEFAULT '{}';" in EXCLUDED.read_text()
+    (added,) = MIGRATION.parent.glob("*_code_repo_excluded_producers.sql")
+    assert "scip_excluded_producers text[] NOT NULL DEFAULT '{}';" in added.read_text()
 
 
 def _looped(tree: ast.AST, module: Any) -> dict[str, list[Any]]:
@@ -353,6 +353,58 @@ async def test_a_removal_is_one_update_and_false_with_no_active_row(
     head["answer"] = None
     assert not await pg_code_repos.deactivate(ORG, "gone")
     assert len(head["sent"]) == 1  # no delivery owed, no change marked
+
+
+async def test_an_external_entry_keeps_its_indexer_in_the_head_its_mirror_and_the_registry(
+    head: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The add's row, the mirror's read of it and the registry read all carry `indexer`:
+    left out of any of them, the entry would read as local and be cloned."""
+    from server.code.domain.index import repos
+    from server.settings import settings
+
+    await repo_registry.insert_entry(
+        org=ORG,
+        namespace="code-a",
+        repo="o/a",
+        branch="main",
+        classification="standard",
+        join_policy="open",
+        github_token="",
+        path_prefixes=[],
+        exclude=[],
+        created_by="ann",
+        indexer="external",
+        ch=_RefusingClickHouse(),
+    )
+    ((upsert, args), _) = _marked(head["sent"])
+    columns = upsert.split("(", 1)[1].split(")", 1)[0].split(", ")
+    assert args[columns.index("indexer")] == "external"
+
+    class _Delivery:
+        async def fetch(self, sql: str, *_a: Any) -> list[Any]:
+            head["reads"].append((sql, ()))
+            return []
+
+    await pg_code_repos._read_keys(_Delivery(), [(ORG, "code-a")])
+    assert "indexer" in head["reads"][-1][0].split("FROM", 1)[0]
+
+    async def fetch(sql: str, *args: Any) -> list[Any]:
+        assert ", indexer," in sql
+        return [
+            {"org": ORG, "namespace": "code-a", "repo": "o/a", "git_branch": "main"}
+            | {"indexer": "external", "row_kind": "page", "active": True}
+        ]
+
+    monkeypatch.setattr(pg, "fetch", fetch)
+    monkeypatch.setattr(settings, "code_self_service_enabled", True)
+    repo_registry.reset_for_tests()
+    try:
+        assert await repo_registry.read_registry()
+        (entry,) = repos.registry_repos()
+        assert repos.externally_indexed(entry)
+    finally:
+        repo_registry.reset_for_tests()
 
 
 # -- reads ----------------------------------------------------------------------------------

@@ -3782,6 +3782,11 @@ async def _require_syncable(src: KnowledgeSource) -> None:
 async def handle_knowledge_source_sync_now(
     input: KnowledgeSourceSyncNowInput,
 ) -> KnowledgeSourceSyncNowOutput:
+    if input.profile_digest and not input.qualify:
+        raise BadConfigError(
+            "profile_digest names the revision of a spec to qualify: send it with qualify",
+            reason="profile_digest_needs_qualify",
+        )
     src = await _source_or_404(input.org, input.namespace, input.name)
     if input.qualify:
         return await _request_qualification(input, src)
@@ -3912,10 +3917,13 @@ async def _request_qualification(
     waits records another (`schedule.ended`), so the worker's next claim starts that
     turn. It clears the count of probed turns that sent no report
     (`conformance.UNREPORTED_KEY`), so the turns it asks name the access probe again, as
-    many as that count allows. A resend records the qualification again. Refused for
-    anyone but a namespace admin, for any other source, which no qualification turn
-    reaches, beside `full` or `accept_absent`, and for a paused source, which no turn
-    reaches."""
+    many as that count allows. A resend records the qualification again. With a
+    `profile_digest` other than the assigned one it records instead the revision of the
+    spec to qualify, in place of any asked for before (`conformance.revision_request`),
+    which a turn of a worker that holds both digests qualifies, before a request for the
+    assigned spec made earlier (`conformance.revision_due`). Refused for anyone but a
+    namespace admin, for any other source, which no qualification turn reaches, beside
+    `full` or `accept_absent`, and for a paused source, which no turn reaches."""
     await _require_source_admin(
         input.org, input.namespace, "a namespace administrator asks for a qualification"
     )
@@ -3936,10 +3944,16 @@ async def _request_qualification(
             raise _paused(fresh)
         state = await _read_state(fresh)
         stamp = _request_stamp()
-        asked: dict[str, Any] = {schedule.QUALIFY_REQUESTED_KEY: stamp}
+        asked: dict[str, Any]
+        dropped: tuple[str, ...] = ()
+        if input.profile_digest in ("", config.profile_digest):
+            asked = {schedule.QUALIFY_REQUESTED_KEY: stamp}
+            dropped = (conformance.UNREPORTED_KEY,)
+        else:
+            asked = conformance.revision_request(input.profile_digest, stamp)
         if not domain.json_object(state.get("detail", "")).get("requested_at"):
             asked |= {"requested_at": stamp, "full": False}
-        await _update_state(fresh, state, asked, dropped=(conformance.UNREPORTED_KEY,))
+        await _update_state(fresh, state, asked, dropped=dropped)
     return KnowledgeSourceSyncNowOutput(name=src.name, enabled=True, starts_after="", copies="kept")
 
 

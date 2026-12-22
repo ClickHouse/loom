@@ -20,8 +20,8 @@ What a batch is checked against is its header and the entry's state, never this
 process's build or extractor: a complete snapshot applies at any extractor stamps and
 row-shaping settings and records its header's, whole, as the entry's, and a delta applies
 only at the ones the entry records. So the entry's rows are never of two extractors, and
-two processes of any builds, whatever stages and language families each knows, decide a
-batch alike.
+two processes that derive one `repo_key` for the entry, whatever stages and language
+families each knows, decide a batch alike.
 
 The org and the namespace of every row written are the entry's. A snapshot names
 neither, and a path outside the entry's scope fails its batch.

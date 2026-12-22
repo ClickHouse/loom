@@ -202,8 +202,26 @@ def test_every_startup_gap_line_fits_forty_tokens() -> None:
         ("git@git.example.internal:o/r.git", "", "git.example.internal"),
         ("", "o/r", "github.com"),  # a bare owner/name is a GitHub repository
         ("file:///srv/r.git", "", ""),  # parses as neither
+        # A remote the parser refuses as an `AmbiguousHost` names that host, in the
+        # letter case and the brackets the parser gives it.
+        ("https://git.example/o/[r].git", "o/r", "git.example"),
+        ("git@Git.Example:o/[r].git", "o/r", "git.example"),
+        ("https://[2001:db8::1]:8443/o/[r].git", "o/r", "[2001:db8::1]"),
+        # Any other remote the parser refuses leaves it to the name.
+        ("http://git.example/o/r.git", "o/r", "github.com"),
+        ("/srv/git/o/r.git", "o/r", "github.com"),
     ],
-    ids=["https", "scp", "slug", "unparsable"],
+    ids=[
+        "https",
+        "scp",
+        "slug",
+        "unparsable",
+        "refused",
+        "refused-case",
+        "refused-address",
+        "refused-scheme",
+        "path",
+    ],
 )
 def test_forge_host(remote: str, repo: str, host: str) -> None:
     assert forge_host(repo_config(repo=repo, git_remote=remote)) == host

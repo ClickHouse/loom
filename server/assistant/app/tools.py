@@ -84,6 +84,12 @@ class Receipt:
     quoted: frozenset[tuple[str, str]] = frozenset()
     quoted_records: frozenset[endpoint_posture.RecordKind] = frozenset()
 
+    @property
+    def refused(self) -> bool:
+        """Whether the result is a refusal the model acts on (`_answered_refusal`): the
+        call read nothing."""
+        return "tool_error" in self.result
+
 
 class Tools:
     def __init__(self, org: str, namespace: str, token: str, run_id: str) -> None:

@@ -373,9 +373,14 @@ operation.
   **Rolling window (days)** and **Re-derive copies within the window**;
   `loom knowledge source update --rolling-days N` and
   `--kind-option rolling_rederive=false`; `loom call knowledge.source.update`; over MCP,
-  through `loom_op`. `loom knowledge source list` prints each rolling source's window
-  and re-derived count, and a connected or crawl Drive source's details show the
-  defaults it keeps ([rolling Drive sources](#rolling-drive-sources)).
+  through `loom_op`. For a shared Drive source in its namespace,
+  `loom knowledge source list` prints its window, re-derived count, oldest copy's age and
+  copies removed unrederived (`sync.max_derived_age_s` and `sync.purged_unrederived` on
+  `knowledge.source.list` and `.inspect`), and the dashboard's source details show them
+  as **Copy age**. A connected, crawl or mirrored Drive source shows only its sync status,
+  and its details show the defaults it keeps; the governance pass's WARNING log line names
+  any such source whose copies are overdue
+  ([rolling Drive sources](#rolling-drive-sources)).
 - A Slack source's follow item: `loom knowledge source add --item-json` or
   `loom knowledge source update --item-json` with
   `{"type": "follow", "include": [...], "exclude": [...]}`, which takes no attestation;
@@ -3455,6 +3460,8 @@ A source's `sync` in `list` and `inspect` shows what its last turn did:
 | `links_capped`                     | Links it did not store because their item already holds `LOOM_KNOWLEDGE_LINKS_PER_ITEM_MAX` links; strong links are kept first.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | `links_refused`                    | Links the namespace's [relation registry](../architecture/links.md#relation-registry) refused, by reason: `relation_unknown`, `relation_retired`, `endpoint_type`, `self_link`. `loom knowledge source list` prints a source's link counts on stderr when any is not zero.                                                                                                                                                                                                                                                                                                                                                                                 |
 | `rolling_since`, `rederived_total` | `gdrive`: when the source's rolling window began to apply ("" for a source that is not rolling, and until every Loom process keeps the window), and the copies derived again before their window ended since then ([rolling Drive sources](#rolling-drive-sources)).                                                                                                                                                                                                                                                                                                                                                                                       |
+| `max_derived_age_s`                | `gdrive`, a shared source in its namespace only: the age in seconds of the oldest copy within its window, as the governance pass last read it; a copy derived before the source began rolling is not counted. 0 with none, for a source that is not rolling, and for every other source.                                                                                                                                                                                                                                                                                                                                                                   |
+| `purged_unrederived`               | `gdrive`, a shared source in its namespace only, 0 for every other: the live copies the governance pass removed at their window less 24 hours, none derived again, since the source began rolling ([rolling Drive sources](#rolling-drive-sources)).                                                                                                                                                                                                                                                                                                                                                                                                       |
 | `checks_held`                      | Files a [required regression suite](regression-suites.md#a-document) holds, the first 20: each `source_uri` with the suite, its revision, what its results say and the `content_sha256` to record results for. A held file is not fetched again until the suite passes that hash or stops covering the address, or the file changes. A token narrowed to a user or session reads no state and no counts. Empty when none is held.                                                                                                                                                                                                                          |
 | `checks_held_total`                | How many files a required suite holds, those past the first 20 included.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | `error`                            | What failed and its HTTP status (`listing: http_500`), never the store's response text; for a turn that did not fail, what it noted: why it is incomplete (`pass bound reached`, `listing: incomplete search`, `listing: an item listed nothing`), an item or file it could not read (`item 2: http_404`), or the new files it held back at the bound (`too_many_documents: 3 new files past 500000`). The dashboard reads a turn that ended `ok` with a note here and no `cut_reason` as "Synced with a note".                                                                                                                                            |
@@ -3555,23 +3562,33 @@ A Drive source is rolling: the sync worker derives each copy of a file again bef
 is `rolling_days` days old, its window (28 by default, 2 to 30; a longer window is
 refused with `BAD_CONFIG` naming the 30-day limit). It fetches the file again, converts
 and embeds it with no stored vector reused, writes it as a new version and purges the
-versions below it. `rolling_rederive: false` turns that off (strict mode), and nothing
-removes a copy at the end of its window: one that is not derived again stays until its
-file changes or leaves the source. Each copy carries `source_terms: rolling` and
-`derived_at` in its metadata, and `sync.rederived_total` counts the copies derived
-again. A rolling source is never mined for decisions: `mine_decisions: true` is refused
-for one, an add that sends none stores false, and `loom decisions extract` refuses a
-copy of one. A `memory.ask` over a Drive passage is never answered from the response
-cache and stores no precedent, and the curator drafts no answer from a Drive copy. A
-connected or crawl Drive source takes the defaults, 28 days with re-derivation on, and
-no `kind_options`. From the command line it is
+versions below it. `rolling_rederive: false` turns that off (strict mode). A copy that
+is not derived again by its window less 24 hours, in strict mode or because its fetch
+failed, is removed for privacy then by the governance pass, with cause
+`rolling_expired`, and purged before the window ends; so are a retired copy and an older
+version past that age, and the copies a removed Drive source left. The next sync that
+reaches the file writes it again, except in strict mode, which waits for the file to
+change. A legal hold keeps what it covers, with a `deferred` record. Each copy carries
+`source_terms: rolling` and `derived_at` in its metadata; `sync.rederived_total` counts
+the copies derived again, `sync.purged_unrederived` those removed with none derived
+again, and `sync.max_derived_age_s` is the age of the oldest copy within its window. A
+shared source in its namespace shows the three; a connected, crawl or mirrored source
+shows none. A rolling source is never mined for decisions: `mine_decisions: true` is
+refused for one, an add that sends none stores false, and `loom decisions extract`
+refuses a copy of one. The
+decisions mined from it before its window are purged early in the window, except one a
+person stood behind. A `memory.ask` over a Drive passage is never answered from the
+response cache and stores no precedent, and the curator drafts no answer from a Drive
+copy. A connected or crawl Drive source takes the defaults, 28 days with re-derivation
+on, and no `kind_options`. From the command line it is
 `loom knowledge source update --rolling-days N` and
 `--kind-option rolling_rederive=false`; the dashboard's Edit items has **Rolling window
 (days)** and **Re-derive copies within the window** for a shared Drive source, and a
-source's details show the window and the re-derived count. During a rolling upgrade a
-call that sends either option answers 503 `OVERLOADED` until every Loom process runs
-the build that keeps the window, and the clock starts then (rule 610). How the clock
-works: [rolling sources](../architecture/source-governance.md#rolling-sources).
+source's details show the window, the re-derived count and the copy age. During a
+rolling upgrade a call that sends either option answers 503 `OVERLOADED` until every Loom
+process runs the build that keeps the window, and the clock and the removal start then
+(rules 610 and 616). How the clock works:
+[rolling sources](../architecture/source-governance.md#rolling-sources).
 
 ### Source failures and the worker's health
 
@@ -4092,7 +4109,8 @@ pages are paced half a second apart.
 ![Find a passage on the Documents page: three passages, each cited by its document, revision and lines](../assets/screenshots/document-search.webp)
 
 `knowledge.search` runs a vector leg and a BM25 leg per namespace, and in hybrid mode
-an exact-key leg, and fuses them by reciprocal rank:
+an exact-key leg, and fuses them by weighted reciprocal rank
+([fusion](#fusion-preferences-and-rewriting)):
 
 | Field                | Default     | Effect                                                                                                                                                                                                                                           |
 | -------------------- | ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -4124,6 +4142,8 @@ an exact-key leg, and fuses them by reciprocal rank:
 | `brute_force`        | `false`     | Rank this request by brute force even where a namespace's vector index is on: slower, highest recall ([how the vector leg was ranked](#how-the-vector-leg-was-ranked)).                                                                          |
 | `lifecycle`          | `include`   | How hits of archived sources and namespaces rank: `include` keeps their rank, `down_rank` lowers it by a factor, `exclude_archived` leaves them out ([archived sources](#archived-sources)).                                                     |
 | `literal`            | `off`       | `auto` looks the query's identifiers up as whole identifiers and ranks a chunk holding one first ([identifiers in the query](#identifiers-in-the-query)).                                                                                        |
+| `prefer`             | `[]`        | Bounded ranking preferences: `recent` ranks a newer passage higher, `current` a passage of a document neither replaced nor archived, `authoritative` one of a graded source ([preferences](#fusion-preferences-and-rewriting)).                  |
+| `rewrite`            | `off`       | `on` also ranks by a model's hypothetical answer to the query, where the deployment allows it ([rewriting the query](#fusion-preferences-and-rewriting)).                                                                                        |
 
 Each hit carries `source_uri`, `chunk_idx`, `content`, `section` (the breadcrumb as
 text) and `section_path`, `similarity`, `lexical_score`, `score` (the fused rank in
@@ -4148,6 +4168,64 @@ on the page, so a hybrid search reads stored text for the hits it can return and
 for the whole of the BM25 leg's list
 ([rank, then read rows](../architecture/clickhouse.md#rank-then-read-rows)). The page
 and every field of its hits are the same either way.
+
+### Fusion, preferences and rewriting
+
+A fused search scores each hit, for every leg that ranked it, `w / (k + rank)`, its rank
+in that leg counted from 1: the vector, BM25, exact-key and literal legs, and the
+rewrite leg when it runs. A BM25 hit with no score of its own adds nothing. `k` is
+`search_fusion_rrf_k` (60) and each leg's weight `w` comes from `search_fusion_weights`,
+a JSON object such as `{"lexical": 1.2}` with weights from 0 to 4; a leg it does not name
+weighs 1, and a request's `lexical_weight` scales the BM25 leg's. The setting also
+accepts a weight for `live`, the live sources' leg, which document search does not fuse.
+Both are runtime settings, read once when a search starts: every pass of the search and
+its preferences use the values read then. Under the defaults the order is the one plain
+reciprocal-rank fusion gives. A change to either ships only with a `pass` from
+`bench/retrieval_gate.py`, the paired nDCG@10 verdict per query class
+([running the benchmarks](../benchmarks/running.md#document-search)).
+
+`prefer` reorders the hits the legs ranked, before the reranker, and never removes one:
+
+- `recent` is one more leg of the fusion. It adds to each hit's fused score the term a
+  first-ranked hit of a leg earns (`w / (k + 1)`, with the `recency` weight), halved for
+  every `search_prior_recent_half_life_days` (30) of the passage's age: the date its
+  source last changed it, else when Loom wrote it. A hit with no date gets none. It is no
+  filter. A ranking of one leg has no fused score to add it to, its scores being a
+  similarity or a BM25 value: `search_mode: "lexical"`, and a ranking by the vector leg
+  alone (`search_mode: "semantic"`, or a hybrid query with no word to rank by, when no
+  exact-key, literal or rewrite leg runs beside it). Such a ranking serves `recent` off
+  and names it in `applied` (`reason: "unfused"`).
+- `current` adds a prior to a hit whose document no live document replaces and whose
+  source and namespace are not archived. When the replaces links or the replacing
+  documents cannot be read, `degraded` names `knowledge: links_unread` or
+  `knowledge: replacers_unread`, and no document counts as replaced.
+- `authoritative` adds a prior by the grade of the hit's source: all of it for `primary`,
+  three quarters for `authoritative`, a quarter for `corroborating`, none unrated.
+
+The two priors share a bound of `search_prior_max_boost` (0.10) times the top score among
+the hits ranked, so they apply alike to a fused ranking and to one leg's: one asked alone
+takes the whole bound, and both asked take half of it each, so a source's grade still
+orders the current hits. A search ordered by date keeps its date order, and names
+`prefer` served as none in `applied` (`reason: "order_recent"`).
+
+`rewrite: "on"` asks the model for a short hypothetical answer to the query, embeds it
+with the query and ranks it as one more vector leg, under the same filters and access
+checks as the others, mirrored copies included. The leg ranks by the rewrite's vector
+and measures each hit's distance from the query too, so a hit's `similarity` is its
+similarity to the query whichever leg found it, and `search.query`'s `min_similarity`
+reads it so. The answer is used for the request alone and never stored. A request asks
+the model once: a wider page of its search reuses the rewrite its first page resolved.
+It runs only where `search_rewrite_enabled` is on (off by default), on a read that may
+call a model, in a search ranked by relevance with a vector leg. Otherwise the search
+runs without it and `applied` names why: `setting` for the deployment's switch or
+`reads_llm_free`, `reason` for `order_recent` or `search_mode`. The leg is additive: when
+the model gives no answer (`reason: "no_answer"`), the answer cannot be embedded
+(`embed_failed`) or the leg's statement fails (`read_failed`), the search runs without
+it. A model call that fails or outlasts `memory_search_hyde_timeout_s` gives no answer.
+That call, an embedding or a statement that fails names `knowledge: rewrite_dropped` in
+`degraded`, with the error; a failed statement over mirrored copies names it without
+the error, since that read spans copies the caller may not see. A model that answers
+with empty text is served as `no_answer` alone.
 
 ### Who said a passage of a meeting or chat
 
@@ -4458,9 +4536,9 @@ loom call knowledge.list since=2024-03-01T00:00:00Z until=2024-03-31T23:59:59Z
 ```
 
 The dashboard's Documents page offers the same filters: a date range on the documents list,
-under its **Dates** button, and on **Find a passage** one row with the date range, every
-tag, the order by date, every word and an exact text
-([the Documents page's filters](dashboard.md#the-pages)).
+under its **Dates** button, and on **Find a passage** one row with the date range and the
+date it compares, every tag, the sources, the order by date, every word and an exact text,
+whole or not ([the Documents page's filters](dashboard.md#the-pages)).
 
 ### Leaving tagged documents out of a search
 
@@ -5712,14 +5790,18 @@ loom docs search 'token validation' --folder docs/ --top-k 5
   `--order ingested|recent` lists every document under the folder, at any depth, newest
   first, with no subfolder.
 - `loom docs search <query>` prints the passages that answer the query, best first, each
-  hit a block (the address, date and title; where the passage sits; its first lines),
-  then a `ranked by:` line. It takes `--top-k` (5 by default), `--folder`, `--exact`,
-  `--tag` or `--all-tags`, `--since`, `--until`, `--order relevance|recent` with
+  hit a block (the address, date and title; where the passage sits, when the item was
+  created at its source, where a copy was synced from and its source's grade unless
+  `unrated`; its first lines), then a `ranked by:` line. It takes `--top-k` (5 by
+  default), `--folder`, `--exact` with `--whole` (the text only as a whole identifier),
+  `--source` (repeatable), `--tag` or `--all-tags`, `--since`, `--until`,
+  `--date modified|created` (the date the two compare), `--order relevance|recent` with
   `more: --cursor <cursor>` on a page ordered by date,
   `--machine-authored demote|include|exclude` for the passages bots and agents wrote,
   and `--explain`, and any other field of `knowledge.search` as `name=value` after the
-  query. It exits 0 when a passage was printed, 1 when none matched and 2 when the
-  search could not run.
+  query. When the answer's coverage is not complete, its gaps and its sentence go to
+  stderr, with `--json` too. It exits 0 when a passage was printed, 1 when none matched
+  and 2 when the search could not run.
 - `loom docs cat <address>` prints a document as stored; `--lines A:B` (or `A:` to the
   end, or `A` alone) prints a range, and `-n` prints each line as `path:line:text`.
 - `loom docs grep <pattern> [<prefix> ...]` prints each matching line as

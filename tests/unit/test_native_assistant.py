@@ -655,6 +655,40 @@ def test_an_assistant_worklist_call_that_names_two_kinds_is_refused(offline: lis
     assert offline == []
 
 
+def test_only_the_sql_tool_offers_and_accepts_document_sets(
+    offline: list, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(type(settings), "ch_users_per_statement", lambda _: True)
+    offered = tools.Tools("org", "ns", "t", "r").descriptors(context.ROSTER)
+    by_name = {t["function"]["name"]: t["function"]["parameters"] for t in offered}
+    query = OPERATIONS_BY_NAME["insights.query"].mcp_tool_name
+    assert set(by_name[query]["properties"]) == {"sql", "limit", "doc_sets"}
+    # A set's filters are offered with it.
+    assert "DocSetSpec" in by_name[query]["$defs"]
+    assert [n for n, p in by_name.items() if "doc_sets" in p["properties"]] == [query]
+    sets = {"a": {"contains": "out of memory"}}
+
+    async def scenario() -> None:
+        tool = tools.Tools("org", "ns", "t", "r")
+        receipt = await tool.call(
+            query, {"sql": "SELECT count() FROM docs_a", "doc_sets": sets}, origin="model_tool"
+        )
+        assert receipt.arguments["doc_sets"] == sets
+        # Run again with other sets, the same SQL is another request, not a repeat.
+        await tool.call(
+            query,
+            {"sql": "SELECT count() FROM docs_a", "doc_sets": {"a": {"contains": "oom"}}},
+            origin="model_tool",
+        )
+        with pytest.raises(AssistantUpstreamError, match="outside its bounded schema"):
+            await tool.call(
+                "loom_knowledge_search", {"query": "oom", "doc_sets": sets}, origin="model_tool"
+            )
+
+    asyncio.run(scenario())
+    assert [name for name, _ in offline] == [query, query]
+
+
 def test_model_followup_is_adaptive_and_bounded(
     offline: list, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1476,12 +1510,14 @@ def test_an_unverified_citation_is_marked_and_the_answer_keeps_its_text(offline,
     ]
     assert answer.support == "unsupported"
     assert received[-1] == b"data: [DONE]\n\n"
-    checked = json.loads(received[-2].removeprefix(b"data: "))
+    checked, done = (json.loads(frame.removeprefix(b"data: ")) for frame in received[-3:-1])
     assert checked["object"] == "loom.citations"
     assert [(c["text"], c["verified"]) for c in checked["citations"]] == [
         ("[memory:unread@v1]", False)
     ]
     assert checked["support"] == "unsupported"
+    # The answer stands, with an outcome that says nothing it read backs it.
+    assert (done["object"], done["completion"]["outcome"]) == ("loom.done", "ok_unsupported")
 
 
 def test_an_unknown_name_is_listed_and_makes_the_answer_unsupported(offline, monkeypatch):
@@ -1812,10 +1848,9 @@ def test_tool_failure_records_no_receipt_and_withholds_done(offline, monkeypatch
         assert answer.state is not None
         expected = [] if origin == "host_context" else ["memory.search", "knowledge.search"]
         assert [receipt.op for receipt in answer.state.receipts] == expected
-        labels = ["Searched memories", "Searched documents"][: len(expected)]
-        assert runtime._steps(answer) == [
-            {"op": op, "text": label, "ok": True}
-            for op, label in zip(expected, labels, strict=True)
+        labels = ["Searching memories", "Searching documents"][: len(expected)]
+        assert [(s["op"], s["ok"], s["label"]) for s in runtime._steps(answer)] == [
+            (op, True, label) for op, label in zip(expected, labels, strict=True)
         ]
 
     asyncio.run(scenario())
@@ -2360,6 +2395,6 @@ def test_a_worklist_answer_completes_when_it_names_its_rows_in_plain_words(
     rows = "deploy/rule-0 (version 1, 3 reads); deploy/rule-1 (version 2, 2 reads)"
     assert "".join(answer.text) == f"2 conflicts wait for an admin: {rows}."
     assert (checked[0]["support"], checked[0]["citations"]) == ("unchecked", [])
-    assert checked[0]["steps"] == [
-        {"op": "namespace.worklist", "text": "Read the worklist", "ok": True}
+    assert [(s["op"], s["origin"], s["phase"], s["label"]) for s in checked[0]["steps"]] == [
+        ("namespace.worklist", "host_context", "reading", "Reading the worklist")
     ]

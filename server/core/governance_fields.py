@@ -709,7 +709,9 @@ ORDINARY_FIELDS: Final[Mapping[tuple[str, str], str]] = {
     ),
     **_ordinary("loom.sso_links", _BOOK, "linked_by", "linked_at", "version"),
     **_ordinary("loom.code_repos", _KEY, "org", "namespace"),
-    **_ordinary("loom.code_repos", _FIXED, "repo", "git_remote", "git_branch", "row_kind"),
+    **_ordinary(
+        "loom.code_repos", _FIXED, "repo", "git_remote", "git_branch", "row_kind", "indexer"
+    ),
     **_ordinary(
         "loom.code_repos",
         _INDEX,
@@ -728,6 +730,7 @@ ORDINARY_FIELDS: Final[Mapping[tuple[str, str], str]] = {
         "include_contrib",
         "include_contrib_paths",
         "ignore_file",
+        "name_stem",
     ),
     **_ordinary("loom.code_repos", _SECRET, "github_token_enc"),
     **_ordinary("loom.code_repos", _BOOK, "created_by", "created_at", "updated_at", "version"),

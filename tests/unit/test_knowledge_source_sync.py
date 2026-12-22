@@ -5916,6 +5916,30 @@ def test_a_rolling_copy_is_derived_again_before_its_window_ends(
     assert r.counted["rederived"] == 1
 
 
+def test_a_rolling_copy_is_derived_again_the_margin_setting_before_its_window_ends(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`knowledge_source_rolling_margin_hours` is how long before its window ends a copy is
+    derived again. With a 72-hour margin on a 28-day window, the turn 25 days after doc1
+    was derived fetches it again and keeps doc2, derived a second later; at the default
+    48 hours neither is due before 26 days."""
+    monkeypatch.setattr(settings, "knowledge_source_rolling_margin_hours", 72)
+    r = _Rolling(world, monkeypatch)
+    world.files = [_file("doc1", DOCS, REV1)]
+    asyncio.run(source_sync.run_sync())
+    r.now = T0 + timedelta(seconds=1)
+    world.files = [_file("doc1", DOCS, REV1), _file("doc2", DOCS, REV1)]
+    asyncio.run(source_sync.run_sync(full=True))
+    derived = {uri: world.docs[uri]["metadata"]["derived_at"] for uri in (DOC1, DOC2)}
+    assert derived == {DOC1: T0.isoformat(), DOC2: r.now.isoformat()}
+
+    r.at(25)
+    asyncio.run(source_sync.run_sync(full=True))
+    assert r.revisions == {DOC1: 2, DOC2: 1}
+    derived = {uri: world.docs[uri]["metadata"]["derived_at"] for uri in (DOC1, DOC2)}
+    assert derived == {DOC1: r.now.isoformat(), DOC2: (T0 + timedelta(seconds=1)).isoformat()}
+
+
 def _found_doc1(request: httpx.Request) -> httpx.Response:
     """doc1 read on its own, still in the folder, and its export."""
     if request.url.path.endswith("/export"):
@@ -6023,6 +6047,42 @@ def test_a_strict_window_never_derives_a_copy_again(
     asyncio.run(source_sync.run_sync())
     asyncio.run(source_sync.run_sync(full=True))
     assert r.revisions == {DOC1: 1} and _looked_up(world) == [] and r.purges == []
+
+
+def test_a_strict_copy_removed_at_its_windows_end_is_not_fetched_again(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a strict source fetches again the revision whose copy the governance
+    pass removed at its window's end, keeps the record of a file a trusted full listing no
+    longer lists, or never fetches the file once it changes."""
+    r = _Rolling(world, monkeypatch, rolling_rederive=False)
+    world.files = [_file("doc1", DOCS, REV1), _file("doc2", DOCS, REV1)]
+    asyncio.run(source_sync.run_sync())
+    del world.docs[DOC1]  # the governance pass removed it, and recorded its revision
+    detail = _detail(world) | {"rolling_expired": {"doc1": REV1, "gone": REV1}}
+    world.states["decks"]["detail"] = json.dumps(detail)
+    asyncio.run(source_sync.run_sync(full=True))
+    assert r.revisions == {DOC1: 1, DOC2: 1}
+    detail = _detail(world)
+    assert detail["skipped"] == 1 and detail["rolling_expired"] == {"doc1": REV1}
+    world.files = [_file("doc1", DOCS, REV2), _file("doc2", DOCS, REV1)]
+    asyncio.run(source_sync.run_sync(full=True))
+    assert r.revisions[DOC1] == 2 and _detail(world)["rolling_expired"] == {}
+
+
+def test_a_window_that_derives_again_forgets_the_removed_revisions(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a source that derives again leaves a copy the governance pass removed
+    unfetched: its next turn writes the file again as a new one."""
+    r = _Rolling(world, monkeypatch)
+    world.files = [_file("doc1", DOCS, REV1)]
+    asyncio.run(source_sync.run_sync())
+    del world.docs[DOC1]
+    detail = _detail(world) | {"rolling_expired": {"doc1": REV1}}
+    world.states["decks"]["detail"] = json.dumps(detail)
+    asyncio.run(source_sync.run_sync(full=True))
+    assert r.revisions == {DOC1: 2} and _detail(world)["rolling_expired"] == {}
 
 
 def test_below_the_gate_a_rolling_source_moves_no_clock(

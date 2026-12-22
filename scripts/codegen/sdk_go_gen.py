@@ -107,9 +107,10 @@ _UINT64_FIELDS = {
     ("server.knowledge.api.models_reports", "KnowledgeReportSearchHit"): "version",
     ("server.knowledge.api.models_reports", "KnowledgeReportSearchHitServed"): "version",
 }
-# Keep the existing Client.Search method and SearchHit result type.
+# Keep the existing Client.Search method and SearchHit result type, and the assistant
+# stream's own AssistantUsage (assistant_stream.go).
 _GROUP_NAMES = {"search": "LoomSearch"}
-_ROOT_NAMES = {"SearchHit": "WireSearchHit"}
+_ROOT_NAMES = {"SearchHit": "WireSearchHit", "AssistantUsage": "WireAssistantUsage"}
 # These fields have server defaults but are the usual reason to make the call.
 # WithInput still allows callers to omit them (for example, pack by situation).
 _POSITIONAL_DEFAULTS = {"context.pack": "query", "working_memory.set": "content"}
