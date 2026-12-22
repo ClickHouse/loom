@@ -1679,15 +1679,19 @@ in.
   definition that replaced it (`by`) whole, on this prompt or an earlier one
   since the last compaction (`vocabulary-held`, the last 200), not cut or
   left to the file hook: the recall's own seen list holds those too, and
-  outlives a compaction. `none` prints nothing and removes the files. With
+  outlives a compaction. `none` prints nothing and removes the files, and so
+  does the recall's pack refused for the token (401, or a 403 not marked
+  `retryable`: off until the next session start). With
   no decision (no answer, no meta, `dropped`) the local block is printed, or,
   for a stub, a cut manifest (`complete: false`) or a matched term without
   its line, one `namespace.try_ontology` with the same text and seen ids is
   asked within the recall's bound; not after a recall the server did not
-  answer. Its `entries: 0` and a refusal of the token (401, or a 403 not
-  marked `retryable`: off until the next session start) remove the files,
+  answer. Its `entries: 0` and a refusal of the token remove the files,
   and a 404 a stub's; beside a manifest a 404 is an older replica's, and the
-  local block is printed, as after a `retryable` 403. Each
+  local block is printed, as after a `retryable` 403. A token revoked during
+  the session ends delivery only at such a refusal or the next session
+  start: a prompt the match file answers, with the recall spent or off,
+  sends no request, and the file hook's terms need none. Each
   read of the match file touches both files, as the file hook's read of the paths
   file does, so the start's sweep of state untouched for 24 hours leaves an
   open session's vocabulary in place. The block comes before the
@@ -1701,9 +1705,9 @@ in.
   carries `include_vocabulary`, with no seen ids, and its decision is
   printed as above, a shadowed line back unless this recall printed its
   definition whole; with the recall off, `namespace.try_ontology` matches
-  the task: its refusal of the token removes the files, and its 404 a stub's
-  only. With no answer the subagent gets no term. The ids join the
-  subagent's own seen list.
+  the task. A refusal of the token by either removes the files, and the
+  try's 404 a stub's only. With no answer the subagent gets no term. The
+  ids join the subagent's own seen list.
 - **loom-prompt-pack.** `LOOM_PROMPT_PACK`, else the install option
   `prompt_pack`, says `auto` (the default), `on` or `off`, and
   `LOOM_PROMPT_CONTEXT=off` (the option `prompt_context`) keeps it off

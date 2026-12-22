@@ -30,7 +30,12 @@ from server.memory.app.loom_search.fanout import (
     memory_section,
     search_sections,
 )
-from server.memory.app.loom_search.plan import build_plan, continued_order, served_order
+from server.memory.app.loom_search.plan import (
+    build_plan,
+    continued_order,
+    seen_refs,
+    served_order,
+)
 from server.memory.app.loom_search.sections import BudgetDeadline, SearchPlan
 from server.memory.app.search import date_window
 from server.memory.app.search.output import page_expired_output
@@ -61,8 +66,9 @@ def _page_expired(input: SearchInput) -> SearchOutput:
 async def _search_at(input: SearchInput, instants: Instants) -> SearchOutput:
     """The search at another time: the memory section alone, over the addressed
     namespace and every agent, as `memory.search` answers there with the same time
-    fields, the namespace's shared copies at that time among its hits. No other section
-    is run; each comes back empty, and `coverage` names the kinds left out."""
+    fields and without the memory keys `exclude` names, the namespace's shared copies at
+    that time among its hits. No other section is run; each comes back empty, and
+    `coverage` names the kinds left out."""
     from server.memory.app.search.past_time import search_at
 
     with degradations.unit():
@@ -77,6 +83,8 @@ async def _search_at(input: SearchInput, instants: Instants) -> SearchOutput:
                 tags_every=input.tags_every,
                 exclude_tags=list(input.exclude_tags),
                 bodies=input.bodies,
+                # Its other refs name documents and turns, which are not searched there.
+                exclude_keys=list(seen_refs(input.exclude).keys),
             ),
             instants,
             searched=_LEFT_OUT_AT_A_PAST_TIME,
@@ -117,7 +125,9 @@ async def handle_search(input: SearchInput) -> SearchOutput:
     if input.page.strip():
         served = continued_order(input, "relevance")
     else:
-        check_search_limits(top_k=input.top_k, sources=input.sources, kinds=input.kinds)
+        check_search_limits(
+            top_k=input.top_k, sources=input.sources, kinds=input.kinds, exclude=input.exclude
+        )
         served = served_order(input)
     # A time field reads the version history of the addressed namespace by its own
     # short path: nothing below serves a request that carries one.
@@ -164,7 +174,9 @@ async def handle_search(input: SearchInput) -> SearchOutput:
             return page if page is not None else _page_expired(input)
         # The pages above run on their first call's stored arguments, which a setting
         # lowered since must not refuse; a memory page searches with this call's own.
-        check_search_limits(top_k=input.top_k, sources=input.sources, kinds=input.kinds)
+        check_search_limits(
+            top_k=input.top_k, sources=input.sources, kinds=input.kinds, exclude=input.exclude
+        )
         memory_page = found
     listed_at = datetime.now(UTC)
     plan = await build_plan(input, parked=memory_page, served=served)
@@ -243,6 +255,8 @@ def _record_gap_miss(plan: SearchPlan, payload: dict[str, Any], cov: Coverage) -
         return  # a live answer must not become a persisted unanswered-query contribution
     if input.page.strip() or input.tags or input.exclude_tags:
         return  # a later page was judged with the first; tags narrow the search
+    if input.exclude:
+        return  # the refs the caller has already seen may have answered it
     if any(leg.held_back and leg.held_back.reason in _ANSWER_LED for leg in cov.legs):
         return  # an answer led and withheld the rest
     if payload.get("tracker") or any(leg.reason in UNREAD_REASONS for leg in cov.legs):

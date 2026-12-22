@@ -208,11 +208,16 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # identifiers answers every chunk that holds the literal anywhere, and one a release
     # behind leaves no tag out. One that predates the reply budget answers past
     # `reply_chars` and runs the search again for a `page`, serving its first hits; one a
-    # release behind answers every `page` with `page_expired`. One before
-    # `machine_authored` ranks the passages bots and agents wrote as `include` does.
+    # release behind answers every `page` with `page_expired`. One that does not fold
+    # serves hits already seen and every passage of a document, and names `exclude` and
+    # `collapse_documents`; `dedupe` is not checked, since serving the copies unfolded is
+    # the answer `dedupe: false` gives. One before `machine_authored` ranks the passages
+    # bots and agents wrote as `include` does.
     "knowledge.search": {
+        "collapse_documents": "",
         "contains_whole": "",
         "date": "",
+        "exclude": "",
         "exclude_tags": "",
         "include_hidden": "",
         "include_turns": "",
@@ -295,11 +300,14 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # knowledge.search. A server a release behind gives the live sources its own deadline
     # and names `live_deadline_ms` in `ignored_args`. One a release behind serves hits
     # without the literal filters, and names `contains`, `contains_whole`, `match` and
-    # `uri_prefix` in `ignored_args`, and answers past `reply_chars`.
+    # `uri_prefix` in `ignored_args`, and answers past `reply_chars`. `exclude` and
+    # `collapse_documents` as for knowledge.search.
     "search.query": {
+        "collapse_documents": "",
         "contains": "",
         "contains_whole": "",
         "date": "",
+        "exclude": "",
         "exclude_tags": "",
         "include_turns": "",
         "kinds": "",

@@ -6,10 +6,13 @@ from __future__ import annotations
 
 import pytest
 
-from server.knowledge.api.models_knowledge import KnowledgeSearchInput, _SearchHit
-from server.knowledge.app import knowledge_search
+from server.knowledge.api.models_knowledge import (
+    KnowledgeSearchInput,
+    KnowledgeSearchOutput,
+    _SearchHit,
+)
+from server.knowledge.app import knowledge_search, repo_docs
 from server.knowledge.app.knowledge_search import machine_order
-from server.knowledge.app.repo_docs import merge_hits
 from server.knowledge.domain.search_cursor import PageEdge
 
 
@@ -69,7 +72,19 @@ def test_a_persons_hit_below_ten_machine_hits_is_on_the_first_page(mode: str, fi
     assert len(page) == 10 and _uris(page)[0] == first and cursor is None
 
 
+def _merged(mode: str) -> list[_SearchHit]:
+    """The repository merge of the first five ranked hits and the rest, cut to ten."""
+    query = KnowledgeSearchInput(
+        org="acme", namespace="team", query="refunds", top_k=10, machine_authored=mode
+    )
+    base = KnowledgeSearchOutput(results=RANKED[:5], embedding_model="fake")
+    out, _ = repo_docs._merge_output(
+        base, RANKED[5:], query, base_seen=frozenset(), extra_seen=frozenset()
+    )
+    return out.results
+
+
 def test_the_repository_merge_orders_before_its_cut() -> None:
-    page = merge_hits(RANKED[:5], RANKED[5:], 10, "demote")
+    page = _merged("demote")
     assert len(page) == 10 and _uris(page)[0] == "kb://11.md"
-    assert _uris(merge_hits(RANKED[:5], RANKED[5:], 10, "exclude")) == ["kb://11.md"]
+    assert _uris(_merged("exclude")) == ["kb://11.md"]
