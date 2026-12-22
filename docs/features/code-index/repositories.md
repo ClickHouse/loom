@@ -177,8 +177,9 @@ Rules:
   the repository has a remote `code.repo.add` takes, remove the entry and add it by that
   remote: `code.repo.remove` erases the entry's namespace, and the add builds the index
   again. Where it has none, as a repository whose path holds a square bracket has none,
-  keep the entry, which stays indexed over its remote, and ask the operator to list the
-  repository over a path on the server: such an entry takes a branch. User info that can
+  keep the entry, whose index stays readable while no clone or fetch starts for it (the
+  next rule), and ask the operator to list the repository over a path on the server:
+  such an entry takes a branch. User info that can
   be a credential has a sentence of its own: a user name under `https`, a password under
   `https` or `ssh`, an `@` in the authority of a `file` URL. Every other such remote is
   one `code.repo.add` refuses, for example a URL under `http://` or `git+ssh://`, one

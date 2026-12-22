@@ -13800,8 +13800,8 @@ in ClickHouse as before.
      no branch from it (`REMOTE_REFUSED`), and builds no URL of the Forgejo API and
      no pull request or issue link of a Forgejo entry for it; whether a build starts
      a clone or a fetch for it is said by the rule "A clone, a fetch or an
-     `ls-remote` of a repository entry starts only for a network remote
-     `code.repo.add` takes".
+     `ls-remote` of a repository entry starts for a network remote only when
+     `code.repo.add` takes it".
      On both builds the provider of an entry is the one its remote says where the
      parser takes the remote, and the one its name says beside a remote the parser
      refuses. One refusal differs: where N refuses a remote N-1 takes, the refusal
@@ -14024,8 +14024,8 @@ in ClickHouse as before.
      checks the gate; the mixed-version gate checks the 503 while N-1 serves and the answer
      once it stops.
 
-628. **A clone, a fetch or an `ls-remote` of a repository entry starts only for a
-     network remote `code.repo.add` takes** (no migration; no stored form differs):
+628. **A clone, a fetch or an `ls-remote` of a repository entry starts for a network
+     remote only when `code.repo.add` takes it** (no migration; no stored form differs):
      N starts a clone, a fetch or an `ls-remote` for a network remote only when the
      remote is one `code.repo.add` takes, or an `https://` URL it refuses for its
      user info alone: a user name, or a user name and a token, that holds no `/`,
@@ -14044,11 +14044,13 @@ in ClickHouse as before.
      `egress` with its own fix for that kind. The refusal holds on every host once
      every worker, and every replica that clones or fetches for a read, runs N.
      Before the upgrade an operator rewrites an entry's `git_remote` that N starts
-     no job for as a path on the server or as a remote `code.repo.add` takes. The
-     forms N starts no job for are `host:path` with no login, a scheme other than
+     no job for as a path on the server or as a remote `code.repo.add` takes. Among
+     the forms N starts no job for are `host:path` with no login, a scheme other than
      `https` and `ssh` (`git+ssh://` and `ssh+git://` included), a password under
      `ssh://`, a query or a fragment, a dot segment in the path, a host outside
-     ASCII and `git@[address]:path`. An `https://` URL keeps its user name and
+     ASCII, `git@[address]:path`, a square bracket anywhere but around the address in
+     the host position, written or percent-encoded, and an SSH URL whose login holds
+     a percent-encoded `/` or `:`. An `https://` URL keeps its user name and
      token, or the token goes in `github_token`. For an entry added with `code.repo.add` or
      `code.repo.add_branch` whose remote N starts no job for: where the repository
      has a remote `code.repo.add` takes, its admin removes the entry, which erases
