@@ -734,8 +734,8 @@ by the exact scan meanwhile. A queue that does not move is builds in flight that
 finish; one that moves without emptying is bounds too low for the namespaces that ask
 for an index.
 
-First step: the `building` rows of the state tables, by org, and their `phase`: a build
-that stays in one phase, or whose `knowledge_vector_index` or `memory_vector_index`
+First step: the `building` rows of the state tables (an `ivf` build's are `clustering`
+and `verifying`), by org, and their `phase`: a build that stays in one phase, or whose `knowledge_vector_index` or `memory_vector_index`
 worker fails its passes, holds its slot. Raise the bound the queued rows name under
 `limit` once the builds in flight move.
 
@@ -750,8 +750,10 @@ threshold first; its searches read the whole coded copy as one cluster.
 First step: `loom knowledge vector-search status` for the namespaces of the index the
 alert names: the failed one reports its state and checked recall. Data whose vectors
 crowd together (many near-identical chunks) checks low. Setting an `hnsw` namespace's
-method to `hnsw` again builds it again; an `ivf` namespace is built again at its next
-reset, such as an erasure in it or an embedding model change.
+method to `hnsw` again builds it again. An `ivf` namespace's build begins again a day
+after it failed, on a new sample, or at its next reset, such as an erasure in it or an
+embedding model change; a higher `vector_method_threshold_documents` lets its check
+raise the probes further before it fails.
 
 ## LoomDocumentIndexCacheMisses
 

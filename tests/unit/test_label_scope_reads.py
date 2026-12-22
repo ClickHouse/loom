@@ -785,6 +785,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.store.vector_copy:fill_uris",
             "server.knowledge.store.vector_copy:missing_copy",
             "server.knowledge.store.vector_copy:recall_sample",
+            "server.knowledge.store.vector_copy:recall_vectors",
             "server.knowledge.store.vector_copy:rewrite_rows",
             "server.knowledge.store.vector_copy:sample_clusters",
             "server.knowledge.store.vector_copy:sample_vectors",

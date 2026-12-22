@@ -5,7 +5,8 @@ A defect these fail on: a `set` without `--apply` that changes the method, a sta
 that prints the index's time without its recall, a reference line invented where the
 benchmark has no row, a method outside the closed set sent to the server, a
 `set --json` that words the answer or drops a field of it, a `--json` that turns a
-dry run into a write, and a status that leaves out a vector class's default.
+dry run into a write, a status that leaves out a vector class's default, and an `ivf`
+line that fails on a generation whose cluster count is not recorded.
 """
 
 from __future__ import annotations
@@ -351,3 +352,34 @@ def test_the_text_ends_with_the_notes_and_the_json_form_prints_none(
     assert args.func(args) == 0
     printed = capsys.readouterr()
     assert json.loads(printed.out) == _answer() | NOTED and printed.err == ""
+
+
+def _ivf_block(**over: Any) -> dict[str, Any]:
+    block: dict[str, Any] = {
+        "generation": 3,
+        "clusters": 240,
+        "clusters_capped_by": "",
+        "probes": 64,
+        "codes_multiplier": 50,
+        "fresh_rows": 1_200,
+        "checked_recall": 0.981,
+        "checked_recall_strict": 0.975,
+        "phase": "",
+        "detail": "",
+    }
+    return block | over
+
+
+def test_the_ivf_line_names_what_the_generation_records() -> None:
+    assert cli._ivf({"ivf": _ivf_block()}) == [
+        "ivf: generation 3, 240 clusters, probes 64, multiplier 50, recall 0.981 "
+        "(strict 0.975), fresh tier 1,200 rows."
+    ]
+    # a generation whose detail records no cluster count names none
+    unrecorded = _ivf_block(clusters=None, checked_recall=None, phase="clustering")
+    assert cli._ivf({"ivf": unrecorded}) == [
+        "ivf: generation 3, probes 64, multiplier 50, fresh tier 1,200 rows; build clustering."
+    ]
+    whole = _ivf_block(generation=0, clusters=None, detail="Read as one cluster.")
+    assert cli._ivf({"ivf": whole})[0].startswith("ivf: read as one cluster, probes 64")
+    assert cli._ivf({"ivf": None}) == [] and cli._ivf({}) == []

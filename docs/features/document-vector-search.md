@@ -250,7 +250,7 @@ A namespace whose method row says `ivf` is read through its coded copy, which th
   against an exact scan of the copy on the namespace's own vectors. Below 0.95 it raises
   the codes multiplier, then the probes; when neither can rise the build is `failed`
   (`recall_check_failed`, alert `LoomVectorBuildFailed`) and searches read the copy as
-  one cluster.
+  one cluster until the build begins again, a day later, on a new sample.
 - A search reads the clusters nearest the query
   (`max(LOOM_VECTOR_IVF_PROBES, the build's probes)`), the fresh tier of rows written
   since, and nothing else. Probes whose rows would pass the threshold are cut, and the

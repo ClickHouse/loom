@@ -18,7 +18,7 @@ from typing import Any, Final, Protocol
 
 import numpy as np
 
-from server.core import ch_params, label_scope
+from server.core import ch_params, ch_stream, label_scope
 from server.core.ch import statement_timeout
 from server.core.ch_writes import committed_insert_settings
 from server.core.repo_base import _CHClient, _default_client
@@ -197,34 +197,54 @@ FILL_ROWS: Final = (
     f"{_FILL_PICK}"
 )
 # The copy rows of no cluster of a generation, whose ids run from `lo` to `hi`: the
-# fresh tier, and the ids of a generation trained before. Every set, in key order after
-# a cursor. Each is inserted again with only its cluster and band replaced.
+# fresh tier, and the ids of a generation trained before. Every set, in the table's key
+# order after a cursor (set, cluster, address, chunk, version). The terms on the set,
+# the cluster and the address bound the read to the key range from the cursor on, which
+# the tuple comparison alone does not. Each is inserted again with only its cluster and
+# band replaced.
 REWRITE_ROWS: Final = (
     "SELECT org, namespace, embedding_model, set_id, cid, source_uri, chunk_idx, doc_version, "
     "hidden, agent, user_id, session_id, label_set_id, reach_removed, embed_input_sha256, "
     "CAST(embedding AS Array(Float32)) AS embedding, created_at "
     f"FROM {COPY_TABLE} WHERE {_NS} AND NOT (cid BETWEEN {{lo:UInt32}} AND {{hi:UInt32}}) "
-    "AND (cid, source_uri, chunk_idx, doc_version) > "
-    "({c:UInt32}, {u:String}, {i:UInt32}, {v:UInt64}) "
-    "ORDER BY cid, source_uri, chunk_idx, doc_version LIMIT {n:UInt32}"
+    "AND (set_id > {s:UInt64} OR (set_id = {s:UInt64} AND (cid > {c:UInt32} "
+    "OR (cid = {c:UInt32} AND source_uri >= {u:String})))) "
+    "AND (set_id, cid, source_uri, chunk_idx, doc_version) > "
+    "({s:UInt64}, {c:UInt32}, {u:String}, {i:UInt32}, {v:UInt64}) "
+    "ORDER BY set_id, cid, source_uri, chunk_idx, doc_version LIMIT {n:UInt32}"
 )
+# A rewrite batch's read reads its key range in order and stops at its limit, so a
+# batch reads about its own rows from each part. Lazy materialization would sort the
+# key columns of every row from the cursor to the namespace's end instead, which makes
+# the whole rewrite read the namespace's keys once a batch.
+REWRITE_SETTINGS: Final = {
+    "max_execution_time": FILL_SECONDS,
+    "query_plan_optimize_lazy_materialization": 0,
+}
 # The rows a rewrite inserted again, by their literal key and former cluster: a range
-# would also delete a row a writer added after the rewrite read its batch.
+# would also delete a row a writer added after the rewrite read its batch. `<keys>` is
+# the keys' term over as many parameters as they need (`ch_params.one_of`).
 DELETE_REWRITTEN: Final = (
-    f"DELETE FROM {COPY_TABLE} WHERE {_NS} AND (set_id, cid, source_uri, chunk_idx, "
-    "doc_version) IN {keys:Array(Tuple(UInt64, UInt32, String, UInt32, UInt64))} "
-    "SETTINGS lightweight_deletes_sync = 0"
+    f"DELETE FROM {COPY_TABLE} WHERE {_NS} AND <keys> SETTINGS lightweight_deletes_sync = 0"
 )
+_REWRITTEN_KEY = "(set_id, cid, source_uri, chunk_idx, doc_version)"
+_REWRITTEN_TYPE = "Tuple(UInt64, UInt32, String, UInt32, UInt64)"
+# The keys one delete of rewritten rows names, in bytes as they are bound: a rewrite
+# batch's keys in one statement, so a batch queues one mutation, and a statement within
+# what a replicated table's mutation entry holds. not a setting: it bounds a statement
+REWRITE_DELETE_BYTES: Final = 8 * ch_params.FIELD_BYTES
 CLUSTER_SIZES: Final = f"SELECT cid, count() AS n FROM {COPY_TABLE} WHERE {_NS} GROUP BY cid"
 # A deterministic sample of a namespace's vectors: `take` rows in `of` by their key's
 # hash, so the sample is spread over the whole namespace and its limit cuts few rows.
 _SAMPLED = (
     "cityHash64(source_uri, chunk_idx, doc_version, {seed:UInt64}) % {of:UInt64} < {take:UInt64}"
 )
+# The training samples are read as RowBinary rows of a cluster id and a vector of `dim`
+# values (`_SAMPLE_ROW`), so a row of another width is left out.
 SAMPLE_CHUNKS: Final = (
-    "SELECT 0 AS cid, CAST(embedding AS Array(Float32)) AS v FROM loom.chunks "
-    f"WHERE {_NS} AND {_CARRIES_VECTOR} AND doc_superseded_at IS NULL AND {_SAMPLED} "
-    "LIMIT {n:UInt32}"
+    "SELECT toUInt32(0) AS cid, CAST(embedding AS Array(Float32)) AS v FROM loom.chunks "
+    f"WHERE {_NS} AND {_CARRIES_VECTOR} AND embedding_dim = {{dim:UInt32}} "
+    f"AND doc_superseded_at IS NULL AND {_SAMPLED} LIMIT {{n:UInt32}}"
 )
 # The live chunk rows of a namespace that hold a vector: what decides whether it is
 # clustered.
@@ -236,19 +256,26 @@ CHUNK_ROWS: Final = (
 # keeps the ids takes each one's mean, so every cluster that holds a row is sampled.
 SAMPLE_CLUSTERS: Final = (
     f"SELECT cid, CAST(embedding AS Array(Float32)) AS v FROM {COPY_TABLE} "
-    f"WHERE {_NS} AND cid BETWEEN {{lo:UInt32}} AND {{hi:UInt32}} AND {_LIVE_COPY} "
-    "LIMIT {per:UInt32} BY cid"
+    f"WHERE {_NS} AND cid BETWEEN {{lo:UInt32}} AND {{hi:UInt32}} "
+    f"AND length(embedding) = {{dim:UInt32}} AND {_LIVE_COPY} LIMIT {{per:UInt32}} BY cid"
 )
 SAMPLE_COPY: Final = (
     f"SELECT cid, CAST(embedding AS Array(Float32)) AS v FROM {COPY_TABLE} "
-    f"WHERE {_NS} AND {_LIVE_COPY} AND {_SAMPLED} LIMIT {{n:UInt32}}"
+    f"WHERE {_NS} AND length(embedding) = {{dim:UInt32}} AND {_LIVE_COPY} AND {_SAMPLED} "
+    "LIMIT {n:UInt32}"
 )
-# The stored vectors a recall check searches for.
-RECALL_SAMPLE: Final = (
+_SAMPLE_ROW: Final = (("cid", "<u4"), ("v", ch_stream.VECTOR))
+# The stored vectors a recall check searches for, by the same hash, and the same rows
+# again by key for a check a pass's budget cut.
+_RECALLED = (
     "SELECT source_uri, chunk_idx, doc_version, CAST(embedding AS Array(Float32)) AS v "
     f"FROM {COPY_TABLE} WHERE {_SCOPE} AND hidden = 0 AND {_LIVE_COPY} "
-    "ORDER BY cityHash64(source_uri, chunk_idx, doc_version), source_uri, chunk_idx, "
-    "doc_version LIMIT {n:UInt32}"
+)
+RECALL_SAMPLE: Final = f"{_RECALLED}AND {_SAMPLED} LIMIT {{n:UInt32}}"
+RECALL_VECTORS: Final = (
+    f"{_RECALLED}AND source_uri IN {{uris:Array(String)}} "
+    "AND (source_uri, chunk_idx, doc_version) IN {keys:Array(Tuple(String, UInt32, UInt64))} "
+    "LIMIT 1 BY source_uri, chunk_idx, doc_version"
 )
 # A recall check's reference: the exact neighbours of a stored vector at full
 # precision, the vector's own row left out.
@@ -322,13 +349,13 @@ async def rewrite_rows(
     *,
     model: str,
     ids: tuple[int, int],
-    after: tuple[int, str, int, int],
+    after: tuple[int, int, str, int, int],
     rows: int,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
-    """The next `rows` copy rows after the key `after` (cid, address, chunk, version)
-    whose cluster is outside the id range `ids` (first, last)."""
-    c, u, i, v = after
+    """The next `rows` copy rows after the key `after` (set, cluster, address, chunk,
+    version) whose cluster is outside the id range `ids` (first, last)."""
+    s, c, u, i, v = after
     with statement_timeout(FILL_SECONDS):
         return await (ch or _default_client()).query_all(
             REWRITE_ROWS,
@@ -336,13 +363,14 @@ async def rewrite_rows(
                 **_ns(org, namespace, model),
                 "lo": ids[0],
                 "hi": ids[1],
+                "s": s,
                 "c": c,
                 "u": u,
                 "i": i,
                 "v": v,
                 "n": rows,
             },
-            settings={"max_execution_time": FILL_SECONDS},
+            settings=REWRITE_SETTINGS,
         )
 
 
@@ -355,10 +383,16 @@ async def delete_rewritten(
     ch: _CHClient | None = None,
 ) -> None:
     """Delete the copy rows a rewrite inserted again, by (set, former cluster, address,
-    chunk, version), as many keys a statement as one parameter carries."""
+    chunk, version): one statement for the keys of REWRITE_DELETE_BYTES, their
+    parameters sent as form fields."""
     client = ch or _default_client()
-    for some in ch_params.chunks(keys):
-        await client.execute(DELETE_REWRITTEN, params={**_ns(org, namespace, model), "keys": some})
+    for some in ch_params.chunks(keys, limit=REWRITE_DELETE_BYTES):
+        term, params = ch_params.one_of(_REWRITTEN_KEY, some, "keys", of=_REWRITTEN_TYPE)
+        await client.execute(
+            DELETE_REWRITTEN.replace("<keys>", term),
+            params={**_ns(org, namespace, model), **params},
+            form_params=True,
+        )
 
 
 async def chunk_rows(org: str, namespace: str, *, model: str, ch: _CHClient | None = None) -> int:
@@ -373,19 +407,20 @@ async def sample_clusters(
     namespace: str,
     *,
     model: str,
+    dim: int,
     ids: tuple[int, int],
     per: int,
-    ch: _CHClient | None = None,
+    ch: Any = None,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Up to `per` live copy vectors of each cluster id from `ids[0]` to `ids[1]`, as
-    float16 rows, and each one's cluster id."""
-    with statement_timeout(FILL_SECONDS):
-        found = await (ch or _default_client()).query_all(
-            SAMPLE_CLUSTERS,
-            params={**_ns(org, namespace, model), "lo": ids[0], "hi": ids[1], "per": per},
-            settings={"max_execution_time": FILL_SECONDS},
-        )
-    return _sampled(found)
+    """Up to `per` live copy vectors of `dim` values of each cluster id from `ids[0]`
+    to `ids[1]`, as float16 rows, and each one's cluster id."""
+    return await _sampled(
+        SAMPLE_CLUSTERS,
+        {**_ns(org, namespace, model), "lo": ids[0], "hi": ids[1], "per": per},
+        rows=per * (ids[1] - ids[0] + 1),
+        dim=dim,
+        ch=ch,
+    )
 
 
 async def cluster_sizes(
@@ -403,46 +438,99 @@ async def sample_vectors(
     namespace: str,
     *,
     model: str,
+    dim: int,
     rows: int,
     of: int,
     seed: int,
     from_copy: bool,
-    ch: _CHClient | None = None,
+    ch: Any = None,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Up to `rows` of the namespace's `of` vectors, picked by their key's hash under
-    `seed`, as float16 rows, and each one's cluster id: from the copy (`from_copy`, its
-    stored ids), else from the chunks (0 for each)."""
+    """Up to `rows` of the namespace's `of` vectors of `dim` values, picked by their
+    key's hash under `seed`, as float16 rows, and each one's cluster id: from the copy
+    (`from_copy`, its stored ids), else from the chunks (0 for each)."""
+    params = {"seed": seed, "of": max(of, rows, 1), "take": rows, "n": rows}
+    return await _sampled(
+        SAMPLE_COPY if from_copy else SAMPLE_CHUNKS,
+        {**_ns(org, namespace, model), **params},
+        rows=rows,
+        dim=dim,
+        ch=ch,
+    )
+
+
+async def _sampled(
+    sql: str, params: dict[str, Any], *, rows: int, dim: int, ch: Any
+) -> tuple[np.ndarray, np.ndarray]:
+    """At most `rows` rows of `sql` (`cid`, `v`), read off its RowBinary response
+    straight into float16 rows and their cluster ids: the process holds the sample and
+    one chunk of the response, never a vector as Python floats."""
+    vectors = np.empty((rows, dim), dtype=np.float16)
+    cids = np.empty(rows, dtype=np.uint32)
+    n = 0
+    layout = ch_stream.vector_layout(_SAMPLE_ROW, dim)
     with statement_timeout(FILL_SECONDS):
-        found = await (ch or _default_client()).query_all(
-            SAMPLE_COPY if from_copy else SAMPLE_CHUNKS,
-            params={
-                **_ns(org, namespace, model),
-                "seed": seed,
-                "of": max(of, rows, 1),
-                "take": rows,
-                "n": rows,
-            },
+        async for got in ch_stream.fixed_rows(
+            ch or _default_client(),
+            sql,
+            {**params, "dim": dim},
+            layout,
             settings={"max_execution_time": FILL_SECONDS},
-        )
-    return _sampled(found)
+        ):
+            take = min(len(got), rows - n)
+            vectors[n : n + take] = got["v"][:take]
+            cids[n : n + take] = got["cid"][:take]
+            n += take
+    return vectors[:n], cids[:n]
 
 
-def _sampled(found: list[dict[str, Any]]) -> tuple[np.ndarray, np.ndarray]:
-    vectors = np.asarray([r["v"] for r in found], dtype=np.float16)
-    cids = np.fromiter((int(r["cid"]) for r in found), dtype=np.uint32, count=len(found))
-    return vectors, cids
+def _key(row: dict[str, Any]) -> Key:
+    return str(row["source_uri"]), int(row["chunk_idx"]), int(row["doc_version"])
 
 
 async def recall_sample(
-    org: str, namespace: str, *, model: str, vectors: int, ch: _CHClient | None = None
+    org: str,
+    namespace: str,
+    *,
+    model: str,
+    vectors: int,
+    of: int,
+    seed: int,
+    ch: _CHClient | None = None,
 ) -> list[tuple[Key, list[float]]]:
-    """Up to `vectors` stored vectors a recall check searches for, each with its key."""
-    rows = await (ch or _default_client()).query_all(
-        RECALL_SAMPLE, params={**_ns(org, namespace, model), "n": vectors}
-    )
-    return [
-        ((str(r["source_uri"]), int(r["chunk_idx"]), int(r["doc_version"])), r["v"]) for r in rows
-    ]
+    """Up to `vectors` stored vectors of the namespace's `of` rows a recall check
+    searches for, picked by their key's hash under `seed`, each with its key. Twice as
+    many are picked as kept, so the hidden rows and stale versions among them leave
+    enough; the statement stops once it holds `vectors`."""
+    with statement_timeout(FILL_SECONDS):
+        rows = await (ch or _default_client()).query_all(
+            RECALL_SAMPLE,
+            params={
+                **_ns(org, namespace, model),
+                "seed": seed,
+                "of": max(of, 1),
+                "take": 2 * vectors,
+                "n": vectors,
+            },
+            settings={"max_execution_time": FILL_SECONDS},
+        )
+    return [(_key(r), r["v"]) for r in rows]
+
+
+async def recall_vectors(
+    org: str, namespace: str, *, model: str, keys: Sequence[Key], ch: _CHClient | None = None
+) -> dict[Key, list[float]]:
+    """The stored vectors of `keys` a recall check sampled, those still live and shown."""
+    with statement_timeout(FILL_SECONDS):
+        rows = await (ch or _default_client()).query_all(
+            RECALL_VECTORS,
+            params={
+                **_ns(org, namespace, model),
+                "uris": sorted({k[0] for k in keys}),
+                "keys": [tuple(k) for k in keys],
+            },
+            settings={"max_execution_time": FILL_SECONDS},
+        )
+    return {_key(r): r["v"] for r in rows}
 
 
 async def exact_copy_neighbours(
@@ -457,21 +545,20 @@ async def exact_copy_neighbours(
 ) -> dict[Key, float]:
     """The `count` exact neighbours of the stored vector `of`, at full precision, its
     own row left out, by key with their distance."""
-    rows = await (ch or _default_client()).query_all(
-        EXACT_COPY_NEIGHBOURS,
-        params={
-            **_ns(org, namespace, model),
-            "q": list(vector),
-            "of_uri": of[0],
-            "of_idx": of[1],
-            "of_v": of[2],
-            "k": count,
-        },
-    )
-    return {
-        (str(r["source_uri"]), int(r["chunk_idx"]), int(r["doc_version"])): float(r["distance"])
-        for r in rows
-    }
+    with statement_timeout(FILL_SECONDS):
+        rows = await (ch or _default_client()).query_all(
+            EXACT_COPY_NEIGHBOURS,
+            params={
+                **_ns(org, namespace, model),
+                "q": list(vector),
+                "of_uri": of[0],
+                "of_idx": of[1],
+                "of_v": of[2],
+                "k": count,
+            },
+            settings={"max_execution_time": FILL_SECONDS},
+        )
+    return {_key(r): float(r["distance"]) for r in rows}
 
 
 async def candidates_ivf(

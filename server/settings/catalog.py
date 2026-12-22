@@ -3335,10 +3335,8 @@ class KnowledgeSettings(BaseModel):
     # Live chunks a namespace must hold before knowledge.vector_search_set accepts
     # `hnsw`: below it brute force is as fast.
     knowledge_vector_index_min_chunks: Annotated[int, LIVE] = Field(default=200_000, ge=0)
-    # The default vector search method of documents: `exact`, `codes_first`, `hnsw` or
-    # `ivf` (`ivf` once every live process runs the release that serves it). Reported
-    # only: no build begins for a namespace with no `method` row, and a search reads such
-    # a namespace by brute force unless its coded copy is complete and the default is `ivf`.
+    # The method of a document namespace with no `method` row: `exact`, `codes_first`,
+    # `hnsw` or `ivf` (once every live process serves it). No build begins from it.
     vector_method_default_documents: Annotated[
         Literal["exact", "codes_first", "hnsw", "ivf"], LIVE
     ] = "hnsw"
@@ -3374,10 +3372,8 @@ class KnowledgeSettings(BaseModel):
     # Codes an `ivf` read rescores, as a multiple of its candidates, 1 to 100, until a
     # build's recall check raises it for the namespace.
     vector_ivf_codes_multiplier: Annotated[int, LIVE] = Field(default=50, ge=1, le=100)
-    # The scan threshold of each vector class: rows of one namespace past which a scan
-    # of its coded copy no longer meets the search latency bar, 10,000 to 50,000,000.
-    # Past it an `ivf` copy is clustered and an `ivf` probe set is cut to it; below it
-    # the copy is read as one cluster. Seeded for 3,072 dimensions.
+    # The scan threshold of documents, 10,000 to 50,000,000: rows of one namespace past
+    # which its `ivf` coded copy is clustered and an `ivf` read's probes are cut to it.
     vector_method_threshold_documents: Annotated[int, LIVE] = Field(
         default=2_200_000, ge=10_000, le=50_000_000
     )

@@ -102,7 +102,7 @@ class Report:
 
     # The method that ranked each searched namespace.
     ranked: dict[str, str] = field(default_factory=dict)
-    # Each namespace whose method is `hnsw` that the scan ranked, with the reason.
+    # Each namespace whose method is `hnsw` or `ivf` that the scan ranked, with the reason.
     skipped: dict[str, str] = field(default_factory=dict)
     # Each namespace read through its clusters whose probes were clamped: the probes
     # asked for and those read.

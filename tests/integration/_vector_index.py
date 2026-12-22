@@ -5,12 +5,14 @@ clock of the store that holds them (ClickHouse's, or Postgres's under the Postgr
 authority); and the build's turns for that one namespace, run in the test's process
 against the test's stores. Each is called inside `tests.integration._in_process`, which
 connects the client and closes the Postgres pool. `audit_due` makes the ready index's
-hourly audit due at its next turn.
+hourly audit due at its next turn. `ivf_until_ready` runs the `ivf` build's turns for a
+namespace below the scan threshold until its coded copy is complete.
 """
 
 from __future__ import annotations
 
 import json
+import time
 from typing import Any
 
 from server.core import instances, pg
@@ -19,6 +21,7 @@ from server.core.vectors.index import budget, pg_state
 from server.core.vectors.index import build as engine
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
+from server.knowledge.app import vector_copy_fill, vector_ivf_build
 from server.knowledge.app import vector_index_build as build
 from server.knowledge.domain.chunk_terms import TERMS, TERMS_RESET
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
@@ -115,3 +118,23 @@ async def audit_due(org: str, namespace: str) -> None:
         detail=json.dumps({**state.detail, vi.AUDITED_AT: old, vi.FILL_STARTED_AT: old}),
         actor="test",
     )
+
+
+async def ivf_until_ready(org: str, namespace: str) -> list[str]:
+    """The `ivf` build's turns for a namespace below the scan threshold until it is
+    `ready` as one cluster: a walk that copies the chunks the copy lacks, its catch-up
+    walk, and `ready`. The test is the namespace's only writer, so the walk does not
+    wait out its settle."""
+    settle_ms, vector_copy_fill.settle_ms = vector_copy_fill.settle_ms, lambda: 0
+    try:
+        outcomes: list[str] = []
+        while vi.READY not in outcomes[-1:] and len(outcomes) < 8:
+            state = await index_state.build_state(DOCUMENT_INDEX, org, namespace)
+            env = await vector_ivf_build.read_pass(
+                engine.AfterPass([state], time.monotonic(), [], None)
+            )
+            outcomes.append(await vector_ivf_build.turn(state, env))
+        assert outcomes[-1] == vi.READY, outcomes
+        return outcomes
+    finally:
+        vector_copy_fill.settle_ms = settle_ms

@@ -44,7 +44,8 @@ from server.knowledge.store import vector_copy as copy_repo
 
 COPY_SLOT: Final = methods.slot("copy", "documents")
 # Addresses one batch reads, at most: fewer when their names pass one parameter's bytes
-# (`ch_params.fitting`). not a setting: it bounds the statement's IN list.
+# (`ch_params.fitting`).
+# not a setting: it bounds the statement's IN list.
 FILL_URIS_MAX: Final = 1_000
 # The rows of a clustered batch, about, read into the process. not a setting: it bounds
 # a batch's memory.
@@ -143,8 +144,8 @@ async def walk(
         detail = {"phase": PHASE_WALK, "cursor": "", "copied": 0, "model": model}
         await _write(org, namespace, vi.BACKFILLING, detail, actor=actor, start=True)
     elif detail.get("phase") == PHASE_SETTLE:
-        # The settle row is the walk's last: its age, on the store's clock, is at least
-        # the time since the walk began.
+        # The settle row is the walk's last write: waiting its age out, on the store's
+        # clock, waits at least as long as waiting from the walk's start.
         if age_ms < settle_ms():
             return "waiting"
         detail |= {"phase": PHASE_CATCH_UP, "cursor": "", "caught": 0}

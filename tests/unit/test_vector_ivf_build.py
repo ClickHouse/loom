@@ -2,16 +2,20 @@
 turn by turn over a fake copy, centroid table and state rows.
 
 A defect these fail on: a phase run out of order, a build that takes a slot no slot is
-free for, a `generation` row written before its recall check, a generation deleted while
-a read may still route by it, a check that fails before raising the multiplier and then
-the probes, a failure left uncounted, a small namespace clustered, a turn taken with
-every index turned off or beside a process below the centroids' migration, and a batch
-that writes copy rows after an erasure's reset.
+free for or takes a second one for a newer reset, a `generation` row written before its
+recall check, a generation deleted while a read may still route by it, a check that
+fails before raising the multiplier and then the probes, a check cut by the pass's
+budget that scans again what it scanned, a failure left uncounted or never retried, a
+small namespace clustered, a retrain that moves an id, drops what capped the clusters or
+fails on clusters left with no row, a training past the pass's deadline, a turn taken
+with every index turned off or beside a process below the centroids' migration, and a
+batch that writes copy rows after an erasure's reset.
 """
 
 from __future__ import annotations
 
 import json
+import time
 from collections import Counter
 from datetime import datetime
 from typing import Any
@@ -88,6 +92,8 @@ class _World:
         self.deleted_below: list[int] = []
         self.inserted = 0
         self.reset_at_phase = ""  # an erasure's reset lands once the build writes this phase
+        self.exact_scans: list[tuple[str, int, int]] = []
+        self.deletes: list[int] = []  # the keys of each delete of rewritten rows
 
     # --- the state rows ---
 
@@ -195,7 +201,9 @@ class _World:
     async def cluster_sizes(self, org, namespace, *, model, ch=None):
         return dict(Counter(k[1] for k in self.copy))
 
-    async def sample_vectors(self, org, namespace, *, model, rows, of, seed, from_copy, ch=None):
+    async def sample_vectors(
+        self, org, namespace, *, model, dim, rows, of, seed, from_copy, ch=None
+    ):
         if from_copy:
             found = [(r["cid"], r["embedding"]) for r in self.copy.values()]
         else:
@@ -208,23 +216,25 @@ class _World:
             [c for c, _ in found], dtype=np.uint32
         )
 
-    async def sample_clusters(self, org, namespace, *, model, ids, per, ch=None):
+    async def sample_clusters(self, org, namespace, *, model, dim, ids, per, ch=None):
         taken: Counter[int] = Counter()
         found = []
         for r in self.copy.values():
             if ids[0] <= r["cid"] <= ids[1] and taken[r["cid"]] < per:
                 taken[r["cid"]] += 1
                 found.append((r["cid"], r["embedding"]))
-        return np.asarray([v for _, v in found], dtype=np.float16).reshape(-1, DIM), np.asarray(
+        # an empty answer as the store's reader gives none: no row, no width
+        return np.asarray([v for _, v in found], dtype=np.float16), np.asarray(
             [c for c, _ in found], dtype=np.uint32
         )
 
     async def rewrite_rows(self, org, namespace, *, model, ids, after, rows, ch=None):
         lo, hi = ids
-        keyed = sorted((k[1], k[2], k[3], k[4], k) for k in self.copy if not lo <= k[1] <= hi)
-        return [dict(self.copy[k]) for *order, k in keyed if tuple(order) > tuple(after)][:rows]
+        keyed = sorted(k for k in self.copy if not lo <= k[1] <= hi)
+        return [dict(self.copy[k]) for k in keyed if k > tuple(after)][:rows]
 
     async def delete_rewritten(self, org, namespace, *, model, keys, ch=None):
+        self.deletes.append(len(keys))
         for k in keys:
             self.copy.pop(tuple(k), None)
 
@@ -234,10 +244,15 @@ class _World:
             for k, r in self.copy.items()
         }
 
-    async def recall_sample(self, org, namespace, *, model, vectors, ch=None):
+    async def recall_sample(self, org, namespace, *, model, vectors, of, seed, ch=None):
         return [(key, list(map(float, v))) for key, v in sorted(self._live().items())[:vectors]]
 
+    async def recall_vectors(self, org, namespace, *, model, keys, ch=None):
+        live = self._live()
+        return {key: list(map(float, live[key])) for key in keys if key in live}
+
     async def exact_copy_neighbours(self, org, namespace, *, model, of, vector, count, ch=None):
+        self.exact_scans.append(of)
         q = np.asarray(vector, dtype=np.float32)
         near = sorted((_cosine(q, v), key) for key, v in self._live().items() if key != of)
         return {key: d for d, key in near[:count]}
@@ -291,6 +306,7 @@ def world(monkeypatch: pytest.MonkeyPatch):
             "rewrite_rows",
             "delete_rewritten",
             "recall_sample",
+            "recall_vectors",
             "exact_copy_neighbours",
             "candidates_ivf",
         ):
@@ -313,6 +329,11 @@ def failed(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     out: list[str] = []
     monkeypatch.setattr(build, "record_failed", lambda spec, reason: out.append(reason))
     return out
+
+
+def _after(states: list[IndexState]) -> build.AfterPass:
+    """What the `hnsw` pass hands the `ivf` builds: no org refused, no build in flight."""
+    return build.AfterPass(states, 0.0, [], budget.Flights())
 
 
 async def _turns(w: _World, most: int = 10) -> list[str]:
@@ -505,10 +526,10 @@ async def test_no_turn_with_every_index_turned_off(
 
     monkeypatch.setattr(org_registry, "work_refused", unread)
     monkeypatch.setattr(settings, "vector_index_memory_budget_bytes", 0)
-    assert await ivf_build.run_once([w.state()], 0.0) == {}
+    assert await ivf_build.run_once(_after([w.state()])) == {}
     # a pass with no namespace of the method reads nothing either
     monkeypatch.setattr(settings, "vector_index_memory_budget_bytes", 1 << 30)
-    assert await ivf_build.run_once([w.state(method=vi.HNSW)], 0.0) == {}
+    assert await ivf_build.run_once(_after([w.state(method=vi.HNSW)])) == {}
     assert w.writes == []
 
 
@@ -518,17 +539,219 @@ async def test_no_turn_beside_a_process_below_the_centroids_migration(
     w = world()
     asked: list[int] = []
 
-    async def work_refused() -> list[str]:
-        return []
-
     async def read_below(ch: Any, migration: int) -> tuple[int, bool]:
         asked.append(migration)
         return 0, True
 
-    monkeypatch.setattr(org_registry, "work_refused", work_refused)
     monkeypatch.setattr(instances, "read_below", read_below)
     monkeypatch.setattr(ivf_build, "get_client", lambda: None)
 
-    assert await ivf_build.run_once([w.state()], 0.0) == {"ivf.waiting": 1}
+    assert await ivf_build.run_once(_after([w.state()])) == {"ivf.waiting": 1}
     assert asked == [ivf.CENTROIDS_MIGRATION]
     assert w.writes == []
+
+
+async def test_a_rewrite_deletes_each_batchs_moved_rows_in_one_statement(
+    world: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    w = world()
+    fresh = sorted(w.chunks)[:150]  # rows of three blobs: three clusters, in key order
+    await w.insert_copy_rows(vector_copy.copy_rows([_chunk(u, w.chunks[u]) for u in fresh]))
+    monkeypatch.setattr(ivf_build, "REWRITE_BATCH_ROWS", 64)
+
+    assert (await _turns(w))[-1] == vi.READY
+
+    assert w.deletes == [64, 64, 22]
+    assert {k[1] for k in w.copy} == {1, 2, 3, 4} and len(w.copy) == len(w.chunks)
+
+
+async def _served(w: _World) -> None:
+    """Serve the first generation, then reset the build as an erasure does."""
+    assert (await _turns(w))[-1] == vi.READY
+    w.reset += 1
+
+
+async def test_a_retrain_after_an_erasure_keeps_the_ids_and_empties_a_cluster(
+    world: Any,
+) -> None:
+    w = world()
+    await _served(w)
+    first = w.gens[1]
+    w.slots[GEN]["detail"]["clusters_capped_by"] = ivf.CAPPED_ROUTER  # as a capped one says
+    gone = {k for k in w.copy if k[2].startswith("doc://2/")}  # every row of one cluster
+    [emptied] = {k[1] for k in gone}
+    for k in gone:
+        del w.copy[k], w.chunks[k[2]]
+
+    assert (await _turns(w))[-1] == vi.READY
+
+    assert list(w.gens) == [1, 2]
+    assert w.gens[2].ids.tolist() == first.ids.tolist()
+    assert ivf.empty_ids(w.gens[2].ids, w.gens[2].matrix) == (emptied,)
+    assert w.gens[2].rows[emptied] == 0
+    value, detail = w.written(GEN)[-1]
+    assert value == "2" and detail["clusters"] == 3
+    assert detail["clusters_capped_by"] == ivf.CAPPED_ROUTER
+    # no row moved: every survivor is in its cluster already
+    assert w.deletes == [] and {k[1] for k in w.copy} == set(first.ids.tolist()) - {emptied}
+    assert await ivf_build.turn(w.state(build_age_ms=build.unread_after_ms()), w.env()) == vi.READY
+    assert w.deleted_below == [2] and list(w.gens) == [2]
+
+
+async def test_a_retrain_that_finds_no_row_left_reads_the_namespace_as_one_cluster(
+    world: Any,
+) -> None:
+    w = world()
+    await _served(w)
+    w.chunks, w.copy = {}, {}  # an erasure of the namespace's one writer
+
+    assert await ivf_build.turn(w.state(), w.env()) == vi.READY
+
+    assert w.written(GEN)[-1] == ("", {})
+    assert w.build["detail"]["reason"] == ivf_build.ONE_CLUSTER
+    assert w.build["detail"]["prune"] == 2 and list(w.gens) == [1]
+    assert await ivf_build.turn(w.state(build_age_ms=build.unread_after_ms()), w.env()) == vi.READY
+    assert w.gens == {}
+    # read as one cluster, its later turns stay ready
+    assert await ivf_build.turn(w.state(), w.env()) == vi.READY
+
+
+async def test_a_build_under_way_begun_again_for_a_newer_reset_keeps_its_slot(
+    world: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    w = world()
+    monkeypatch.setattr(settings, "vector_index_builds_in_flight_per_org", 1)
+    # begun, with too little of the pass left to train
+    late = w.env(started=time.monotonic() - build.PASS_BUDGET_SECONDS + ivf_build.TRAIN_SECONDS / 2)
+    assert await ivf_build.turn(w.state(), late) == vi.CLUSTERING
+    w.reset += 1
+    flights = budget.flights([w.state()])
+    assert flights.wait(ORG)  # the org's one slot is this build's
+
+    assert await ivf_build.turn(w.state(), w.env(flights=flights)) == vi.CLUSTERING
+
+    assert vi.LIMIT not in w.build["detail"] and w.build["detail"]["reset"] == w.reset
+    assert w.gens  # it trained in the same turn
+
+
+async def test_a_training_begins_with_time_left_and_stops_at_the_passs_deadline(
+    world: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    w = world()
+    deadlines: list[float] = []
+    real = ivf.train
+
+    def train(sample: np.ndarray, clusters: int, *, seed: int, deadline: float) -> ivf.Trained:
+        deadlines.append(deadline)
+        return real(sample, clusters, seed=seed, deadline=deadline)
+
+    monkeypatch.setattr(ivf, "train", train)
+    late = w.env(started=time.monotonic() - build.PASS_BUDGET_SECONDS + ivf_build.TRAIN_SECONDS / 2)
+    assert await ivf_build.turn(w.state(), late) == vi.CLUSTERING
+    assert deadlines == [] and w.gens == {}
+    assert w.build["detail"]["phase"] == vi.PHASE_TRAIN
+
+    env = w.env()
+    assert await ivf_build.turn(w.state(), env) == vi.CLUSTERING
+    assert deadlines == [env.deadline] and list(w.gens) == [1]
+
+    # a training the deadline cut before its first step writes no generation
+    w2 = world()
+
+    def unstepped(sample: np.ndarray, clusters: int, *, seed: int, deadline: float) -> ivf.Trained:
+        trained = real(sample, clusters, seed=seed, deadline=deadline)
+        return trained._replace(steps=0)
+
+    monkeypatch.setattr(ivf, "train", unstepped)
+    assert await ivf_build.turn(w2.state(), w2.env()) == vi.CLUSTERING
+    assert w2.gens == {} and w2.build["detail"]["phase"] == vi.PHASE_TRAIN
+
+
+async def _until_checked(w: _World, env: ivf_build.Pass) -> str:
+    """Turns under `env` until the build has begun its check."""
+    for _ in range(5):
+        out = await ivf_build.turn(w.state(), env)
+        if out != vi.CLUSTERING:
+            return out
+    raise AssertionError(w.build)
+
+
+async def test_a_check_cut_by_the_budget_goes_on_with_what_it_scanned(world: Any) -> None:
+    w = world()
+    env = w.env()
+    env.spent = lambda: len(w.exact_scans) >= 10  # type: ignore[method-assign]
+
+    assert await _until_checked(w, env) == vi.VERIFYING
+
+    kept = w.build["detail"]["recall_reference"]
+    assert len(kept["keys"]) == vi.RECALL_SAMPLE_VECTORS and len(kept["exact"]) == 10
+    assert w.written(GEN) == []
+
+    assert await ivf_build.turn(w.state(), w.env()) == vi.READY
+
+    # each sampled vector was scanned once, over the two turns
+    assert len(w.exact_scans) == len(set(w.exact_scans)) == vi.RECALL_SAMPLE_VECTORS
+    assert "recall_reference" not in w.build["detail"]
+
+    # a check whose sampled row is gone samples again
+    w2 = world()
+    env = w2.env()
+    env.spent = lambda: len(w2.exact_scans) >= 10  # type: ignore[method-assign]
+    assert await _until_checked(w2, env) == vi.VERIFYING
+    first = w2.exact_scans[0]
+    del w2.copy[next(k for k in w2.copy if (k[2], k[3], k[4]) == first)]
+    assert await ivf_build.turn(w2.state(), w2.env()) == vi.READY
+    assert len(w2.exact_scans) == 10 + vi.RECALL_SAMPLE_VECTORS
+
+
+async def test_a_failed_build_begins_again_a_day_after_its_failure(
+    world: Any, monkeypatch: pytest.MonkeyPatch, failed: list[str]
+) -> None:
+    w = world()
+    monkeypatch.setattr(settings, "vector_ivf_probes", 1)
+    w.good_from = (1_000, 99)  # never
+    assert (await _turns(w))[-1] == vi.FAILED
+    retry_ms = ivf_build.FAILED_RETRY_SECONDS * 1000
+    # its generation deleted once no read routes by it, it stays failed for a day
+    assert await ivf_build.turn(w.state(build_age_ms=retry_ms - 1), w.env()) == vi.FAILED
+    assert w.gens == {}
+    assert await ivf_build.turn(w.state(build_age_ms=retry_ms - 1), w.env()) == vi.FAILED
+    assert w.gens == {}
+
+    assert await ivf_build.turn(w.state(build_age_ms=retry_ms), w.env()) == vi.FAILED
+
+    # trained again, and counted again
+    assert list(w.gens) == [1] and failed == [vi.RECALL_CHECK_FAILED] * 2
+
+
+async def test_the_queued_builds_of_every_method_reach_the_gauge(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from dataclasses import replace
+
+    from server.knowledge.app import vector_index_build
+
+    handed: list[build.AfterPass] = []
+
+    async def after_pass(after: build.AfterPass) -> dict[str, int]:
+        handed.append(after)
+        return {"ivf.queued": 2}
+
+    async def build_states(spec: Any, *, ch: Any = None) -> list[IndexState]:
+        return []
+
+    async def work_refused() -> list[str]:
+        return ["globex"]
+
+    monkeypatch.setattr(index_state, "build_states", build_states)
+    monkeypatch.setattr(org_registry, "work_refused", work_refused)
+    budget.reset_levels()
+    plane = vector_index_build.DOCUMENTS
+    hooks = replace(plane.hooks, resume_cursor=lambda: str(time.time()))
+    plane = replace(plane, hooks=hooks, after_pass=after_pass)
+
+    assert await build.run_once(plane) == {"ivf.queued": 2}
+
+    [after] = handed
+    assert after.refused == ["globex"] and after.flights is None
+    assert budget.levels()[plane.spec.index_name].queued == 2

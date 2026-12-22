@@ -52,7 +52,6 @@ from __future__ import annotations
 import functools
 import json
 import logging
-import re
 import time
 from collections.abc import Sequence
 from contextlib import nullcontext
@@ -86,7 +85,6 @@ from server.core.vectors.index.domain import (
     RESET,
     RESET_ERASURE,
     RESET_RESTORE,
-    SLOTS,
     STATE_CACHE_SECONDS,
     HeldBytes,
     IndexSpec,
@@ -94,6 +92,7 @@ from server.core.vectors.index.domain import (
     build_targets,
     index_state,
     slot_value,
+    writable_slot,
 )
 from server.core.vectors.index.domain import (
     indexed_namespaces as indexed_in,
@@ -161,16 +160,9 @@ def read_slots_sql(t: str) -> str:
     )
 
 
-# The slots `write_slot` writes: an `ivf` build's generation, coded copy and band rows
-# (`methods.slot`). Each statement names its slot as a literal.
-_SLOT_NAME = re.compile(r"[a-z_]+(/[a-z_]+){0,2}")
-
-
 @functools.cache
 def _write_slot_sql(t: str, slot: str) -> str:
-    if not _SLOT_NAME.fullmatch(slot) or slot in SLOTS:
-        raise ValueError(f"no layered statement writes the slot {slot!r}")
-    return write_layered_sql(t, slot)
+    return write_layered_sql(t, writable_slot(slot))
 
 
 def fill_wait_sql(table: str, *, slot: str, limit_s: int) -> str:

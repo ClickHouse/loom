@@ -217,6 +217,20 @@ class BuildHooks:
 
 
 @dataclass(frozen=True)
+class AfterPass:
+    """What a pass read and left for the plane's other builds (`Plane.after_pass`)."""
+
+    states: Sequence[IndexState]
+    # When the pass began (`time.monotonic()`): the other builds share its budget.
+    started: float
+    # The orgs that take no work (`org_registry.work_refused`).
+    refused: list[str] | None
+    # The builds in flight of every index, with those the pass's turns began; None when
+    # the pass read none, having no namespace whose method is `hnsw`.
+    flights: budget.Flights | None
+
+
+@dataclass(frozen=True)
 class Plane:
     """One plane's index, as the build takes it."""
 
@@ -237,9 +251,9 @@ class Plane:
     # the memory budget counts them all, and their builds share the build slots.
     indexes: tuple[IndexSpec, ...]
     # The plane's other builds over the same state read, run after the `hnsw` turns in
-    # what is left of the pass's budget: the states, and when the pass began
-    # (`time.monotonic()`). Their outcomes join the pass's.
-    after_pass: Callable[[Sequence[IndexState], float], Awaitable[dict[str, int]]] | None = None
+    # what is left of the pass's budget. Their outcomes join the pass's, each named
+    # `<method>.<outcome>`.
+    after_pass: Callable[[AfterPass], Awaitable[dict[str, int]]] | None = None
 
 
 @dataclass
@@ -1012,10 +1026,17 @@ def _turn_order(state: IndexState) -> tuple[int, int]:
     return (4, 0)
 
 
+def _waiting(outcome: Counter[str], state: str) -> int:
+    """The builds of every method a pass left as `state`: the `hnsw` turns' outcome, and
+    the other builds' `<method>.<state>`."""
+    return sum(n for name, n in outcome.items() if name.rpartition(".")[2] == state)
+
+
 def _record_levels(plane: Plane, env: Pass | None, outcome: Counter[str], off: bool) -> None:
-    """What the pass read of the memory budget and the waiting builds, for the gauges. A
-    pass with no namespace to build (`env` None) read neither the budget nor the graphs,
-    unless every index is off: the budget is then 0, and so is what the graphs take."""
+    """What the pass read of the memory budget and the waiting builds of every method,
+    for the gauges. A pass with no namespace to build (`env` None) read neither the
+    budget nor the graphs, unless every index is off: the budget is then 0, and so is
+    what the graphs take."""
     graphs = env.ready_graphs if env is not None else {}
     limit: int | None = None
     used: int | None = None
@@ -1029,8 +1050,8 @@ def _record_levels(plane: Plane, env: Pass | None, outcome: Counter[str], off: b
             limit=limit,
             used=used,
             loaded=sum(v for k, v in graphs.items() if k[0] == plane.spec.index_table),
-            queued=outcome[vi.QUEUED],
-            held=outcome[vi.HELD],
+            queued=_waiting(outcome, vi.QUEUED),
+            held=_waiting(outcome, vi.HELD),
         ),
     )
 
@@ -1079,7 +1100,10 @@ async def run_once(plane: Plane) -> dict[str, int]:
     if _sweep_due(plane):
         outcome["swept"] += await sweep(plane, states, disabled=disabled)
         plane.hooks.set_cursor(str(int(time.time())))
-    _record_levels(plane, env, outcome, disabled)
-    if plane.after_pass is not None:
-        outcome.update(await plane.after_pass(states, started))
+    try:
+        if plane.after_pass is not None:
+            flights = env.flights if env is not None else None
+            outcome.update(await plane.after_pass(AfterPass(states, started, refused, flights)))
+    finally:
+        _record_levels(plane, env, outcome, disabled)
     return dict(outcome)

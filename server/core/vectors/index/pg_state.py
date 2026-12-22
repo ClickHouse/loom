@@ -35,7 +35,6 @@ from __future__ import annotations
 
 import functools
 import json
-import re
 from collections.abc import Sequence
 from datetime import datetime
 from typing import Any
@@ -54,12 +53,12 @@ from server.core.vectors.index.domain import (
     READY,
     READY_AT,
     RESET,
-    SLOTS,
     HeldBytes,
     IndexState,
     build_rows,
     fill_wait_ms,
     index_state,
+    writable_slot,
 )
 
 _INSERT = (
@@ -455,16 +454,9 @@ async def write_build(
     )
 
 
-# The slots `write_slot` writes, with the slot a literal of each statement: an `ivf`
-# build's generation, coded copy and band rows (`methods.slot`).
-_SLOT_NAME = re.compile(r"[a-z_]+(/[a-z_]+){0,2}")
-
-
 @functools.cache
 def _write_slot_sql(slot: str) -> str:
-    if not _SLOT_NAME.fullmatch(slot) or slot in SLOTS:
-        raise ValueError(f"no layered statement writes the slot {slot!r}")
-    return _layered(slot)
+    return _layered(writable_slot(slot))
 
 
 async def write_slot(

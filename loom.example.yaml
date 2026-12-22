@@ -3796,11 +3796,8 @@ settings:
   # below it brute force is as fast. [live]
   # knowledge_vector_index_min_chunks: 200000
 
-  # The default vector search method of documents: `exact`, `codes_first`, `hnsw` or
-  # `ivf` (`ivf` once every live process runs the release that serves it). Reported
-  # only: no build begins for a namespace with no `method` row, and a search reads such
-  # a namespace by brute force unless its coded copy is complete and the default is
-  # `ivf`. [live]
+  # The method of a document namespace with no `method` row: `exact`, `codes_first`,
+  # `hnsw` or `ivf` (once every live process serves it). No build begins from it. [live]
   # vector_method_default_documents: "hnsw"
 
   # The default vector search method of memories: `exact` or `codes_first` (exact on a
@@ -3841,10 +3838,9 @@ settings:
   # build's recall check raises it for the namespace. [live]
   # vector_ivf_codes_multiplier: 50
 
-  # The scan threshold of each vector class: rows of one namespace past which a scan of
-  # its coded copy no longer meets the search latency bar, 10,000 to 50,000,000. Past it
-  # an `ivf` copy is clustered and an `ivf` probe set is cut to it; below it the copy is
-  # read as one cluster. Seeded for 3,072 dimensions. [live]
+  # The scan threshold of documents, 10,000 to 50,000,000: rows of one namespace past
+  # which its `ivf` coded copy is clustered and an `ivf` read's probes are cut to it.
+  # [live]
   # vector_method_threshold_documents: 2200000
 
   # The scan threshold of memories, as vector_method_threshold_documents. [live]

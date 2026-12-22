@@ -17,6 +17,7 @@ from typing import Any, Final
 
 import numpy as np
 
+from server.core import ch_stream
 from server.core.ch_writes import committed_insert_settings
 from server.core.repo_base import _CHClient, _default_client
 
@@ -26,10 +27,16 @@ _SCOPE = (
     "org = {org:String} AND namespace = {ns:String} AND vector_class = {cls:String} "
     "AND scope = {scope:String}"
 )
-READ_GENERATION: Final = (
-    f"SELECT cid, centroid, rows FROM {TABLE} WHERE {_SCOPE} "
-    "AND embedding_model = {model:String} AND generation = {g:UInt32} ORDER BY cid"
+_GENERATION = f"{_SCOPE} AND embedding_model = {{model:String}} AND generation = {{g:UInt32}}"
+# A generation's size and width, then its rows, read as RowBinary (`_ROW`) in id order.
+GENERATION_SHAPE: Final = (
+    f"SELECT count() AS n, any(length(centroid)) AS dim FROM {TABLE} WHERE {_GENERATION}"
 )
+READ_GENERATION: Final = (
+    f"SELECT cid, rows, centroid FROM {TABLE} WHERE {_GENERATION} "
+    "AND length(centroid) = {dim:UInt32} ORDER BY cid"
+)
+_ROW: Final = (("cid", "<u4"), ("rows", "<u8"), ("centroid", ch_stream.VECTOR))
 # The newest generation the scope holds, of any model: a build numbers its own above it,
 # so a generation written by a build that failed is never written over.
 LATEST_GENERATION: Final = f"SELECT max(generation) AS g FROM {TABLE} WHERE {_SCOPE}"
@@ -97,19 +104,33 @@ async def read_generation(
     *,
     model: str,
     generation: int,
-    ch: _CHClient | None = None,
+    ch: Any = None,
 ) -> Generation | None:
-    """The generation of `model`; None when the table holds none of it."""
-    found = await (ch or _default_client()).query_all(
-        READ_GENERATION,
-        params={**_scope(org, namespace, cls, scope), "model": model, "g": generation},
-    )
-    if not found:
+    """The generation of `model`; None when the table holds none of it. Its centroids
+    are read off the response straight into a float32 matrix."""
+    client = ch or _default_client()
+    params = {**_scope(org, namespace, cls, scope), "model": model, "g": generation}
+    shape = await client.query_one(GENERATION_SHAPE, params)
+    count, dim = int((shape or {}).get("n") or 0), int((shape or {}).get("dim") or 0)
+    if not count or not dim:
+        return None
+    ids = np.empty(count, dtype=np.uint32)
+    matrix = np.empty((count, dim), dtype=np.float32)
+    rows = np.empty(count, dtype=np.uint64)
+    n = 0
+    layout = ch_stream.vector_layout(_ROW, dim)
+    async for got in ch_stream.fixed_rows(client, READ_GENERATION, {**params, "dim": dim}, layout):
+        take = min(len(got), count - n)
+        ids[n : n + take] = got["cid"][:take]
+        matrix[n : n + take] = got["centroid"][:take]
+        rows[n : n + take] = got["rows"][:take]
+        n += take
+    if not n:
         return None
     return Generation(
-        ids=np.fromiter((int(r["cid"]) for r in found), dtype=np.uint32, count=len(found)),
-        matrix=np.asarray([r["centroid"] for r in found], dtype=np.float32),
-        rows={int(r["cid"]): int(r["rows"]) for r in found},
+        ids=ids[:n],
+        matrix=matrix[:n],
+        rows=dict(zip(ids[:n].tolist(), rows[:n].tolist(), strict=True)),
     )
 
 

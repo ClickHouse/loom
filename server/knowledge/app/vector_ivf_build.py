@@ -23,11 +23,13 @@ the build:
   raising the codes multiplier, then the probes, until it reaches
   `vi.RECALL_FLOOR_METHOD` or the clamp would cut the probes. Then the `generation`
   row names the generation and the build is `ready`; below the floor it is `failed`,
-  counted for `LoomVectorBuildFailed`, and the namespace is read as one cluster. The
-  generations below are deleted once no read can still route by them.
+  counted for `LoomVectorBuildFailed`, and the namespace is read as one cluster until
+  the build begins again a day later. The generations below are deleted once no read
+  can still route by them.
 - A namespace below the threshold is `ready` at generation 0 (`one_cluster`) once its
   copy is complete: its reads scan the whole copy. An hourly look begins the build again
-  once it has grown past the threshold.
+  once it has grown past the threshold. So is a clustered namespace a retrain finds no
+  row left in the clusters of.
 
 Each batch that writes copy rows first stamps its start on the build row and reads the
 state again, and stops at a reset newer than its build's: an erasure writes one, then
@@ -79,16 +81,26 @@ _CLASS: Final = "documents"
 # The copy table as `system.parts` names it.
 _PARTS_TABLE: Final = copy_repo.COPY_TABLE.split(".", 1)[1]
 ONE_CLUSTER: Final = "one_cluster"
-# Copy rows one rewrite batch reads. not a setting: it bounds a batch's memory.
+# Copy rows one rewrite batch reads.
+# not a setting: it bounds a batch's memory.
 REWRITE_BATCH_ROWS: Final = 4_096
-# Training's own time, from its start. not a setting: with the pass's budget and a
-# sample's read it bounds the worker's pass (`build.MAX_PASS_SECONDS`).
+# What is left of the pass's budget for a training to begin: its sample's read, its
+# seeds and its steps, which stop at the pass's deadline.
+# not a setting: a training begun with less would serve centroids of few steps.
 TRAIN_SECONDS: Final = 60.0
-# The codes multiplier's cap, as its setting's bound.
+# How long a failed build stays failed before it begins again, from its last write.
+# not a setting: a new sample and new settings may pass the check, and each attempt
+# moves every copy row.
+FAILED_RETRY_SECONDS: Final = 24 * 3600
+# The codes multiplier's cap.
+# not a setting: the bound of its setting.
 MAX_CODES_MULTIPLIER: Final = 100
 _TIMES: Final = (vi.STARTED_AT, vi.READY_AT, vi.QUEUED_AT, vi.FILL_STARTED_AT)
 _PRUNE: Final = "prune"
 _CURSOR: Final = "cursor"
+# What a recall check that a pass's budget cut kept: its sampled keys, and the exact
+# neighbours of those it scanned so far.
+_RECALL: Final = "recall_reference"
 
 
 @dataclass
@@ -106,10 +118,15 @@ class Pass:
     # When the worker's pass began; the `hnsw` pass ran first inside the same budget.
     started: float = field(default_factory=time.monotonic)
 
+    @property
+    def deadline(self) -> float:
+        """When the pass's budget is used up (`time.monotonic()`)."""
+        return self.started + build.PASS_BUDGET_SECONDS
+
     def spent(self) -> bool:
         """Whether the pass's budget is used up; raises when the pass was stopped."""
         pass_context.check_stop()
-        return time.monotonic() - self.started > build.PASS_BUDGET_SECONDS
+        return time.monotonic() > self.deadline
 
     def slot(self, org: str, namespace: str, slot: str) -> tuple[str, dict[str, Any]]:
         """The value and detail of one of the namespace's rows; ('', {}) with none."""
@@ -194,15 +211,18 @@ async def turn(state: IndexState, env: Pass) -> str:
 
 async def _begin(t: _Turn) -> str:
     """Begin the build: take a slot of the builds in flight, or wait `queued` behind
-    the setting whose slots are taken; then the first phase in this turn."""
+    the setting whose slots are taken; then the first phase in this turn. A build
+    under way, begun again for a newer reset, keeps the slot it holds."""
     env, state = t.env, t.state
-    wait = env.flights.wait(t.org)
-    if wait:
-        if state.build == vi.QUEUED and state.detail.get(vi.LIMIT) == wait:
-            return vi.QUEUED
-        t.detail = {"method": vi.IVF, vi.LIMIT: wait}
-        return await t.write(vi.QUEUED, *(() if state.build == vi.QUEUED else (vi.QUEUED_AT,)))
-    env.flights.take(t.org)
+    if not budget.in_flight(state):
+        wait = env.flights.wait(t.org)
+        if wait:
+            if state.build == vi.QUEUED and state.detail.get(vi.LIMIT) == wait:
+                return vi.QUEUED
+            t.detail = {"method": vi.IVF, vi.LIMIT: wait}
+            stamp = () if state.build == vi.QUEUED else (vi.QUEUED_AT,)
+            return await t.write(vi.QUEUED, *stamp)
+        env.flights.take(t.org)
     rows = await copy_repo.chunk_rows(t.org, t.namespace, model=env.model)
     train = bool(t.serving) or rows >= thresholds.scan_rows(_CLASS)
     t.detail = {
@@ -222,9 +242,10 @@ async def _advance(t: _Turn) -> str:
     while True:
         match t.detail.get("phase"):
             case vi.PHASE_TRAIN:
-                if t.env.spent():
+                if t.env.deadline - time.monotonic() < TRAIN_SECONDS:
                     return vi.CLUSTERING
-                await _train(t)
+                if not await _train(t):
+                    return vi.CLUSTERING
             case vi.PHASE_FILL:
                 done = await _fill(t)
                 if done is not None:
@@ -239,9 +260,11 @@ async def _advance(t: _Turn) -> str:
                 return await _begin(t)
 
 
-async def _train(t: _Turn) -> None:
+async def _train(t: _Turn) -> bool:
     """Write the build's generation of centroids and the namespace's band, and go on
-    to `fill`. A sample with no row leaves the namespace one cluster."""
+    to `fill`. A sample with no row leaves the namespace one cluster: a clustered one is
+    read as one cluster again. False when the pass's budget ran out before a training
+    step: the next pass trains again."""
     env, d = t.env, t.detail
     org, namespace, model = t.org, t.namespace, env.model
     serving = t.serving
@@ -262,13 +285,19 @@ async def _train(t: _Turn) -> None:
             org,
             namespace,
             model=model,
+            dim=held.matrix.shape[1],
             ids=(int(ids[0]), int(ids[-1])),
             per=ivf.SAMPLE_PER_CLUSTER,
         )
+        if not len(sample):
+            await _unserve(t, below=g)
+            t.log("no row left in its clusters: read as one cluster")
+            d["phase"] = vi.PHASE_FILL
+            return True
         matrix = await asyncio.to_thread(ivf.recentre, sample, cids, ids)
         sizes = await copy_repo.cluster_sizes(org, namespace, model=model)
         rows = [sizes.get(int(c), 0) for c in ids]
-        capped = d.get("clusters_capped_by") or None
+        capped = env.slot(org, namespace, GENERATION_SLOT)[1].get("clusters_capped_by") or None
     else:
         total = int(d.get("rows") or 0)
         k, capped = ivf.clusters_for(total, settings.vector_ivf_target_cluster_rows, env.dim)
@@ -278,6 +307,7 @@ async def _train(t: _Turn) -> None:
             org,
             namespace,
             model=model,
+            dim=env.dim,
             rows=wanted,
             of=total,
             seed=g,
@@ -285,16 +315,16 @@ async def _train(t: _Turn) -> None:
         )
         if not len(sample):
             d["phase"] = vi.PHASE_FILL
-            return
+            return True
         k = min(k, len(sample))
-        matrix, _steps = await asyncio.to_thread(
-            ivf.train, sample, k, seed=g, deadline=time.monotonic() + TRAIN_SECONDS
-        )
+        trained = await asyncio.to_thread(ivf.train, sample, k, seed=g, deadline=env.deadline)
+        if not trained.steps:
+            return False
+        matrix = trained.centroids
         first = ivf.next_cid(await copy_repo.cluster_sizes(org, namespace, model=model))
         ids = np.arange(first, first + k, dtype=np.uint32)
-        taken = await asyncio.to_thread(ivf.assign, sample, matrix)
-        counts = np.bincount(taken, minlength=k + 1)[1:]
-        rows = [round(int(c) * total / len(sample)) for c in counts]
+        taken = max(1, int(trained.counts.sum()))
+        rows = [round(int(c) * total / taken) for c in trained.counts]
     await vector_centroids.write_generation(
         org,
         namespace,
@@ -327,6 +357,25 @@ async def _train(t: _Turn) -> None:
         seconds=round(time.monotonic() - began, 1),
     )
     await t.write(vi.CLUSTERING)
+    return True
+
+
+async def _unserve(t: _Turn, *, below: int) -> None:
+    """Name no generation in the namespace's `generation` row, so reads scan its copy
+    as one cluster and writers store their rows in the fresh tier, and delete every
+    generation below `below` once no read routes by one."""
+    if t.serving:
+        await index_state.write_slot(
+            DOCUMENT_INDEX,
+            t.org,
+            t.namespace,
+            GENERATION_SLOT,
+            "",
+            detail="{}",
+            actor=DOCUMENT_INDEX.actor,
+        )
+        t.env.slots.pop((t.org, t.namespace, GENERATION_SLOT), None)
+    t.detail[_PRUNE] = below
 
 
 async def _band(t: _Turn) -> tuple[int, str]:
@@ -375,19 +424,20 @@ async def _fill(t: _Turn) -> str | None:
         d["reason"] = ONE_CLUSTER
         t.log("ready as one cluster")
         return await t.write(vi.READY, vi.READY_AT)
-    d.update(phase=vi.PHASE_REWRITE, **{_CURSOR: [0, "", 0, 0]})
+    d.update(phase=vi.PHASE_REWRITE, **{_CURSOR: [0, 0, "", 0, 0]})
     await t.write(vi.CLUSTERING)
     return None
 
 
 async def _rewrite(t: _Turn) -> str | None:
     """Move the copy rows of no cluster of the generation into their cluster, a batch
-    at a time along the cursor; None once none is left and the build went on."""
+    at a time along the cursor, each batch's rows deleted by one statement; None once
+    none is left and the build went on."""
     env, d = t.env, t.detail
     cents = await t.generation()
     lo, hi = (int(i) for i in d["ids"])
-    c, u, i, v = d.get(_CURSOR) or (0, "", 0, 0)
-    after = (int(c), str(u), int(i), int(v))
+    s, c, u, i, v = d.get(_CURSOR) or (0, 0, "", 0, 0)
+    after = (int(s), int(c), str(u), int(i), int(v))
     while not env.spent():
         if not await t.batch_begins():
             return "waiting"
@@ -406,28 +456,18 @@ async def _rewrite(t: _Turn) -> str | None:
         await copy_repo.insert_copy_rows(
             [vector_copy.rewritten(r, cid, cents.band) for r, cid in zip(rows, cids, strict=True)]
         )
-        await copy_repo.delete_rewritten(
-            t.org,
-            t.namespace,
-            model=env.model,
-            keys=[
-                (
-                    int(r["set_id"]),
-                    int(r["cid"]),
-                    str(r["source_uri"]),
-                    int(r["chunk_idx"]),
-                    int(r["doc_version"]),
-                )
-                for r in rows
-            ],
-        )
-        last = rows[-1]
-        after = (
-            int(last["cid"]),
-            str(last["source_uri"]),
-            int(last["chunk_idx"]),
-            int(last["doc_version"]),
-        )
+        keys = [
+            (
+                int(r["set_id"]),
+                int(r["cid"]),
+                str(r["source_uri"]),
+                int(r["chunk_idx"]),
+                int(r["doc_version"]),
+            )
+            for r in rows
+        ]
+        await copy_repo.delete_rewritten(t.org, t.namespace, model=env.model, keys=keys)
+        after = keys[-1]
         d[_CURSOR] = list(after)
         d["rewritten"] = int(d.get("rewritten") or 0) + len(rows)
     await t.write(vi.CLUSTERING)
@@ -436,21 +476,17 @@ async def _rewrite(t: _Turn) -> str | None:
 
 async def _verify(t: _Turn) -> str:
     """Check the generation's recall, raising the multiplier and then the probes below
-    the floor, and serve it, or fail the build."""
+    the floor, and serve it, or fail the build. A check the pass's budget cut keeps
+    what it found in the detail and goes on from there."""
     env, d = t.env, t.detail
     cents = await t.generation()
     sizes = await copy_repo.cluster_sizes(t.org, t.namespace, model=env.model)
     probes = max(settings.vector_ivf_probes, int(d.get("probes") or 0))
     multiplier = max(settings.vector_ivf_codes_multiplier, int(d.get("codes_multiplier") or 0))
-    sample = await copy_repo.recall_sample(
-        t.org, t.namespace, model=env.model, vectors=vi.RECALL_SAMPLE_VECTORS
-    )
-    exact = [
-        await copy_repo.exact_copy_neighbours(
-            t.org, t.namespace, model=env.model, of=key, vector=vec, count=vi.RECALL_NEIGHBOURS
-        )
-        for key, vec in sample
-    ]
+    reference = await _reference(t, sum(sizes.values()))
+    if reference is None:
+        return await t.write(vi.VERIFYING)
+    sample, exact = reference
     while True:
         if env.spent():
             d.update(probes=probes, codes_multiplier=multiplier)
@@ -465,6 +501,61 @@ async def _verify(t: _Turn) -> str:
             probes = min(len(cents.ids), probes * 2)
         else:
             return await _fail(t)
+
+
+Reference = tuple[list[tuple[copy_repo.Key, list[float]]], list[dict[copy_repo.Key, float]]]
+
+
+async def _reference(t: _Turn, rows: int) -> Reference | None:
+    """The check's sampled stored vectors and the exact neighbours of each, of the
+    namespace's `rows` copy rows. The keys and the neighbours scanned so far are kept
+    in the detail, so a check the pass's budget cut goes on with them while the copy
+    still holds every sampled row live and shown; else it samples again. At least one
+    exact scan a turn once sampled; None when the budget ran out first."""
+    env, d = t.env, t.detail
+    org, namespace, model = t.org, t.namespace, env.model
+    keys, exact = _kept_reference(d.get(_RECALL))
+    vectors = await copy_repo.recall_vectors(org, namespace, model=model, keys=keys) if keys else {}
+    if keys and len(vectors) == len(keys):
+        sample = [(key, vectors[key]) for key in keys]
+    else:
+        if env.spent():
+            return None
+        sample = await copy_repo.recall_sample(
+            org,
+            namespace,
+            model=model,
+            vectors=vi.RECALL_SAMPLE_VECTORS,
+            of=rows,
+            seed=int(d["generation"]),
+        )
+        exact = []
+    for done, (own, vec) in enumerate(sample[len(exact) :]):
+        if done and env.spent():
+            break
+        exact.append(
+            await copy_repo.exact_copy_neighbours(
+                org, namespace, model=model, of=own, vector=vec, count=vi.RECALL_NEIGHBOURS
+            )
+        )
+    d[_RECALL] = {
+        "keys": [list(key) for key, _ in sample],
+        "exact": [[[*key, distance] for key, distance in e.items()] for e in exact],
+    }
+    return (sample, exact) if len(exact) == len(sample) else None
+
+
+def _kept_reference(held: object) -> tuple[list[copy_repo.Key], list[dict[copy_repo.Key, float]]]:
+    """The sampled keys and exact neighbours a cut check kept (`_reference`); none for a
+    detail that holds none, or holds what is not one."""
+    if not isinstance(held, dict):
+        return [], []
+    try:
+        keys = [(str(u), int(i), int(v)) for u, i, v in held["keys"]]
+        exact = [{(str(u), int(i), int(v)): float(x) for u, i, v, x in e} for e in held["exact"]]
+    except (KeyError, TypeError, ValueError):
+        return [], []
+    return keys, exact[: len(keys)]
 
 
 def _widens(cents: ivf.Centroids, sizes: dict[int, int], probes: int) -> bool:
@@ -570,7 +661,7 @@ async def _serve(t: _Turn, sizes: dict[int, int]) -> str:
         stamp=("trained_at",),
         actor=DOCUMENT_INDEX.actor,
     )
-    for key in ("phase", "rewritten", "reason"):
+    for key in ("phase", "rewritten", "reason", _RECALL):
         d.pop(key, None)
     d[_PRUNE] = g
     t.log("serves", generation=g, recall=d.get("recall"), probes=d.get("probes"))
@@ -581,18 +672,10 @@ async def _fail(t: _Turn) -> str:
     """Write the build failed for its recall: the namespace is read as one cluster,
     and every generation it holds is deleted once no read routes by one."""
     d = t.detail
-    if t.serving:
-        await index_state.write_slot(
-            DOCUMENT_INDEX,
-            t.org,
-            t.namespace,
-            GENERATION_SLOT,
-            "",
-            detail="{}",
-            actor=DOCUMENT_INDEX.actor,
-        )
+    await _unserve(t, below=int(d["generation"]) + 1)
     d.pop("phase", None)
-    d.update(reason=vi.RECALL_CHECK_FAILED, **{_PRUNE: int(d["generation"]) + 1})
+    d.pop(_RECALL, None)
+    d["reason"] = vi.RECALL_CHECK_FAILED
     t.log("failed its recall check", recall=d.get("recall"), probes=d.get("probes"))
     written = await t.write(vi.FAILED)
     build.record_failed(DOCUMENT_INDEX, vi.RECALL_CHECK_FAILED)
@@ -601,8 +684,9 @@ async def _fail(t: _Turn) -> str:
 
 async def _settled(t: _Turn) -> str:
     """A ready or failed build: delete the generations below the one it served once
-    no read can route by them, and hourly look again at a namespace read as one
-    cluster, which begins to train once it has grown past the threshold."""
+    no read can route by them, begin a failed build again FAILED_RETRY_SECONDS after
+    its last write, and hourly look again at a namespace read as one cluster, which
+    begins to train once it has grown past the threshold."""
     state, d = t.state, t.detail
     if _PRUNE in d and state.build_age_ms >= build.unread_after_ms():
         await vector_centroids.delete_generations_below(
@@ -610,7 +694,10 @@ async def _settled(t: _Turn) -> str:
         )
         return await t.write(state.build)
     if state.build == vi.FAILED:
-        return vi.FAILED
+        if state.build_age_ms < FAILED_RETRY_SECONDS * 1000:
+            return vi.FAILED
+        t.log("begins again after its failure")
+        return await _begin(t)
     if t.env.slot(t.org, t.namespace, COPY_SLOT)[0] != vi.READY:
         return await _begin(t)
     if t.serving or d.get("reason") != ONE_CLUSTER:
@@ -634,17 +721,18 @@ def _turn_order(state: IndexState) -> tuple[int, int]:
     return (3, 0)
 
 
-async def read_pass(
-    states: Sequence[IndexState], refused: list[str] | None, *, started: float
-) -> Pass:
+async def read_pass(after: build.AfterPass) -> Pass:
     """The pass's own reads: the serving model, the namespaces' `generation`, copy and
-    table rows, the bands they hold and the builds in flight of every index. `started`
-    is when the worker's pass began: its budget is shared with the `hnsw` pass."""
-    every = list(states)
-    for spec in INDEX_SPECS:
-        if spec != DOCUMENT_INDEX:
-            with own_write_reads():
-                every += await index_state.build_states(spec)
+    table rows and the bands they hold, and the builds in flight of every index where
+    the `hnsw` pass read none."""
+    flights = after.flights
+    if flights is None:
+        every = list(after.states)
+        for spec in INDEX_SPECS:
+            if spec != DOCUMENT_INDEX:
+                with own_write_reads():
+                    every += await index_state.build_states(spec)
+        flights = budget.flights(s for s in every if org_registry.takes_work(s.org, after.refused))
     with own_write_reads():
         rows = await index_state.read_slots(
             DOCUMENT_INDEX, [GENERATION_SLOT, COPY_SLOT, TABLE_SLOT]
@@ -657,29 +745,28 @@ async def read_pass(
         dim=int(embedder.dim),
         slots=slots,
         bands=bands,
-        flights=budget.flights(s for s in every if org_registry.takes_work(s.org, refused)),
-        started=started,
+        flights=flights,
+        started=after.started,
     )
 
 
-async def run_once(states: Sequence[IndexState], started: float) -> dict[str, int]:
-    """One pass over every namespace whose method is `ivf`, over the state the `hnsw`
-    pass read (`build.Plane.after_pass`) and inside the budget of the worker's pass
-    that began at `started` (`time.monotonic()`): none with every index turned off for
-    the deployment, and none while a process below the centroids' migration is live.
-    Its outcomes are named `ivf.<outcome>`; with no such namespace it reads nothing."""
-    asked = [s for s in states if s.method == vi.IVF]
+async def run_once(after: build.AfterPass) -> dict[str, int]:
+    """One pass over every namespace whose method is `ivf`, over the state, the orgs
+    that take work and the builds in flight the `hnsw` pass read (`build.AfterPass`),
+    inside the budget of the worker's pass: none with every index turned off for the
+    deployment, and none while a process below the centroids' migration is live. Its
+    outcomes are named `ivf.<outcome>`; with no such namespace it reads nothing."""
+    asked = [s for s in after.states if s.method == vi.IVF]
     if not asked or budget.switched_off():
         return {}
     set_query_tag(QUERY_TAG)
-    refused = await org_registry.work_refused()
-    scopes = [s for s in asked if org_registry.takes_work(s.org, refused)]
+    scopes = [s for s in asked if org_registry.takes_work(s.org, after.refused)]
     if not scopes:
         return {}
     _age_ms, below_live = await instances.read_below(get_client(), ivf.CENTROIDS_MIGRATION)
     if below_live:
         return {"ivf.waiting": len(scopes)}
-    env = await read_pass(states, refused, started=started)
+    env = await read_pass(after)
     outcome: Counter[str] = Counter()
     for state in sorted(scopes, key=_turn_order):
         try:

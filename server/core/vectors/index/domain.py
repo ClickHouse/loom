@@ -42,6 +42,7 @@ Pure: no I/O.
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Callable, Hashable, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -82,6 +83,20 @@ BUILD: Final = "build"
 PURGE: Final = "purge"
 PURGE_DUE: Final = "purge_due"
 SLOTS: Final = (METHOD, RESET, BUILD, PURGE, PURGE_DUE)
+# A slot `write_slot` may write: an `ivf` build's generation, coded copy and band rows
+# (`methods.slot`), each named as a literal of its statement.
+_WRITABLE_SLOT: Final = re.compile(r"[a-z_]+(/[a-z_]+){0,2}")
+
+
+def writable_slot(slot: str) -> str:
+    """`slot`, as a statement of `write_slot` names it; raises ValueError for a name
+    `methods.slot` does not give, or a slot of the index's own (`SLOTS`), which has its
+    own writer."""
+    if not _WRITABLE_SLOT.fullmatch(slot) or slot in SLOTS:
+        raise ValueError(f"no layered statement writes the slot {slot!r}")
+    return slot
+
+
 # How long the first windowed purge request of a namespace waits before the audit
 # rebuilds: every automatic purge of the window shares that one rebuild. The window, an
 # audit period and a rebuild stay inside the 24 hours a privacy removal's copies may

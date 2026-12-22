@@ -1,0 +1,279 @@
+"""The `ivf` build's reads of the coded copy and the centroid table
+(`server/knowledge/store/vector_copy.py`, `server/knowledge/store/vector_centroids.py`):
+vectors read off a RowBinary response (`server/core/ch_stream.py`), the rewrite's walk
+in key order, and the delete of the rows a rewrite moved. Most run their statements on
+clickhouse-local against the tables of schemas/schema.sql, and skip without it.
+
+A defect these fail on: a vector whose values land in another row, or past a chunk's
+end; a row of another width read as one of the layout's; a sample that holds the floats
+of its response as Python objects or keeps more rows than asked; a rewrite batch that
+reads the copy from its start; a rewrite that loses a row's set or label columns; a
+batch's moved rows deleted in more than one statement; and a generation read back in
+another order or with another value.
+"""
+
+from __future__ import annotations
+
+import struct
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import pytest
+
+from server.core import ch_params, ch_stream
+from server.core.vectors.index import ivf
+from server.knowledge.domain import vector_copy
+from server.knowledge.store import vector_centroids
+from server.knowledge.store import vector_copy as copy_repo
+from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
+
+ORG, NS, MODEL, DIM = "acme", "docs", "m1", 3072
+local = pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
+SETUP = (
+    "SET enable_quantized_codec = 1",
+    ddl("chunks"),
+    ddl("chunk_ivf"),
+    ddl("chunk_supersessions"),
+    ddl("vector_centroids"),
+)
+
+
+def _vector(seed: int) -> list[float]:
+    return [float(v) for v in np.random.default_rng(seed).normal(size=DIM).astype(np.float32)]
+
+
+def _copy_row(uri: str, *, cid: int = 0, set_id: int = 0, seed: int = 0) -> dict[str, Any]:
+    return {
+        "org": ORG,
+        "namespace": NS,
+        "embedding_model": MODEL,
+        "set_id": set_id,
+        "cid": cid,
+        "band": 0,
+        "source_uri": uri,
+        "chunk_idx": 0,
+        "doc_version": 1,
+        "hidden": 0,
+        "agent": "writer",
+        "user_id": "alice",
+        "session_id": "s1",
+        "label_set_id": 7,
+        "reach_removed": ["ns-b"],
+        "embed_input_sha256": "",
+        "embedding": _vector(seed),
+        "created_at": datetime(2026, 1, 2, 3, 4, 5),
+    }
+
+
+class _Stream:
+    """A client whose `raw_stream` hands over `body` in chunks of `cut` bytes."""
+
+    def __init__(self, body: bytes, cut: int) -> None:
+        self.body, self.cut = body, cut
+        self.sent: list[str] = []
+
+    @asynccontextmanager
+    async def raw_stream(
+        self, sql: str, params: Any = None, *, settings: Any = None
+    ) -> AsyncIterator[AsyncIterator[bytes]]:
+        self.sent.append(sql)
+
+        async def chunks() -> AsyncIterator[bytes]:
+            for at in range(0, len(self.body), self.cut):
+                yield self.body[at : at + self.cut]
+
+        yield chunks()
+
+
+def _row_binary(rows: list[tuple[int, list[float]]], width: int) -> bytes:
+    """`(cid UInt32, v Array(Float32))` rows as RowBinary: the length of a 3-value
+    array is one byte, of 300 two."""
+    out = bytearray()
+    for cid, values in rows:
+        out += struct.pack("<I", cid)
+        n = len(values)
+        out += bytes([n]) if n < 128 else bytes([(n & 0x7F) | 0x80, n >> 7])
+        out += struct.pack(f"<{n}f", *values)
+    assert len(out) == len(rows) * ch_stream.vector_layout(copy_repo._SAMPLE_ROW, width).itemsize
+    return bytes(out)
+
+
+async def _read(client: Any, width: int) -> np.ndarray:
+    layout = ch_stream.vector_layout(copy_repo._SAMPLE_ROW, width)
+    blocks = [b async for b in ch_stream.fixed_rows(client, "SELECT 1", {}, layout)]
+    return np.concatenate(blocks) if blocks else np.empty(0, dtype=layout)
+
+
+@pytest.mark.parametrize("width", [3, 300])
+@pytest.mark.parametrize("cut", [1, 7, 1_000_000])
+async def test_rows_are_read_whole_across_the_responses_chunks(width: int, cut: int) -> None:
+    rows = [(c, [float(c * 1000 + i) for i in range(width)]) for c in range(5)]
+    stream = _Stream(_row_binary(rows, width), cut)
+
+    got = await _read(stream, width)
+
+    assert got["cid"].tolist() == [0, 1, 2, 3, 4]
+    assert got["v"].tolist() == [v for _, v in rows]
+    assert stream.sent == ["SELECT 1\nFORMAT RowBinary"]
+
+
+async def test_a_vector_of_another_width_or_a_cut_row_is_refused() -> None:
+    other = _row_binary([(1, [1.0, 2.0])], 2)
+    with pytest.raises(ValueError, match="another length"):
+        await _read(_Stream(other + other[:6], 3), 3)  # 14 bytes, one row of width 3
+    whole = _row_binary([(1, [1.0, 2.0, 3.0])], 3)
+    with pytest.raises(ValueError, match="inside a row"):
+        await _read(_Stream(whole + whole[:5], 4), 3)
+
+
+@local
+async def test_a_sample_is_read_into_float16_rows_and_their_clusters(tmp_path: Path) -> None:
+    kept = KeptCH(tmp_path, *SETUP)
+    await kept.insert(
+        "loom.chunk_ivf",
+        [_copy_row(f"doc://{i}", cid=3 + i % 2, seed=i) for i in range(4)],
+    )
+
+    vectors, cids = await copy_repo.sample_vectors(
+        ORG, NS, model=MODEL, dim=DIM, rows=10, of=4, seed=1, from_copy=True, ch=kept
+    )
+
+    assert vectors.dtype == np.float16 and vectors.shape == (4, DIM)
+    # each row is one stored vector, whole and with its own cluster id; the copy keeps
+    # a value as BFloat16, about 3 significant digits
+    stored = np.array([_vector(i) for i in range(4)])
+    nearest = [int(np.abs(stored - row).max(axis=1).argmin()) for row in vectors]
+    assert sorted(nearest) == [0, 1, 2, 3]
+    assert [3 + i % 2 for i in nearest] == cids.tolist()
+    for i, row in zip(nearest, vectors, strict=True):
+        assert np.allclose(row, stored[i], rtol=1e-2, atol=1e-3)
+    # every cluster of a range, at most `per` rows each
+    vectors, cids = await copy_repo.sample_clusters(
+        ORG, NS, model=MODEL, dim=DIM, ids=(3, 4), per=1, ch=kept
+    )
+    assert vectors.shape == (2, DIM) and sorted(cids.tolist()) == [3, 4]
+    # a width the rows do not hold samples none
+    vectors, cids = await copy_repo.sample_vectors(
+        ORG, NS, model=MODEL, dim=8, rows=10, of=4, seed=1, from_copy=True, ch=kept
+    )
+    assert vectors.shape == (0, 8) and cids.tolist() == []
+
+
+@local
+async def test_a_generation_reads_back_in_id_order(tmp_path: Path) -> None:
+    kept = KeptCH(tmp_path, *SETUP)
+    matrix = ivf.unit_rows(np.random.default_rng(5).normal(size=(3, 16)))
+    await vector_centroids.write_generation(
+        ORG,
+        NS,
+        "documents",
+        "",
+        model=MODEL,
+        generation=2,
+        ids=[9, 4, 6],
+        matrix=matrix,
+        rows=[90, 40, 60],
+        seed=2,
+        ch=kept,
+    )
+
+    held = await vector_centroids.read_generation(
+        ORG, NS, "documents", "", model=MODEL, generation=2, ch=kept
+    )
+
+    assert held is not None
+    assert held.ids.tolist() == [4, 6, 9] and held.rows == {4: 40, 6: 60, 9: 90}
+    assert np.array_equal(held.matrix, matrix[[1, 2, 0]])
+    assert (
+        await vector_centroids.read_generation(
+            ORG, NS, "documents", "", model=MODEL, generation=3, ch=kept
+        )
+        is None
+    )
+
+
+@local
+async def test_a_rewrite_keeps_a_rows_set_and_label_columns(tmp_path: Path) -> None:
+    kept = KeptCH(tmp_path, *SETUP)
+    await kept.insert("loom.chunk_ivf", [_copy_row("doc://a", set_id=9)])
+
+    [row] = await copy_repo.rewrite_rows(
+        ORG, NS, model=MODEL, ids=(3, 4), after=(0, 0, "", 0, 0), rows=10, ch=kept
+    )
+    await copy_repo.insert_copy_rows([vector_copy.rewritten(row, 3, 72)], ch=kept)
+    await copy_repo.delete_rewritten(ORG, NS, model=MODEL, keys=[(9, 0, "doc://a", 0, 1)], ch=kept)
+
+    assert await kept.query_all(
+        "SELECT set_id, cid, band, part_key, label_set_id, reach_removed FROM loom.chunk_ivf"
+    ) == [
+        {
+            "set_id": 9,
+            "cid": 3,
+            "band": 72,
+            "part_key": 75,
+            "label_set_id": 7,
+            "reach_removed": ["ns-b"],
+        }
+    ]
+
+
+@local
+async def test_a_rewrite_batch_reads_from_its_cursor_in_key_order(tmp_path: Path) -> None:
+    kept = KeptCH(tmp_path, *SETUP)
+    await kept.execute(
+        "INSERT INTO loom.chunk_ivf (org, namespace, embedding_model, set_id, cid, source_uri, "
+        "chunk_idx, doc_version, embedding) SELECT 'acme', 'docs', 'm1', number % 2, 0, "
+        "concat('doc://', leftPad(toString(number), 6, '0')), 0, 1, "
+        "arrayWithConstant(3072, toFloat32(0.5)) FROM numbers(20000)"
+    )
+    after = (0, 0, "doc://010000", 0, 1)
+    params = {
+        "org": ORG,
+        "ns": NS,
+        "model": MODEL,
+        "lo": 1,
+        "hi": 9,
+        "s": after[0],
+        "c": after[1],
+        "u": after[2],
+        "i": after[3],
+        "v": after[4],
+        "n": 256,
+    }
+
+    rows = await copy_repo.rewrite_rows(
+        ORG, NS, model=MODEL, ids=(1, 9), after=after, rows=256, ch=kept
+    )
+
+    keys = [(r["set_id"], r["cid"], r["source_uri"]) for r in rows]
+    assert keys == sorted(keys) and len(keys) == 256
+    assert keys[0] == (0, 0, "doc://010002") and {k[0] for k in keys} == {0}
+    # the read starts at the cursor and stops at its limit, not at the namespace's end
+    read = kept.rows_read(copy_repo.REWRITE_ROWS, params, settings=copy_repo.REWRITE_SETTINGS)
+    assert read <= 4 * 256
+
+
+async def test_a_rewrite_batchs_moved_rows_go_in_one_statement() -> None:
+    sent: list[tuple[str, dict[str, Any], bool]] = []
+
+    class _Client:
+        async def execute(
+            self, sql: str, params: dict[str, Any], *, form_params: bool = False
+        ) -> None:
+            sent.append((sql, params, form_params))
+
+    keys = [(0, 0, f"doc://{'x' * 80}/{i:05d}", 0, 1) for i in range(4096)]
+    assert not ch_params.fits(keys)  # more than one parameter carries
+
+    await copy_repo.delete_rewritten(ORG, NS, model=MODEL, keys=keys, ch=_Client())
+
+    [(sql, params, form)] = sent
+    assert form and sql.startswith("DELETE FROM loom.chunk_ivf WHERE org = {org:String}")
+    assert "lightweight_deletes_sync = 0" in sql and "<keys>" not in sql
+    bound = [k for name, v in params.items() if name.startswith("keys") for k in v]
+    assert bound == keys
+    assert sum(ch_params.rendered_width(k) for k in keys) <= copy_repo.REWRITE_DELETE_BYTES

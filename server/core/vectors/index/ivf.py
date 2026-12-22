@@ -26,7 +26,7 @@ from __future__ import annotations
 import time
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Final
+from typing import Final, NamedTuple
 
 import numpy as np
 
@@ -34,18 +34,23 @@ import numpy as np
 # A process below it neither assigns clusters nor erases centroids, so no `ivf` build
 # runs, and no class default of `ivf` is set, while one is live.
 CENTROIDS_MIGRATION: Final = 344
-# The router is a flat scan of every centroid. not a setting: it bounds a route's cost.
+# The router is a flat scan of every centroid.
+# not a setting: it bounds a route's cost.
 MAX_CLUSTERS: Final = 32_768
-# The fewest training rows per centroid. not a setting: it bounds a centroid's noise.
+# The fewest training rows per centroid.
+# not a setting: it bounds a centroid's noise.
 SAMPLE_PER_CLUSTER: Final = 76
-# The training sample, held as float16. not a setting: a worker's memory bound.
+# The training sample, read off its response into float16 rows; training, the retrain's
+# means and the assignment convert BATCH rows of it at a time.
+# not a setting: a worker's memory bound.
 TRAIN_SAMPLE_BYTES: Final = 1 << 30
 # Rows per mini-batch step and per assignment chunk, and the steps of one training.
+# not a setting: they bound a step's memory and a training's time.
 BATCH: Final = 4096
 ITERATIONS: Final = 50
 # Rows of floats converted to an array in one step, which holds the GIL: about 2 ms at
-# 1,024 dimensions. not a setting: it bounds how long a writer's assignment keeps the
-# event loop waiting.
+# 1,024 dimensions.
+# not a setting: it bounds how long a writer's assignment keeps the event loop waiting.
 CONVERT_ROWS: Final = 64
 # k-means++ seeds from at most this many rows per centroid.
 _SEED_ROWS_PER_CLUSTER: Final = 4
@@ -174,6 +179,17 @@ def _sums(batch: np.ndarray, labels: np.ndarray, clusters: int) -> tuple[np.ndar
     return sums, counts
 
 
+class Trained(NamedTuple):
+    """What a training gave: unit centroids (float32, one row per cluster), the sample
+    rows each one holds, and the mini-batch steps run."""
+
+    centroids: np.ndarray
+    # The sample rows nearest each centroid, by the last exact step; without one, the
+    # batch rows each centroid took over the steps, in the same proportions.
+    counts: np.ndarray
+    steps: int
+
+
 def train(
     sample: np.ndarray,
     clusters: int,
@@ -182,13 +198,13 @@ def train(
     deadline: float,
     batch: int = BATCH,
     iters: int = ITERATIONS,
-) -> tuple[np.ndarray, int]:
-    """Unit centroids (float32, `clusters` x dim) of `sample` (float16 or float32 rows),
-    and the mini-batch steps run. k-means++ seeds, then mini-batch steps until `iters`
-    or `deadline` (`time.monotonic()`); a cluster no row of a step reached is reseeded
-    from that step's row farthest from its centroid. With time left before `deadline`,
-    a last exact step makes each centroid the mean of the sample rows nearest it, so a
-    centroid is the mean of its members. Deterministic for a seed and steps run."""
+) -> Trained:
+    """Unit centroids of `sample` (float16 or float32 rows), by k-means++ seeds, then
+    mini-batch steps until `iters` or `deadline` (`time.monotonic()`); a cluster no step
+    has reached yet is reseeded from that step's row farthest from its centroid. When the
+    steps leave time for it before `deadline`, at their own pace, a last exact step
+    makes each centroid the mean of the sample rows nearest it. Deterministic for a seed,
+    the steps run and whether the exact step ran."""
     if clusters < 1 or len(sample) == 0:
         raise ValueError("training needs a cluster and a row")
     rng = np.random.default_rng(seed)
@@ -196,6 +212,7 @@ def train(
     counts = np.zeros(clusters, dtype=np.int64)
     steps = 0
     n = len(sample)
+    stepped = time.monotonic()
     while steps < iters and time.monotonic() < deadline:
         rows = unit_rows(sample[rng.choice(n, size=min(batch, n), replace=False)])
         labels, cosines = _nearest(rows, centroids)
@@ -210,14 +227,18 @@ def train(
             centroids[empty[: len(far)]] = rows[far]
         centroids = unit_rows(centroids)
         steps += 1
-    if time.monotonic() >= deadline:
-        return centroids, steps
-    return _exact_means(sample, centroids), steps
+    if not steps:
+        return Trained(centroids, counts, steps)
+    # The exact step costs about one step a `batch` rows of the sample.
+    pace = (time.monotonic() - stepped) / steps
+    if time.monotonic() + pace * -(-n // batch) > deadline:
+        return Trained(centroids, counts, steps)
+    return Trained(*_exact_means(sample, centroids), steps)
 
 
-def _exact_means(sample: np.ndarray, centroids: np.ndarray) -> np.ndarray:
-    """Each centroid moved to the mean of the sample rows nearest it, as unit rows; a
-    centroid no row is nearest keeps its place."""
+def _exact_means(sample: np.ndarray, centroids: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Each centroid moved to the mean of the sample rows nearest it, as unit rows, and
+    how many rows that is; a centroid no row is nearest keeps its place."""
     totals = np.zeros_like(centroids)
     counts = np.zeros(len(centroids), dtype=np.int64)
     for at in range(0, len(sample), BATCH):
@@ -229,33 +250,39 @@ def _exact_means(sample: np.ndarray, centroids: np.ndarray) -> np.ndarray:
     moved = counts > 0
     out = centroids.copy()
     out[moved] = totals[moved]
-    return unit_rows(out)
+    return unit_rows(out), counts
 
 
 def recentre(sample: np.ndarray, cids: np.ndarray, ids: np.ndarray) -> np.ndarray:
     """The centroids of a retrain that keeps a generation's ids (`ids`, ascending): the
     unit mean of the sampled rows each id holds (`cids`, the id of each row of
     `sample`), and a zero row for an id that holds none. A row of no such id counts for
-    none."""
+    none. Summed BATCH rows at a time."""
     ids = np.asarray(ids, dtype=np.uint32)
-    at = np.searchsorted(ids, np.asarray(cids, dtype=np.uint32))
+    cids = np.asarray(cids, dtype=np.uint32)
+    at = np.searchsorted(ids, cids)
     held = at < len(ids)
-    held[held] = ids[at[held]] == np.asarray(cids, dtype=np.uint32)[held]
-    if not held.any():
-        return np.zeros((len(ids), sample.shape[1]), dtype=np.float32)
-    sums, _counts = _sums(unit_rows(sample[held]), at[held], len(ids))
+    held[held] = ids[at[held]] == cids[held]
+    sums = np.zeros((len(ids), sample.shape[1]), dtype=np.float32)
+    for start in range(0, len(sample), BATCH):
+        some = held[start : start + BATCH]
+        if some.any():
+            rows = unit_rows(sample[start : start + BATCH][some])
+            sums += _sums(rows, at[start : start + BATCH][some], len(ids))[0]
     return unit_rows(sums)
 
 
 def assign(vectors: np.ndarray, centroids: np.ndarray, ids: np.ndarray | None = None) -> np.ndarray:
     """Each row's cluster id by cosine: `ids[i]` of its nearest centroid `i`, or 1 + `i`
-    without `ids` (0 is the fresh tier). Chunked by BATCH rows, so a chunk holds rows x
-    clusters x 4 bytes. The rows need no unit length: one row's norm scales every cosine
-    of it alike."""
-    vectors = np.asarray(vectors, dtype=np.float32)
+    without `ids` (0 is the fresh tier). Chunked by BATCH rows, each converted to float32
+    on its own, so a chunk holds rows x clusters x 4 bytes and a float16 sample is never
+    copied whole. The rows need no unit length: one row's norm scales every cosine of it
+    alike."""
+    vectors = np.asarray(vectors)
     out = np.empty(len(vectors), dtype=np.uint32)
     for at in range(0, len(vectors), BATCH):
-        out[at : at + BATCH] = (vectors[at : at + BATCH] @ centroids.T).argmax(axis=1)
+        chunk = vectors[at : at + BATCH].astype(np.float32, copy=False)
+        out[at : at + BATCH] = (chunk @ centroids.T).argmax(axis=1)
     return out + 1 if ids is None else np.asarray(ids, dtype=np.uint32)[out]
 
 
@@ -297,8 +324,3 @@ def clamp(
         kept.append(cid)
         total += sizes.get(cid, 0)
     return kept, False
-
-
-def band_partitions(band: int) -> list[str]:
-    """The partition ids of a band, as `system.parts` names them."""
-    return [str(band + i) for i in range(BAND_PARTITIONS)]

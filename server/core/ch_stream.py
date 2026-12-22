@@ -1,11 +1,14 @@
 """A ClickHouse SELECT's rows read off one streamed response, for a table read whole: it is
-read once, never paged and never held."""
+read once, never paged and never held. Rows that hold a vector are read as numpy records
+(`fixed_rows`), so no value of a vector becomes a Python float."""
 
 from __future__ import annotations
 
 import json
-from collections.abc import AsyncGenerator
-from typing import Any
+from collections.abc import AsyncGenerator, Sequence
+from typing import Any, Final
+
+import numpy as np
 
 _STREAM_SETTINGS = {
     "max_execution_time": 0,
@@ -36,3 +39,67 @@ async def stream_rows(
             del buf[:start]
     if buf.strip():
         yield json.loads(buf)
+
+
+# The numpy type `vector_layout` reads an `Array(Float32)` column as.
+VECTOR: Final = "vector"
+
+
+def _varint(n: int) -> bytes:
+    """`n` as RowBinary writes an array's length: LEB128, 7 bits a byte, low first."""
+    out = bytearray()
+    while True:
+        byte, n = n & 0x7F, n >> 7
+        out.append(byte | (0x80 if n else 0))
+        if not n:
+            return bytes(out)
+
+
+def vector_layout(columns: Sequence[tuple[str, str]], dim: int) -> np.dtype:
+    """The RowBinary row of `columns`, each (name, numpy type), as a numpy record type:
+    a column of type VECTOR is an `Array(Float32)` of `dim` values, its length (field
+    `<name>_len`) then its values (`<name>`), little-endian and packed."""
+    fields: list[tuple[str, str, tuple[int, ...]]] = []
+    for name, kind in columns:
+        if kind == VECTOR:
+            fields += [(f"{name}_len", "u1", (len(_varint(dim)),)), (name, "<f4", (dim,))]
+        else:
+            fields.append((name, kind, ()))
+    return np.dtype(fields)
+
+
+async def fixed_rows(
+    ch: Any,
+    sql: str,
+    params: dict[str, Any],
+    layout: np.dtype,
+    *,
+    settings: dict[str, Any] | None = None,
+) -> AsyncGenerator[np.ndarray, None]:
+    """A SELECT's rows off one streamed RowBinary response, as arrays of `layout`
+    (`vector_layout`): each holds the rows one chunk of the response completed, so the
+    process holds a chunk and the rows the caller keeps. Raises ValueError when a
+    vector's length is not the layout's, which leaves the rows after it unreadable, or
+    when the response ends inside a row."""
+    names = layout.names or ()
+    lengths = {
+        name: np.frombuffer(_varint(layout[name].shape[0]), dtype=np.uint8)
+        for name in names
+        if f"{name}_len" in names
+    }
+    width = layout.itemsize
+    buf = bytearray()
+    async with ch.raw_stream(f"{sql}\nFORMAT RowBinary", params, settings=settings) as stream:
+        async for chunk in stream:
+            buf += chunk
+            whole = len(buf) // width
+            if not whole:
+                continue
+            rows = np.frombuffer(buf, dtype=layout, count=whole).copy()
+            del buf[: whole * width]
+            for name, length in lengths.items():
+                if not (rows[f"{name}_len"] == length).all():
+                    raise ValueError(f"a {name} of another length than {layout[name].shape[0]}")
+            yield rows
+    if buf:
+        raise ValueError("the response ended inside a row")

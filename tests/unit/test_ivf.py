@@ -1,13 +1,13 @@
 """The `ivf` method's pure parts (`server/core/vectors/index/ivf.py`): training,
-assignment, routing, the probe clamp, the cluster count and the partitions of a band;
-and the band allocation over a fake `system.parts` (`budget.allocate_band`).
+assignment, routing, the probe clamp, the cluster count and the retrain's means; and the
+band allocation over a fake `system.parts` (`budget.allocate_band`).
 
-A defect these fail on: a training that differs between runs of one seed or ignores its
-deadline, a centroid that is not unit length, a row assigned to another blob's cluster,
-a route that is not nearest first, a clamp that drops the nearest probe or keeps one past
-the threshold, a cluster count past either cap, a retrain that moves a cluster's id or
-keeps a centroid of a cluster no row is left in, and a band taken from a partition that
-still holds parts or past the part budget.
+A defect these fail on: a training that differs between runs of one seed, ignores its
+deadline or runs its exact step past it, a centroid that is not unit length, a row
+assigned to another blob's cluster, a route that is not nearest first, a clamp that
+drops the nearest probe or keeps one past the threshold, a cluster count past either
+cap, a retrain that moves a cluster's id or keeps a centroid of a cluster no row is left
+in, and a band taken from a partition that still holds parts or past the part budget.
 """
 
 from __future__ import annotations
@@ -20,6 +20,7 @@ import pytest
 
 from server.core.vectors.index import budget, ivf
 from server.settings import settings
+from tests.unit.clock_fake import ManualClock
 
 
 def _blobs(
@@ -35,22 +36,50 @@ def _blobs(
 def test_training_is_deterministic_for_a_seed_and_returns_unit_rows() -> None:
     rows, _ = _blobs()
     far = time.monotonic() + 60
-    first, steps = ivf.train(rows.astype(np.float16), 20, seed=7, deadline=far, iters=10)
-    again, _ = ivf.train(rows.astype(np.float16), 20, seed=7, deadline=far, iters=10)
-    assert steps == 10 and first.dtype == np.float32 and first.shape == (20, 32)
-    assert np.array_equal(first, again)
-    assert np.allclose(np.linalg.norm(first, axis=1), 1.0, atol=1e-5)
+    first = ivf.train(rows.astype(np.float16), 20, seed=7, deadline=far, iters=10)
+    again = ivf.train(rows.astype(np.float16), 20, seed=7, deadline=far, iters=10)
+    assert first.steps == 10 and first.centroids.dtype == np.float32
+    assert first.centroids.shape == (20, 32)
+    assert np.array_equal(first.centroids, again.centroids)
+    assert np.allclose(np.linalg.norm(first.centroids, axis=1), 1.0, atol=1e-5)
+    # the exact step counted each sample row once
+    assert int(first.counts.sum()) == len(rows)
 
 
 def test_training_stops_at_its_deadline() -> None:
     rows, _ = _blobs()
-    centroids, steps = ivf.train(rows, 20, seed=1, deadline=time.monotonic() - 1)
-    assert steps == 0 and centroids.shape == (20, 32)
+    trained = ivf.train(rows, 20, seed=1, deadline=time.monotonic() - 1)
+    assert trained.steps == 0 and trained.centroids.shape == (20, 32)
+
+
+def test_the_exact_step_runs_only_when_it_ends_before_the_deadline(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Each step takes a second on a clock the test moves: a sample of four steps' rows
+    leaves the exact step out when the deadline is less than four seconds on."""
+    rows, _ = _blobs(per=40)  # 800 rows, 4 steps of 200
+    clock = ManualClock()
+    real = ivf._nearest
+
+    def nearest(batch: np.ndarray, centroids: np.ndarray) -> Any:
+        clock.advance(1.0)
+        return real(batch, centroids)
+
+    monkeypatch.setattr(ivf, "_nearest", nearest)
+    monkeypatch.setattr(ivf.time, "monotonic", clock.monotonic)
+    cut = ivf.train(rows, 20, seed=3, deadline=5.0, batch=200, iters=3)
+    assert cut.steps == 3 and clock.t == 3.0  # no exact step: 4 more seconds pass 5
+    # the counts are the rows each centroid took over the steps
+    assert int(cut.counts.sum()) == 3 * 200
+    clock.t = 0.0
+    whole = ivf.train(rows, 20, seed=3, deadline=7.5, batch=200, iters=3)
+    assert whole.steps == 3 and clock.t == 4.0  # the exact step read the sample at once
+    assert int(whole.counts.sum()) == len(rows)
 
 
 def test_every_row_of_a_blob_is_assigned_its_blobs_cluster() -> None:
     rows, blob = _blobs()
-    centroids, _ = ivf.train(rows, 20, seed=11, deadline=time.monotonic() + 60)
+    centroids = ivf.train(rows, 20, seed=11, deadline=time.monotonic() + 60).centroids
     cids = ivf.assign(rows, centroids)
     assert cids.dtype == np.uint32 and cids.min() >= 1  # 0 is the fresh tier
     for b in range(20):
@@ -59,6 +88,8 @@ def test_every_row_of_a_blob_is_assigned_its_blobs_cluster() -> None:
     # with the generation's ids, each row takes the id of its centroid's row
     ids = np.arange(101, 121, dtype=np.uint32)
     assert np.array_equal(ivf.assign(rows, centroids, ids), ids[cids - 1])
+    # a float16 sample is assigned as its float32 rows are, a chunk at a time
+    assert np.array_equal(ivf.assign(rows.astype(np.float16), centroids), cids)
 
 
 def test_a_route_is_nearest_first() -> None:
@@ -112,10 +143,17 @@ def test_a_retrain_keeps_each_id_and_zeroes_a_cluster_with_no_row_left() -> None
     # a row of an id outside the generation counts for none
     stray = ivf.recentre(rows[:1], np.array([99], dtype=np.uint32), ids)
     assert not stray.any()
+    # no row at all leaves every centroid a zero row
+    none = ivf.recentre(np.empty((0, 8), np.float16), np.empty(0, np.uint32), ids)
+    assert none.shape == (3, 8) and not none.any()
 
 
-def test_a_band_holds_eight_partitions() -> None:
-    assert ivf.band_partitions(72) == [str(p) for p in range(72, 80)]
+def test_a_retrain_sums_its_sample_a_chunk_at_a_time(monkeypatch: pytest.MonkeyPatch) -> None:
+    rows, blob = _blobs(count=3, per=10, dim=8)
+    ids = np.array([5, 6, 7], dtype=np.uint32)
+    whole = ivf.recentre(rows, ids[blob], ids)
+    monkeypatch.setattr(ivf, "BATCH", 4)
+    assert np.allclose(ivf.recentre(rows, ids[blob], ids), whole, atol=1e-6)
 
 
 class _Parts:
