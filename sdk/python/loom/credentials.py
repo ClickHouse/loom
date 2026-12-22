@@ -1179,14 +1179,16 @@ def whoami(profile: str | None = None, server: str | None = None) -> dict[str, A
         # The session's own server: the call's address may write it otherwise.
         profile, server = auth.profile, auth.server
         token = access_token(profile, server=server)
-        bearer, used = _bearer(token, f"the token from login:{profile}"), {"profile": profile}
+        sent = {"Authorization": _bearer(token, f"the token from login:{profile}")}
+        used = {"profile": profile}
     elif auth is not None:
         server = checked_base_url(server)
-        bearer = _bearer(auth.token(), f"the token from bot:{auth.profile}")
+        # A bot's token bound to its proof key goes with a proof for this request.
+        sent = auth.authorization(auth.token(), "GET", f"{server}/v1/whoami")
         used, fix = {"credential": source}, "replace or unset it"
     elif key:
         server = checked_base_url(server)
-        bearer, used = _bearer(key, source), {"credential": source}
+        sent, used = {"Authorization": _bearer(key, source)}, {"credential": source}
         fix = "replace or unset it"
         if source in ("~/.loom/token", config_source()):
             # A session outranks only the saved tokens, so only there does signing in help.
@@ -1203,7 +1205,7 @@ def whoami(profile: str | None = None, server: str | None = None) -> dict[str, A
             f"not signed in (profile {profile!r}); run `{login_command(profile, server)}`"
         )
     with _server(server) as client:
-        r = client.get("/v1/whoami", headers={"Authorization": bearer})
+        r = client.get("/v1/whoami", headers=sent)
     if r.status_code == 200:
         answer = _json(r)
         if answer.get("authenticated") is False:

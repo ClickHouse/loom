@@ -14,6 +14,7 @@ from server.code.domain.units import reply_chars
 from server.core import llm_free, request_work
 from server.core.invisible_chars import json_literal
 from server.core.naming import present
+from server.core.read_envelope import lists_at, value_at, with_values
 from server.memory.app import read_receipts
 from server.observability import degradations, genai
 from server.transport import mcp_tools, reply_budget
@@ -291,16 +292,18 @@ def _kept_hits(
     the hits of a section one for one, in order. A field rendered from a section the cut
     shortened or clipped in (`ReplyShape.derived`: the memory section's reader block,
     rendered from every memory hit whole) is left out, so the text prints the kept hits'
-    own lines and no excerpt of a hit the reply does not carry. An answer the fit did not
-    cut is `full` as it is."""
+    own lines and no excerpt of a hit the reply does not carry, and so is a continuation
+    the reply left out for the cut's `next` (`ReplyShape.replaced_by_next`). The text
+    names the notes the reply does (`degraded`), the cut's own among them. An answer the
+    fit did not cut is `full` as it is."""
     cut = fitted.get("cut")
     if shape is None or not isinstance(cut, dict):
         return full, None
     kept: dict[str, list[Any]] = {}
     left_out: dict[str, int] = {}
     cut_paths: list[str] = []
-    for path, held in reply_budget.lists_at(full, shape.paths):
-        served = dict(reply_budget.lists_at(fitted, (path,))).get(path, [])
+    for path, held in lists_at(full, shape.paths):
+        served = dict(lists_at(fitted, (path,))).get(path, [])
         clips = [_clipped_text(lean) for lean in served[: len(held)]]
         kept[path] = [
             {**hit, **clip} if isinstance(hit, dict) else hit
@@ -310,9 +313,11 @@ def _kept_hits(
             left_out[path.split(".")[0]] = len(held) - len(served)
         if len(served) < len(held) or any(clips):
             cut_paths.append(path)
-    out = reply_budget.without(
-        reply_budget.with_lists(full, kept), reply_budget.derived_of(shape, cut_paths)
-    )
+    replaced = [path for path in shape.replaced_by_next if value_at(fitted, path) is None]
+    left = [*reply_budget.derived_of(shape, cut_paths), *replaced]
+    out = reply_budget.without(with_values(full, kept), left)
+    if "degraded" in fitted:
+        out["degraded"] = fitted["degraded"]
     return out, mcp_tools.SearchCut(cut, left_out, shape.narrow)
 
 

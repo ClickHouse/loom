@@ -16,6 +16,7 @@
  "auth_delegation_token_ttl_s",
  "auth_machine_discovery_ttl_s",
  "auth_oidc_discovery_ttl_s",
+ "auth_sender_constrained_tokens",
  "budget_spend_cache_seconds",
  "budget_spend_stale_seconds",
  "catalog_lint_agent_phrases",

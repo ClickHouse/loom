@@ -46,6 +46,8 @@
  "auth_machine_discovery_ttl_s": 3600,
  "auth_oidc_discovery_ttl_s": 3600.0,
  "auth_required": true,
+ "auth_security_event_transmitters_json": "",
+ "auth_sender_constrained_tokens": "off",
  "background_workers": "auto",
  "bedrock_region": "",
  "bind_host": "127.0.0.1",
