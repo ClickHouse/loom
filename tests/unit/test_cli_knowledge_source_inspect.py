@@ -540,6 +540,8 @@ def test_a_revocation_purge_prints_as_one_line_of_sync(
     assert line(**done, deferred=2).endswith(", 2 deferred")
     assert line(state="not_rolling") == "  revocation: not rolling"
     assert line(state="cancelled") == "  revocation: cancelled"
+    # A state a newer server adds prints as it was sent, never as another state.
+    assert inspect_cli._revocation({**times, "state": "superseded"}) == "superseded"
 
 
 def test_text_a_source_sent_stays_on_its_line(

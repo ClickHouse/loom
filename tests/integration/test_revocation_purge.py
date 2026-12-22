@@ -248,11 +248,14 @@ async def _leg(src: KnowledgeSource) -> revocation_purge.Tally:
     entry = await _entry(src)
     if entry is None or entry.state != "pending":
         return tally
-    owed = revocation_purge._Owed(uuid.uuid4().hex)
-    walked = await revocation_purge._walk(entry, time.monotonic() + 300, owed, tally)
-    unwritten = await owed.record(tally)
+    stop_at = time.monotonic() + 300
+    purges = revocation_purge._PassPurges(uuid.uuid4().hex)
+    walked = await revocation_purge._walk(entry, stop_at, purges, tally)
+    unwritten = await purges.record(tally)
     if walked is not None:
-        await revocation_purge._finish(walked, tally, written=walked.org not in unwritten)
+        await revocation_purge._finish(
+            walked, tally, stop_at=stop_at, written=walked.org not in unwritten
+        )
     return tally
 
 

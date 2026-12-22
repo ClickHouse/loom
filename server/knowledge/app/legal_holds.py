@@ -1115,9 +1115,10 @@ async def _fill_conflicts(org: str, pairs: Sequence[tuple[Hold, HoldOut]]) -> No
 
 async def rolling_warnings(hold: Hold) -> list[str]:
     """One sentence per active source the hold names whose card computes `rolling`: its
-    copies stay past their window, and a revocation's purge waits for the release. A
-    source whose mode cannot be read gets none; a failed read of the sources answers
-    none and is noted in `degraded`, since the hold is written by then."""
+    copies stay past their window, and a revocation's purge waits for the release. The
+    named sources' modes are read together (`revocation_purge.rolling_ids`); a failed
+    read of the sources or their modes answers none and is noted in `degraded`, since the
+    hold is written by then."""
     # in-body: revocation_purge imports this module (held_set)
     from server.knowledge.app import revocation_purge
 
@@ -1125,7 +1126,15 @@ async def rolling_warnings(hold: Hold) -> list[str]:
     if not named:
         return []
     try:
-        found = await sources_store.list_sources(hold.org, hold.namespace)
+        found = sorted(
+            (
+                s
+                for s in await sources_store.list_sources(hold.org, hold.namespace)
+                if s.name in named
+            ),
+            key=lambda s: s.name,
+        )
+        rolling = await revocation_purge.rolling_ids(found)
     except Exception as e:  # noqa: BLE001 — a hold's answer must not fail on its warning
         log.warning("legal holds: rolling sources unread: %s", type(e).__name__)
         degradations.partial("knowledge", "hold_warnings_unread", e)
@@ -1134,8 +1143,8 @@ async def rolling_warnings(hold: Hold) -> list[str]:
     return [
         f"{which} covers rolling source {quoted_name(src.name)}. Its copies stay past the "
         "terms bound, and a credential revocation's purge waits until the hold is released."
-        for src in sorted(found, key=lambda s: s.name)
-        if src.name in named and await revocation_purge.is_rolling(src)
+        for src in found
+        if src.source_id in rolling
     ]
 
 

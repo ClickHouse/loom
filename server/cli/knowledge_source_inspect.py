@@ -166,7 +166,8 @@ def _worded(value: Any, block: str, key: str) -> str:
 
 def _revocation(held: dict[str, Any]) -> str:
     """A revocation purge in words: `purging, due <time>`, `purged <time>`, `cancelled`
-    or `not rolling`, then the copies a legal hold defers and, to an admin, the holds."""
+    or `not rolling` (a state a newer server sends, as it sent it), then the copies a
+    legal hold defers and, to an admin, the holds."""
     state = held.get("state")
     if state == "pending":
         text = f"purging, due {_one_line(str(held.get('due_by') or ''))}"
@@ -174,8 +175,10 @@ def _revocation(held: dict[str, Any]) -> str:
         text = f"purged {_one_line(str(held.get('done_at') or ''))}"
     elif state == "cancelled":
         text = "cancelled"
-    else:
+    elif state in ("not_rolling", None):
         text = "not rolling"
+    else:
+        text = _one_line(str(state))
     deferred = held.get("deferred")
     if type(deferred) is int and deferred > 0:
         holds = [_one_line(str(h)) for h in held.get("hold_ids") or ()]

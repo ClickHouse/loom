@@ -57,7 +57,7 @@ async def test_an_entry_reads_back_with_every_field(tmp_path: Path) -> None:
         homes=(NS, MIRROR),
         tag="",
         prefix="copies:s-1:",
-        cause="source_removed",
+        cause="access_revoked",
         mode_read=False,
         row_version=7,
         state="done",
@@ -70,6 +70,7 @@ async def test_an_entry_reads_back_with_every_field(tmp_path: Path) -> None:
         deferred=2,
         hold_ids=(3, 7),
         done_at=LEARNED + timedelta(minutes=20),
+        released_since=LEARNED + timedelta(minutes=19, microseconds=5),
     )
     await queue.write(_entry(), ch=ch)
     await queue.write(done, ch=ch)
@@ -98,6 +99,8 @@ async def test_an_entry_reads_back_with_every_field(tmp_path: Path) -> None:
         ({"receipts_after": _DROP}, "s-1"),
         ({"hold_ids": None}, "s-1"),
         ({"done_at": "yesterday"}, "s-1"),
+        ({"released_since": "yesterday"}, "s-1"),
+        ({"released_since": _DROP}, "s-1"),
         ({}, "s-2"),
     ],
 )
@@ -144,6 +147,22 @@ async def test_a_namespace_reads_its_unlisted_pending_entries_by_name(
     assert await queue.pending_in(ORG, NS, listed=["s-4"], ch=ch) == [ada, zed]
     monkeypatch.setattr(queue, "LISTED", 1)
     assert await queue.pending_in(ORG, NS, listed=["s-4"], ch=ch) == [ada]
+
+
+async def test_the_held_page_reads_the_done_entries_a_hold_defers_copies_of(
+    tmp_path: Path,
+) -> None:
+    """Fails when the page of done entries whose released copies' receipts a pass deletes
+    misses one a hold still defers copies of, or reads a pending one or one with nothing
+    deferred, which every pass would then visit for good."""
+    ch = KeptCH(tmp_path, ddl("code_index_state"))
+    held = _entry("s-1", state="done", deferred=2, done_at=LEARNED, released_since=LEARNED)
+    await queue.write(held, ch=ch)
+    await queue.write(_entry("s-2", state="done", deferred=0, done_at=LEARNED), ch=ch)
+    await queue.write(_entry("s-3", deferred=4), ch=ch)
+    last = (ORG, NS, held.key)
+    assert await queue.held_page(("", "", ""), ch=ch) == PendingPage([held], 1, last)
+    assert await queue.held_page(last, ch=ch) == PendingPage([], 0, last)
 
 
 async def test_overdue_counts_the_pending_entries_past_their_due_time(tmp_path: Path) -> None:
@@ -452,3 +471,16 @@ async def test_the_source_addresses_are_those_its_records_name_since(tmp_path: P
     assert found == sorted((address_sha256(u), u) for u in ("drive/a", "drive/b#s-1"))
     first = await page("", 1)
     assert first + await page(first[-1][0], 10) == found
+    # A release's: the copies whose records left `deferred` for good since.
+    released = await removals_store.source_addresses(
+        ORG,
+        NS,
+        cause="credential_revoked",
+        source_name="notes",
+        since=since,
+        after="",
+        limit=10,
+        states=("removed", "purged"),
+        ch=ch,
+    )
+    assert released == [(address_sha256("drive/a"), "drive/a")]

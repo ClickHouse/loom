@@ -25,7 +25,7 @@ from server.auth.oauth_store import PENDING_TTL, ClickHouseStore, token_id
 from server.auth.reader_identity import reader_subject, resolve_reader
 from server.auth.sessions import is_primary_session
 from server.clients._checked_access import CheckedAccess
-from server.clients.connected_oauth import Kind, OAuthClient, OAuthError, Tokens
+from server.clients.connected_oauth import GRANT_REFUSED, Kind, OAuthClient, OAuthError, Tokens
 from server.core import governance_journal, leases, pg, shielded
 from server.core.ch import get_client, own_write_reads, set_query_tag
 from server.core.errors import AuthInsufficientError, ValidationError
@@ -373,12 +373,12 @@ async def _callback(
 
 
 async def _stop_locked(
-    account: ConnectedAccount, *, strict: bool = False, revoked: bool = True
+    account: ConnectedAccount, *, strict: bool = False, revoked: bool
 ) -> ConnectedAccount:
     """Stop the account and its sources, each retired restorably, and with `revoked` (a
-    disconnect, a refused refresh, a principal's revocation, a reconnect under another
-    provider identity: not one under the same) a rolling source's copies queued for their
-    purge."""
+    disconnect, a refresh the provider refused, a principal's revocation, a reconnect
+    under another provider identity: not one under the same, nor a refresh that failed
+    otherwise) a rolling source's copies queued for their purge."""
     from server.knowledge.app import revocation_purge, source_push
     from server.knowledge.app import sources as source_ops
 
@@ -536,7 +536,7 @@ async def disconnect(org: str, subject: str, kind: str) -> None:
                 account = ConnectedAccount(org, subject, kind, _next_connection())
                 await _move_fence(None, account.connection_id)
             credential = unseal(CREDENTIAL_PURPOSE, account.credential_enc, warn=False) or ""
-            await _stop_locked(account)
+            await _stop_locked(account, revoked=True)
     await _revoke(account, credential=credential)
     await audit.emit(
         "connection.disconnected",
@@ -603,7 +603,7 @@ async def stop_subjects(
                         if revoke
                         else ""
                     )
-                    await _stop_locked(current)
+                    await _stop_locked(current, revoked=True)
                     ended.append((current, credential))
     if revoke:
         # All local owners and sources are fenced before the first slow provider call.
@@ -960,11 +960,15 @@ async def token_for(
             except ValueError:
                 raise unavailable() from None
             await store.put(updated)
-    except BaseException:  # A lost rotating response cannot leave a reusable old secret.
+    except BaseException as e:  # A lost rotating response cannot leave a reusable old secret.
         if account is not None and reservation:
+            # Only the provider's refusal of the grant revokes it: a timeout, a provider
+            # fault, a cancel or a failure of Loom's own after the request stops the
+            # account, as the old refresh token may be spent, but the grant still stands.
+            refused = isinstance(e, OAuthError) and str(e) == GRANT_REFUSED
             try:
                 await shielded.shielded(
-                    _abort_refresh(account, reservation, dispatched=dispatched),
+                    _abort_refresh(account, reservation, dispatched=dispatched, refused=refused),
                     name="connected refresh cleanup",
                 )
             except Exception:  # noqa: BLE001 — keep the original failure; its reservation refuses reuse
@@ -1001,7 +1005,12 @@ async def checked_for(
     )
 
 
-async def _abort_refresh(account: ConnectedAccount, reservation: str, *, dispatched: bool) -> None:
+async def _abort_refresh(
+    account: ConnectedAccount, reservation: str, *, dispatched: bool, refused: bool
+) -> None:
+    """End a refresh that did not complete: a dispatched one stops the account, a
+    rolling source's copies queued for their purge only when the provider `refused` the
+    grant; an unsent one releases its reservation."""
     async with asyncio.timeout(settings.knowledge_connected_stop_timeout_s):
         async with account_lease(account.org, account.subject, account.kind):
             current = await store.get(account.org, account.subject, account.kind)
@@ -1011,7 +1020,7 @@ async def _abort_refresh(account: ConnectedAccount, reservation: str, *, dispatc
                 and current.refresh_id == reservation
             ):
                 if dispatched:
-                    await _stop_locked(current)
+                    await _stop_locked(current, revoked=refused)
                 else:
                     # No provider request could have consumed the old refresh token.
                     await store.put(dataclasses.replace(current, refresh_id=""))

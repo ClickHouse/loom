@@ -309,15 +309,6 @@ def test_register_refuses_a_duplicate_and_an_unknown_cause() -> None:
         hold_release.register("*", "not_a_cause", ev)
 
 
-def test_a_second_follow_up_of_a_cause_is_refused() -> None:
-    async def follow(org: str, ns: str, src: Any, records: Sequence[Removal]) -> None:
-        return None
-
-    hold_release.load_evaluators()  # the revocation purge follows its own removals
-    with pytest.raises(ValueError):
-        hold_release.after_removal("credential_revoked", follow)
-
-
 def test_a_module_run_again_replaces_its_own_evaluators(monkeypatch: pytest.MonkeyPatch) -> None:
     # The unit conftest drops a module from sys.modules after a test leaves a double
     # bound in it; the next import runs it again while hold_release keeps its entries.
@@ -548,29 +539,6 @@ def test_a_privacy_removal_of_a_deleted_head_is_written_removed(
     leg.head("u1", superseded_at=DEFERRED_AT)
     run_ns(leg)
     assert leg.state("u1") == leg.state("u2") == "removed" and leg.privacy == []
-
-
-def test_a_follow_up_runs_over_the_records_the_release_removed(
-    leg: Leg, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Fails when a cause's follow-up misses a record the release removed, a live head's
-    or a deleted one's, runs over one it kept, or when a failed follow-up holds back the
-    removals or goes unnoted."""
-    _removing(monkeypatch)
-    noted = _noting(monkeypatch)
-    calls: list[tuple[str, Any, list[str]]] = []
-
-    async def follow(org: str, ns: str, src: Any, records: Sequence[Removal]) -> None:
-        calls.append((ns, src, sorted(r.source_uri for r in records)))
-        raise RuntimeError("receipts store down")
-
-    monkeypatch.setitem(hold_release._AFTER, "optout", follow)
-    leg.add(record("u1", "optout"), record("u2", "optout"), record("u3", "source_retired"))
-    leg.head("u1")  # u2's head is gone: its record alone is written removed
-    _, result = run_ns(leg)
-    assert calls == [(NS, None, ["u1", "u2"])]
-    assert leg.state("u1") == leg.state("u2") == "removed" and result.released == 2
-    assert noted == ["release follow-up optout"]
 
 
 MIRROR = "acl-" + "a" * 24

@@ -36,10 +36,12 @@ LISTED: Final = 100  # not a setting: the pending entries of one namespace a sou
 # ended without an error) before its copies were walked, so the copies are its own again.
 State = Literal["pending", "done", "not_rolling", "cancelled"]
 # What told Loom of the revocation: a connected account stopped (a disconnect, a refused
-# refresh), a worker reported its access withdrawn, or a rolling source was removed.
-Cause = Literal["credential_revoked", "access_revoked", "source_removed"]
+# refresh), or a worker reported its access withdrawn.
+Cause = Literal["credential_revoked", "access_revoked"]
 CAUSES: Final[tuple[Cause, ...]] = get_args(Cause)
 _STATES: Final[tuple[State, ...]] = get_args(State)
+# The cause of every entry's removal records and of its receipt, whatever its `cause`.
+REMOVAL_CAUSE: Final = "credential_revoked"
 
 
 @dataclass(frozen=True, slots=True)
@@ -73,6 +75,9 @@ class Revocation:
     deferred: int = 0
     hold_ids: tuple[int, ...] = ()
     done_at: datetime | None = None
+    # Once done with copies a hold defers: from when the records a hold's release took out
+    # of `deferred` have their copies' read receipts left to delete.
+    released_since: datetime | None = None
 
     @property
     def key(self) -> str:
@@ -83,17 +88,14 @@ def state_key(source_id: str) -> str:
     return PREFIX + source_id
 
 
-def removal_cause(entry: Revocation) -> str:
-    """The cause of the entry's removal records and of its receipt: `source_removed` for a
-    removed source's entry, else `credential_revoked`."""
-    return "source_removed" if entry.cause == "source_removed" else "credential_revoked"
+_TIMES: Final = ("learned_at", "due_by", "done_at", "released_since")
 
 
 def _detail(item: Revocation) -> str:
     body = asdict(item)
     for k in ("org", "namespace", "state"):
         body.pop(k)
-    for k in ("learned_at", "due_by", "done_at"):
+    for k in _TIMES:
         body[k] = body[k].isoformat() if body[k] is not None else ""
     return json.dumps(body, sort_keys=True, separators=(",", ":"))
 
@@ -110,8 +112,9 @@ def _readable(item: Revocation) -> bool:
 
 
 class PendingPage(NamedTuple):
-    """One page of the pending entries: those this build reads, and the rows the page held
-    and the key of its last, which the next page starts after whatever this build read."""
+    """One page of the pending entries (or of the done ones a hold defers copies of):
+    those this build reads, and the rows the page held and the key of its last, which the
+    next page starts after whatever this build read."""
 
     entries: list[Revocation]
     rows: int
@@ -129,8 +132,11 @@ def _parsed(row: dict[str, Any]) -> Revocation | None:
         d = json.loads(row["detail"])
         learned, due = parse_iso_aware(d["learned_at"]), parse_iso_aware(d["due_by"])
         done = parse_iso_aware(d["done_at"]) if d["done_at"] else None
+        released = parse_iso_aware(d["released_since"]) if d["released_since"] else None
         state, cause = str(row["state_value"]), str(d["cause"])
         if learned is None or due is None or (d["done_at"] and done is None):
+            raise ValueError("unreadable time")
+        if d["released_since"] and released is None:
             raise ValueError("unreadable time")
         if state not in _STATES or cause not in CAUSES:
             raise ValueError("unreadable entry")
@@ -158,6 +164,7 @@ def _parsed(row: dict[str, Any]) -> Revocation | None:
             deferred=int(d["deferred"]),
             hold_ids=tuple(int(h) for h in d["hold_ids"]),
             done_at=done,
+            released_since=released,
         )
     except (KeyError, TypeError, ValueError):
         return None
@@ -229,9 +236,12 @@ async def pending_in(
     return [item for r in rows if (item := _parsed(dict(r))) is not None]
 
 
-_PENDING: Final = (
-    "startsWith(state_key, {prefix:String}) AND state_value = 'pending' "
-    "AND (org, namespace, state_key) > ({org:String}, {ns:String}, {key:String})"
+_PAST: Final = "AND (org, namespace, state_key) > ({org:String}, {ns:String}, {key:String})"
+_PENDING: Final = f"startsWith(state_key, {{prefix:String}}) AND state_value = 'pending' {_PAST}"
+# Done with copies a hold defers: a release can take some out since the finish.
+_HELD: Final = (
+    "startsWith(state_key, {prefix:String}) AND state_value = 'done' "
+    f"AND JSONExtractUInt(detail, 'deferred') > 0 {_PAST}"
 )
 
 
@@ -243,10 +253,21 @@ async def pending_page(after: tuple[str, str, str], *, ch: _CHClient | None = No
     """The next `PAGE_SIZE` pending rows past `after` (org, namespace, key) in key order,
     the entries of those this build reads. A decision statement: a short page leaves
     copies served past their bound."""
+    return await _page(_PENDING, after, ch)
+
+
+async def held_page(after: tuple[str, str, str], *, ch: _CHClient | None = None) -> PendingPage:
+    """The next `PAGE_SIZE` done rows past `after` that count copies a legal hold defers,
+    as `pending_page` reads its rows. A decision statement: an entry it misses keeps the
+    read receipts of a copy a release removed."""
+    return await _page(_HELD, after, ch)
+
+
+async def _page(where: str, after: tuple[str, str, str], ch: _CHClient | None) -> PendingPage:
     with decision_reads():
         rows = await (ch or _default_client()).query_all(
             f"SELECT org, namespace, state_key, state_value, detail FROM {TABLE} FINAL "
-            f"WHERE {_PENDING} ORDER BY org, namespace, state_key LIMIT {PAGE_SIZE}",
+            f"WHERE {where} ORDER BY org, namespace, state_key LIMIT {PAGE_SIZE}",
             params=_past(after),
         )
     entries = [item for r in rows if (item := _parsed(dict(r))) is not None]

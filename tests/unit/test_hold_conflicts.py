@@ -9,6 +9,8 @@ from __future__ import annotations
 import ast
 import asyncio
 import logging
+from collections.abc import Sequence
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -74,10 +76,14 @@ def reads(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     }
 
     async def mirrors_of(org: str, namespaces: Any) -> dict[str, str]:
+        if not namespaces:  # as the store, which sends no statement then
+            return {}
         state["sent"].append("mirrors")
         return {m: ns for m, ns in state["mirrors"].items() if ns in namespaces}
 
     async def deferred_counts(org: str, namespaces: Any) -> dict[Any, int]:
+        if not namespaces:  # as the store, which sends no statement then
+            return {}
         state["sent"].append("revoked")
         return {k: n for k, n in state["revoked"].items() if k[0] in namespaces}
 
@@ -301,6 +307,17 @@ def test_revocation_purge_counts_the_revocation_deferrals_a_holds_targets_cover(
     assert counts == [5, 5, 1, 0]
 
 
+def test_a_hold_that_names_no_source_reads_no_source_deferral(reads: dict[str, Any]) -> None:
+    """Fails when a hold with no source target reads the namespace's mirrors and deferred
+    counts, which only a source target matches, on every hold answer."""
+    reads["revoked_docs"] = [(NS, "drive://a", "calls", "credential_revoked")]
+    found = asyncio.run(
+        source_governance.hold_conflicts(ORG, {(NS, "H-1"): [("document", "drive://a")]})
+    )
+    assert found[(NS, "H-1")].revocation_purge == 1
+    assert "mirrors" not in reads["sent"] and "revoked" not in reads["sent"]
+
+
 def test_a_dry_runs_document_target_counts_a_deferral_no_active_hold_names(
     reads: dict[str, Any],
 ) -> None:
@@ -319,7 +336,7 @@ def test_a_dry_runs_document_target_counts_a_deferral_no_active_hold_names(
 
 @pytest.fixture
 def placing(
-    monkeypatch: pytest.MonkeyPatch, world: HoldsWorld, rolling: set[str]
+    monkeypatch: pytest.MonkeyPatch, world: HoldsWorld, rolling: Rolling
 ) -> list[dict[str, Any]]:
     """A build that places holds on a ready fleet, with hold_conflicts recorded."""
 
@@ -339,16 +356,28 @@ def placing(
     return calls
 
 
+@dataclass
+class Rolling:
+    """The names of the sources whose card computes `rolling`, none to start; the names
+    each read of their modes asked for; whether the read fails."""
+
+    names: set[str] = field(default_factory=set)
+    reads: list[list[str]] = field(default_factory=list)
+    fail: bool = False
+
+
 @pytest.fixture
-def rolling(monkeypatch: pytest.MonkeyPatch) -> set[str]:
-    """The names of the sources whose card computes `rolling`; none to start."""
-    names: set[str] = set()
+def rolling(monkeypatch: pytest.MonkeyPatch) -> Rolling:
+    state = Rolling()
 
-    async def is_rolling(src: KnowledgeSource) -> bool:
-        return src.name in names
+    async def rolling_ids(srcs: Sequence[KnowledgeSource]) -> frozenset[str]:
+        state.reads.append([s.name for s in srcs])
+        if state.fail:
+            raise RuntimeError("modes unread")
+        return frozenset(s.source_id for s in srcs if s.name in state.names)
 
-    monkeypatch.setattr(revocation_purge, "is_rolling", is_rolling)
-    return names
+    monkeypatch.setattr(revocation_purge, "rolling_ids", rolling_ids)
+    return state
 
 
 def _place(dry_run: bool) -> Any:
@@ -376,7 +405,7 @@ def test_a_placed_hold_counts_under_its_label(placing: list[dict[str, Any]]) -> 
 
 
 def test_a_hold_on_a_rolling_source_warns_that_its_revocation_purge_waits(
-    placing: list[dict[str, Any]], rolling: set[str], world: HoldsWorld
+    placing: list[dict[str, Any]], rolling: Rolling, world: HoldsWorld
 ) -> None:
     """Fails when a hold that names a rolling source is placed, or previewed, without the
     warning, or when one on a source that is not rolling warns."""
@@ -388,7 +417,7 @@ def test_a_hold_on_a_rolling_source_warns_that_its_revocation_purge_waits(
         dry_run=True,
     )
     assert asyncio.run(legal_holds.handle_knowledge_legal_hold_place(body)).warnings == []
-    rolling.add("calls")
+    rolling.names.add("calls")
     tail = (
         " covers rolling source 'calls'. Its copies stay past the terms bound, and a "
         "credential revocation's purge waits until the hold is released."
@@ -398,6 +427,32 @@ def test_a_hold_on_a_rolling_source_warns_that_its_revocation_purge_waits(
     placed = body.model_copy(update={"dry_run": False})
     out = asyncio.run(legal_holds.handle_knowledge_legal_hold_place(placed))
     assert out.placed and out.warnings == [f"Hold {out.hold.hold_id}" + tail]
+
+
+def test_the_named_sources_modes_are_read_together(
+    placing: list[dict[str, Any]], rolling: Rolling, world: HoldsWorld
+) -> None:
+    """Fails when a hold naming several sources reads each one's mode on its own, one
+    round of reads per target on the request path, or reads a source it does not name;
+    or when a failed read of the modes fails the answer or goes unnoted."""
+    world.source("notes")
+    world.source("wiki")
+    rolling.names.update({"calls", "notes"})
+    body = KnowledgeLegalHoldPlaceInput(
+        org=ORG,
+        namespace=NS,
+        reason="Matter 14",
+        targets=[HoldTargetInput(kind="source", value=n) for n in ("notes", "calls")],
+        dry_run=True,
+    )
+    out = asyncio.run(legal_holds.handle_knowledge_legal_hold_place(body))
+    assert rolling.reads == [["calls", "notes"]]
+    assert [w.split("'")[1] for w in out.warnings] == ["calls", "notes"]
+    rolling.fail = True
+    with degradations.scoped() as notes:
+        out = asyncio.run(legal_holds.handle_knowledge_legal_hold_place(body))
+    assert out.warnings == []
+    assert notes == ["knowledge: hold_warnings_unread (RuntimeError)"]
 
 
 def test_a_failed_count_leaves_conflicts_null_and_the_hold_placed(

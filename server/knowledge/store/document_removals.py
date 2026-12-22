@@ -323,19 +323,22 @@ async def source_addresses(
     since: datetime,
     after: str,
     limit: int,
+    states: Sequence[str] = (),
     ch: _CHClient | None = None,
 ) -> list[tuple[str, str]]:
     """One page of the addresses of the source's records of `cause` changed since `since`,
-    as (address hash, address) after the hash `after`, in hash order: the copies a
-    revocation purge reached, whose read receipts it deletes. A decision statement: an
-    address it misses keeps its receipts."""
+    in `states` (any, when empty), as (address hash, address) after the hash `after`, in
+    hash order: the copies a revocation purge reached, or a hold's release removed since,
+    whose read receipts it deletes. A decision statement: an address it misses keeps its
+    receipts."""
+    in_states = " AND state IN {states:Array(String)}" if states else ""
     with own_write_reads(), decision_reads():
         rows = await (ch or _default_client()).query_all(
             "SELECT toString(address_sha256) AS hash, any(source_uri) AS uri"
             f" FROM {TABLE} FINAL WHERE {_NS}"
             " AND cause = {cause:String} AND source_name = {name:String}"
             " AND changed_at >= {since:DateTime64(3, 'UTC')} AND address_sha256 > {after:String}"
-            " GROUP BY address_sha256 ORDER BY address_sha256 LIMIT {lim:UInt32}",
+            f"{in_states} GROUP BY address_sha256 ORDER BY address_sha256 LIMIT {{lim:UInt32}}",
             {
                 "org": org,
                 "ns": namespace,
@@ -344,6 +347,7 @@ async def source_addresses(
                 "since": since,
                 "after": after,
                 "lim": limit,
+                **({"states": list(states)} if states else {}),
             },
         )
     return [(str(r["hash"]), str(r["uri"])) for r in rows]

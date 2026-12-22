@@ -292,8 +292,9 @@ standing. A newer registry row is no such evidence, as a pause or a discovery sw
 writes one too, and a connected source is never active again. A record in a mirror is
 judged by the registry row of the namespace the mirror serves, as the mirror holds none,
 so the Slack evaluator still answers for a mirrored Slack source. Once the release has
-deleted a copy, it deletes the read receipts filed for it while the hold kept it, as the
-purge did for the copies it reached.
+deleted a copy, the revocation leg's next pass deletes the read receipts filed for it while
+the hold kept it, as the purge did for the copies it reached, and a failed delete is run
+again by the pass after.
 
 Placing or updating a hold whose targets name a rolling source answers a warning for each
 such source, in `warnings` and in the dialog:
@@ -301,8 +302,9 @@ such source, in `warnings` and in the dialog:
 > Hold H-7 covers rolling source 'notes'. Its copies stay past the terms bound, and a
 > credential revocation's purge waits until the hold is released.
 
-A source whose mode cannot be read gets no warning, and a failed read of the sources is
-noted in `degraded`. A hold's `conflicts.revocation_purge` counts the deferred records of
+The named sources' modes are read together, one statement each for their cards and sync
+states. A failed read of the sources or of their modes answers no warning and is noted in
+`degraded`. A hold's `conflicts.revocation_purge` counts the deferred records of
 cause `credential_revoked` its targets cover, shown to the hold's namespace admins as the
 other conflicts are. A document target is counted at its own address, so a place or update
 dry run counts a deferral no active hold names yet.

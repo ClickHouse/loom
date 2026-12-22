@@ -91,6 +91,7 @@ class World:
         self.audits: list[tuple[str, str, str, dict[str, Any]]] = []
         self.removed_calls: list[dict[str, Any]] = []
         self.purge_dues: list[datetime | None] = []
+        self.windows: list[tuple[str, datetime]] = []  # (home, due_by) of each window pulled in
         self.order: list[str] = []
         self.pg = False
         self.fail_rewrite = False
@@ -121,6 +122,7 @@ class World:
         monkeypatch.setattr(q, "write", self.write)
         monkeypatch.setattr(q, "pending_page", self.pending_page)
         monkeypatch.setattr(q, "pending_count", self.pending_count)
+        monkeypatch.setattr(q, "held_page", self.held_page)
         monkeypatch.setattr(q, "receipt_filed", self.receipt_filed)
         monkeypatch.setattr(rp.audit, "emit", self.emit)
         monkeypatch.setattr(rp.audit, "emit_strict", self.emit)
@@ -130,6 +132,7 @@ class World:
         monkeypatch.setattr(rp.legal_holds, "held_set", self.held_set)
         monkeypatch.setattr(rp.sources_store, "sync_copies", self.sync_copies)
         monkeypatch.setattr(rp.purge_store, "unfinished_mutations", self.unfinished_mutations)
+        monkeypatch.setattr(rp.purge_store, "close_vector_window_by", self.close_window)
         monkeypatch.setattr(document_removals, "privacy_remove", self.privacy_remove)
         monkeypatch.setattr(document_removals, "purge_batch", self.purge_batch)
         monkeypatch.setattr(document_removals, "record_purged", self.record_purged)
@@ -177,6 +180,15 @@ class World:
     async def pending_count(self, after: tuple[str, str, str]) -> int:
         return len(self._pending(after))
 
+    async def held_page(self, after: tuple[str, str, str]) -> PendingPage:
+        held = [e for e in self.queue.values() if e.state == "done" and e.deferred > 0]
+        page = sorted(
+            (e for e in held if (e.org, e.namespace, e.key) > after),
+            key=lambda e: (e.org, e.namespace, e.key),
+        )[: rp.queue_store.PAGE_SIZE]
+        last = (page[-1].org, page[-1].namespace, page[-1].key) if page else after
+        return PendingPage(page, len(page), last)
+
     async def receipt_filed(self, item: Revocation) -> bool:
         return any(
             s["source_id"] == item.source_id and s["learned_at"] == item.learned_at.isoformat()
@@ -218,6 +230,10 @@ class World:
     async def unfinished_mutations(self, *, postings: bool) -> int:
         self.mutation_reads.append(postings)
         return self.mutations
+
+    async def close_window(self, org: str, ns: str, due_by: datetime, *, actor: str) -> None:
+        assert actor == rp.REVOCATION_ACTOR
+        self.windows.append((ns, due_by))
 
     async def privacy_remove(
         self, org: str, ns: str, uris: Sequence[str], **kw: Any
@@ -326,9 +342,24 @@ class World:
         return tuple(sorted(found))
 
     async def source_addresses(
-        self, org: str, ns: str, *, cause: str, since: datetime, after: str, limit: int, **_: Any
+        self,
+        org: str,
+        ns: str,
+        *,
+        cause: str,
+        since: datetime,
+        after: str,
+        limit: int,
+        states: Sequence[str] = (),
+        **_: Any,
     ) -> list[tuple[str, str]]:
-        found = sorted({(r.address_sha256, r.source_uri) for r in self._since(ns, cause, since)})
+        found = sorted(
+            {
+                (r.address_sha256, r.source_uri)
+                for r in self._since(ns, cause, since)
+                if not states or r.state in states
+            }
+        )
         return [a for a in found if a[0] > after][:limit]
 
     async def head_facts(self, org: str, ns: str, uris: Sequence[str]) -> dict[str, Any]:
@@ -552,28 +583,21 @@ async def test_a_source_whose_mode_is_unread_is_queued(world: World) -> None:
     assert world.entry().mode_read is False
 
 
-@pytest.mark.parametrize(
-    ("cause", "removal_cause", "mechanism", "mode_reads"),
-    [
-        ("credential_revoked", "credential_revoked", "revocation", 2),
-        ("access_revoked", "credential_revoked", "revocation", 2),
-        ("source_removed", "source_removed", "source_removed", 1),
-    ],
-)
+@pytest.mark.parametrize("cause", ["credential_revoked", "access_revoked"])
 async def test_the_leg_removes_then_purges_every_copy_and_files_the_receipt(
-    world: World, cause: str, removal_cause: str, mechanism: str, mode_reads: int
+    world: World, cause: str
 ) -> None:
-    """Fails when a slice is not removed for privacy with the entry's cause and
-    mechanism, when a removed source's mode is read again, when its purge does not close
-    by the entry's due time, when the read receipts are kept, or when the receipt is not
+    """Fails when a slice is not removed for privacy with the revocation's removal cause
+    and mechanism, when the mode is not read again, when its purge does not close by the
+    entry's due time, when the read receipts are kept, or when the receipt is not
     `receipt_subject` of the counts and times."""
     await _queued(world, *(f"drive/{n:03}" for n in range(rp.PURGE_SLICE + 5)), cause=cause)
     tally = await rp.run_leg(stop_at=1000.0)
     assert (tally.done, tally.pending, tally.behind) == (1, 0, False)
-    assert world.mode_reads == mode_reads  # the queue's read, then the leg's but for a removal
+    assert world.mode_reads == 2  # the queue's read, then the leg's
     first = world.removed_calls[0]
-    assert (first["cause"], first["actor"]) == (removal_cause, rp.REVOCATION_ACTOR)
-    assert first["decided"] == document_removals.decided_for(world.src, mechanism)
+    assert (first["cause"], first["actor"]) == ("credential_revoked", rp.REVOCATION_ACTOR)
+    assert first["decided"] == document_removals.decided_for(world.src, "revocation")
     assert [len(c["uris"]) for c in world.removed_calls] == [rp.PURGE_SLICE, 5]
     assert set(world.purge_dues) == {LEARNED + timedelta(seconds=3600)}
     # Every copy's read receipts in one delete by address, then those naming the source.
@@ -583,9 +607,7 @@ async def test_the_leg_removes_then_purges_every_copy_and_files_the_receipt(
     entry = world.entry()
     assert (entry.state, entry.purged, entry.deferred) == ("done", rp.PURGE_SLICE + 5, 0)
     n = rp.PURGE_SLICE + 5
-    assert world.receipts() == [
-        _receipt(cause=removal_cause, mechanism=mechanism, removed=n, purged=n)
-    ]
+    assert world.receipts() == [_receipt(removed=n, purged=n)]
     # Run again: nothing is pending, nothing is removed twice.
     again = await rp.run_leg(stop_at=1000.0)
     assert not again.any() and len(world.receipts()) == 1
@@ -744,24 +766,83 @@ async def test_a_receipts_delete_past_the_share_resumes_where_it_stopped(
     assert world.entry().state == "done" and len(world.receipts()) == 1
 
 
-async def test_a_release_deletes_the_receipts_of_the_copies_it_removed(world: World) -> None:
-    """Fails when a held copy that a hold's release removes keeps the read receipts filed
-    while the hold kept it, when a mirror's copy keeps the recalled receipts at its
-    answered address in the source's namespace (but where the namespace holds a document
-    of its own), or when a kind whose own evaluator judged its records, which purges its
-    own way, has its receipts deleted."""
-    records = [
-        World._record(u, "credential_revoked", True, "p", LEARNED)
-        for u in ("drive/a#s-1", "drive/c#s-1")
-    ]
-    world.own_docs = {"drive/c"}
-    await rp._released(ORG, MIRROR, _src(), records)
-    mirrored = sorted(["drive/a#s-1", "drive/c#s-1"], key=address_sha256)
-    assert world.receipts_at == [(MIRROR, mirrored, False), (NS, ["drive/a"], True)]
-    assert {ns: body["source"] for ns, body in world.journals} == {MIRROR: "notes", NS: "notes"}
+async def test_a_release_has_the_receipts_of_the_copies_it_removed_deleted_once(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a held copy that a hold's release removes after the purge finished keeps
+    the read receipts filed while the hold kept it, when one the release kept or returned
+    to its source has them deleted, when a failed delete is not retried by the next pass,
+    or when a pass deletes them again once the entry has caught up with the release."""
+    record = world.record_purged
+
+    async def recorded(batch: Any, pass_id: str) -> tuple[int, int, int]:
+        answer = await record(batch, pass_id)
+        world.now += timedelta(seconds=1)  # the finish comes after the purge
+        return answer
+
+    monkeypatch.setattr(document_removals, "record_purged", recorded)
+    await _queued(world, "drive/a", "drive/b", "drive/c", "drive/d")
+    world.held = {"drive/b", "drive/c", "drive/d"}
+    await rp.run_leg(stop_at=1000.0)
+    entry = world.entry()
+    assert (entry.state, entry.deferred, entry.released_since) == ("done", 3, world.now)
     world.receipts_at.clear()
-    await rp._released(ORG, MIRROR, _src(kind="slack"), records)
-    assert world.receipts_at == []
+    # Nothing released: a pass reads the counts and deletes nothing.
+    await rp.run_leg(stop_at=1000.0)
+    assert world.receipts_at == [] and world.entry() == entry
+    released = world.now + timedelta(hours=2)
+    for uri, state in (("drive/b", "removed"), ("drive/c", "cancelled")):
+        world.records[NS, uri] = dataclasses.replace(
+            world.records[NS, uri], state=state, changed_at=released
+        )
+    world.now = released + timedelta(minutes=5)
+    noted: list[str] = []
+    monkeypatch.setattr(rp.pass_context, "note_failure", lambda e, where: noted.append(where))
+    delete = world.delete_receipts_at
+
+    async def fails_once(org: str, ns: str, uris: Sequence[str], **kw: Any) -> None:
+        if not noted:
+            raise RuntimeError("receipts store down")
+        await delete(org, ns, uris, **kw)
+
+    monkeypatch.setattr(rp.receipts, "delete_for_addresses", fails_once)
+    tally = await rp.run_leg(stop_at=1000.0)
+    assert noted == ["revocation purge"] and tally.released == 0
+    assert world.entry() == entry and world.receipts_at == []
+    tally = await rp.run_leg(stop_at=1000.0)
+    assert tally.released == 1
+    assert world.receipts_at == [(NS, ["drive/b"], False)]
+    after = world.entry()
+    assert (after.state, after.deferred, after.hold_ids) == ("done", 1, (HOLD,))
+    assert (after.purged, after.released_since) == (1, world.now)
+    assert len(world.receipts()) == 1  # the purge's own, filed once
+    await rp.run_leg(stop_at=1000.0)
+    assert world.receipts_at == [(NS, ["drive/b"], False)]
+
+
+async def test_a_release_cleanup_leaves_an_entry_a_newer_revocation_wrote(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the cleanup of a done entry writes it back over the pending entry a
+    revocation of the source queued while the cleanup ran, which loses that purge."""
+    await _queued(world, "drive/a", "drive/b")
+    world.held = {"drive/b"}
+    await rp.run_leg(stop_at=1000.0)
+    world.records[NS, "drive/b"] = dataclasses.replace(
+        world.records[NS, "drive/b"], state="removed", changed_at=world.now + timedelta(hours=1)
+    )
+    later = world.now + timedelta(hours=2)
+    delete = world.delete_receipts_at
+
+    async def revoked_again(org: str, ns: str, uris: Sequence[str], **kw: Any) -> None:
+        world.queue["s-1"] = dataclasses.replace(
+            world.entry(), state="pending", learned_at=later, due_by=later, done_at=None
+        )
+        await delete(org, ns, uris, **kw)
+
+    monkeypatch.setattr(rp.receipts, "delete_for_addresses", revoked_again)
+    await rp._clean_released(1000.0, rp.Tally())
+    assert (world.entry().state, world.entry().learned_at) == ("pending", later)
 
 
 async def test_a_held_copy_is_deferred_and_the_receipt_names_its_hold(world: World) -> None:
@@ -923,6 +1004,28 @@ async def test_an_unfinished_mutation_stops_the_leg_before_its_purge(world: Worl
     tally = await rp.run_leg(stop_at=1000.0)
     assert (tally.pending, world.entry().state) == (0, "done")
     assert world.mutation_reads == [True, False]
+
+
+async def test_records_another_purge_took_first_have_their_window_pulled_in(
+    world: World,
+) -> None:
+    """Fails when the records the document purge worker purged while an unfinished
+    mutation held the leg back, its vector window closing hours past the entry's bound,
+    leave the entry done with that window, or when a home with nothing purged has its
+    window asked for."""
+    world.homes = (NS, MIRROR)
+    await _queued(world, "drive/a", "drive/b")
+    world.mutations = 1
+    tally = await rp.run_leg(stop_at=1000.0)
+    assert tally.pending == 1 and world.windows == []
+    # The worker takes every `removed` record, of any cause, before the leg's next pass.
+    for key, r in list(world.records.items()):
+        world.records[key] = dataclasses.replace(r, state="purged")
+    world.mutations = 0
+    tally = await rp.run_leg(stop_at=1000.0)
+    entry = world.entry()
+    assert (tally.done, entry.state, entry.purged) == (1, "done", 2)
+    assert world.purge_dues == [] and world.windows == [(NS, entry.due_by)]
 
 
 @pytest.mark.parametrize(
@@ -1136,17 +1239,19 @@ async def test_the_copies_are_found_at_every_home_a_worker_source_can_hold_them(
 async def test_is_rolling_reads_the_computed_rung(monkeypatch: pytest.MonkeyPatch) -> None:
     rung = "rolling"
 
-    async def computed(src: KnowledgeSource) -> SimpleNamespace:
+    async def computed(org: str, ns: str, srcs: Sequence[KnowledgeSource]) -> dict[str, Any]:
+        assert ch.decision_reads_var.get()
         if rung == "":
             raise RuntimeError("state unread")
-        return SimpleNamespace(name=rung)
+        return {s.source_id: SimpleNamespace(name=rung) for s in srcs}
 
-    monkeypatch.setattr(catalog, "computed_rung", computed)
+    monkeypatch.setattr(catalog, "computed_rungs", computed)
     assert await rp.is_rolling(_src()) is True
     rung = "versioned"
     assert await rp.is_rolling(_src()) is False
     rung = ""
     assert await rp.is_rolling(_src()) is None
+    assert await rp.rolling_ids([]) == frozenset()
 
 
 async def test_the_computed_rung_is_the_index_lines_over_the_cards_columns(
@@ -1154,9 +1259,11 @@ async def test_the_computed_rung_is_the_index_lines_over_the_cards_columns(
 ) -> None:
     """Fails when the rung a deleting path decides by is not the one the source's index
     line shows: a connected Drive source's default window, a shared one's rung that keeps
-    no copy, and the terms an admin stored on the card, read by the source's id."""
+    no copy, and the terms an admin stored on the card, read by the source's id; or when
+    several sources' rungs take more than one read of the cards and one of the states."""
     cards: dict[tuple[str, str], dict[str, Any]] = {}
     asked: list[Sequence[tuple[str, str]]] = []
+    states: list[Any] = []
 
     async def shown_cards(
         org: str, namespace: str, keys: Sequence[tuple[str, str]], **_: Any
@@ -1165,16 +1272,19 @@ async def test_the_computed_rung_is_the_index_lines_over_the_cards_columns(
         return {k: cards[k] for k in keys if k in cards}
 
     async def states_of(org: str, keys: Any) -> dict[Any, Any]:
+        states.append(dict(keys))
         return {}
 
     monkeypatch.setattr(catalog.catalog_store, "read_shown_cards", shown_cards)
     monkeypatch.setattr(catalog.source_store, "read_states_of", states_of)
-    assert await catalog.computed_rung(_src()) == modes.Rung("rolling", days=28)
-    assert asked == [[("notes", "s-1")]]
-    shared = _src(credential_mode="shared", owner_subject="")
-    assert (await catalog.computed_rung(shared)).name == "none"
+    shared = _src(name="shared", source_id="s-2", credential_mode="shared", owner_subject="")
+    rungs = await catalog.computed_rungs(ORG, NS, [_src(), shared])
+    assert rungs == {"s-1": modes.Rung("rolling", days=28), "s-2": rungs["s-2"]}
+    assert rungs["s-2"].name == "none"
+    assert asked == [[("notes", "s-1"), ("shared", "s-2")]]
+    assert states == [{(NS, "notes"): "s-1", (NS, "shared"): "s-2"}]
     cards[("notes", "s-1")] = {"terms_override": json.dumps({"storage": "forbidden"})}
-    assert (await catalog.computed_rung(_src())).name == "none"
+    assert (await catalog.computed_rungs(ORG, NS, [_src()]))["s-1"].name == "none"
 
 
 async def test_a_released_deferral_is_removed_unless_its_source_read_again(

@@ -1820,9 +1820,11 @@ async def _revocations_held(
     namespace and the namespace's mirrors by a source target's name, and in its namespace
     by a document target its source targets do not name, read at the targets themselves,
     so a draft that no active hold's targets match yet counts as its placed hold would.
-    Two statements, and a third with a document target, for every hold of the answer at
-    once."""
-    namespaces = sorted({ns for ns, _ in targets})
+    Two statements with a source target, and one with a document target, for every hold
+    of the answer at once: none for holds that name neither."""
+    namespaces = sorted(
+        {ns for (ns, _), ts in targets.items() if any(k == "source" for k, _ in ts)}
+    )
     owner_of = await mirrors_store.mirrors_of(org, namespaces)  # mirror -> namespace
     counts = await holds_store.deferred_counts(org, [*namespaces, *owner_of])
     cause = "credential_revoked"  # what a credential revocation's purge defers

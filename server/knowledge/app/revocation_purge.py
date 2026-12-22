@@ -16,9 +16,9 @@ upstream again since (a worker's turn ended without an error) is `cancelled`: it
 are its own again. A newer registry row is no such evidence, as a pause writes one too.
 Otherwise the leg reads the source's mode again: a source no longer rolling ends
 `not_rolling` and keeps the restorable retirement it already has, and one whose mode or
-legal holds cannot be read keeps its entry and purges nothing. A removed source's entry,
-and one whose registry row is gone or whose name another registration now holds, is decided
-by the mode read when it was queued and found by its own fields. Otherwise the leg walks
+legal holds cannot be read keeps its entry and purges nothing. An entry whose registry row
+is gone or whose name another registration now holds is decided by the mode read when it
+was queued and found by its own fields. Otherwise the leg walks
 the copies the source's sync wrote at each of its homes (one a newer row adds meanwhile
 included), retired ones included but, by a name's tag, not those deleted before the
 registration (an earlier registration's of the name), `PURGE_SLICE` at a time. Each slice
@@ -35,11 +35,14 @@ org's content key partition, as the document purge worker writes its runs'. Then
 whose walk ended is finished until the share is spent. When no record of the source is left
 `removed`, it deletes the read receipts of the copies its records name, whatever source a
 receipt names (a recalled document's names none), and those that name the source, keeping
-its position between passes. Then it files one `knowledge.source.copies_purged` audit row,
-the receipt, naming the source, its counts and the holds that keep the rest, and the entry
-is `done`, unless a home was added since its walk. A hold's release removes what it kept
-(`revoked_verdicts`, and the `source_removed` evaluator), and for a revoked credential
-deletes the read receipts filed for a copy while the hold kept it (`_released`).
+its position between passes. It pulls each home's vector purge window in to the entry's
+bound, as the document purge worker can have purged its records first. Then it files one
+`knowledge.source.copies_purged` audit row, the receipt, naming the source, its counts and
+the holds that keep the rest, and the entry is `done`, unless a home was added since its
+walk. A hold's release removes what it kept (`revoked_verdicts`); each pass then reads the
+done entries a hold defers copies of, and for each whose deferred count changed deletes the
+read receipts filed for the copies a release removed while the hold kept them
+(`_clean_released`).
 
 Every write is idempotent: `privacy_remove` writes its records before its tombstones, the
 next pass reads the records it wrote and purges again those still `removed`, and a receipt
@@ -76,7 +79,7 @@ from server.knowledge.store import document_purge as purge_store
 from server.knowledge.store import document_removals as removals_store
 from server.knowledge.store import revocation_queue as queue_store
 from server.knowledge.store import sources as sources_store
-from server.knowledge.store.revocation_queue import Cause, Revocation, removal_cause
+from server.knowledge.store.revocation_queue import REMOVAL_CAUSE, Cause, Revocation
 from server.memory.app import read_receipts as receipts
 from server.memory.app.provenance import writer_actor
 from server.observability import audit
@@ -96,9 +99,10 @@ class Tally:
     """One pass of the leg: entries finished, left for a later pass (of those, the ones
     whose mode or legal holds were unread and the ones that raised), found no longer
     rolling, cancelled and unreadable, and the records it removed, purged and saw a hold
-    defer. `behind` only for work the next pass can do at once: its share spent, records
-    a purge left to purge again (not those whose write failed), or a home added after a
-    walk ended. What waits on a read or on another writer is left to the overdue gauge."""
+    defer; and the done entries whose released copies' read receipts it deleted. `behind`
+    only for work the next pass can do at once: its share spent, records a purge left to
+    purge again (not those whose write failed), or a home added after a walk ended. What
+    waits on a read or on another writer is left to the overdue gauge."""
 
     done: int = 0
     pending: int = 0
@@ -111,6 +115,7 @@ class Tally:
     removed: int = 0
     purged: int = 0
     deferred: int = 0
+    released: int = 0
     behind: bool = False
 
     def counts(self) -> dict[str, int]:
@@ -129,26 +134,38 @@ class Tally:
             "removed": self.removed,
             "purged": self.purged,
             "deferred": self.deferred,
+            "released": self.released,
         }
 
     def any(self) -> bool:
-        return bool(self.done or self.pending or self.not_rolling or self.cancelled)
+        return bool(
+            self.done or self.pending or self.not_rolling or self.cancelled or self.released
+        )
+
+
+async def rolling_ids(srcs: Sequence[KnowledgeSource]) -> frozenset[str]:
+    """The ids of `srcs`, sources of one namespace, whose card computes the rung `rolling`,
+    active or not (`catalog.computed_rungs`), read together as decision statements: a
+    purge is decided by them. Raises when their sync states or modes cannot be read."""
+    from server.knowledge.app import catalog  # in-body: catalog's imports reach this module
+
+    if not srcs:
+        return frozenset()
+    with sequential_reads(), decision_reads():
+        rungs = await catalog.computed_rungs(srcs[0].org, srcs[0].namespace, srcs)
+    return frozenset(i for i, rung in rungs.items() if rung.name == "rolling")
 
 
 async def is_rolling(src: KnowledgeSource) -> bool | None:
-    """Whether the rung the source's card computes is `rolling`, active or not
-    (`catalog.computed_rung`); None when its sync state or mode cannot be read."""
-    from server.knowledge.app import catalog  # in-body: catalog's imports reach this module
-
+    """Whether the rung the source's card computes is `rolling` (`rolling_ids`); None
+    when its sync state or mode cannot be read."""
     try:
-        with sequential_reads():
-            rung = await catalog.computed_rung(src)
+        return src.source_id in await rolling_ids([src])
     except Exception as e:  # noqa: BLE001 — an unread mode decides nothing; the caller keeps the entry
         log.warning(
             "revocation purge: mode of %s unread: %s", log_value(src.source_id), type(e).__name__
         )
         return None
-    return rung.name == "rolling"
 
 
 async def _copies_of(src: KnowledgeSource) -> tuple[tuple[str, ...], str, str] | None:
@@ -237,11 +254,11 @@ async def queue(src: KnowledgeSource, *, cause: Cause, learned_at: datetime) -> 
 
 
 @dataclass
-class _Owed:
-    """The batches the pass purged whose records are not yet written, and their addresses:
-    written once the pass has walked every entry it reached (`record`). `sent`: the pass
-    sent a purge, whose postings delete it does not wait for; `stalled`: a purged table's
-    unfinished mutation stopped the leg."""
+class _PassPurges:
+    """The purges of one pass: the batches it purged whose records are not yet written,
+    and their addresses, written once the pass has walked every entry it reached
+    (`record`). `sent`: the pass sent a purge, whose postings delete it does not wait for;
+    `stalled`: a purged table's unfinished mutation stopped the leg."""
 
     pass_id: str
     batches: list[document_removals.Purged] = field(default_factory=list)
@@ -297,15 +314,16 @@ class _Owed:
 async def run_leg(*, stop_at: float) -> Tally:
     """Each pending entry walked, a page at a time, none started past `stop_at`
     (monotonic) or once a purged table's unfinished mutation stalled the leg; then the
-    records of what the pass purged written (`_Owed.record`), and each entry whose walk
-    ended finished, none past `stop_at`: those left are walked and recorded, so the next
-    pass finishes them with nothing to purge. A failed entry is noted on the pass and
-    stays pending; only an unread queue raises."""
+    records of what the pass purged written (`_PassPurges.record`), and each entry whose
+    walk ended finished, none past `stop_at`: those left are walked and recorded, so the
+    next pass finishes them with nothing to purge. Then, within `stop_at`, the done
+    entries a hold defers copies of (`_clean_released`). A failed entry is noted on the
+    pass and stays as it was; only an unread queue of pending entries raises."""
     set_query_tag("knowledge.revocation_purge")
     tally = Tally()
-    owed = _Owed(uuid.uuid4().hex)
-    walked = await _walk_queue(stop_at, owed, tally)
-    unwritten = await owed.record(tally)
+    purges = _PassPurges(uuid.uuid4().hex)
+    walked = await _walk_queue(stop_at, purges, tally)
+    unwritten = await purges.record(tally)
     for n, entry in enumerate(walked):
         if time.monotonic() >= stop_at:
             tally.pending += len(walked) - n
@@ -316,12 +334,13 @@ async def run_leg(*, stop_at: float) -> Tally:
             await _finish(entry, tally, stop_at=stop_at, written=entry.org not in unwritten)
         except Exception as e:  # noqa: BLE001 — one entry must not hold back every later one
             _failed(e, entry, tally)
+    await _clean_released(stop_at, tally)
     if tally.unreadable:
         log.warning("revocation purge: %d entries this build cannot read", tally.unreadable)
     return tally
 
 
-async def _walk_queue(stop_at: float, owed: _Owed, tally: Tally) -> list[Revocation]:
+async def _walk_queue(stop_at: float, purges: _PassPurges, tally: Tally) -> list[Revocation]:
     """The pending entries in key-ordered pages, each page's by `due_by`, walked until
     `stop_at` or until a purged table's unfinished mutation stalls the leg; what is left
     then counted in one statement. The entries whose walk ended, to finish once the
@@ -333,31 +352,31 @@ async def _walk_queue(stop_at: float, owed: _Owed, tally: Tally) -> list[Revocat
         tally.unreadable += page.rows - len(page.entries)
         entries = sorted(page.entries, key=lambda e: e.due_by)
         for n, entry in enumerate(entries):
-            if owed.stalled or time.monotonic() >= stop_at:
-                await _cut(page, len(entries) - n, owed, tally)
+            if purges.stalled or time.monotonic() >= stop_at:
+                await _cut(page, len(entries) - n, purges, tally)
                 return walked
             try:
-                if (ended := await _walk(entry, stop_at, owed, tally)) is not None:
+                if (ended := await _walk(entry, stop_at, purges, tally)) is not None:
                     walked.append(ended)
             # PassStopped is a BaseException and passes through.
             except Exception as e:  # noqa: BLE001 — one entry must not hold back every later one
                 _failed(e, entry, tally)
         if not page.full:
             return walked
-        if owed.stalled:
-            await _cut(page, 0, owed, tally)
+        if purges.stalled:
+            await _cut(page, 0, purges, tally)
             return walked
         after = page.last
 
 
-async def _cut(page: queue_store.PendingPage, left: int, owed: _Owed, tally: Tally) -> None:
+async def _cut(page: queue_store.PendingPage, left: int, purges: _PassPurges, tally: Tally) -> None:
     """Count the entries a cut leg leaves pending: `left` of the page, and every pending
     row after it in one statement. Behind when the share is spent, not when an unfinished
     mutation of another writer stalled the leg, which the next pass waits out."""
     if page.full:
         left += await queue_store.pending_count(page.last)
     tally.pending += left
-    tally.behind |= not owed.stalled
+    tally.behind |= not purges.stalled
 
 
 async def _source_row(entry: Revocation) -> KnowledgeSource | None:
@@ -371,11 +390,12 @@ async def _source_row(entry: Revocation) -> KnowledgeSource | None:
 def _lease(entry: Revocation) -> AbstractAsyncContextManager[None]:
     """The sources lease of the entry's namespace, which `queue`'s callers hold: the leg
     takes it for each decision and each write of the entry, which it makes over the
-    stored entry read again (`_moved`), so a revocation queued meanwhile is not lost."""
+    stored entry read again (`_with_newer_row`), so a revocation queued meanwhile is not
+    lost."""
     return source_ops.sources_lease(entry.org, entry.namespace)
 
 
-async def _moved(entry: Revocation) -> Revocation:
+async def _with_newer_row(entry: Revocation) -> Revocation:
     """The entry with the newer registry row, and the mode read and the homes added with
     it, that a revocation moved its stored copy to since the leg read it (`queue`), read
     under the sources lease (`_lease`), so the leg's older copy neither undoes the move
@@ -392,11 +412,11 @@ async def _moved(entry: Revocation) -> Revocation:
     )
 
 
-async def _saved(entry: Revocation) -> Revocation:
+async def _write_entry(entry: Revocation) -> Revocation:
     """`entry` written over any move made to its stored copy since the leg read it,
     under the sources lease; the entry written."""
     async with _lease(entry):
-        entry = await _moved(entry)
+        entry = await _with_newer_row(entry)
         await queue_store.write(entry)
     return entry
 
@@ -407,10 +427,11 @@ async def _read_again_at(src: KnowledgeSource | None) -> datetime | None:
     the last turn that ended reported its access revoked, and for any other source, which
     no revocation leaves reading (a connected source is never active again). A newer
     registry row is no such evidence: a pause or a discovery switch writes one too.
-    Raises when the sync state cannot be read."""
+    A decision read: it cancels a purge, or keeps a released copy. Raises when the sync
+    state cannot be read."""
     if src is None or not domain.is_assigned(src):
         return None
-    with sequential_reads():
+    with sequential_reads(), decision_reads():
         states = await sources_store.read_states(src.org, src.namespace, {src.name: src.source_id})
     detail = domain.json_object((states.get(src.name) or {}).get("detail", ""))
     state = schedule.turn_state(detail)
@@ -425,11 +446,11 @@ def _keyed_by_id(entry: Revocation) -> bool:
 
 
 async def _rolling(entry: Revocation, src: KnowledgeSource | None) -> bool | None:
-    """Whether the entry's copies are to be purged: the source's mode read again, or for a
-    removed source and one whose row is gone or reused, which cannot be, the mode read when
-    the entry was queued. Without its row, only copies found by the source's own id are
-    walked: a name's tag also marks a later registration's copies."""
-    if src is not None and entry.cause != "source_removed":
+    """Whether the entry's copies are to be purged: the source's mode read again, or for
+    one whose row is gone or reused, which cannot be, the mode read when the entry was
+    queued. Without its row, only copies found by the source's own id are walked: a
+    name's tag also marks a later registration's copies."""
+    if src is not None:
         return await is_rolling(src)
     return entry.mode_read and (src is not None or _keyed_by_id(entry))
 
@@ -447,13 +468,13 @@ def _registered(entry: Revocation, src: KnowledgeSource | None) -> datetime:
 async def _judged(
     entry: Revocation, tally: Tally
 ) -> tuple[Revocation, KnowledgeSource | None] | None:
-    """The entry, read again (`_moved`), and its source's row when its copies are to be
-    walked; None for an entry cancelled, no longer rolling or whose mode is unread. Under
-    the sources lease, so a revocation queued meanwhile is not overwritten by the
+    """The entry, read again (`_with_newer_row`), and its source's row when its copies are
+    to be walked; None for an entry cancelled, no longer rolling or whose mode is unread.
+    Under the sources lease, so a revocation queued meanwhile is not overwritten by the
     decision. Cancelled only once the source read its upstream again after Loom learned
     of the revocation (`_read_again_at`): its copies are its own again."""
     async with _lease(entry):
-        entry = await _moved(entry)
+        entry = await _with_newer_row(entry)
         src = await _source_row(entry)
         again = await _read_again_at(src)
         if again is not None and again > entry.learned_at:
@@ -474,7 +495,9 @@ async def _judged(
     return entry, src
 
 
-async def _walk(entry: Revocation, stop_at: float, owed: _Owed, tally: Tally) -> Revocation | None:
+async def _walk(
+    entry: Revocation, stop_at: float, purges: _PassPurges, tally: Tally
+) -> Revocation | None:
     """Remove and purge the entry's copies at each of its homes from where an earlier
     pass stopped, then the records a purge left `removed`. The entry once its walk is
     over, to finish; None for one cancelled, no longer rolling or left pending."""
@@ -482,10 +505,10 @@ async def _walk(entry: Revocation, stop_at: float, owed: _Owed, tally: Tally) ->
     if (judged := await _judged(entry, tally)) is None:
         return None
     entry, src = judged
-    cause = removal_cause(entry)
-    decided = document_removals.decided_for(src, MECHANISM_OF_CAUSE[cause])
+    decided = document_removals.decided_for(src, MECHANISM_OF_CAUSE[REMOVAL_CAUSE])
     registered = _registered(entry, src)
-    # A home a revocation from a newer row adds while the walk runs is walked too (`_moved`).
+    # A home a revocation from a newer row adds while the walk runs is walked too
+    # (`_with_newer_row`).
     while entry.walked < len(entry.homes):
         home = entry.homes[entry.walked]
         try:
@@ -499,26 +522,28 @@ async def _walk(entry: Revocation, stop_at: float, owed: _Owed, tally: Tally) ->
                 entry.org,
                 home,
                 uris,
-                cause=cause,
+                cause=REMOVAL_CAUSE,
                 source=src,
-                pass_id=owed.pass_id,
+                pass_id=purges.pass_id,
                 actor=REVOCATION_ACTOR,
                 held=held,
                 decided=decided,
             )
             tally.removed += len(done.removed)
             tally.deferred += len(done.deferred)
-            if not await owed.purge(entry, home, await _removed_records(entry, home, uris), tally):
+            if not await purges.purge(
+                entry, home, await _removed_records(entry, home, uris), tally
+            ):
                 # The slice's records stay `removed`: the next pass walks it again.
                 _left(tally, entry, "a purged table's mutation unfinished")
                 return None
-            entry = await _saved(dataclasses.replace(entry, after_uri=uris[-1]))
+            entry = await _write_entry(dataclasses.replace(entry, after_uri=uris[-1]))
             if time.monotonic() >= stop_at:
                 _left(tally, entry, "pass share spent", behind=True)
                 return None
         entry = dataclasses.replace(entry, walked=entry.walked + 1, after_uri="")
     for home in entry.homes:
-        if not await _purge_left(entry, home, owed, tally):
+        if not await _purge_left(entry, home, purges, tally):
             _left(tally, entry, "a purged table's mutation unfinished")
             return None
     return entry
@@ -546,11 +571,11 @@ async def _removed_records(entry: Revocation, home: str, uris: Sequence[str]) ->
     """The newest record of the entry's cause of each of `uris` in state `removed`: what
     the slice's removal wrote, or a run before it that stopped short of its purge."""
     hashes = [address_sha256(u) for u in uris]
-    found = await removals_store.records_of_cause(entry.org, home, hashes, removal_cause(entry))
+    found = await removals_store.records_of_cause(entry.org, home, hashes, REMOVAL_CAUSE)
     return [r for r in found.values() if r.state == "removed"]
 
 
-async def _purge_left(entry: Revocation, home: str, owed: _Owed, tally: Tally) -> bool:
+async def _purge_left(entry: Revocation, home: str, purges: _PassPurges, tally: Tally) -> bool:
     """The source's records at `home` still `removed` once the walk is over (a residue
     that did not read clean, a pass cut before its records were written), purged again a
     page at a time, but for those this pass purged. False once a purged table's
@@ -560,12 +585,12 @@ async def _purge_left(entry: Revocation, home: str, owed: _Owed, tally: Tally) -
         entry.org,
         home,
         state="removed",
-        cause=removal_cause(entry),
+        cause=REMOVAL_CAUSE,
         source_name=entry.name,
         after=after,
         limit=PURGE_SLICE,
     ):
-        if not await owed.purge(entry, home, page, tally):
+        if not await purges.purge(entry, home, page, tally):
             return False
         if len(page) < PURGE_SLICE:
             return True
@@ -575,39 +600,31 @@ async def _purge_left(entry: Revocation, home: str, owed: _Owed, tally: Tally) -
 
 async def _finish(entry: Revocation, tally: Tally, *, stop_at: float, written: bool) -> None:
     """Once no record of the source is left `removed` at any home: the read receipts of
-    its copies deleted (`_delete_receipts`), then under the sources lease the receipt filed
+    its copies deleted (`_delete_receipts`), each home's vector purge window pulled in to
+    the entry's `due_by` (`_close_windows`), then under the sources lease the receipt filed
     unless an earlier pass filed it and the entry written `done`, unless a revocation from
-    a newer row added a home since the walk ended (`_moved`), which leaves the entry
-    pending and the pass behind, as a receipts delete cut by `stop_at` does. Else the entry
-    stays pending, behind when the pass wrote every record of its org (`written`): one
-    whose write failed waits the failure's retry, not the shorter interval, for as long as
-    the write keeps failing."""
+    a newer row added a home since the walk ended (`_with_newer_row`), which leaves the
+    entry pending and the pass behind, as a receipts delete cut by `stop_at` does. Else
+    the entry stays pending, behind when the pass wrote every record of its org
+    (`written`): one whose write failed waits the failure's retry, not the shorter
+    interval, for as long as the write keeps failing."""
     set_query_tag("knowledge.revocation_purge")
-    cause = removal_cause(entry)
-    counts: Counter[str] = Counter()
-    for home in entry.homes:
-        counts.update(
-            await removals_store.state_counts(
-                entry.org, home, cause=cause, source_name=entry.name, since=entry.learned_at
-            )
-        )
+    by_home = {home: await _state_counts(entry, home) for home in entry.homes}
+    counts = sum(by_home.values(), Counter[str]())
     if counts["removed"]:
         _left(tally, entry, "residue left", behind=written)
         return
+    # A copy a hold's release removes once its receipts are deleted here is left to the
+    # done entry's later passes (`_clean_released`), from this time on.
+    entry = dataclasses.replace(entry, released_since=entry.released_since or utc_now())
     if (deleted := await _delete_receipts(entry, stop_at)) is None:
         _left(tally, entry, "pass share spent deleting read receipts", behind=True)
         return
     entry = deleted
-    holds: set[int] = set()
-    if counts["deferred"]:
-        for home in entry.homes:
-            holds.update(
-                await removals_store.deferring_holds(
-                    entry.org, home, cause=cause, source_name=entry.name, since=entry.learned_at
-                )
-            )
+    holds = await _deferring_holds(entry) if counts["deferred"] else ()
+    await _close_windows(entry, by_home)
     async with _lease(entry):
-        entry = await _moved(entry)
+        entry = await _with_newer_row(entry)
         if entry.walked < len(entry.homes):
             _left(tally, entry, "a home added after its walk", behind=True)
             return
@@ -617,7 +634,7 @@ async def _finish(entry: Revocation, tally: Tally, *, stop_at: float, written: b
             removed=counts["purged"] + counts["deferred"],
             purged=counts["purged"],
             deferred=counts["deferred"],
-            hold_ids=tuple(sorted(holds)),
+            hold_ids=holds,
             done_at=utc_now().replace(microsecond=0),
         )
         if not await queue_store.receipt_filed(done):
@@ -625,6 +642,126 @@ async def _finish(entry: Revocation, tally: Tally, *, stop_at: float, written: b
         await queue_store.write(done)
     tally.done += 1
     _logged("done", done)
+
+
+async def _state_counts(entry: Revocation, home: str) -> Counter[str]:
+    """How many of the source's records at `home` changed since Loom learned of the
+    revocation are in each state."""
+    return Counter(
+        await removals_store.state_counts(
+            entry.org, home, cause=REMOVAL_CAUSE, source_name=entry.name, since=entry.learned_at
+        )
+    )
+
+
+async def _deferring_holds(entry: Revocation) -> tuple[int, ...]:
+    """The holds, lowest first, that keep the source's records deferred at any home."""
+    holds: set[int] = set()
+    for home in entry.homes:
+        holds.update(
+            await removals_store.deferring_holds(
+                entry.org,
+                home,
+                cause=REMOVAL_CAUSE,
+                source_name=entry.name,
+                since=entry.learned_at,
+            )
+        )
+    return tuple(sorted(holds))
+
+
+async def _close_windows(entry: Revocation, by_home: Mapping[str, Counter[str]]) -> None:
+    """Each home's vector purge window pulled in to close by the entry's `due_by`, where a
+    record was purged: the document purge worker takes `removed` records of every cause,
+    and while an unfinished mutation held the leg back it can have purged some of the
+    source's with its own, later window. A window that closes by then already is kept."""
+    for home, counts in by_home.items():
+        if counts["purged"]:
+            await purge_store.close_vector_window_by(
+                entry.org, home, entry.due_by, actor=REVOCATION_ACTOR
+            )
+
+
+async def _clean_released(stop_at: float, tally: Tally) -> None:
+    """The done entries a hold defers copies of, in key-ordered pages, each one's
+    released copies' read receipts deleted (`_released_receipts`), none started past
+    `stop_at`, which leaves the rest for the next pass and the pass behind. A failed page
+    or entry is noted on the pass: the entry stays as it was, so the next pass deletes
+    what this one did not."""
+    after = ("", "", "")
+    while True:
+        try:
+            page = await queue_store.held_page(after)
+        except Exception as e:  # noqa: BLE001 — the pass's own tally must still be answered
+            pass_context.note_failure(e, "revocation purge")
+            return
+        for entry in page.entries:
+            if time.monotonic() >= stop_at:
+                tally.behind = True
+                return
+            try:
+                await _released_receipts(entry, tally)
+            except Exception as e:  # noqa: BLE001 — one entry must not hold back every later one
+                pass_context.note_failure(e, "revocation purge")
+                log.warning(
+                    "revocation purge: released copies' receipts kept: source_id=%s %s",
+                    log_value(entry.source_id),
+                    type(e).__name__,
+                )
+        if not page.full:
+            return
+        after = page.last
+
+
+async def _released_receipts(entry: Revocation, tally: Tally) -> None:
+    """For a done entry whose count of deferred records changed, a hold's release having
+    removed or kept some of its copies: the read receipts of each copy whose record left
+    `deferred` for `removed` or `purged` since `released_since` deleted by address
+    (`_delete_at`), as the finish deleted those of the copies it reached, since the held
+    copy stayed live and was read; then, under the sources lease, the entry's counts and
+    holds written again with `released_since` moved to when this began, unless a
+    revocation queued since wrote a new entry. Nothing while the count stands."""
+    set_query_tag("knowledge.revocation_purge")
+    began = utc_now()
+    counts = sum([await _state_counts(entry, home) for home in entry.homes], Counter[str]())
+    if counts["deferred"] == entry.deferred:
+        return
+    since = entry.released_since or entry.learned_at
+    limit = document_removals.MAX_ADDRESSES
+    source = {"source_id": entry.source_id}
+    for home in entry.homes:
+        after = ""
+        while page := await removals_store.source_addresses(
+            entry.org,
+            home,
+            cause=REMOVAL_CAUSE,
+            source_name=entry.name,
+            since=since,
+            after=after,
+            limit=limit,
+            states=("removed", "purged"),
+        ):
+            await _delete_at(entry.org, home, entry.namespace, page, source)
+            if len(page) < limit:
+                break
+            after = page[-1][0]
+    holds = await _deferring_holds(entry) if counts["deferred"] else ()
+    async with _lease(entry):
+        found = await queue_store.of_sources(entry.org, entry.namespace, [entry.source_id])
+        stored = found.get(entry.source_id)
+        if stored is None or (stored.state, stored.learned_at) != ("done", entry.learned_at):
+            return
+        released = dataclasses.replace(
+            stored,
+            removed=counts["purged"] + counts["removed"] + counts["deferred"],
+            purged=counts["purged"],
+            deferred=counts["deferred"],
+            hold_ids=holds,
+            released_since=began,
+        )
+        await queue_store.write(released)
+    tally.released += 1
+    _logged("released copies' read receipts deleted", released)
 
 
 async def _delete_receipts(entry: Revocation, stop_at: float) -> Revocation | None:
@@ -643,7 +780,7 @@ async def _delete_receipts(entry: Revocation, stop_at: float) -> Revocation | No
         while page := await removals_store.source_addresses(
             entry.org,
             home,
-            cause=removal_cause(entry),
+            cause=REMOVAL_CAUSE,
             source_name=entry.name,
             since=entry.learned_at,
             after=entry.receipts_after,
@@ -652,7 +789,7 @@ async def _delete_receipts(entry: Revocation, stop_at: float) -> Revocation | No
             await _delete_at(entry.org, home, entry.namespace, page, source)
             entry = dataclasses.replace(entry, receipts_after=page[-1][0])
             if time.monotonic() >= stop_at:
-                await _saved(entry)
+                await _write_entry(entry)
                 return None
             if len(page) < limit:
                 break
@@ -663,7 +800,7 @@ async def _delete_receipts(entry: Revocation, stop_at: float) -> Revocation | No
         )
     if (entry.receipts_walked, entry.receipts_after) == start:
         return entry
-    return await _saved(entry)
+    return await _write_entry(entry)
 
 
 async def _delete_at(
@@ -732,13 +869,12 @@ async def _receipt(entry: Revocation) -> None:
     """One `removals.COPIES_PURGED` audit row in the source's namespace, where its admins
     read the audit log. Raises when the row is not written: the entry stays pending."""
     assert entry.done_at is not None
-    cause = removal_cause(entry)
     subject = removals.receipt_subject(
         source=entry.name,
         source_id=entry.source_id,
         kind=entry.kind,
-        cause=cause,
-        mechanism=MECHANISM_OF_CAUSE[cause],
+        cause=REMOVAL_CAUSE,
+        mechanism=MECHANISM_OF_CAUSE[REMOVAL_CAUSE],
         removed=entry.removed,
         deferred=entry.deferred,
         done_at=entry.done_at.isoformat(),
@@ -814,22 +950,4 @@ async def revoked_verdicts(
     return out
 
 
-async def _released(
-    org: str, namespace: str, src: KnowledgeSource | None, records: Sequence[Removal]
-) -> None:
-    """The read receipts of the copies a hold's release removed for a credential
-    revocation, by address (`_delete_at`): a held copy stayed live, and the receipts of its
-    reads since the entry's finish would outlive it. Only for the records `revoked_verdicts`
-    judged: a kind with an evaluator of its own purges its own way."""
-    if not records or hold_release.evaluator_for(src, "credential_revoked") is not revoked_verdicts:
-        return
-    registry = src.namespace if src is not None else namespace
-    source = {"source": records[0].source_name}
-    page = sorted({(r.address_sha256, r.source_uri) for r in records})
-    limit = document_removals.MAX_ADDRESSES
-    for start in range(0, len(page), limit):
-        await _delete_at(org, namespace, registry, page[start : start + limit], source)
-
-
 hold_release.register("*", "credential_revoked", revoked_verdicts)
-hold_release.after_removal("credential_revoked", _released)

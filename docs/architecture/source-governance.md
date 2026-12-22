@@ -1252,7 +1252,12 @@ governance interval, one pass and the wait for the purge's deletes).
 Two triggers queue the source, each under the sources lease it already holds: a connected
 account stopped (a disconnect, a refused refresh, or a reconnect under another provider
 identity, which revokes the old credential with the provider; cause `credential_revoked`)
-and a source worker's report that its access was withdrawn (cause `access_revoked`). Each
+and a source worker's report that its access was withdrawn (cause `access_revoked`). A
+refused refresh is the provider's 400 answer `invalid_grant`, a refresh token the owner
+revoked or that expired. A refresh that fails otherwise once its request went out (a
+timeout, a provider fault, a cancel, a failure of Loom's own) stops the account too, as
+the old refresh token may be spent, but queues no purge: the owner's grant still stands,
+as it does for a reconnect under the same identity. Each
 first queues the restorable retirement it always did. The revocation entry is written only
 when the source's card computes the rung `rolling`, or when its mode cannot be read. An
 entry already pending keeps its earlier time and its walk; a revocation from a newer
@@ -1283,8 +1288,6 @@ has a mirror, since a switch of its access leaves its copies at the previous hom
 they are found (a native source's tag, a worker source's address prefix), whether its mode
 read `rolling` when it was queued, the registry row's version then, the times to the
 second, the walk's and the receipts delete's positions and the counts: no document content.
-Its cause is also `source_removed` for a removed rolling source's entry, whose records and
-receipt carry the cause and mechanism `source_removed`.
 
 The governance pass runs the revocation leg first. It reads the pending entries in key
 order, 40 a page, and takes each page's entries in order of `due_by`. A row this build
@@ -1301,10 +1304,9 @@ such evidence: a pause or a discovery switch writes one, and a paused source tak
 that would queue the purge again. A source assigned again syncs its copies again after the
 purge. For each other entry the leg reads the source's mode again: a source no longer
 rolling ends `not_rolling` and keeps its restorable retirement. A source whose mode or
-legal holds cannot be read keeps its entry and purges nothing. A removed source's entry,
-and one whose registry row is gone or whose name a new registration now holds, cannot be
-read again: the mode read when it was queued decides, and the copies are found by the
-entry's own fields. One whose mode was unread then, or whose copies carry the name's tag
+legal holds cannot be read keeps its entry and purges nothing. An entry whose registry row
+is gone or whose name a new registration now holds cannot be read again: the mode read
+when it was queued decides, and the copies are found by the entry's own fields. One whose mode was unread then, or whose copies carry the name's tag
 that a new registration's copies share, ends `not_rolling`. Otherwise the leg walks the
 copies the source's sync wrote at each of its homes, tombstoned ones included, 200
 addresses at a time (a document a member wrote, even at a copy's address, is the member's
@@ -1321,9 +1323,14 @@ A held address gets a `deferred` record naming its holds, and the
 unless the registration that wrote it read its upstream again after the record; a newer
 row, or a later registration of the same name, does not cancel it. A mirror holds no
 registry row, so a record there is judged by the row of the namespace the mirror serves,
-and a Slack source's by Slack's own evaluator. The release then deletes the read receipts
-of each copy it removed, by address as the finish below does: the held copy stayed live,
-and the receipts of its reads while the hold kept it would otherwise outlive it.
+and a Slack source's by Slack's own evaluator. The held copy stayed live, and the receipts
+of its reads while the hold kept it would otherwise outlive it: each pass of the leg reads
+the done entries that count deferred copies, 40 a page, and for one whose source's count
+of deferred records changed it deletes, by address as the finish below does, the receipts
+of each copy whose record left `deferred` for `removed` or `purged` since the entry last
+looked (from the finish's receipts delete on), then writes the entry's counts and holds
+again. A failed delete leaves the entry as it was, so the next pass deletes them; a copy
+the release returned to its source keeps its receipts.
 
 The records of what the leg purged are written once it has walked every entry it reached:
 under the Postgres memory authority after one rewrite of each org's content key partition
@@ -1344,7 +1351,11 @@ there go too, except where the namespace holds a document of its own at that add
 a receipt cannot say whether it read the copy or that document, and it is kept. Then those
 that name the source (a fetched or listed copy's, of a copy the walk did not reach too).
 The governance record of each delete names the source and, for one by address, the
-addresses' SHA-256. One `knowledge.source.copies_purged` audit row in the registry
+addresses' SHA-256. Each home where a record was purged then has its vector purge window
+pulled in to close by the entry's `due_by`: the document purge worker takes `removed`
+records of every cause, and while an unfinished mutation held the leg back it can have
+purged some of the source's, its own window closing hours later. One
+`knowledge.source.copies_purged` audit row in the registry
 namespace is the receipt: the source, the cause, the mechanism, the counts, the times
 (`learned_at`, `due_by`, whether it ran `late`) and the holds that keep the deferrals it
 counted. The receipt is filed and the entry written `done` under the sources lease, unless

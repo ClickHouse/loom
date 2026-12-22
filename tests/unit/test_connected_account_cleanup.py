@@ -229,7 +229,7 @@ async def test_native_stop_rechecks_worker_marker_under_source_lease(monkeypatch
     world.sources[worker.name] = worker
     world.stale_sources = [listed, native]
 
-    await connections._stop_locked(account)
+    await connections._stop_locked(account, revoked=True)
 
     assert world.sources[worker.name] == worker
     assert not world.sources[native.name].active

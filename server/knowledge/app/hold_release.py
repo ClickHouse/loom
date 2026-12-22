@@ -15,9 +15,8 @@ queue deletes the copy once nothing holds it.
 A restorable removal deletes only the sync worker's unchanged write: the head must be live,
 written by the sync worker with the source's tag, and older than the deferral; anything
 else (a person's rewrite, a new sync write, a restore) cancels the record. A privacy removal
-goes through `document_removals.privacy_remove`, which reuses the open record, and then
-its cause's follow-up runs, if one is registered (`after_removal`). Every delete goes
-through the document funnel, so a hold placed since refuses it and the record stays
+goes through `document_removals.privacy_remove`, which reuses the open record. Every delete
+goes through the document funnel, so a hold placed since refuses it and the record stays
 `deferred`.
 
 **Which namespaces a pass walks.** Progress lives in the records (`free_deferred` selects
@@ -108,10 +107,6 @@ Verdict = Literal["remove", "cancel", "keep"]
 Evaluator = Callable[[KnowledgeSource | None, Sequence[Removal]], Awaitable[Mapping[str, Verdict]]]
 
 _EVALUATORS: dict[tuple[str, str], Evaluator] = {}  # filled only by register()
-# (org, the records' namespace, the row they were judged by, the records the release
-# removed for privacy) -> None: what follows the removal (`after_removal`).
-AfterRemoval = Callable[[str, str, KnowledgeSource | None, Sequence[Removal]], Awaitable[None]]
-_AFTER: dict[str, AfterRemoval] = {}  # filled only by after_removal()
 # Causes whose evaluators judge a record by its source's own state, which its registry row
 # and sync state hold, never by the copy's head: a mirror holds no registry row, so a
 # mirror's records of these are judged by the row of the namespace the mirror serves.
@@ -155,19 +150,6 @@ def register(kind: str, cause: str, fn: Evaluator) -> None:
     ):
         raise ValueError(f"an evaluator for ({kind!r}, {cause!r}) is registered already")
     _EVALUATORS[(kind, cause)] = fn
-
-
-def after_removal(cause: str, fn: AfterRemoval) -> None:
-    """Register what follows the release's removal for privacy of the records of `cause`,
-    run once they are written `removed`. ValueError for a cause another function holds;
-    the same function from its module run again replaces its entry."""
-    held = _AFTER.get(cause)
-    if held is not None and (held.__module__, held.__qualname__) != (
-        fn.__module__,
-        fn.__qualname__,
-    ):
-        raise ValueError(f"a follow-up of {cause!r} removals is registered already")
-    _AFTER[cause] = fn
 
 
 def load_evaluators() -> None:
@@ -719,32 +701,27 @@ async def _remove_for_privacy(
     """Remove for privacy the documents of `records`: a live head through `privacy_remove`
     (which reuses the open record, with how it was decided, and keeps a document held
     since), a deleted or absent one by its record alone (the purge purges it, checking
-    holds again). A record written before records named a mechanism takes its cause's.
-    Then each cause's follow-up (`after_removal`) runs over the records it removed, with
-    the row (`sources`, by name and cause) they were judged by; a failed one is noted."""
+    holds again), each with the row it was judged by (`sources`, by name and cause). A
+    record written before records named a mechanism takes its cause's."""
     if not records:
         return
     facts = await document_state.head_facts(org, namespace, [r.source_uri for r in records])
     gone: list[Removal] = []
-    live: dict[tuple[str, str, str, str], list[Removal]] = defaultdict(list)
+    live: dict[tuple[str, str, str, str], list[str]] = defaultdict(list)
     for r in records:
         if (h := facts.get(r.source_uri)) is None or h.deleted:
             gone.append(r)
         else:
-            live[(r.source_name, r.cause, r.rule_id, r.change_id)].append(r)
+            live[(r.source_name, r.cause, r.rule_id, r.change_id)].append(r.source_uri)
     written = await document_removals.set_state(org, namespace, gone, "removed", pass_id=pass_id)
     result.released += len(written)
-    removed: dict[tuple[str, str], list[Removal]] = defaultdict(list)
-    for r in written:
-        removed[(r.source_name, r.cause)].append(r)
-    for (name, cause, rule_id, change_id), group in live.items():
+    for (name, cause, rule_id, change_id), uris in live.items():
         src = sources.get((name, cause))
-        for start in range(0, len(group), document_removals.MAX_ADDRESSES):
-            page = group[start : start + document_removals.MAX_ADDRESSES]
-            done = await document_removals.privacy_remove(
+        for start in range(0, len(uris), document_removals.MAX_ADDRESSES):
+            removed = await document_removals.privacy_remove(
                 org,
                 namespace,
-                [r.source_uri for r in page],
+                uris[start : start + document_removals.MAX_ADDRESSES],
                 cause=cause,
                 source=src,
                 pass_id=pass_id,
@@ -754,17 +731,7 @@ async def _remove_for_privacy(
                 rule_id=rule_id,
                 change_id=change_id,
             )
-            result.released += len(done.removed)
-            out = set(done.removed)
-            removed[(name, cause)] += [r for r in page if r.source_uri in out]
-    for (name, cause), rs in removed.items():
-        if not rs or (follow := _AFTER.get(cause)) is None:
-            continue
-        try:
-            await follow(org, namespace, sources.get((name, cause)), rs)
-        except Exception as e:  # noqa: BLE001 — the removals are written; one follow-up must not hold back the others
-            pass_context.note_failure(e, f"release follow-up {cause}")
-            log.warning("%s: follow-up of %s removals failed: %s", WORKER, cause, type(e).__name__)
+            result.released += len(removed.removed)
 
 
 # ---------------------------------------------------------------- PR-08's evaluators

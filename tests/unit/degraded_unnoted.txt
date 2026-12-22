@@ -202,7 +202,6 @@ server/knowledge/app/hold_release.py::_level_record::1                          
 server/knowledge/app/hold_release.py::_finish_scrubs::1                                logged_only_nonanswer  # the release leg's read of the scrubbed holds; the next pass reads them again
 server/knowledge/app/hold_release.py::_finish_scrubs::2                                logged_only_nonanswer  # one namespace's delete of a scrubbed hold's older versions; the next pass tries again
 server/knowledge/app/hold_release.py::_judge::1                                        logged_only_nonanswer  # one cause's evaluator failing keeps its records deferred; the release leg goes on
-server/knowledge/app/hold_release.py::_remove_for_privacy::1                           logged_only_nonanswer  # one cause's follow-up of the removals the release wrote, noted on the governance pass; the removals stand
 server/knowledge/app/hold_release.py::_guarded::1                                      logged_only_nonanswer  # one namespace's release failing keeps its records deferred; the next round walks it again
 server/knowledge/app/ingest.py::_media_format::timeout::1                              answer  # a transcriber not read in time is listed with available null, the value knowledge.formats answers for a service it could not read
 server/knowledge/app/ingest.py::_queue_media::timeout::1                               answer  # a transcriber not read in time queues the job pending, as one that cannot be read: the transcribe stage reads its route again
@@ -236,6 +235,8 @@ server/knowledge/app/removal_requests.py::release_for_erasure::1                
 server/knowledge/app/reports.py::_settled::1                                           write  # the taken version is written and answered; a finishing hook or the next resolve settles the request
 server/knowledge/app/restore.py::_erasure_found::1                                     write  # the undo after a failed restore; the row goes back retired and the failure answers
 server/knowledge/app/revalidation.py::run_phase::1                                     logged_only_nonanswer  # the sync turn's revalidation pass; recorded as its error, the rotation kept, retried next turn
+server/knowledge/app/revocation_purge.py::_clean_released::1                           logged_only_nonanswer  # the revocation leg's page of released entries: noted on the governance pass; the next pass reads it again
+server/knowledge/app/revocation_purge.py::_clean_released::2                           logged_only_nonanswer  # one released entry's receipt deletes: noted on the governance pass; the entry stays as it was for the next pass
 server/knowledge/app/revocation_purge.py::_walk_queue::1                               logged_only_nonanswer  # the revocation leg: one entry's failure is noted on the governance pass and the entry stays pending
 server/knowledge/app/revocation_purge.py::is_rolling::1                                fail_closed  # an unread mode is no proof the source is not rolling: queue writes the entry and the leg keeps it pending, deleting nothing
 server/knowledge/app/revocation_purge.py::run_leg::1                                   logged_only_nonanswer  # the revocation leg: one entry's finish failing is noted on the governance pass and the entry stays pending

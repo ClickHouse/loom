@@ -16,7 +16,7 @@ import math
 import re
 import time
 from dataclasses import dataclass, field
-from typing import Any, Literal
+from typing import Any, Final, Literal
 from urllib.parse import urlencode, urlsplit
 
 import httpx
@@ -52,6 +52,12 @@ class OAuthError(RuntimeError):
     """Fixed failure codes only; provider bodies, URLs and requests are not retained."""
 
 
+# The provider refused the grant itself: a token endpoint's 400 answer with the error
+# `invalid_grant` (RFC 6749 section 5.2), as for a refresh token the owner revoked or that
+# expired. Any other failure, the client's own credentials (401) included, is not one.
+GRANT_REFUSED: Final = "grant_refused"
+
+
 @dataclass(frozen=True, repr=False)
 class Tokens:
     access_token: str
@@ -80,6 +86,21 @@ def _text(value: Any, *, maximum: int = 8192) -> str:
     if any(ord(c) < 32 or ord(c) == 127 for c in value):
         raise OAuthError("invalid_response")
     return value
+
+
+async def _refusal(response: httpx.Response) -> str:
+    """The code of a non-200 answer: GRANT_REFUSED for a 400 whose `error` is
+    `invalid_grant`, else `provider_refused`. Only a 400's body is read, capped, and
+    only its `error` code is compared: an error body can echo credentials."""
+    if response.status_code == 400:
+        raw = await read_capped(response, settings.knowledge_connected_oauth_response_max_bytes)
+        try:
+            answer = json.loads(raw) if raw is not None else None
+        except (ValueError, RecursionError):
+            answer = None
+        if isinstance(answer, dict) and answer.get("error") == "invalid_grant":
+            return GRANT_REFUSED
+    return "provider_refused"
 
 
 def _email(value: Any) -> str | None:
@@ -193,8 +214,7 @@ class OAuthClient:
                     method, url, timeout=remaining, follow_redirects=False, **kw
                 ) as response:
                     if response.status_code != 200:
-                        # Do not read provider error bodies, which can echo credentials.
-                        raise OAuthError("provider_refused")
+                        raise OAuthError(await _refusal(response))
                     if empty:
                         return {}
                     raw = await read_capped(
