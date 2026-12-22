@@ -18,10 +18,15 @@
         "owner": "namespace",
         "state": "current",
         "description": "Holds the team's runbooks since 2024; dates are edit dates.",
-        "tags": ["team:platform"],
+        "tags": [
+          "team:platform"
+        ],
         "date_kind": "updated",
         "documents": 120,
-        "facet_prefixes": ["created:", "path:"],
+        "facet_prefixes": [
+          "created:",
+          "path:"
+        ],
         "mode": {
           "computed": {
             "name": "rolling",
@@ -39,7 +44,9 @@
             "ttl_s": null
           },
           "admin_choice": null,
-          "missing": ["list_changes"]
+          "missing": [
+            "list_changes"
+          ]
         },
         "quality_tier": "rolling",
         "capabilities": {
@@ -94,7 +101,9 @@
                 "ttl_s": null
               },
               "admin_choice": null,
-              "missing": ["list_changes"]
+              "missing": [
+                "list_changes"
+              ]
             }
           }
         ],
@@ -148,12 +157,15 @@
                   "ttl_s": null
                 },
                 "admin_choice": null,
-                "missing": ["list_changes"]
+                "missing": [
+                  "list_changes"
+                ]
               }
             }
           ],
           "deletion_lag_action": "flag",
-          "qualification": null
+          "qualification": null,
+          "qualify_requested_at": null
         },
         "items": [
           {
@@ -164,7 +176,9 @@
             "confirmation": "",
             "listing_state": "",
             "description": "Deploy and incident runbooks.",
-            "tags": ["topic:incidents"],
+            "tags": [
+              "topic:incidents"
+            ],
             "documents": 80,
             "oldest_at": "2026-12-01T09:30:00Z",
             "newest_at": "2026-12-01T09:30:00Z",
@@ -176,19 +190,25 @@
         "lifecycle": {
           "status": "current",
           "archived_on": "2027-01-31",
-          "preferred": ["eng/handbook"]
+          "preferred": [
+            "eng/handbook"
+          ]
         },
         "card_lint": null,
         "examples": [
           {
             "query": "Which runbook covers a failed deploy?",
-            "tags": ["team:platform"],
+            "tags": [
+              "team:platform"
+            ],
             "fields": []
           },
           {
             "query": "Who owns the paging rota?",
             "tags": [],
-            "fields": ["label"]
+            "fields": [
+              "label"
+            ]
           },
           {
             "query": "What changed in the release checklist?",
@@ -217,7 +237,9 @@
             }
           ]
         },
-        "missing_fields": ["label"],
+        "missing_fields": [
+          "label"
+        ],
         "rate": null,
         "cost_30d": null
       },
@@ -234,7 +256,10 @@
         "tags": [],
         "date_kind": "updated",
         "documents": 4,
-        "facet_prefixes": ["channel:", "created:"],
+        "facet_prefixes": [
+          "channel:",
+          "created:"
+        ],
         "mode": {
           "computed": {
             "name": "index",
@@ -358,7 +383,8 @@
             }
           ],
           "deletion_lag_action": "flag",
-          "qualification": null
+          "qualification": null,
+          "qualify_requested_at": null
         },
         "items": [],
         "pending_notice": [],
@@ -417,7 +443,9 @@
         "newest_at": "2026-12-01T09:30:00Z"
       }
     ],
-    "summary": ["eng/follow: follows 500 channels"],
+    "summary": [
+      "eng/follow: follows 500 channels"
+    ],
     "next": null
   },
   "admin": {
@@ -439,10 +467,15 @@
         "owner": "namespace",
         "state": "current",
         "description": "Holds the team's runbooks since 2024; dates are edit dates.",
-        "tags": ["team:platform"],
+        "tags": [
+          "team:platform"
+        ],
         "date_kind": "updated",
         "documents": 120,
-        "facet_prefixes": ["created:", "path:"],
+        "facet_prefixes": [
+          "created:",
+          "path:"
+        ],
         "mode": {
           "computed": {
             "name": "rolling",
@@ -460,7 +493,9 @@
             "ttl_s": null
           },
           "admin_choice": null,
-          "missing": ["list_changes"]
+          "missing": [
+            "list_changes"
+          ]
         },
         "quality_tier": "rolling",
         "capabilities": {
@@ -515,7 +550,9 @@
                 "ttl_s": null
               },
               "admin_choice": null,
-              "missing": ["list_changes"]
+              "missing": [
+                "list_changes"
+              ]
             }
           }
         ],
@@ -569,7 +606,9 @@
                   "ttl_s": null
                 },
                 "admin_choice": null,
-                "missing": ["list_changes"]
+                "missing": [
+                  "list_changes"
+                ]
               }
             }
           ],
@@ -577,8 +616,10 @@
           "qualification": {
             "stage": "live",
             "api_version": "v2",
-            "ran_at": "2026-12-01T09:30:00Z"
-          }
+            "ran_at": "2026-12-01T09:30:00Z",
+            "requalify": true
+          },
+          "qualify_requested_at": "2026-12-01T09:30:00Z"
         },
         "items": [
           {
@@ -589,7 +630,9 @@
             "confirmation": "",
             "listing_state": "",
             "description": "Deploy and incident runbooks.",
-            "tags": ["topic:incidents"],
+            "tags": [
+              "topic:incidents"
+            ],
             "documents": 80,
             "oldest_at": "2026-12-01T09:30:00Z",
             "newest_at": "2026-12-01T09:30:00Z",
@@ -601,7 +644,9 @@
         "lifecycle": {
           "status": "current",
           "archived_on": "2027-01-31",
-          "preferred": ["eng/handbook"]
+          "preferred": [
+            "eng/handbook"
+          ]
         },
         "card_lint": [
           {
@@ -614,13 +659,17 @@
         "examples": [
           {
             "query": "Which runbook covers a failed deploy?",
-            "tags": ["team:platform"],
+            "tags": [
+              "team:platform"
+            ],
             "fields": []
           },
           {
             "query": "Who owns the paging rota?",
             "tags": [],
-            "fields": ["label"]
+            "fields": [
+              "label"
+            ]
           },
           {
             "query": "What changed in the release checklist?",
@@ -649,7 +698,9 @@
             }
           ]
         },
-        "missing_fields": ["label"],
+        "missing_fields": [
+          "label"
+        ],
         "rate": {
           "state": "throttled",
           "declared_rps": 2.0,
@@ -678,7 +729,10 @@
         "tags": [],
         "date_kind": "updated",
         "documents": 4,
-        "facet_prefixes": ["channel:", "created:"],
+        "facet_prefixes": [
+          "channel:",
+          "created:"
+        ],
         "mode": {
           "computed": {
             "name": "index",
@@ -814,7 +868,8 @@
             }
           ],
           "deletion_lag_action": "flag",
-          "qualification": null
+          "qualification": null,
+          "qualify_requested_at": null
         },
         "items": [
           {
@@ -910,7 +965,9 @@
         "newest_at": "2026-12-01T09:30:00Z"
       }
     ],
-    "summary": ["eng/follow: follows 500 channels"],
+    "summary": [
+      "eng/follow: follows 500 channels"
+    ],
     "next": null
   }
 }

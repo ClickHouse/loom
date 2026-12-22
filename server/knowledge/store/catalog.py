@@ -466,8 +466,12 @@ STATS_MIGRATION = 301  # the migration that creates the stats table
 STATS_READ_MAX = 100_000  # not a setting: rows one read of the stats returns, a statement's bound
 STATS_SOURCES_READ_MAX = 100_000  # not a setting: an org's sources one per-source read returns
 # A namespace's document sets are rows of no source (`source_id` ''): `sets` names the
-# generation of its `pushed` and `repo_set` rows that stands (`catalog_sets`).
-StatKind = Literal["item", "count", "clocks", "probe", "fields", "sets", "pushed", "repo_set"]
+# generation of its `pushed` and `repo_set` rows that stands (`catalog_sets`). A
+# `contract` row holds whether a worker source's qualification lost a word
+# (`catalog_stats.write_contracts`).
+StatKind = Literal[
+    "item", "count", "clocks", "probe", "fields", "sets", "pushed", "repo_set", "contract"
+]
 SETS_SOURCE = ""  # the source id of a namespace's document set rows
 # Every column a stats row is written with but STAT_IDENTITY and the version (the column's
 # DEFAULT), with the value of a row that does not set it.
@@ -873,7 +877,9 @@ async def newest_clocks(
 
 
 async def write_stats(rows: Sequence[StatRow], *, ch: _CHClient | None = None) -> None:
-    """One insert of one generation: every row of one source and one `computed_at`."""
+    """One insert of `rows`: a generation, every row of one source and one `computed_at`,
+    or the `contract` rows of many sources one pass writes (`catalog_stats.write_contracts`),
+    each its own source's newest."""
     if rows:
         await (ch or _default_client()).insert(TABLE_STATS, [dict(r) for r in rows])
 
@@ -929,6 +935,25 @@ async def newest_probes(
     return _clocked(rows)
 
 
+async def newest_contracts(
+    orgs: Sequence[str], *, ch: _CHClient | None = None
+) -> dict[tuple[str, str, str], Clocked]:
+    """{(org, namespace, source id): newest contract row} of every source of `orgs` that
+    has one, within the table's TTL. A contract row is in its source's own namespace, a
+    mirrored source's too: it holds capability words, nothing of a mirror. One statement,
+    bounded as `newest_clocks`."""
+    wanted = sorted(set(orgs))
+    if not wanted:
+        return {}
+    rows = await (ch or _default_client()).query_all(
+        _newest_sql(
+            "kind = 'contract' AND org IN {orgs:Array(String)} AND namespace = home_namespace"
+        ),
+        params={"orgs": wanted, "limit": STATS_SOURCES_READ_MAX * len(wanted)},
+    )
+    return _clocked(rows)
+
+
 async def cards_with_examples(*, ch: _CHClient | None = None) -> dict[tuple[str, str, str], str]:
     """{(org, namespace, source id): stored examples} of every source card of the
     deployment that holds examples, at most CARDS_FLEET_READ: the cards the catalogue
@@ -966,8 +991,10 @@ async def copy_fields(
     return [str(r["prefix"]) for r in rows]
 
 
+# Whether a contract row's body says a qualification run lost a word: `requalify` set.
+REQUALIFY_SET_SQL = "JSONExtractRaw(body, 'requalify') NOT IN ('', 'null')"
 # The reasons a source breaks its contract, each read by one arm of `contract_incidents`.
-CONTRACT_REASONS = ("deletion_lag", "card_probe_failing")
+CONTRACT_REASONS = ("deletion_lag", "card_probe_failing", "requalify_failed")
 
 
 async def contract_incidents(
@@ -983,13 +1010,16 @@ async def contract_incidents(
     namespace whose newest clocks row says it raises the deletion incident by now (its
     `deletion_incident_at`, judged at read), the deletion bound in seconds the detail; and
     `card_probe_failing`, a source whose newest probe row flags its card, that row's body
-    the detail. `scope` is a WHERE fragment on `namespace` with its `scope_params`
+    the detail; and `requalify_failed`, a worker source whose newest contract row says a
+    qualification run lost a word, the words the detail, comma-separated. `scope` is a
+    WHERE fragment on `namespace` with its `scope_params`
     (`collection_clause`), Loom's text, never a caller's. Whether each source is still
     active is the caller's to read, which cuts the rows to its own bound once the
     inactive ones are left out."""
     where = f"org = {{org:String}} AND namespace = home_namespace AND {not_reserved_sql()}{scope}"
     clocks = _newest_where(f"kind = 'clocks' AND {where}")
     probes = _newest_where(f"kind = 'probe' AND {where}")
+    contracts = _newest_where(f"kind = 'contract' AND {where}")
     rows = await (ch or _default_client()).query_all(
         "SELECT namespace, source_id, source_name, reason, detail, computed_at FROM ("
         "SELECT namespace, source_id, source_name, 'deletion_lag' AS reason,"
@@ -1000,7 +1030,12 @@ async def contract_incidents(
         " UNION ALL "
         "SELECT namespace, source_id, source_name, 'card_probe_failing' AS reason,"
         f" body AS detail, computed_at FROM {TABLE_STATS} WHERE {probes}"
-        " AND JSONExtractBool(body, 'failing'))"
+        " AND JSONExtractBool(body, 'failing')"
+        " UNION ALL "
+        "SELECT namespace, source_id, source_name, 'requalify_failed' AS reason,"
+        " arrayStringConcat(JSONExtract(body, 'requalify', 'words', 'Array(String)'), ', ')"
+        f" AS detail, computed_at FROM {TABLE_STATS} WHERE {contracts}"
+        f" AND {REQUALIFY_SET_SQL})"
         " ORDER BY computed_at DESC, namespace, source_name, reason"
         " LIMIT 1 BY namespace, source_id, reason LIMIT {n:UInt32}",
         params={**scope_params, "org": org, "n": STATS_SOURCES_READ_MAX},

@@ -40,6 +40,7 @@ function contract(rung: string | RungView, sets = 1): ContractView {
     data_sets: Array.from({ length: sets }, (_, i) => ({ name: `set${i}`, mode })),
     deletion_lag_action: "flag",
     qualification: null,
+    qualify_requested_at: null,
   };
 }
 const text = (s: KnowledgeSource) => Object.fromEntries(sourceColumns(s).map((c) => [c.key, c.text]));

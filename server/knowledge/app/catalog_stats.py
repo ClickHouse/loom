@@ -24,11 +24,16 @@ own. A source with more than STATS_ROWS_MAX item and access-list groups gets no 
 at all (`too_many`), never a partial figure, and is not counted again for STATS_REWRITE_S.
 Nothing is written until every live replica runs the table's migration
 (`require_stats_fleet`).
+
+The pass also writes a `contract` row for each source assigned to a worker subject whose
+qualification lost a word (`write_contracts`), in the source's own namespace, which
+`catalog_store.contract_incidents` and the `loom.source.requalify_sources` gauge read.
 """
 
 from __future__ import annotations
 
 import asyncio
+import bisect
 import hashlib
 import json
 from collections.abc import Awaitable, Callable, Mapping, Sequence
@@ -37,10 +42,11 @@ from datetime import datetime, timedelta
 from typing import Any, get_args
 
 from server.auth import machines
+from server.code.app.index.pass_budget import PassBudget
 from server.core import ch
 from server.core.datetimes import as_aware_utc, parse_iso_aware, to_whole_ms, utc_now
 from server.core.errors import BackendUnavailableError
-from server.knowledge.app import catalog_tags, slack_sources
+from server.knowledge.app import catalog_tags, conformance, slack_sources
 from server.knowledge.app.catalog_tags import Owner
 from server.knowledge.domain import catalog_card, contract_choice, modes, slack, slack_follow
 from server.knowledge.domain import source_worker_schedule as schedule
@@ -55,6 +61,7 @@ from server.knowledge.domain.sources import (
     KnowledgeSource,
     always_withholds,
     follow_item,
+    is_assigned,
     is_worker_source,
     item_key,
     json_object,
@@ -67,6 +74,7 @@ from server.knowledge.store import sources as source_store
 from server.knowledge.store.catalog import ShownStat, StatRow, stat_row
 from server.observability.metrics import record_source_clock_lag
 from server.settings import settings
+from server.workers import pass_context
 
 ROUTE = "knowledge.catalog.refresh"
 STATS_ROWS_MAX = 20_000  # not a setting: item and access-list groups one source's count reads
@@ -639,6 +647,94 @@ def deletion_incident_at(
     if since is None or modes.deletion_incident(since, bound, now):
         return now
     return as_aware_utc(since) + timedelta(seconds=2 * bound)
+
+
+# The body of a contract row of a source whose qualification lost no word.
+NO_REQUALIFY = json.dumps({"requalify": None})
+
+
+def contract_body(src: KnowledgeSource, detail: Mapping[str, Any]) -> str:
+    """A contract row's body: the `requalify` of the source's assigned spec, the words a
+    qualification run lost, or null."""
+    held = conformance.requalify_of(detail, conformance.spec_digest(src))
+    return json.dumps({"requalify": dict(held) if held is not None else None}, sort_keys=True)
+
+
+def contract_due(newest: catalog_store.Clocked | None, body: str, now: datetime) -> bool:
+    """Whether a contract row of `body` is written over the source's `newest` one: the
+    body changed, no row reading as NO_REQUALIFY, or one that sets `requalify` is
+    STATS_REWRITE_S old, so the table's TTL never takes the row of a source still owed."""
+    if body != (newest[1] if newest is not None else NO_REQUALIFY):
+        return True
+    aged = newest is not None and now - as_aware_utc(newest[0]) >= timedelta(
+        seconds=STATS_REWRITE_S
+    )
+    return aged and body != NO_REQUALIFY
+
+
+# The key of the governance pass's cursor that holds the [org, namespace] whose sources
+# `write_contracts` reads first on the next pass: the first one this pass did not read.
+CONTRACT_CURSOR = "contract"
+
+
+def _contracts_from(places: Sequence[tuple[str, str]]) -> list[tuple[str, str]]:
+    """`places`, sorted, from the first at or after the one the last pass left in its
+    cursor (`CONTRACT_CURSOR`), the ones before it moved to the end."""
+    ordered = sorted(places)
+    left = pass_context.resume_key(CONTRACT_CURSOR)
+    if not (isinstance(left, list) and len(left) == 2 and all(isinstance(p, str) for p in left)):
+        return ordered
+    at = bisect.bisect_left(ordered, (left[0], left[1]))
+    return ordered[at:] + ordered[:at]
+
+
+async def write_contracts(srcs: Sequence[KnowledgeSource], *, budget: PassBudget) -> bool:
+    """A `contract` row for each source among `srcs` assigned to a worker subject whose
+    `requalify` changed since its newest one, or is set on one STATS_REWRITE_S old
+    (`contract_due`), in its own namespace: the words a run lost hold nothing of a
+    mirror. Their newest contract rows are read in one statement across orgs, then their
+    sync states one namespace at a time, from where the last pass stopped
+    (`_contracts_from`), none read once `budget` is spent; then one insert of the rows
+    due. The next pass starts at the first namespace this one did not read, or where this
+    one started when its insert failed. False when one was left. The caller waits for
+    `require_stats_fleet`."""
+    workers: dict[tuple[str, str], dict[str, KnowledgeSource]] = {}
+    for s in srcs:
+        if is_assigned(s):
+            workers.setdefault((s.org, s.namespace), {})[s.name] = s
+    if not workers:
+        return True
+    newest = await catalog_store.newest_contracts(sorted({org for org, _ in workers}))
+    now = to_whole_ms(utc_now())
+    rows = []
+    left: list[str] | None = None
+    for org, namespace in _contracts_from(list(workers)):
+        if budget.exhausted():
+            left = [org, namespace]
+            break
+        named = workers[(org, namespace)]
+        states = await source_store.read_states(
+            org, namespace, {name: s.source_id for name, s in named.items()}
+        )
+        for name, s in named.items():
+            body = contract_body(s, json_object((states.get(name) or {}).get("detail", "")))
+            if contract_due(newest.get((org, namespace, s.source_id)), body, now):
+                rows.append(
+                    stat_row(
+                        org,
+                        namespace,
+                        s.source_id,
+                        home_namespace=namespace,
+                        source_name=name,
+                        kind="contract",
+                        computed_at=now,
+                        body=body,
+                    )
+                )
+    await catalog_store.write_stats(rows)
+    # Only once the rows landed: a failed insert leaves the cursor where this pass began.
+    pass_context.set_cursor_key(CONTRACT_CURSOR, left)
+    return left is None
 
 
 async def _deletion_action(src: KnowledgeSource) -> modes.DeletionAction:

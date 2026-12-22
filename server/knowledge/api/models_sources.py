@@ -2665,7 +2665,13 @@ class KnowledgeSourceSyncNowInput(BaseModel):
     (`sync.absent_held`): it always records a
     request of its own, in place of one that waits, and only the subject that assigned
     the source or a platform admin may send it (SOURCE_MANAGED_BY_REGISTRANT for anyone
-    else)."""
+    else). `qualify`, from a namespace admin alone (AUTH_INSUFFICIENT for anyone else),
+    asks the worker's next turn of a source assigned to a worker subject to qualify its
+    spec, its access probe included for a mirrored source; it is pending
+    (`contract.qualify_requested_at`) until that turn's report lands. It goes alone:
+    BAD_CONFIG with `reason` `qualify_alone` beside `full` or `accept_absent`, and
+    `qualify_not_applicable` for any other source, whose words its release proves or
+    which no qualification turn reaches."""
 
     org: str = Field(..., description="The org.")
     namespace: str = Field(..., description="The namespace the source's documents live in.")
@@ -2681,6 +2687,12 @@ class KnowledgeSourceSyncNowInput(BaseModel):
         "listing no longer names, whatever share of the source they are: the one sync pass "
         "that starts with this request. Default false. A source that is not assigned to a "
         "worker subject holds no retirement and takes it as `full`.",
+    )
+    qualify: bool = Field(
+        False,
+        description="Ask the worker's next turn of a source assigned to a worker subject to "
+        "qualify its spec, its access probe included; namespace admins only, and sent "
+        "without `full` or `accept_absent`. Default false.",
     )
 
 

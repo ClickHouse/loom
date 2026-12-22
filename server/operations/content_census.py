@@ -914,6 +914,8 @@ NOT_CONTENT: dict[str, str] = {
     "server.knowledge.api.models_source_push:PushStatusOutput.challenge_fingerprint": "hash",
     "server.knowledge.api.models_source_push:PushStatusOutput.generation": "version",
     "server.knowledge.api.models_source_push:PushStatusOutput.verification_token": "not_content:a verification token for the push endpoint",
+    "server.knowledge.api.models_source_worker:KnowledgeSourceWorkerCanary.group": "not_content:a random probe group name the server makes, no upstream text",
+    "server.knowledge.api.models_source_worker:KnowledgeSourceWorkerCanary.member": "not_content:a random probe address at a reserved domain the server makes",
     "server.knowledge.api.models_source_worker:KnowledgeSourceWorkerClaimOutput.claim": "not_content:the turn's proof, a secret of the worker",
     "server.knowledge.api.models_source_worker:KnowledgeSourceWorkerClaimOutput.server_features": "enum",
     "server.knowledge.api.models_source_worker:KnowledgeSourceWorkerStoredItem.revision": "version",
