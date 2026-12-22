@@ -687,9 +687,9 @@ def _canonical(value: Any) -> str:
 def header_stamps(header: PathsHeader) -> dict[str, str]:
     """The state rows a complete snapshot at `header` records of the extractor and the
     settings that built the entry's rows, by key: the `_DECIDING` rows, which hold the
-    header's stamps and settings whole, then a stamp per stage and per language family
-    this build runs ('' for one the header lacks), which `code.index_status` compares
-    with this deployment's."""
+    header's stamps and settings whole (`shipped_stamps` reads them), then a stamp per
+    stage and per language family this build runs ('' for one the header lacks), the
+    rows a pass of this deployment writes."""
     stamps = {"stages": header.stage_stamps, "languages": header.language_stamps}
     held = {
         "extractor_stamp": header.extractor_stamp,

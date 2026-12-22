@@ -854,6 +854,17 @@ def test_status_with_no_batch_id_shows_the_entry_and_its_newest_batch(repo: _Rep
     assert here.value.to_detail()["code"] == "INDEXED_HERE"
 
 
+def test_status_returns_the_stamp_maps_a_complete_snapshot_recorded(repo: _Repo) -> None:
+    """Once a complete snapshot recorded its header's stamps, the status returns those maps
+    as they are, what a delta's header must carry: a stage this build runs and the header
+    lacked is not listed from the row beside them, and one this build does not run is."""
+    maps = {"stages": {"chunk": "c" * 16, "later": "l" * 16}, "languages": {"rust": "r" * 16}}
+    repo.state[(ORG, NS, "index_shipment_stamps")] = (json.dumps(maps), "")
+    repo.state[(ORG, NS, "extractor_stamp_guard")] = ("g" * 16, "")
+    out = _status(batch_id="")
+    assert (out.stage_stamps, out.language_stamps) == (maps["stages"], maps["languages"])
+
+
 def test_the_stored_rows_carry_the_calls_org_and_namespace(repo: _Repo) -> None:
     """A header names no org, and the namespace in its shape is compared with the
     entry's, never used to place a row: the batch and its parts are stored under the org

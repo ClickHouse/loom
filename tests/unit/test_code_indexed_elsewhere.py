@@ -472,6 +472,7 @@ async def test_repos_and_status_name_the_indexer(monkeypatch: pytest.MonkeyPatch
     from server.code.app import index_status
     from server.code.app import repos as listing
     from server.code.app.index import paths_apply
+    from server.code.domain.extract.extractor_stamp import language_stamps, stage_stamps
     from tests.unit import code_paths_kit as kit
 
     indexed: dict[str, dict[str, str]] = {}
@@ -535,7 +536,12 @@ async def test_repos_and_status_name_the_indexer(monkeypatch: pytest.MonkeyPatch
         index_status.reset_repo_status_cache()
         assert (await index_status._repo_status(cfg)).quality_warnings == []
         # its indexer's extractor is not this deployment's in one stage and one family
-        indexed.update(extractor_stamp_symbol="e" * 16, extractor_stamp_lang_python="e" * 16)
+        moved = kit.header(
+            cfg,
+            stage_stamps={**stage_stamps(), "symbol": "e" * 16},
+            language_stamps={**language_stamps(), "python": "e" * 16},
+        )
+        indexed.update(paths_apply.header_stamps(moved))
         index_status.reset_repo_status_cache()
         (warning,) = (await index_status._repo_status(cfg)).quality_warnings
         assert warning.startswith(

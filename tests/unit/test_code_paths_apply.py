@@ -3018,18 +3018,29 @@ async def test_a_delta_at_the_recorded_stamps_applies_whatever_this_process_runs
 async def test_a_family_one_build_lacks_is_recorded_and_compared_by_every_build(
     env: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A worker of a build that runs one language family fewer applies a complete snapshot
-    of an indexer that runs it. The header's stamps are recorded whole, so a worker of the
-    indexer's build then applies a delta at them, and refuses one whose stamp of that
-    family moved: the families a build knows decide nothing."""
+    """A worker of a build that runs one language family and one stage fewer applies a
+    complete snapshot of an indexer that runs them. The header's stamps are recorded
+    whole, so on a worker of the indexer's build the entry's status names no stage or
+    family that differs, its stages count as converged, a delta at those stamps applies,
+    and one whose stamp of that family moved is refused: the stages and families a build
+    knows decide nothing."""
+    from server.code.app import index_status
     from server.code.domain.extract import extractor_stamp as stamps
 
     fewer = tuple(f for f in LANGUAGE_FAMILIES if f != "shell")
+    stages = tuple(s for s in STAGES if s != "guard")
     with monkeypatch.context() as build:
-        build.setattr(stamps, "LANGUAGE_FAMILIES", fewer)
-        build.setattr(apply, "LANGUAGE_FAMILIES", fewer)
-        assert await _apply(env, _ship(env, 1, [_file("src/a.py", "f", commit=A)], commit_sha=A))
-    assert "extractor_stamp_lang_shell" not in env.store.state_of(ORG, NS)
+        for module in (stamps, apply):
+            build.setattr(module, "LANGUAGE_FAMILIES", fewer)
+            build.setattr(module, "STAGES", stages)
+        snapshot = _ship(env, 1, [_file("src/a.py", "f", commit=A)], commit_sha=A)
+        assert await _apply(env, snapshot) == "applied"
+    held = env.store.state_of(ORG, NS)
+    assert "extractor_stamp_lang_shell" not in held and "extractor_stamp_guard" not in held
+    state = await env.store.all_state(ORG, NS)
+    assert index_state.shipped_stamps(state) == (stage_stamps(), language_stamps())
+    assert index_status._moved_extractor(state) == []
+    assert index_state.shipped_stage_converged(state, "guard")
     delta = _ship(env, 2, [_file("src/b.py", "g", commit=B)], commit_sha=B, base_sha=A)
     assert await _apply(env, delta) == "applied"
     moved = {"language_stamps": {**language_stamps(), "shell": "e" * 16}}

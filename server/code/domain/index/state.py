@@ -10,6 +10,7 @@ from typing import TypedDict
 
 from pydantic import TypeAdapter
 
+from server.code.domain.extract.extractor_stamp import LANGUAGE_FAMILIES, STAGES
 from server.core.datetimes import as_aware_utc
 from server.core.errors import stored_caller_text
 
@@ -167,10 +168,11 @@ def heal_recorded(state: IndexState) -> bool:
 
 def shipped_stage_converged(state: IndexState, stage: str) -> bool:
     """Whether an entry another Loom instance indexes has converged on `stage`: its rows
-    are never of two extractors, so they have whenever the stage's recorded stamp is set
-    and no heal is recorded, whatever this deployment's running stamps are."""
-    recorded = str((state.get(f"extractor_stamp_{stage}") or {}).get("value") or "")
-    return bool(recorded) and not heal_recorded(state)
+    are never of two extractors, so they have whenever the stage's stamp in
+    `shipped_stamps` is set and no heal is recorded, whatever stages and stamps this
+    deployment runs."""
+    stages, _ = shipped_stamps(state)
+    return bool(stages.get(stage)) and not heal_recorded(state)
 
 
 def chain_detail(chain: Sequence[tuple[str, int]]) -> str:
@@ -208,11 +210,22 @@ def recorded_settings(state: IndexState) -> dict[str, str]:
     return _texts(_recorded_object(state, SHIPMENT_SETTINGS_KEY))
 
 
-def recorded_stamps(state: IndexState) -> tuple[dict[str, str], dict[str, str]]:
-    """The stage and the language stamps `SHIPMENT_STAMPS_KEY` records; empty when none
-    are, or the row is not what the apply writes."""
-    held = _recorded_object(state, SHIPMENT_STAMPS_KEY)
-    return _texts(held.get("stages")), _texts(held.get("languages"))
+def shipped_stamps(state: IndexState) -> tuple[dict[str, str], dict[str, str]]:
+    """The stage and the language stamps the rows of an entry another Loom instance
+    indexes are at: the maps its last complete snapshot recorded (`SHIPMENT_STAMPS_KEY`),
+    whatever stages and families this build runs. Before any (an entry indexed here
+    before it turned external), the stamp rows of this build's stages and families."""
+    if (state.get(SHIPMENT_STAMPS_KEY) or {}).get("value"):
+        held = _recorded_object(state, SHIPMENT_STAMPS_KEY)
+        return _texts(held.get("stages")), _texts(held.get("languages"))
+
+    def value(key: str) -> str:
+        return str((state.get(key) or {}).get("value") or "")
+
+    return (
+        {s: value(f"extractor_stamp_{s}") for s in STAGES},
+        {f: value(f"extractor_stamp_lang_{f}") for f in LANGUAGE_FAMILIES},
+    )
 
 
 def shown_detail(key: str, detail: str) -> str:

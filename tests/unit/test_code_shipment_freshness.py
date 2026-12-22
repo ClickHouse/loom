@@ -529,6 +529,21 @@ def test_shipped_stage_converged_needs_a_stamp_and_no_heal() -> None:
     assert not heal_recorded({"extractor_stamp": {"value": "x", "detail": "not json"}})
 
 
+def test_shipped_stamps_are_the_recorded_maps_once_a_snapshot_recorded_them() -> None:
+    """A complete snapshot's recorded maps decide, over any stage row left beside them: a
+    stage the maps hold counts whatever this build runs, and one they lack does not."""
+    from server.code.domain.index.state import shipped_stage_converged, shipped_stamps
+
+    maps = json.dumps({"stages": {"symbol": "s", "later": "l"}, "languages": {"rust": "r"}})
+    state = {
+        "index_shipment_stamps": {"value": maps},
+        "extractor_stamp_guard": {"value": "left"},
+    }
+    assert shipped_stamps(state) == ({"symbol": "s", "later": "l"}, {"rust": "r"})
+    assert shipped_stage_converged(state, "later")
+    assert not shipped_stage_converged(state, "guard")
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("external", "chunks_at", "outgrown"),

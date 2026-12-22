@@ -48,6 +48,7 @@ from server.code.domain.index.state import (
     SHIPMENT_KEY,
     IndexState,
     shipment_unfinished,
+    shipped_stamps,
     shown_detail,
 )
 from server.code.store.index import CodeRepo, counts_kept_s, parse_shared_counts
@@ -577,18 +578,14 @@ def _unselected_tier_note(tool: str, producer: str, cfg: RepoConfig) -> str:
 
 
 def _moved_extractor(state: IndexState) -> list[str]:
-    """The stages and language families whose stamp the entry records is not this
-    process's. An entry another Loom instance indexes records its indexer's stamps
-    (`paths_apply._record_stamps`), which a release of this deployment does not move."""
+    """The stages and language families this process runs whose stamp an entry another
+    Loom instance indexes is at (`shipped_stamps`) is not this process's: its indexer's
+    stamps, which a release of this deployment does not move."""
     from server.code.domain.extract.extractor_stamp import language_stamps, stage_stamps
 
-    def recorded(key: str) -> str:
-        return _s((state.get(key) or {}).get("value"))
-
-    stages = stage_stamps().items()
-    families = language_stamps().items()
-    return [f"{s} stage" for s, v in stages if recorded(f"extractor_stamp_{s}") != v] + [
-        f"{f} family" for f, v in families if recorded(f"extractor_stamp_lang_{f}") != v
+    stages, families = shipped_stamps(state)
+    return [f"{s} stage" for s, v in stage_stamps().items() if stages.get(s, "") != v] + [
+        f"{f} family" for f, v in language_stamps().items() if families.get(f, "") != v
     ]
 
 

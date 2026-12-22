@@ -960,9 +960,12 @@ stage and language maps and `index_shipment_settings` the settings, each as cano
 JSON, and a delta is compared with these rows. A stage or language family one build
 knows and another does not is thus recorded and compared alike by both. The entry's rows
 are therefore never of two extractors, and an external entry's stages count as converged
-on its recorded stamps whatever the running ones are. Only constructor coverage, which
-needs the running parser's constructor edges, compares with the running stamps;
-`code.index_status` names the stages and families that differ.
+on its recorded stamps whatever the running ones are. Every reader of those stamps (stage
+convergence, `code.index_status`, `code.paths_status`) takes them from
+`index_shipment_stamps`, and from the per-stage and per-family rows only before a complete
+snapshot recorded it. Only constructor coverage, which needs the running parser's
+constructor edges, compares with the running stamps; `code.index_status` names the stages
+and families that differ.
 
 An apply leaves two marks. Before it reads any part, the batch takes a cursor, after
 which it takes no part, so every pass reads the same bytes. Right before its first write
