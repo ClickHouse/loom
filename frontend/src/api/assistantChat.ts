@@ -3,6 +3,7 @@
 // sends every earlier message. A refusal before the stream starts is the request's ApiError;
 // one after it starts is an error event, thrown here as an ApiError too.
 import { request } from "../api";
+import type { ReadCoverage } from "./knowledge";
 import { ApiError } from "../lib/errors";
 import { isRecord } from "../lib/guards";
 import { observe } from "../lib/sessionProtection";
@@ -136,6 +137,14 @@ export function supportOf(raw: unknown): Support {
   return typeof raw === "string" && SUPPORTS.includes(raw) ? (raw as Support) : "unchecked";
 }
 
+/** What the reads behind an answer covered, as an event carries it; null for none, or one
+ *  this dashboard cannot read. */
+export function coverageOf(raw: unknown): ReadCoverage | null {
+  return isRecord(raw) && typeof raw.complete === "boolean" && typeof raw.summary === "string"
+    ? { complete: raw.complete, summary: raw.summary }
+    : null;
+}
+
 /** How an answer ran, as the panel shows it (`loom.done`, server/assistant/app/completion.py):
  *  its cost, null when unknown (never 0 for unknown), how sure that cost is, and how long
  *  it took. */
@@ -166,14 +175,15 @@ export interface ChatHandlers {
   /** Each piece of the answer's text, in order. */
   onText: (text: string) => void;
   /** The answer's citations, checked, its support, the op and setting names it wrote that
-   *  the server neither serves nor documents, what it read and what its searches covered,
-   *  once its text is complete. */
+   *  the server neither serves nor documents, what it read, what its searches covered, and
+   *  what its reads covered (null from a server that sends none), once its text is complete. */
   onCitations?: (
     citations: Citation[],
     support: Support,
     unknownNames: string[],
     read: { steps: Step[]; cut: boolean; listed: boolean },
     scope: AnswerScope,
+    coverage?: ReadCoverage | null,
   ) => void;
   /** What the answer has read so far, while it streams: the whole list each time. */
   onSteps?: (read: { steps: Step[]; cut: boolean; listed: boolean }) => void;
@@ -235,6 +245,7 @@ function readEvent(data: string, on: ChatHandlers, requestId: string): boolean {
       Array.isArray(chunk.unknown_names) ? chunk.unknown_names.filter((n) => typeof n === "string") : [],
       stepsOf(chunk),
       scopeOf(chunk.searched, isRecord(chunk.coverage) ? chunk.coverage.legs : undefined),
+      coverageOf(chunk.coverage),
     );
     return false;
   }

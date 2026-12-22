@@ -13620,6 +13620,61 @@ in ClickHouse as before.
      a revision turn's last commit carrying `revision_contract` and serves one without it
      as `other_digest`, after which N binds the revision again once it is asked again.
 
+615. **A receipt made under private work names its reader** (rows of
+     `loom.read_receipts_private`, no migration, no column): N names the reader of the
+     receipt of an op run whole under private work, such as a tool call of the
+     assistant's answer on a namespace that holds a mirrored source, by the rules of any
+     other receipt, the agent, user and session the transport recorded for its request
+     included ([the receipt row](read-receipts.md#the-receipt-row)). N-1 files such a
+     receipt under `-` for each of the three that the request named to the transport
+     alone. While both serve, such a receipt names its reader or not by the replica that
+     answered. Both builds erase the rows by namespace and by reader, the `user_id` N
+     writes included, and both store rows of one form, so a rollback has nothing to
+     undo. `tests/unit/test_read_receipts.py` checks N's side; the mixed-version gate
+     does not check this rule.
+
+616. **Removal at a rolling window's end** (no migration; the gate of rule 610). N's
+     governance pass removes what a rolling source holds past its window
+     ([rolling sources](source-governance.md#rolling-sources)): a copy, a retired copy
+     or a version below a newer head not derived again by its expire age, privacy-removed
+     with cause `rolling_expired`, and, once a window, the stamp of that cause on the
+     extractor's edges citing the source. The leg, the stamp and a strict turn's skip of
+     a removed revision wait for `machines.fleet_at` on migration 328, read once a pass:
+     from then every live process is N or later and types the cause and the stamp,
+     which `set_edge_state` writes as the decision cascade's own phase 1 does, with no
+     new column or state value. The leg's sync-state keys are read only by it, and the
+     strict source's removed revisions (`rolling_expired`) are a sync-state map whose
+     entries under the Postgres authority are rows of `loom.cursor_entries`, which N-1
+     never reads once the gate has passed. **Named break:** past the gate, the copies of
+     existing Drive sources not derived again by their window's end are removed, the
+     copies a removed Drive source left are removed at their expire age, and every
+     decision mined from a Drive source before its window is purged early in the window
+     unless a person stood behind it (the frozen rule), which the cascade keeps with its
+     edges' quotes emptied. A rollback stops the removal; what N removed is not restored.
+     `tests/unit/test_rolling_sweep.py` checks the gate; the mixed-version gate does not
+     check this rule.
+
+617. **A custom name for a repository's namespace**
+     (`333_code_repo_name_stem.sql` for ClickHouse, `144_code_repo_name_stem.sql` for the
+     Postgres head; `CODE_REPO_NAME_STEM_MIGRATION`). Every add path of N holds an account
+     claim on the repository and branch before the namespace's own; N-1 takes the
+     namespace claim alone, so a plain add on N-1 and a named one on N could register one
+     branch under two namespaces. So N stores a name for the namespace (`name` on
+     `code.repo.add`) and a stem that `code.repo.add_branch` inherits only once every live
+     process runs the migration (`machines.fleet_at`). N checks at entry and again under
+     both claims before the first write for each named branch. A build that returns during
+     the remote probe causes a 503 `OVERLOADED` (`reason: rollout_incomplete`, retry after
+     30 s). An extra branch refused at that point goes in `skipped` and the primary stays
+     registered. An add without a stem works on either build. N-1 ignores the column,
+     copies a row whole and derives branch namespaces from the repository's own name.
+     Its upsert also leaves the stem of a retired row
+     on the entry that takes its place, so N inherits a stored stem only when it gives
+     that entry's own namespace (`inherited_stem`). A rollback keeps the column and the
+     stored stems. A writer can still start after the last check. Before bringing back
+     N-1, [pause and drain repository adds](../operations/upgrades.md#rollback) so its
+     duplicate check sees every completed registration.
+     `tests/integration/test_code_repo_name_stem.py` covers the gate and the drain.
+
 615. **Weighted fusion, ranking preferences and the rewrite leg** (no migration; wire
      change). N's `search.query` and `knowledge.search` take `prefer` and `rewrite`.
      N-1 names both in `ignored_args` and ranks by plain reciprocal-rank fusion. No

@@ -327,6 +327,7 @@ export function AssistantChat({
                             checkLost={t.checkLost}
                             unknownNames={t.unknownNames ?? []}
                             scope={t.scope}
+                            coverage={t.coverage}
                             answer={i + 1}
                             blocked={blocked}
                             askAgain={canAskWithSources ? () => askAgain(t, true) : undefined}

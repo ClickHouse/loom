@@ -1,0 +1,1021 @@
+"""The governance pass's rolling leg (`server.knowledge.app.rolling_sweep`), over fake
+stores: what reached its expire age without being derived again is removed with cause
+`rolling_expired` (a live copy, a retired one, a version below a newer head), a strict
+source's removed revisions are recorded, a removed source's copies go at their age, the
+decisions mined before the window are stamped once, and holds, the gate, the deadline and
+the sweep interval are kept."""
+
+from __future__ import annotations
+
+import contextlib
+import json
+import logging
+import time
+from collections import defaultdict
+from collections.abc import AsyncIterator, Iterator, Sequence
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from server.core import leases
+from server.knowledge.app import (
+    document_removals,
+    document_state,
+    legal_holds,
+    mirrors,
+    rolling_sweep,
+)
+from server.knowledge.app import sources as source_ops
+from server.knowledge.app.document_removals import RemoveResult
+from server.knowledge.app.document_state import HeadFacts
+from server.knowledge.domain import rolling
+from server.knowledge.domain.legal_holds import HeldSet, HoldsUnreadable
+from server.knowledge.domain.removals import Removal
+from server.knowledge.domain.sources import MIRRORED_ACCESS, KnowledgeSource
+from server.knowledge.store import document_purge, documents
+from server.knowledge.store import rolling as rolling_store
+from server.knowledge.store import sources as store
+from server.memory.app import decision_lineage
+from server.memory.app.decision_cascade import FORCED_SWEEP_EVERY
+from server.memory.domain.lineage import LineageEdge
+from server.memory.store import decision_sources
+from server.observability import metrics, metrics_gauges
+from server.workers import pass_context
+
+NOW = datetime(2026, 12, 1, 12, tzinfo=UTC)
+EXPIRE = timedelta(days=27)  # the default window's expire age
+PAST = EXPIRE + timedelta(minutes=1)  # a chunk's age past it: the read takes older only
+TAG = "source:drive"
+STARTED = NOW - timedelta(days=60)  # a settled source's clock
+
+
+def _src(
+    name: str = "drive", *, active: bool = True, updated_at: datetime | None = None, **options: Any
+) -> KnowledgeSource:
+    return KnowledgeSource(
+        org="acme",
+        namespace="docs",
+        name=name,
+        kind="gdrive",
+        source_id=f"id-{name}",
+        kind_options=options,
+        active=active,
+        updated_at=updated_at,
+    )
+
+
+class _Reads:
+    def __init__(self, sources: list[KnowledgeSource]) -> None:
+        self.sources = sources
+
+    async def active_sources(self) -> list[KnowledgeSource]:
+        return [s for s in self.sources if s.active]
+
+
+class _Budget:
+    """The pass's deadline, which also passes once the world's `cut_after` call
+    (`(name, n)`: `n` calls of `name`) has been made."""
+
+    def __init__(self, world: World, started: float, stop_after: float) -> None:
+        self.world, self.stop_after = world, stop_after
+
+    def exhausted(self) -> bool:
+        cut = self.world.cut_after
+        if cut is not None and len(self.world.calls[cut[0]]) >= cut[1]:
+            return True
+        return time.monotonic() >= self.stop_after
+
+
+class World:
+    """Every store the leg reads and writes, in memory."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, *sources: KnowledgeSource) -> None:
+        self.now = NOW
+        self.sources = list(sources)
+        self.states: dict[tuple[str, str, str], dict[str, Any]] = {}
+        self.copies: dict[str, dict[str, str]] = {}  # address -> the live copy's row
+        self.chunks: dict[str, list[datetime]] = defaultdict(list)  # address -> created_at
+        self.tag_of: dict[str, str] = {}  # address -> the tag of its source's chunks
+        self.heads: dict[str, HeadFacts] = {}
+        self.records: dict[str, list[Removal]] = {}
+        self.deferred: set[str] = set()
+        self.others: set[str] = set()
+        self.owed: set[str] = set()  # addresses whose head ClickHouse has not received yet
+        self.held = HeldSet({}, {})
+        self.held_in: dict[str, HeldSet] = {}  # a namespace's holds other than `held`
+        self.holds_unreadable = False
+        self.busy: set[str] = set()
+        self.fleet = True
+        self.edges: list[LineageEdge] = []
+        self.short = 0
+        self.calls: dict[str, list[Any]] = defaultdict(list)
+        self.gauge: list[int] = []
+        self.recorded: list[dict[str, int]] = []
+        self.failures: list[tuple[str, str, str]] = []
+        self.cut_after: tuple[str, int] | None = None
+        m = monkeypatch
+        m.setattr(rolling_sweep, "PassBudget", lambda started, stop: _Budget(self, started, stop))
+        m.setattr(rolling_sweep, "utc_now", lambda: self.now)
+        m.setattr(rolling_sweep, "get_client", lambda: None)
+        m.setattr(rolling_sweep.machines, "fleet_at", self._fleet_at)
+        m.setattr(store, "removed_sources", self._removed_sources)
+        m.setattr(store, "read_states_across", self._read_states_across)
+        m.setattr(store, "read_states", self._read_states)
+        m.setattr(store, "write_state", self._write_state)
+        m.setattr(store, "latest_source", self._latest_source)
+        m.setattr(store, "source_revisions", self._source_revisions)
+        m.setattr(store, "written_by_others", self._written_by_others)
+        m.setattr(documents, "heads_owed_at", self._heads_owed_at)
+        m.setattr(mirrors, "homed_all", self._homed_all)
+        m.setattr(rolling_store, "stale_addresses", self._stale_addresses)
+        m.setattr(legal_holds, "held_set", self._held_set)
+        m.setattr(document_removals, "deferred_uris", self._deferred_uris)
+        m.setattr(document_removals, "privacy_remove", self._privacy_remove)
+        m.setattr(document_removals, "removed_records_of", self._removed_records_of)
+        m.setattr(document_state, "head_facts", self._head_facts)
+        m.setattr(document_purge, "purge_documents", self._purge_documents)
+        m.setattr(decision_sources, "edges_of_source", self._edges_of_source)
+        m.setattr(decision_sources, "edges_of_documents", self._edges_of_documents)
+        m.setattr(decision_sources, "set_edge_state", self._set_edge_state)
+        m.setattr(source_ops, "sources_lease", self._lease)
+        m.setattr(leases, "cluster_lease", self._turn_lease)
+        m.setattr(metrics_gauges, "set_rolling_overdue", self.gauge.append)
+        m.setattr(metrics, "record_rolling", lambda **kw: self.recorded.append(kw))
+
+    # ---- the world's contents
+
+    def state(self, src: KnowledgeSource) -> dict[str, Any]:
+        return self.states.setdefault(("acme", "docs", src.name), {})
+
+    def rolling_since(self, src: KnowledgeSource, since: datetime = STARTED) -> None:
+        self.state(src)[rolling.SINCE_KEY] = since.isoformat()
+
+    def copy(
+        self,
+        uri: str,
+        age: timedelta | None,
+        *,
+        chunk_age: timedelta | None = None,
+        revision: int = 1,
+        tag: str = TAG,
+    ) -> None:
+        """A live copy derived `age` ago (None: a legacy copy, which names no derivation),
+        its chunks written then (or `chunk_age` ago)."""
+        self.tag_of[uri] = tag
+        self.copies[uri] = {
+            "source_uri": uri,
+            "file_id": f"f-{uri.rsplit('/', 1)[-1]}",
+            "source_revision": "r1",
+            "derived_at": (self.now - age).isoformat() if age is not None else "",
+        }
+        self.chunks[uri].append(self.now - (chunk_age or age or timedelta(days=40)))
+        self.heads[uri] = HeadFacts(1, False, None, "-", "d1", revision, {}, (tag,))
+
+    def retired(self, uri: str, chunk_age: timedelta, *, deleted: bool = True) -> None:
+        """A copy no longer live: its head deleted (or another writer's live one)."""
+        self.tag_of[uri] = TAG
+        self.chunks[uri].append(self.now - chunk_age)
+        self.heads[uri] = HeadFacts(2, deleted, None, "-", "d1", 1, {}, (TAG,))
+
+    def removed_uris(self) -> list[str]:
+        return [u for uris, *_ in self.calls["remove"] for u in uris]
+
+    async def sweep(self, *, stop_in: float = 100.0) -> rolling_sweep.Tally:
+        ctx = pass_context.begin(rolling_sweep.WORKER)
+        try:
+            return await rolling_sweep.run_once(
+                stop_at=time.monotonic() + stop_in, reads=_Reads(self.sources)
+            )
+        finally:
+            self.failures += ctx.failures
+            pass_context.clear()
+
+    # ---- the fakes
+
+    async def _fleet_at(self, ch: Any, migration: int) -> bool:
+        return self.fleet
+
+    async def _removed_sources(self, kinds: Sequence[str]) -> list[KnowledgeSource]:
+        self.calls["removed_sources"].append(list(kinds))
+        return [s for s in self.sources if not s.active]
+
+    async def _read_states_across(self, keys: Any) -> dict[Any, dict[str, str]]:
+        self.calls["states"].append(dict(keys))
+        return {k: {"detail": json.dumps(self.states[k])} for k in keys if k in self.states}
+
+    async def _read_states(
+        self, org: str, ns: str, sources: Any, *, maps: bool = False
+    ) -> dict[str, dict[str, str]]:
+        assert maps
+        found = {k: self.states[(org, ns, k)] for k in sources if (org, ns, k) in self.states}
+        return {k: {"state_value": "", "detail": json.dumps(v)} for k, v in found.items()}
+
+    async def _write_state(
+        self, org: str, ns: str, key: str, *, source_id: str, state_value: str, detail: Any
+    ) -> None:
+        self.calls["write"].append(key)
+        self.states[(org, ns, key)] = json.loads(json.dumps(detail))
+
+    async def _latest_source(self, org: str, ns: str, name: str) -> KnowledgeSource | None:
+        return next((s for s in self.sources if s.name == name), None)
+
+    async def _source_revisions(
+        self, org: str, ns: str, tag: str, *, searchable_only: bool
+    ) -> list[dict[str, str]]:
+        assert not searchable_only
+        self.calls["revisions"].append(tag)
+        return [
+            dict(c)
+            for u, c in sorted(self.copies.items())
+            if self.tag_of[u] == tag and not self.heads[u].deleted
+        ]
+
+    async def _written_by_others(self, org: str, ns: str, tag: str, uris: Any) -> set[str]:
+        return self.others & set(uris)
+
+    async def _heads_owed_at(self, org: str, ns: str, uris: Any) -> set[str]:
+        return self.owed & set(uris)
+
+    async def _homed_all(self, org: str, sources: Any) -> tuple[KnowledgeSource, ...]:
+        return tuple(sources)
+
+    async def _stale_addresses(
+        self, org: str, ns: str, tag: str, *, stale_before: datetime, after: str, limit: int
+    ) -> list[str]:
+        self.calls["stale"].append((stale_before, after, limit))
+        stale = sorted(
+            u
+            for u, ats in self.chunks.items()
+            if self.tag_of[u] == tag and u > after and any(a < stale_before for a in ats)
+        )
+        return stale[:limit]
+
+    async def _held_set(self, org: str, ns: str) -> HeldSet:
+        if self.holds_unreadable:
+            raise HoldsUnreadable("down")
+        return self.held_in.get(ns, self.held)
+
+    async def _deferred_uris(self, org: str, ns: str, *, source_name: str) -> set[str]:
+        return set(self.deferred)
+
+    async def _privacy_remove(
+        self, org: str, ns: str, uris: Sequence[str], **kw: Any
+    ) -> RemoveResult:
+        assert len(uris) <= rolling_sweep.EXPIRE_SLICE
+        self.calls["remove"].append((list(uris), kw["cause"], kw["decided"].mechanism))
+        out = RemoveResult()
+        for u in uris:
+            if kw["held"].covers(kw["source"].name, u):
+                out.deferred.append(u)
+                self.deferred.add(u)
+                continue
+            out.removed.append(u)
+            self.heads[u] = self.heads[u]._replace(deleted=True)
+            self.records[u] = [_record(u, kw["cause"])]
+        return out
+
+    async def _removed_records_of(self, org: str, ns: str, uris: Any) -> dict[str, Any]:
+        return {u: self.records[u] for u in uris if u in self.records}
+
+    async def _head_facts(self, org: str, ns: str, keys: Any) -> dict[str, HeadFacts]:
+        return {k: self.heads[k] for k in keys if k in self.heads}
+
+    async def _purge_documents(self, org: str, ns: str, uris: Any, **kw: Any) -> Any:
+        assert kw["vectors"] == "window"
+        self.calls["purge"].append(dict(kw["below_revision"]))
+        for u in uris:  # the versions below the head go: its own chunks are the newest
+            self.chunks[u] = [max(self.chunks[u])]
+        return SimpleNamespace(done=list(uris))
+
+    async def _edges_of_source(
+        self, org: str, ns: str, name: str, *, after: Any, limit: int
+    ) -> list[LineageEdge]:
+        self.calls["edges_of_source"].append(after)
+        mine = sorted(self.edges, key=lambda e: (e.key[4], e.source_uri))
+        return [e for e in mine if e.source_name == name and (e.key[4], e.source_uri) > after][
+            :limit
+        ]
+
+    async def _edges_of_documents(
+        self, org: str, dns: str, uris: Any, *, namespace: str
+    ) -> list[LineageEdge]:
+        self.calls["edges_of_documents"].append(list(uris))
+        return [e for e in self.edges if e.source_uri in uris]
+
+    async def _set_edge_state(self, edges: Any, **kw: Any) -> int:
+        self.calls["set_edge_state"].append(([e.key[4] for e in edges], kw))
+        stamped = {(e.key, e.source_uri) for e in edges[self.short :]}
+        self.edges = [
+            replace(e, cause=kw["cause"]) if (e.key, e.source_uri) in stamped else e
+            for e in self.edges
+        ]
+        return len(edges) - self.short
+
+    @contextlib.asynccontextmanager
+    async def _lease(self, org: str, ns: str, **kw: Any) -> AsyncIterator[None]:
+        yield
+
+    @contextlib.asynccontextmanager
+    async def _turn_lease(self, name: str, *, ttl_s: float) -> AsyncIterator[None]:
+        if any(name.endswith(b) for b in self.busy):
+            raise leases.LeaseBusy(name)
+        yield
+
+
+def _record(uri: str, cause: str, kind: str = "privacy") -> Removal:
+    return Removal(
+        removal_id=f"r-{uri}",
+        kind=kind,
+        cause=cause,
+        state="removed",
+        source_name="drive",
+        item_type="",
+        item_time=None,
+        hold_ids=(),
+        pass_id="p",
+        source_uri=uri,
+    )
+
+
+def _edge(key: str, uri: str = "https://example.com/a", **over: Any) -> LineageEdge:
+    base: dict[str, Any] = dict(
+        org="acme",
+        key=("docs", "loom-decisions", "-", "-", key),
+        doc_namespace="docs",
+        source_uri=uri,
+        memory_id="00000000-0000-0000-0000-0000000000a1",
+        section="",
+        doc_revision=1,
+        origin="document",
+        item_type="other_document",
+        item_time=None,
+        quotes=(),
+        outcome_quote_sha256="",
+        check_flags=(),
+        state="live",
+        cause="",
+        kept_by="",
+        pass_id="",
+        source_name="drive",
+        judged_version=5,
+        version=7,
+    )
+    base.update(over)
+    return LineageEdge(**base)
+
+
+@pytest.fixture
+def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
+    w = World(monkeypatch, _src())
+    yield w
+    assert w.failures == []  # every sweep ran to its end
+
+
+def _drive(world: World) -> KnowledgeSource:
+    return world.sources[0]
+
+
+# ---- expiry
+
+
+async def test_a_copy_not_derived_again_is_removed_at_its_expire_age(world: World) -> None:
+    src = _drive(world)
+    world.rolling_since(src)
+    world.copy("https://example.com/old", EXPIRE)
+    world.copy("https://example.com/young", EXPIRE - timedelta(hours=1))
+    tally = await world.sweep()
+    # The time bound's mechanism, with the cause the turn taught: never `copy_expired`.
+    assert world.calls["remove"] == [(["https://example.com/old"], "rolling_expired", "retention")]
+    assert (tally.sources, tally.purged_unrederived) == (1, 1)
+    state = world.state(src)
+    assert state[rolling.PURGED_KEY] == 1
+    assert state[rolling.MAX_AGE_KEY] == int((EXPIRE - timedelta(hours=1)).total_seconds())
+    assert state[rolling.EXPIRY_SWEPT_KEY] == NOW.isoformat()
+    # A copy that derives again records no removed revision: its next turn fetches it.
+    assert state[rolling.EXPIRED_KEY] == {}
+
+
+async def test_a_strict_copy_is_removed_and_its_revision_recorded(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    world = World(monkeypatch, _src(rolling_rederive=False))
+    src = _drive(world)
+    world.rolling_since(src)
+    world.copy("https://example.com/plan", EXPIRE)
+    await world.sweep()
+    assert world.removed_uris() == ["https://example.com/plan"]
+    assert world.state(src)[rolling.EXPIRED_KEY] == {"f-plan": "r1"}
+    assert world.failures == []
+
+
+async def test_a_retired_copy_is_removed_once_and_another_writers_head_is_left(
+    world: World,
+) -> None:
+    src = _drive(world)
+    world.rolling_since(src)
+    world.retired("https://example.com/retired", PAST)
+    world.retired("https://example.com/taken", PAST, deleted=False)
+    # Removed for privacy already (another source's removal, an earlier sweep): its purge
+    # is under way, so no second record.
+    world.retired("https://example.com/purging", PAST)
+    world.records["https://example.com/purging"] = [_record("x", "source_removed")]
+    # A restorable retirement is no privacy removal.
+    world.retired("https://example.com/restorable", PAST)
+    world.records["https://example.com/restorable"] = [_record("x", "source_retired", "restorable")]
+    tally = await world.sweep()
+    assert world.removed_uris() == ["https://example.com/restorable", "https://example.com/retired"]
+    assert tally.expired_retired == 2 and tally.purged_unrederived == 0
+    world.now += rolling_sweep.SWEEP_EVERY
+    world.calls.clear()
+    await world.sweep()
+    assert world.calls["remove"] == []  # their newest records are the sweep's own
+
+
+async def test_a_retired_legacy_copy_waits_for_the_clocks_end(world: World) -> None:
+    src = _drive(world)
+    world.rolling_since(src, NOW - EXPIRE + timedelta(hours=1))
+    world.retired("https://example.com/retired", timedelta(days=60))
+    await world.sweep()
+    assert world.calls["remove"] == []
+    world.now += timedelta(hours=1)
+    await world.sweep()
+    assert world.removed_uris() == ["https://example.com/retired"]
+
+
+async def test_a_version_below_a_fresh_copy_is_purged_below_its_head(world: World) -> None:
+    src = _drive(world)
+    world.rolling_since(src)
+    uri = "https://example.com/plan"
+    world.copy(uri, timedelta(days=2), revision=3)
+    world.chunks[uri].append(NOW - PAST)  # the version it replaced
+    tally = await world.sweep()
+    assert world.calls["purge"] == [{uri: 3}]
+    assert tally.versions_purged == 1 and world.calls["remove"] == []
+    # Another writer's text below the head keeps its versions.
+    world.chunks[uri].append(NOW - PAST)
+    world.others = {uri}
+    world.now += rolling_sweep.SWEEP_EVERY
+    world.calls.clear()
+    await world.sweep()
+    assert world.calls["purge"] == []
+
+
+async def test_a_version_below_an_unpublished_or_held_head_stays(world: World) -> None:
+    src = _drive(world)
+    world.rolling_since(src)
+    owed, kept = "https://example.com/owed", "https://example.com/kept"
+    for uri in (owed, kept):
+        world.copy(uri, timedelta(days=2), revision=2)
+        world.chunks[uri].append(NOW - PAST)
+    world.owed = {owed}  # ClickHouse still serves the version below the new head
+    world.held = HeldSet({}, {kept: (3,)})
+    tally = await world.sweep()
+    assert world.calls["purge"] == [] and tally.versions_purged == 0 and tally.deferred == 1
+    # Once the head is published, the next sweep finds the version again.
+    world.owed = set()
+    world.now += rolling_sweep.SWEEP_EVERY
+    tally = await world.sweep()
+    assert world.calls["purge"] == [{owed: 2}] and tally.versions_purged == 1
+
+
+async def test_legacy_copies_are_never_version_candidates(world: World) -> None:
+    src = _drive(world)
+    world.rolling_since(src, NOW - timedelta(days=10))
+    for n in range(1000):
+        world.copy(f"https://example.com/{n:04d}", None, chunk_age=timedelta(days=40))
+    tally = await world.sweep()
+    assert world.calls["purge"] == [] and world.calls["remove"] == []
+    assert tally.sources == 1
+    # Only once the clock reaches its end do they go, all at once.
+    world.now = NOW - timedelta(days=10) + EXPIRE
+    await world.sweep()
+    assert len(world.removed_uris()) == 1000
+    assert {len(uris) for uris, *_ in world.calls["remove"]} == {rolling_sweep.EXPIRE_SLICE}
+
+
+@pytest.mark.parametrize(("stale", "statements"), [(3, 1), (25_000, 3)])
+async def test_the_stale_read_is_one_statement_a_page(
+    world: World, stale: int, statements: int
+) -> None:
+    src = _drive(world)
+    world.rolling_since(src)
+    for n in range(25_000):
+        uri = f"https://example.com/{n:05d}"
+        world.copy(uri, timedelta(days=1), revision=2)
+        if n < stale:
+            world.chunks[uri].append(NOW - PAST)
+    await world.sweep()
+    calls = world.calls["stale"]
+    assert len(calls) == statements
+    assert {before for before, *_ in calls} == {NOW - EXPIRE}
+    assert [after for _, after, _ in calls][1:] == [
+        f"https://example.com/{n:05d}" for n in (9_999, 19_999)
+    ][: statements - 1]
+
+
+# ---- the clock's end over a whole window
+
+
+async def test_legacy_copies_derived_again_in_time_are_kept_over_the_window(world: World) -> None:
+    """1,000 legacy copies, each derived again at its due time by the turns: nothing goes
+    while the upstream answers, the one copy it never serves goes at the clock's end, and
+    no copy waits past its re-derive age and grace once the clock is settled."""
+    src = _drive(world)
+    t0 = NOW
+    world.rolling_since(src, t0)
+    uris = [f"https://example.com/{n:04d}" for n in range(1000)]
+    for u in uris:
+        world.copy(u, None, chunk_age=timedelta(days=60))
+    clock = rolling.Clock(rolling.Rolling(28, True), t0, timedelta(hours=48), t0)
+    unreadable = uris[0]
+    for hour in range(0, 27 * 24 + 1, 6):
+        world.now = t0 + timedelta(hours=hour)
+        now_clock = replace(clock, now=world.now)
+        for u in uris[1:]:  # a turn derives each due copy again, as `rederive_due` says
+            c = world.copies[u]
+            derived = datetime.fromisoformat(c["derived_at"]) if c["derived_at"] else None
+            if not world.heads[u].deleted and now_clock.due(derived, u) == "rederive":
+                world.copy(u, timedelta(0))
+        await world.sweep()
+        removed = world.removed_uris()
+        if world.now < t0 + EXPIRE:
+            assert removed == [], hour
+        else:
+            assert removed == [unreadable]
+            max_age = world.state(src)[rolling.MAX_AGE_KEY]
+            assert max_age <= (clock.rederive_age + rolling.ALERT_GRACE).total_seconds()
+
+
+# ---- overdue
+
+
+async def test_an_overdue_source_is_counted_and_logged_without_an_address(
+    world: World, caplog: pytest.LogCaptureFixture
+) -> None:
+    src = _drive(world)
+    world.rolling_since(src)
+    clock = rolling.Clock(rolling.Rolling(28, True), STARTED, timedelta(hours=48), NOW)
+    age = clock.rederive_age + rolling.ALERT_GRACE
+    world.copy("https://example.com/late", age)
+    with caplog.at_level(logging.WARNING, logger=rolling_sweep.__name__):
+        tally = await world.sweep()
+    assert tally.overdue == 1 and world.gauge == [1]
+    lines = [r.getMessage() for r in caplog.records if "overdue" in r.getMessage()]
+    assert lines == [
+        f"rolling copies of docs/drive overdue: oldest derived {int(age.total_seconds())} s"
+    ]
+    # Skipped until its next sweep, it still counts by the age it recorded.
+    world.now += timedelta(minutes=15)
+    assert (await world.sweep()).overdue == 1 and world.gauge == [1, 1]
+
+
+async def test_a_source_left_unswept_keeps_its_overdue_count(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when an overdue source drops out of the gauge because a sweep of it read no
+    holds or failed: its last sweep's age stands until a sweep reads its copies again."""
+    world = World(monkeypatch, _src())
+    src = _drive(world)
+    world.rolling_since(src)
+    clock = rolling.Clock(rolling.Rolling(28, True), STARTED, timedelta(hours=48), NOW)
+    world.copy("https://example.com/late", clock.rederive_age + rolling.ALERT_GRACE)
+    assert (await world.sweep()).overdue == 1
+    world.now += rolling_sweep.SWEEP_EVERY
+    world.holds_unreadable = True
+    tally = await world.sweep()
+    assert (tally.sources, tally.overdue) == (0, 1) and world.gauge == [1, 1]
+    world.holds_unreadable = False
+
+    async def failing(*_a: Any, **_k: Any) -> list[dict[str, str]]:
+        raise RuntimeError("copies unread")
+
+    monkeypatch.setattr(store, "source_revisions", failing)
+    tally = await world.sweep()
+    assert (tally.sources, tally.overdue) == (0, 1) and world.gauge == [1, 1, 1]
+    assert [f[0] for f in world.failures] == ["rolling sweep"]
+
+
+async def test_a_young_copy_and_a_removed_source_count_no_overdue(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    gone = _src("gone", active=False, updated_at=NOW - timedelta(days=1))
+    world = World(monkeypatch, _src(), gone)
+    world.rolling_since(world.sources[0])
+    world.rolling_since(gone)
+    world.copy("https://example.com/a", timedelta(days=26, hours=1))
+    # A removed source's copies are never derived again: their age says nothing.
+    world.copy("https://example.com/b", timedelta(days=26, hours=23), tag="source:gone")
+    tally = await world.sweep()
+    assert (tally.sources, tally.removed_sources, tally.overdue) == (1, 1, 0)
+    assert world.gauge == [0] and world.failures == []
+
+
+# ---- decisions mined before the window
+
+
+async def test_the_decisions_are_stamped_once_after_the_backfill_wait(world: World) -> None:
+    src = _drive(world)
+    world.rolling_since(src, NOW)
+    world.edges = [
+        _edge("decision:served"),
+        _edge("decision:pinned", kept_by="pinned"),
+        _edge("decision:gone", state="retired"),
+        _edge("decision:kept", state="kept"),  # kept for a person: not markable
+        _edge("decision:removed", cause="source_removed"),  # a privacy cause stands
+    ]
+    await world.sweep()
+    assert world.calls["edges_of_source"] == []  # before the wait nothing is read
+    world.now = NOW + FORCED_SWEEP_EVERY
+    tally = await world.sweep()
+    assert world.calls["edges_of_source"] == [("", "")]
+    stamped = {k for keys, _ in world.calls["set_edge_state"] for k in keys}
+    assert stamped == {"decision:served", "decision:pinned", "decision:gone"}
+    for _, kw in world.calls["set_edge_state"]:
+        assert kw["cause"] == "rolling_expired" and "judged_version" not in kw
+    # State and kept_by are the edges' own: the cascade then decides each by its rules.
+    assert {(kw["state"], kw["kept_by"]) for _, kw in world.calls["set_edge_state"]} == {
+        ("live", ""),
+        ("live", "pinned"),
+        ("retired", ""),
+    }
+    assert tally.decisions_marked == 3
+    assert world.state(src)[rolling.DECISIONS_DONE_KEY] is True
+    # The cascade keeps the pinned row and turns its edge live with no cause: never
+    # stamped again.
+    world.edges = [replace(e, cause="") for e in world.edges]
+    world.calls.clear()
+    for _ in range(100):
+        world.now += rolling_sweep.SWEEP_EVERY
+        await world.sweep()
+    assert world.calls["edges_of_source"] == [] and world.calls["set_edge_state"] == []
+
+
+async def test_a_connected_sources_decisions_are_stamped_too(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the step skips a source the sync worker never mined, such as a connected
+    one: a decision mined from its copy in its own namespace by another caller before the
+    window would outlive it."""
+    world = World(monkeypatch, replace(_src(), credential_mode="connected"))
+    src = _drive(world)
+    world.rolling_since(src, NOW - FORCED_SWEEP_EVERY)
+    world.edges = [_edge("decision:a")]
+    tally = await world.sweep()
+    assert world.calls["edges_of_source"] == [("", "")] and tally.decisions_marked == 1
+    assert world.state(src)[rolling.DECISIONS_DONE_KEY] is True
+    assert world.failures == []
+
+
+async def test_a_mirrored_sources_step_stamps_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when the step stamps the edges citing a mirrored source's name in its
+    namespace under the mirror's holds: no extractor mines a mirrored source, so they are
+    another source's, and a document hold in the namespace would not keep them."""
+    src = replace(_src(), access=MIRRORED_ACCESS, mirror="docs-mirror")
+    world = World(monkeypatch, src)
+    key = ("acme", "docs-mirror", src.source_id)  # a mirrored source's state is its mirror's
+    world.states[key] = {rolling.SINCE_KEY: (NOW - FORCED_SWEEP_EVERY).isoformat()}
+    held_uri = "https://example.com/held"
+    world.edges = [_edge("decision:a", held_uri)]
+    world.held_in = {"docs": HeldSet({}, {held_uri: (1,)})}
+    tally = await world.sweep()
+    assert tally.sources == 1 and tally.decisions_marked == 0
+    assert world.calls["edges_of_source"] == [] and world.calls["set_edge_state"] == []
+    assert world.states[key][rolling.DECISIONS_DONE_KEY] is True
+    assert world.failures == []
+
+
+async def test_a_cut_stamping_resumes_past_its_last_page(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a sweep resumes a stamping the deadline cut from the first edge: a
+    decision the cascade kept and released since (its edge live with no cause) would be
+    stamped a second time in the window, and every earlier page read again."""
+    monkeypatch.setattr(decision_lineage, "MARK_PAGE", 2)
+    src = _drive(world)
+    world.rolling_since(src, NOW - FORCED_SWEEP_EVERY)
+    held_uri = "https://example.com/held"
+    world.edges = [
+        _edge("decision:0", kept_by="pinned"),
+        _edge("decision:1", held_uri),
+        _edge("decision:2"),
+    ]
+    world.held = HeldSet({}, {held_uri: (1,)})
+    world.cut_after = ("set_edge_state", 1)
+    tally = await world.sweep()
+    assert tally.behind and tally.decisions_marked == 1
+    state = world.state(src)
+    assert state[rolling.DECISIONS_AFTER_KEY] == ["decision:1", held_uri]
+    assert state[rolling.DECISIONS_HELD_KEY] == [held_uri]
+    # The cascade keeps the pinned decision and turns its edge live with no cause.
+    world.edges = [replace(e, cause="") for e in world.edges]
+    world.cut_after = None
+    world.calls.clear()
+    tally = await world.sweep()
+    assert world.calls["edges_of_source"] == [("decision:1", held_uri)]
+    assert [keys for keys, _ in world.calls["set_edge_state"]] == [["decision:2"]]
+    state = world.state(src)
+    assert state[rolling.DECISIONS_AFTER_KEY] == []
+    # The address a hold left on the first page is still kept for the release.
+    assert state[rolling.DECISIONS_HELD_KEY] == [held_uri] and tally.decisions_held == 1
+    assert state[rolling.DECISIONS_DONE_KEY] is False
+
+
+async def test_a_short_stamp_leaves_the_step_for_the_next_sweep(world: World) -> None:
+    src = _drive(world)
+    world.rolling_since(src, NOW - FORCED_SWEEP_EVERY)
+    world.edges = [_edge("decision:a")]
+    world.short = 1
+    await world.sweep()
+    assert rolling.DECISIONS_DONE_KEY not in world.state(src)
+    # The page written short is read again.
+    assert world.state(src)[rolling.DECISIONS_AFTER_KEY] == ["", ""]
+    world.short = 0
+    world.now += rolling_sweep.SWEEP_EVERY
+    await world.sweep()
+    assert world.calls["edges_of_source"] == [("", ""), ("", "")]
+    assert world.state(src)[rolling.DECISIONS_DONE_KEY] is True
+
+
+async def test_holds_defer_the_decision_step(world: World) -> None:
+    src = _drive(world)
+    world.rolling_since(src, NOW - FORCED_SWEEP_EVERY)
+    held_uri = "https://example.com/held"
+    world.edges = [_edge("decision:a"), _edge("decision:b", held_uri)]
+    world.held = HeldSet({"drive": (1,)}, {})
+    await world.sweep()
+    assert world.calls["edges_of_source"] == []  # a hold on the source reads nothing
+    world.held = HeldSet({}, {held_uri: (2,)})
+    world.now += rolling_sweep.SWEEP_EVERY
+    tally = await world.sweep()
+    assert [keys for keys, _ in world.calls["set_edge_state"]] == [["decision:a"]]
+    assert tally.decisions_held == 1
+    assert world.state(src)[rolling.DECISIONS_HELD_KEY] == [held_uri]
+    assert world.state(src)[rolling.DECISIONS_DONE_KEY] is False
+    # Released: the next sweep reads that address alone.
+    world.held = HeldSet({}, {})
+    world.now += rolling_sweep.SWEEP_EVERY
+    world.calls.clear()
+    await world.sweep()
+    assert world.calls["edges_of_source"] == []
+    assert world.calls["edges_of_documents"] == [[held_uri]]
+    assert [keys for keys, _ in world.calls["set_edge_state"]] == [["decision:b"]]
+    assert world.state(src)[rolling.DECISIONS_DONE_KEY] is True
+
+
+async def test_a_source_that_rolls_again_is_stamped_again(monkeypatch: pytest.MonkeyPatch) -> None:
+    attested = {"terms_attestation": {"at": "2026-11-01T00:00:00+00:00", "sha256": "0" * 64}}
+    world = World(monkeypatch, _src(**attested))
+    src = _drive(world)
+    world.rolling_since(src, NOW - FORCED_SWEEP_EVERY)
+    world.state(src)[rolling.DECISIONS_DONE_KEY] = True
+    await world.sweep()
+    # No longer rolling: every rolling key is cleared, and nothing else is done.
+    assert world.state(src)[rolling.SINCE_KEY] == ""
+    assert world.state(src)[rolling.DECISIONS_DONE_KEY] is False
+    assert world.calls["remove"] == world.calls["revisions"] == []
+    world.sources = [_src()]  # the attestation withdrawn: a new clock
+    world.edges = [_edge("decision:a")]
+    world.now += FORCED_SWEEP_EVERY
+    await world.sweep()
+    assert world.calls["edges_of_source"] == []  # the new clock's wait first
+    world.now += FORCED_SWEEP_EVERY
+    await world.sweep()
+    assert world.calls["edges_of_source"] == [("", "")]
+    assert world.failures == []
+
+
+# ---- removed sources
+
+
+async def test_a_removed_sources_copies_go_at_their_age_then_it_is_done(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    t0 = NOW
+    gone = _src(active=False, updated_at=t0)
+    world = World(monkeypatch, gone)
+    world.rolling_since(gone, t0 - timedelta(days=30))
+    for n in range(3):
+        world.copy(f"https://example.com/{n}", timedelta(days=2))
+    world.retired("https://example.com/retired", timedelta(days=10))
+    world.state(gone)[rolling.DECISIONS_DONE_KEY] = True
+    tally = await world.sweep()
+    assert tally.removed_sources == 1 and world.calls["remove"] == []
+    world.now = t0 + timedelta(days=17, minutes=1)
+    await world.sweep()
+    assert world.removed_uris() == ["https://example.com/retired"]
+    world.now = t0 + EXPIRE - timedelta(days=2)
+    await world.sweep()
+    assert sorted(world.removed_uris())[:3] == [f"https://example.com/{n}" for n in range(3)]
+    assert rolling.REMOVED_DONE_KEY not in world.state(gone)  # before the removal's age
+    world.now = t0 + EXPIRE
+    await world.sweep()
+    assert world.state(gone)[rolling.REMOVED_DONE_KEY] is True
+    # Done: later passes read its state alone.
+    world.calls.clear()
+    world.now += timedelta(days=1)
+    assert (await world.sweep()).removed_sources == 0
+    assert world.calls["revisions"] == [] and world.calls["write"] == []
+    assert world.failures == []
+
+
+async def test_a_removed_source_that_never_rolled_is_skipped(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    world = World(monkeypatch, _src(active=False, updated_at=NOW - timedelta(days=40)))
+    world.copy("https://example.com/a", timedelta(days=30))
+    tally = await world.sweep()
+    assert tally.removed_sources == 0 and world.calls["revisions"] == []
+    assert world.failures == []
+
+
+# ---- fail closed, holds and skips
+
+
+async def test_unread_holds_remove_nothing(world: World) -> None:
+    src = _drive(world)
+    world.rolling_since(src)
+    world.copy("https://example.com/a", EXPIRE)
+    world.holds_unreadable = True
+    await world.sweep()
+    assert world.calls["remove"] == [] and world.calls["write"] == []
+
+
+async def test_a_held_copy_is_deferred_once(world: World, caplog: pytest.LogCaptureFixture) -> None:
+    src = _drive(world)
+    world.rolling_since(src)
+    world.copy("https://example.com/a", EXPIRE)
+    world.held = HeldSet({}, {"https://example.com/a": (4,)})
+    with caplog.at_level(logging.WARNING, logger=rolling_sweep.__name__):
+        tally = await world.sweep()
+    assert tally.deferred == 1 and tally.purged_unrederived == 0
+    assert not world.heads["https://example.com/a"].deleted
+    assert any(
+        "kept past their window by a legal hold: 1" in r.getMessage() for r in caplog.records
+    )
+    # Its deferred record stands until the release: no second record an hour later.
+    world.now += rolling_sweep.SWEEP_EVERY
+    world.calls.clear()
+    await world.sweep()
+    assert world.calls["remove"] == []
+
+
+async def test_a_source_swept_within_the_interval_is_skipped(world: World) -> None:
+    src = _drive(world)
+    world.rolling_since(src)
+    world.state(src)[rolling.EXPIRY_SWEPT_KEY] = (NOW - timedelta(minutes=59)).isoformat()
+    world.copy("https://example.com/a", EXPIRE)
+    tally = await world.sweep()
+    assert tally.sources == 0 and world.calls["revisions"] == []
+
+
+async def test_below_the_gate_nothing_is_read(world: World) -> None:
+    world.fleet = False
+    world.rolling_since(_drive(world))
+    world.copy("https://example.com/a", EXPIRE)
+    assert await world.sweep() == rolling_sweep.Tally()
+    assert world.calls["removed_sources"] == [] and world.gauge == []
+
+
+async def test_a_source_a_turn_holds_waits_for_the_next_pass(world: World) -> None:
+    src = _drive(world)
+    world.rolling_since(src)
+    world.copy("https://example.com/a", EXPIRE)
+    world.busy = {"drive"}
+    tally = await world.sweep()
+    assert tally.sources == 0 and world.calls["remove"] == [] and world.gauge == [0]
+
+
+async def test_the_deadline_leaves_the_pass_behind_and_publishes_nothing(world: World) -> None:
+    src = _drive(world)
+    world.rolling_since(src)
+    world.copy("https://example.com/a", EXPIRE)
+    tally = await world.sweep(stop_in=-1.0)
+    assert tally.behind and tally.sources == 0 and world.gauge == []
+
+
+async def test_a_sweep_cut_between_removal_slices_is_finished_first_next_pass(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a sweep the deadline cuts between two removal calls records a sweep time,
+    loses the copies it removed, purges versions or stamps decisions past the deadline, or
+    is not taken first by the next pass."""
+    world = World(monkeypatch, _src("alpha"), _src(rolling_rederive=False))
+    alpha, src = world.sources
+    for s in (alpha, src):
+        world.rolling_since(s, NOW - FORCED_SWEEP_EVERY - EXPIRE)
+    world.state(alpha)[rolling.DECISIONS_DONE_KEY] = True
+    world.copy("https://example.com/alpha", timedelta(days=1), tag="source:alpha")
+    due = [f"https://example.com/{n:03d}" for n in range(rolling_sweep.EXPIRE_SLICE + 50)]
+    for uri in due:
+        world.copy(uri, EXPIRE)
+    fresh = "https://example.com/fresh"
+    world.copy(fresh, timedelta(days=2), revision=2)
+    world.chunks[fresh].append(NOW - PAST)  # a version below its head
+    world.edges = [_edge("decision:a")]
+    world.cut_after = ("remove", 1)
+    tally = await world.sweep()
+    assert tally.behind and tally.purged_unrederived == rolling_sweep.EXPIRE_SLICE
+    state = world.state(src)
+    assert rolling.EXPIRY_SWEPT_KEY not in state
+    assert state[rolling.PURGED_KEY] == rolling_sweep.EXPIRE_SLICE
+    # Every due revision is recorded, the removed ones among them: none is fetched again.
+    assert len(state[rolling.EXPIRED_KEY]) == len(due)
+    assert world.calls["purge"] == [] and world.calls["edges_of_source"] == []
+    assert world.gauge == []  # a pass behind publishes no count
+    world.cut_after = None
+    world.now += rolling_sweep.SWEEP_EVERY
+    world.calls.clear()
+    tally = await world.sweep()
+    assert world.calls["revisions"] == ["source:drive", "source:alpha"]  # the cut one first
+    assert not tally.behind and tally.purged_unrederived == 50
+    assert world.calls["purge"] == [{fresh: 2}] and world.calls["edges_of_source"] == [("", "")]
+    state = world.state(src)
+    assert state[rolling.PURGED_KEY] == len(due) and rolling.EXPIRY_SWEPT_KEY in state
+    assert world.failures == []
+
+
+@pytest.mark.parametrize("step", ["purge", "set_edge_state"])
+async def test_the_deadline_stops_the_version_purge_and_the_decision_pages(
+    world: World, monkeypatch: pytest.MonkeyPatch, step: str
+) -> None:
+    """Fails when the version purge or the decision step runs past the deadline: each stops
+    between two calls, and the sweep records no sweep time and no finished step."""
+    monkeypatch.setattr(decision_lineage, "MARK_PAGE", 2)
+    src = _drive(world)
+    world.rolling_since(src)
+    fresh = [f"https://example.com/{n:04d}" for n in range(document_purge.MAX_ADDRESSES + 1)]
+    for uri in fresh if step == "purge" else fresh[:1]:
+        world.copy(uri, timedelta(days=2), revision=2)
+        world.chunks[uri].append(NOW - PAST)
+    world.edges = [_edge(f"decision:{n}") for n in range(3)]
+    world.cut_after = (step, 1)
+    tally = await world.sweep()
+    assert tally.behind and len(world.calls[step]) == 1
+    state = world.state(src)
+    assert rolling.EXPIRY_SWEPT_KEY not in state and rolling.DECISIONS_DONE_KEY not in state
+    if step == "set_edge_state":  # one page stamped, the next left for the next sweep
+        assert world.calls["edges_of_source"] == [("", "")] and tally.decisions_marked == 2
+    world.cut_after = None
+    world.calls.clear()
+    await world.sweep()
+    assert world.state(src)[rolling.DECISIONS_DONE_KEY] is True
+
+
+async def test_a_failure_after_the_removals_still_records_them(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Fails when a step after the removals that raises loses a strict source's removed
+    revisions, so its next turn fetches a removed copy again, or the count of them in the
+    source's state, the pass's counts, the metric or the log."""
+    world = World(monkeypatch, _src(rolling_rederive=False))
+    src = _drive(world)
+    world.rolling_since(src)
+    world.copy("https://example.com/plan", EXPIRE)
+    fresh = "https://example.com/fresh"
+    world.copy(fresh, timedelta(days=2), revision=2)
+    world.chunks[fresh].append(NOW - PAST)
+
+    async def failing(*_a: Any, **_k: Any) -> Any:
+        raise RuntimeError("purge failed")
+
+    monkeypatch.setattr(document_purge, "purge_documents", failing)
+    with caplog.at_level(logging.INFO, logger=rolling_sweep.__name__):
+        tally = await world.sweep()
+    assert world.removed_uris() == ["https://example.com/plan"]
+    assert [f[0] for f in world.failures] == ["rolling sweep"]
+    assert (tally.sources, tally.purged_unrederived) == (1, 1)
+    assert world.recorded == [dict(purged_unrederived=1, expired_retired=0, versions_purged=0)]
+    assert any("1 removed unrederived" in r.getMessage() for r in caplog.records)
+    state = world.state(src)
+    assert state[rolling.EXPIRED_KEY] == {"f-plan": "r1"} and state[rolling.PURGED_KEY] == 1
+    assert rolling.EXPIRY_SWEPT_KEY not in state  # the next pass sweeps it again
+
+
+async def test_a_strict_sources_revisions_are_recorded_before_the_first_removal(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a strict source's due revisions are written only after its removals: a
+    process stopped between a removal and that write loses them, and the next turn fetches
+    the removed revision again."""
+    world = World(monkeypatch, _src(rolling_rederive=False))
+    src = _drive(world)
+    world.rolling_since(src)
+    world.copy("https://example.com/plan", EXPIRE)
+    remove = world._privacy_remove
+    seen: list[Any] = []
+
+    async def stopped(org: str, ns: str, uris: Sequence[str], **kw: Any) -> RemoveResult:
+        seen.append(world.state(src).get(rolling.EXPIRED_KEY))
+        return await remove(org, ns, uris, **kw)
+
+    monkeypatch.setattr(document_removals, "privacy_remove", stopped)
+    await world.sweep()
+    assert seen == [{"f-plan": "r1"}]
+    # With nothing newly due, the sweep writes its state once.
+    world.now += rolling_sweep.SWEEP_EVERY
+    world.calls.clear()
+    await world.sweep()
+    assert world.calls["write"] == ["drive"]

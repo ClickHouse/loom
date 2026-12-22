@@ -175,7 +175,9 @@ describe("The Library's property filters", () => {
     await userEvent.click(within(row).getByRole("button", { name: "Replaced by ADR 12" }));
     await settle();
     expect(screen.getByRole("dialog", { name: "ADR 12" })).toBeInTheDocument();
-    expect(api.getKnowledge).toHaveBeenLastCalledWith(expect.objectContaining({ namespace: "team" }), "adr/12.md", {});
+    expect(api.getKnowledge).toHaveBeenLastCalledWith(expect.objectContaining({ namespace: "team" }), "adr/12.md", {
+      replyChars: 100_000,
+    });
   });
 
   it("names the replacement in the preview, beside Replaces…", async () => {

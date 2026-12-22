@@ -318,6 +318,22 @@ async def withholding_cards(
     return [(str(r["namespace"]), str(r["card_key"]), str(r["source_id"])) for r in rows]
 
 
+async def card_authority(
+    org: str, namespace: str, card_key: str, source_id: str, *, ch: _CHClient | None = None
+) -> str | None:
+    """The stored grade of the card of `card_key` written for the source `source_id` in
+    `namespace`; None when there is no such card."""
+    rows = await _select(
+        ("authority",),
+        "org = {org:String} AND namespace = {ns:String} "
+        "AND (card_key, source_id) IN {keys:Array(Tuple(String, String))}",
+        {"org": org, "ns": namespace},
+        [(card_key, source_id)],
+        ch,
+    )
+    return str(rows[0]["authority"]) if rows else None
+
+
 async def card_next_version(
     org: str, namespace: str, card_key: str, source_id: str, *, ch: _CHClient | None = None
 ) -> int:
