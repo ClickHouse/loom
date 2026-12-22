@@ -177,9 +177,9 @@ Rules:
   the repository has a remote `code.repo.add` takes, remove the entry and add it by that
   remote: `code.repo.remove` erases the entry's namespace, and the add builds the index
   again. Where it has none, as a repository whose path holds a square bracket has none,
-  keep the entry, whose index stays readable while no clone or fetch starts for it (the
-  next rule), and ask the operator to list the repository over a path on the server:
-  such an entry takes a branch. User info that can
+  keep the entry, whose index stays readable and takes no further commit, since no clone
+  or fetch starts for it (the next rule), and ask the operator to list the repository
+  over a path on the server: such an entry takes a branch. User info that can
   be a credential has a sentence of its own: a user name under `https`, a password under
   `https` or `ssh`, an `@` in the authority of a `file` URL. Every other such remote is
   one `code.repo.add` refuses, for example a URL under `http://` or `git+ssh://`, one
@@ -189,12 +189,15 @@ Rules:
 - A clone, a fetch or an `ls-remote` of an entry starts for a network remote only when
   `code.repo.add` takes that remote. One more form starts a job, which an operator's
   entry can hold: an `https://` URL that `code.repo.add` refuses for its user info
-  alone. For an entry whose network remote is any other, no clone and no fetch starts,
-  and the entry shows the fixed reason
-  `repository job refused: the entry's remote is not a path on the server or a remote code.repo.add takes`
-  as the detail of its stage (`error`) where it is not indexed yet, and as the failure
-  of its `fetch` tier, kind `egress`. The reason holds no part of the
-  remote. A remote that is a path on the server or a `file` URL is read as before. The
+  alone, and that URL is shown with its user info to the viewers of the entry's
+  namespace. For an entry whose network remote is any other, no clone and no fetch
+  starts, and the entry shows the fixed reason
+  `repository job refused: the entry's remote is not a path on the server or a remote code.repo.add takes`.
+  An entry not indexed yet shows it as the detail of its stage (`error`). An entry
+  whose mirror the worker holds shows it as the failure of its `fetch` tier, kind
+  `egress`. An indexed entry on a worker without its mirror shows it in the worker log
+  and the mirror counts. The reason holds no part of the remote. A remote that is a
+  path on the server or a `file` URL is not asked this rule. The
   entry stays listed, and what it indexed stays readable. Where the repository has a
   remote `code.repo.add` takes, the entry's admin removes it and adds it by that remote:
   `code.repo.remove` erases the entry's namespace, and the add builds the index again.

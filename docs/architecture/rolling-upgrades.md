@@ -14177,32 +14177,40 @@ in ClickHouse as before.
      user info alone: a user name, or a user name and a token, that holds no `/`,
      `?`, `#`, `@`, square bracket, backslash, white space or non-printing character,
      written or percent-encoded. For any other network remote of an entry, a row of
-     the registry or an operator's, N starts no job and records the fixed reason
-     `repository job refused: the entry's remote is not a path on the server or a remote code.repo.add takes`
-     in the entry's stage or as the failure of its `fetch` tier (kind `egress`). A
-     path on the server and a `file:///<path>` URL are read as before, and so is an
-     entry another Loom instance indexes, for which neither build starts git. N-1,
-     the build before this rule, starts the job. The row, its key, its id and its
-     mirror are the same on both builds, and neither build rewrites or removes
-     anything. While workers of both builds run passes, a pass on N records the
-     refusal and a pass on N-1 that fetches clears it; a replica of N-1 shows a
+     the registry or an operator's, N starts no job and shows the fixed reason
+     `repository job refused: the entry's remote is not a path on the server or a remote code.repo.add takes`.
+     An entry whose mirror the worker holds records it as the failure of its `fetch`
+     tier (kind `egress`), and Health and `loom doctor` name the entry under
+     `code_tier_failing`. An entry not indexed yet shows it as its stage. An indexed
+     entry on a worker without its mirror shows it in the worker log and the mirror
+     counts. A path on the server and a `file:///<path>` URL are read as before, and
+     so is an entry another Loom instance indexes, for which neither build starts
+     git. N-1, the build before this rule, starts the job. The row, its key, its id
+     and its mirror are the same on both builds, and neither build rewrites or
+     removes anything. While workers of both builds run passes, a pass on N records
+     the refusal and a pass on N-1 that fetches clears it; a replica of N-1 shows a
      stage reason N wrote as `git clone failed`, and N's tier record under kind
      `egress` with its own fix for that kind. The refusal holds on every host once
      every worker, and every replica that clones or fetches for a read, runs N.
      Before the upgrade an operator rewrites an entry's `git_remote` that N starts
-     no job for as a path on the server or as a remote `code.repo.add` takes. Among
-     the forms N starts no job for are `host:path` with no login, a scheme other than
-     `https` and `ssh` (`git+ssh://` and `ssh+git://` included), a password under
-     `ssh://`, a query or a fragment, a dot segment in the path, a host outside
-     ASCII, `git@[address]:path`, a square bracket anywhere but around the address in
-     the host position, written or percent-encoded, and an SSH URL whose login holds
-     a percent-encoded `/` or `:`. An `https://` URL keeps its user name and
-     token, or the token goes in `github_token`. For an entry added with `code.repo.add` or
-     `code.repo.add_branch` whose remote N starts no job for: where the repository
-     has a remote `code.repo.add` takes, its admin removes the entry, which erases
-     its namespace, and adds it by that remote; where it has none, the operator
-     lists the repository over a path on the server. No fleet gate. After a rollback
-     N-1 starts the jobs again and clears the record at its next pass.
+     no job for as a path on the server or as a remote `code.repo.add` takes. N
+     starts no job for a network remote `code.repo.add` does not take, other than an
+     `https://` URL it refuses for its user info alone. Among them: `host:path` with
+     no login, a `login@host:path` whose login holds a character outside letters,
+     digits, `_`, `.` and `-`, a scheme other than `https` and `ssh` (`git+ssh://`
+     and `ssh+git://` included), a password under `ssh://`, a query or a fragment, a
+     URL with no repository path, a dot segment in the path, a port that is no
+     number, a host outside ASCII, `git@[address]:path`, a square bracket anywhere
+     but around the address in the host position, written or percent-encoded, and an
+     SSH URL whose login holds a percent-encoded `/` or `:`. The token goes in
+     `github_token`: an `https://` URL that keeps its user name and token is shown
+     with them to the viewers of the entry's namespace. For an entry added with
+     `code.repo.add` or `code.repo.add_branch` whose remote N starts no job for:
+     where the repository has a remote `code.repo.add` takes, its admin removes the
+     entry, which erases its namespace, and adds it by that remote; where it has
+     none, the operator lists the repository over a path on the server. No fleet
+     gate. After a rollback N-1 starts the jobs again and clears the record at its
+     next pass.
      `tests/unit/test_egress_senders.py`, `tests/unit/test_code_git_proxy.py` and
      `tests/unit/test_code_git_proxy_wire.py` check N's side; the mixed-version gate
      does not check this rule.
