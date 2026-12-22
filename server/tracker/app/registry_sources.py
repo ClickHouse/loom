@@ -207,9 +207,9 @@ def _sealed_password(src: DbSource, new: str | None, *, active: bool) -> str:
         return ""
     if new is not None:
         return encrypt_password(new)
-    if src.password and not src.password_enc:
-        # Built by hand, not read from a row: the row would store no password.
-        raise ValueError("a source that holds no sealed password is written with password=")
+    if src.password and decrypt_password(src.password_enc) != src.password:
+        # Built by hand, or changed since its row was read: the row would not store it.
+        raise ValueError("a source whose password is not its sealed one is written with password=")
     return resealed(_PASSWORD_PURPOSE, src.password_enc) or src.password_enc
 
 
@@ -238,8 +238,8 @@ async def insert_source(
 ) -> None:
     """Write a source (a new version row; the same (org, name) supersedes). `password` is
     a new one, sealed here; without it the row carries the sealed password `src` was read
-    with (`_sealed_password`), and a `src` that holds a password and no sealed one is
-    refused."""
+    with (`_sealed_password`), and a `src` whose password is not the one its sealed
+    password opens to is refused."""
     from server.core.ch import get_client
 
     client = ch or get_client()
