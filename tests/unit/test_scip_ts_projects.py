@@ -3174,8 +3174,8 @@ def test_a_package_is_linked_by_any_node_modules_entry_on_the_way_up(
     assert _MOD._linked(root, app, "@x/lib", lib, held) is True
     assert _MOD._linked(root, app, "@x/other", lib, held) is False
     assert _MOD._linked(root, root / "packages/web", "@x/lib", lib, held) is True
-    # each `node_modules/@x` on the way is listed once for the window: app's, web's, that
-    # of `packages`, which does not exist, and the root's
+    # each `node_modules/@x` on the way is listed once for the window: app's and the root's,
+    # and those of `packages/web` and `packages`, which do not exist
     assert len(listed) == len(set(listed)) == 4
     (app / "node_modules/@x/lib").unlink()
     _write(app, "node_modules/@x/lib/package.json", json.dumps({"name": "@x/lib"}))
@@ -4140,25 +4140,30 @@ def test_a_window_s_base_names_each_path_as_the_walk_through_its_links_does(
         assert at_base._names(path) == _MOD._reported_names(path, root, root), rel
 
 
+@pytest.mark.parametrize("bare_first", [False, True], ids=["bare-linked", "bare-unlinked"])
 def test_sources_moved_reads_each_config_by_its_own_suffixes_where_their_aliases_match(
-    tmp_path: Path,
+    tmp_path: Path, bare_first: bool
 ) -> None:
-    """`app` and `web` set no alias, and the rewrite writes each the alias `src/import.ts`
-    of `@x/lib`'s `import` export. Under `app`'s `[".native", ""]` the alias resolves;
-    under `web`'s `[".native"]` it finds no file, so `web` takes the `require` export
-    `./src/index.js` through the workspace's link, and adding `src/index.native.ts` moves
-    its import."""
+    """`app` and a second config set no alias, and the rewrite writes each the alias
+    `src/import.ts` of `@x/lib`'s `import` export. Under `app`'s `[".native", ""]` the
+    alias resolves; under the other's `[".native"]` it finds no file, so that config takes
+    the `require` export `./src/index.js` through a link, where one leads it there. `web`,
+    linked through the workspace's `node_modules`, moves its import when
+    `src/index.native.ts` is added. `aaa`, read before `app` and linked to nothing, moves
+    none, and `app`, linked from its own `node_modules`, takes its alias: the window moves
+    nothing, whichever config is read first."""
     app = {"tsconfig.json": {"compilerOptions": _NATIVE, "include": ["src"]}}
-    _suffixed_workspace(tmp_path, {"exports": _CONDITIONS}, app)
+    linked_in = "packages/app" if bare_first else "."
+    _suffixed_workspace(tmp_path, {"exports": _CONDITIONS}, app, linked_in)
+    other = "packages/aaa" if bare_first else "packages/web"
     native = {**_NATIVE, "moduleSuffixes": [".native"]}
-    _write(tmp_path, "packages/web/package.json", json.dumps({"name": "@x/web"}))
-    web = {"compilerOptions": native, "include": ["src"]}
-    _write(tmp_path, "packages/web/tsconfig.json", json.dumps(web))
+    _write(tmp_path, f"{other}/package.json", json.dumps({"name": f"@x/{other[9:]}"}))
+    _write(tmp_path, f"{other}/tsconfig.json", json.dumps({"compilerOptions": native}))
     base = _commit(tmp_path, "base")
     _write(tmp_path, "packages/lib/src/index.native.ts", "export const b = 2;\n")
     _commit(tmp_path, "head")
     added = ["packages/lib/src/index.native.ts"]
-    assert _MOD.sources_moved(tmp_path, base, added, [], [], paths=True) is True
+    assert _MOD.sources_moved(tmp_path, base, added, [], [], paths=True) is not bare_first
 
 
 @pytest.mark.parametrize("aliased", [False, True], ids=["unlinked-alias", "linked-alias"])

@@ -2419,8 +2419,9 @@ def _each_extension(paths: Iterable[Path], exts: Iterable[str]) -> list[Path]:
     (`_SUFFIXED_EXT`), and after its whole name: where no module suffix finds the file an
     alias names, the compiler tries its name with each extension it adds
     (`tryAddingExtensions`), `src/index.tsx` and `src/index.d.ts` for `src/index.ts`, and
-    for an importer that is not an ES module the whole name with each, `src/index.ts.ts`,
-    before a link."""
+    the whole name with each, `src/index.ts.ts`, before a link. It passes over the whole
+    name only for an ES module under `node16` or `nodenext`; naming it for every importer
+    rebuilds more, never less."""
     exts = tuple(exts)
     out: list[Path] = []
     for path in paths:
@@ -2654,7 +2655,9 @@ class _FilesAtBase:
         chain: list[str] = []
         at = directory
         while at not in self._walked:
-            if not at.startswith(self._top + "/"):  # no walk from the root reaches it
+            # `_names` asks only below the root, which `_walked` holds; a path outside it
+            # would otherwise climb to `/` and loop there
+            if not at.startswith(self._top + "/"):
                 self._walked[at] = (False, None)
                 break
             chain.append(at)
