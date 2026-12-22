@@ -2,19 +2,20 @@
 is baselined at the commit it was resolved at; a docstring edit, a comment edit and a
 method body edit move the baseline quietly, also after an exact rename; a method renamed
 in a referenced class, a parameter added, a message field retyped and a Go struct field
-renamed or embedded read Changed, with the members or the signatures before and after
-and the commit of the change; a definition renamed on a lane without a grammar reads
-Renamed, or Unresolved for a small one under an unrelated name, and a reformat there is
-quiet; a Markdown section reads Changed with its lines around the change, read again
-against its baseline at each change; a ref whose code comes back leaves
-the stale states with nothing left over; a file ref is never Changed; and rows printed
-under other rules are printed again without a flag (a checked text gone with a rewrite
-reads as the baseline, and a change the older rules read settles as these read it), or
-baselined at head when their baseline cannot be printed again (a flagged row keeps its flag,
-its next change judged against the text it was last checked at when that was its
-baseline's, whose fingerprint it takes under new rules, and read as a new change when
-that text has left the mirror too), while a change behind them is still found, also when
-the backlog outlasts a slice."""
+renamed or embedded read Changed, with the members or the signatures before and after and
+the commit of the change; a definition renamed on a lane without a grammar reads Renamed,
+or Unresolved for a small one under an unrelated name, and a reformat there is quiet; a
+Markdown section reads Changed with its lines around the change, read again against its
+baseline at each change (when that has left the mirror, the lists it holds stay, and one
+holding none lists its lines at head); a ref whose code comes back leaves the stale
+states with nothing left over; a file ref is never Changed; and rows printed under other
+rules are printed again without a flag (a checked text gone with a rewrite reads as the
+baseline, and a change the older rules read settles as these read it), or baselined at
+head when their baseline cannot be printed again (a flagged row keeps its flag, its next
+change judged against the text it was last checked at when that was its baseline's, whose
+fingerprint it takes under new rules, and read as a new change when that text has left
+the mirror too), while a change behind them is still found, also when the backlog
+outlasts a slice."""
 
 from __future__ import annotations
 
@@ -35,7 +36,7 @@ from server.identity.app.code_refs import ResolvedRef
 from server.identity.app.ontology_refs import pending_row
 from server.identity.app.ontology_refs_follow import OntologyRefs, settle_owed
 from server.identity.app.ontology_refs_pass import RefsResult
-from server.identity.domain.ontology_refs import MEMBER_CHARS
+from server.identity.domain.ontology_refs import MEMBER_CHARS, MEMBERS_MAX
 from server.identity.store import ontology_refs as store
 from server.identity.store.ontology_refs import RefRow, ref_row
 from tests.unit.ch_fake import RecordingCH
@@ -601,6 +602,25 @@ async def test_a_markdown_section_changed_again_lists_its_newest_change(
     )
 
 
+async def test_a_markdown_section_whose_baseline_left_the_mirror_lists_its_lines_at_head(
+    table: RefsTable, repo: _Repo
+) -> None:
+    """A current section whose baseline commit has left the mirror holds no lists to keep:
+    a change lists the section at head from its start, as a container lists its members
+    at head, and not two empty lists under a Changed state."""
+    c0 = repo.commit({"r.md": GUIDE})
+    row = await _baselined(table, c0, "r.md", "Guide", kind="section", def_kind="leaf")
+    _, path, name = anchor_follow.baseline_source(ref_row(row))
+    table.put(ref_row(row, baseline_commit="f" * 40, baseline_path=path, baseline_name=name))
+    c1 = repo.commit({"r.md": GUIDE.replace("The end.", "The last line.")})
+    changed, _ = await _followed(table, c0, c1)
+    assert (changed["shown_state"], changed["change_kind"]) == ("changed", "members")
+    head = ["Read this first.", "## Refunds", "Refunds are accepted for 30 days.", "## Holds"]
+    head += [_HOLD_HEAD, _HOLD_TAIL]
+    steps = [f"- step {i}" for i in range(MEMBERS_MAX - len(head))]
+    assert (changed["members_before"], changed["members_now"]) == ([], head + steps)
+
+
 async def test_a_graphql_reformat_is_quiet(table: RefsTable, repo: _Repo) -> None:
     c0 = repo.commit({"s.graphql": WISHLIST_GRAPHQL})
     await _baselined(table, c0, "s.graphql", "Wishlist", kind="struct", def_kind="container")
@@ -715,8 +735,17 @@ async def test_a_prints_version_bump_rehashes_without_a_flag(table: RefsTable, r
              ["## Refunds", "Refunds are accepted for 30 days.", "## Holds"],
              ["## Refunds", "Refunds are accepted for 14 days.", "## Holds"]),
         ),
+        # the same, read as a change of its members, which version 1 listed as a
+        # container's: its subsections' headings, equal before and now
+        (
+            "r.md", GUIDE, "Guide", ("30 days", "14 days"), "section", "leaf", "members",
+            ("changed", "changed", "members",
+             ["## Refunds", "Refunds are accepted for 30 days.", "## Holds"],
+             ["## Refunds", "Refunds are accepted for 14 days.", "## Holds"]),
+        ),
     ],
-    ids=["go-field-rename", "sql-rename", "graphql-reformat", "md-section-text"],
+    ids=["go-field-rename", "sql-rename", "graphql-reformat", "md-section-text",
+         "md-section-headings"],
 )  # fmt: skip
 async def test_a_change_version_1_of_the_prints_read_settles_as_this_build_reads_it(
     table: RefsTable,
@@ -731,10 +760,15 @@ async def test_a_change_version_1_of_the_prints_read_settles_as_this_build_reads
     read: str,
     settled: tuple[Any, ...],
 ) -> None:
-    """Version 1 of the prints read each edit as a material change of the kind `read`.
-    `settle_owed` prints such a row again and settles it as this build reads the edit,
-    flagging nothing."""
+    """Version 1 of the prints read each edit as a material change of the kind `read`,
+    and listed a section's members as a container's. `settle_owed` prints such a row
+    again and settles it as this build reads the edit, flagging nothing."""
     from server.settings import settings
+
+    async def container_lists(
+        self: OntologyRefs, r: RefRow, base: tuple[str, str, str], now: tuple[str, str, str]
+    ) -> tuple[list[str], list[str]]:
+        return r["members_before"] or await self._members(*base), await self._members(*now)
 
     monkeypatch.setattr(settings, "code_sql_statement_records", True)
     c0 = repo.commit({path: text})
@@ -744,6 +778,7 @@ async def test_a_change_version_1_of_the_prints_read_settles_as_this_build_reads
         # the row as version 1 wrote it
         v1.setattr(OntologyRefs, "_material", staticmethod(lambda r, a, b: True))
         v1.setattr(follow, "change_kind", lambda symbol_kind, a, b: read)
+        v1.setattr(OntologyRefs, "_member_lists", container_lists)
         row, _ = await _followed(table, c0, c1)
     assert (row["shown_state"], row["change_kind"]) == ("changed", read)
     table.put(ref_row(row, prints_version=1))

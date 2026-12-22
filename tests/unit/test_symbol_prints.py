@@ -6,13 +6,13 @@ changed moves it, and a child renamed or given another head moves the members pr
 A defect these fail on: a comment marker inside a string read as a comment, a rename read
 as a change of any print but the text's own, a space beside punctuation read as a change
 where the language's lexer ignores it, an operator before a sign included (or dropped
-inside a string, between two operators that can join, or in a language where it
-separates arguments or operators), a whitespace run that costs more than linear time to
-print, a string read past its
-line, a head read from an attribute or from a name or a bracket quoted in one, cut inside
-a wrapped parameter list or run into an expression body, a SQL function's head cut before
-its parameters, a child's body counted in its container's own print, a child of a child
-counted as the container's, or a comment that shifts the lines after it."""
+inside a string, between two operators that can join, or in a language where it separates
+arguments or operators), a whitespace run that costs more than linear time to print, a
+string read past its line, a head read from an attribute or from a name or a bracket
+quoted in one, cut inside a wrapped parameter list or run into an expression body, a SQL
+function's head cut before its parameters, a child's body counted in its container's own
+print, a child of a child counted as the container's, or a comment that shifts the lines
+after it."""
 
 from __future__ import annotations
 
@@ -110,7 +110,8 @@ _HEREDOC = (
 _COUNTER = "public class Counter {\n    public int Next() => i++ + j;\n}\n"
 # an operator before a sign, which no lexer here joins into one operator
 _LIMITS = 'syntax = "proto2";\n\nmessage Limits {\n  optional int32 floor = 1 [default = -1];\n}\n'
-_OPEN = "CREATE VIEW open_orders AS\nSELECT id FROM orders WHERE total > -1;\n"
+# `>` before a sign, which no lexer here joins with it, and `%`, which PostgreSQL does
+_OPEN = "CREATE VIEW open_orders AS\nSELECT id FROM orders WHERE total > -1 AND id % -2 = 0;\n"
 
 # path -> (the definition's qualified name, its file)
 _FILES = {
@@ -204,6 +205,7 @@ _EDITS = [
     ("N.cs", "i++ + j", "i++ +j", _TEXT),
     ("l.proto", "[default = -1]", "[default=-1]", _TEXT),
     ("db/o.sql", "total > -1", "total>-1", _TEXT),
+    ("db/o.sql", "id % -2", "id %-2", _OWN),  # `%-` is one operator
     # a comment marker inside a string is text
     ("s.prisma", "http://example.com", "http://example.org", _OWN),
     ("s.graphql", "use # cents", "use # pennies", _OWN),
@@ -327,9 +329,9 @@ def test_the_layout_pass_prints_what_its_backtracking_form_prints(path: str) -> 
 
 
 def test_a_long_whitespace_run_prints_in_linear_time() -> None:
-    """A run between two words is matched by no alternative of the layout pass, and one
-    free to start inside it read the rest of it again from each of its characters: about
-    a second for 8,000 spaces, hours for 200,000."""
+    """A run between two words is matched by no alternative of the layout pass; an
+    alternative free to start inside it would read the rest of the run again from each
+    of its characters, quadratic in its length."""
     src = "CREATE TABLE orders (\n  id" + " " * 200_000 + "INT,\n  total INT\n);\n"
     fa = file_at("db/w.sql", src.encode())
     (table,) = [d for d in fa.defs if d.kind == "table"]
@@ -443,7 +445,7 @@ _PINNED = {
     "a.scala": "cc7f9d1eb1d64b14",
     "l.proto": "bde0ad7af7ec9729",
     "db/ch.sql": "1b285e100c726f7d",
-    "db/o.sql": "8b6e3f7b95c15146",
+    "db/o.sql": "4af27b40cc251469",
     "db/schema.sql": "af26d32b4e09f4ea",
     "db/tax.sql": "6d03b8f7bf8c27c2",
     "db/v.sql": "6b03f9b78cc82672",

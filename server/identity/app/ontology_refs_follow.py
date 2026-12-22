@@ -279,14 +279,15 @@ class OntologyRefs:
         baseline's commit, path and name) and `now`: the direct members, the baseline's
         kept from the first such change until the baseline moves. A Markdown section's
         are its lines around their difference, which depends on both texts, so its
-        baseline is read again at each change; when it cannot be, the lists the row holds
-        stay, which show the change it was flagged at."""
+        baseline is read again at each change. When it cannot be, a row that lists the
+        change it was flagged at keeps it, and one that lists none lists the section at
+        head from its start, as a container lists its members at head."""
         if r["symbol_kind"] != "section":
             return r["members_before"] or await self._members(*base), await self._members(*now)
         before = await self._section_lines(*base)
-        if before is None:
+        if before is None and r["members_before"]:
             return r["members_before"], r["members_now"]
-        return around_change(before, await self._section_lines(*now) or [])
+        return around_change(before or [], await self._section_lines(*now) or [])
 
     @staticmethod
     def _material(r: RefRow, a: Prints, b: Prints) -> bool:
@@ -665,10 +666,11 @@ async def _rehashed(subject: OntologyRefs, r: RefRow, at: str) -> dict[str, Any]
     """A symbol row printed again under this build's rules: the baseline at its source,
     what it was last checked against at its checked commit. Its state follows the new
     prints (a change they find not material reads fresh or moved, a material one
-    changed); its checked commit and signatures are kept, and its members while it reads
-    changed, so the engine's retry compares it against every change since. None when the
-    baseline cannot be read: its commit left the mirror, or holds no such definition. A
-    checked text that cannot be read, the same way, reads as the baseline."""
+    changed); its checked commit and signatures are kept, and a container's members
+    while it reads changed, so the engine's retry compares it against every change
+    since. None when the baseline cannot be read: its commit left the mirror, or holds
+    no such definition. A checked text that cannot be read, the same way, reads as the
+    baseline."""
     _, bp, bn = anchor_follow.baseline_source(r)
     found = await subject._at(at, bp, bn)
     if found is None:
@@ -704,7 +706,11 @@ async def _rehashed(subject: OntologyRefs, r: RefRow, at: str) -> dict[str, Any]
             "change_kind": kind,
             "last_change_commit": r["last_change_commit"] or r["checked_commit"],
         }
-        if kind in ("members", "columns") and not r["members_before"]:
+        # a section's lists depend on both texts, so they are read again: the lists an
+        # older build wrote can be equal where the texts are not
+        if kind in ("members", "columns") and (
+            not r["members_before"] or r["symbol_kind"] == "section"
+        ):
             lists = await subject._member_lists(
                 r, (at, bp, base.qualified_name), (read_at, read_path, checked.qualified_name)
             )
