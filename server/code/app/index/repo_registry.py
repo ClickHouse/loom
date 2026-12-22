@@ -582,6 +582,20 @@ async def live_row(cfg: Any, ch: Any | None = None) -> dict[str, Any] | None:
     return None
 
 
+async def stored_token_opens(cfg: Any, ch: Any | None = None) -> bool:
+    """Whether the token `cfg`'s active registry row stores opens with this process's
+    secrets: True for a row that stores none and for an entry with no active row. A
+    decision statement: a branch is refused when its entry's token does not open."""
+    from server.code.store.index import CodeRepo
+    from server.core.ch import decision_reads, sequential_reads
+
+    with sequential_reads(), decision_reads():
+        row = await CodeRepo(ch).code_repo_row(cfg.org, cfg.namespace)
+    sealed = str(row.get("github_token_enc") or "") if row and row.get("active") else ""
+    # The refusal names the token: no warning line of the opener beside it.
+    return not sealed or bool(unseal(_TOKEN_PURPOSE, sealed, warn=False))
+
+
 async def upsert_access(
     cfg: Any,
     *,

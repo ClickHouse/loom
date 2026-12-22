@@ -1391,6 +1391,15 @@ async def handle_code_repo_add_branch(input: CodeRepoAddBranchInput) -> CodeRepo
             "`loom code backfill`",
             code="REPO_NOT_INDEXED",
         )
+    if not await reg.stored_token_opens(src):
+        # The branch's row is sealed from the entry's opened token: it would hold none.
+        raise ValidationError(
+            f"the access token stored for {quoted_name(input.namespace)} no longer opens "
+            "with this deployment's root secret, so its branch would be registered without "
+            "one; set LOOM_JWT_SECRET_PREVIOUS to the secret that sealed it and run "
+            "`loom secrets reseal`, or remove the repository and add it again with its token",
+            code="CREDENTIAL_REFUSED",
+        )
     from server.auth.directory import ClassificationUnavailable
     from server.core.ch import get_client
     from server.identity.app.namespace_classification import is_restricted

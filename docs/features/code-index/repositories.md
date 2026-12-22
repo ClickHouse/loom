@@ -136,6 +136,11 @@ Rules:
   with `REPO_EXISTS`; join an index instead. A branch of an operator-configured entry
   with no first index yet is refused with `REPO_NOT_INDEXED` until `loom code backfill`
   has run for it.
+- A branch is fetched with its entry's stored access token. When the deployment's root
+  secret no longer opens that token, `code.repo.add_branch` answers `CREDENTIAL_REFUSED`
+  before it asks the remote: the branch would be registered without a token. Set
+  `LOOM_JWT_SECRET_PREVIOUS` to the secret that sealed it and run `loom secrets reseal`,
+  or remove the repository and add it again with its token.
 - An operator entry's remote can be a path on the server: a mirror or a checkout on its
   disk. `code.repo.add_branch` on such an entry reads the repository at that path and
   registers the branch over the same path, as the entry writes it; a branch of that

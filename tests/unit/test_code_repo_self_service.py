@@ -986,6 +986,85 @@ async def test_code_repo_add_branch_inherits_the_repository(plane) -> None:
     assert ei.value.to_detail()["code"] == "NOT_A_REPO"
 
 
+def _serves_the_stored_row(plane: Any, monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """The fake answers the point read of a registry row with the row as stored, and the
+    remote records each ask: the list of repositories asked for."""
+    point_read = plane.ch.query_one
+
+    async def _row(sql: str, params: dict[str, Any] | None = None) -> dict[str, Any] | None:
+        if not sql.lstrip().startswith("SELECT * FROM loom.code_repos"):
+            return await point_read(sql, params)
+        stored = [
+            r
+            for t, rows in plane.ch.inserted
+            for r in rows
+            if t == "loom.code_repos" and r["namespace"] == (params or {})["ns"]
+        ]
+        return {"active": True, **stored[-1]} if stored else None
+
+    asked: list[str] = []
+
+    async def _remote(repo: str, branch: str, token: str, **_: Any) -> str:
+        asked.append(repo)
+        return "abc123def456" + "0" * 28
+
+    monkeypatch.setattr(plane.ch, "query_one", _row)
+    monkeypatch.setattr(reg, "remote_has_branch", _remote)
+    return asked
+
+
+@pytest.mark.asyncio
+async def test_a_branch_of_an_entry_whose_stored_token_no_longer_opens_is_refused(
+    plane, monkeypatch
+) -> None:
+    """Fails when a branch is registered from an entry whose sealed token the root secret
+    no longer opens (its row would hold no token), or the remote is asked first."""
+    from server.settings import settings
+
+    await admin.handle_code_repo_add(
+        CodeRepoAddInput(org=ORG, repo="acme/widgets", branch="main", access_token="ghp_one")
+    )
+    asked = _serves_the_stored_row(plane, monkeypatch)
+    monkeypatch.setattr(settings, "jwt_secret", "another-root-secret")
+    monkeypatch.setattr(settings, "jwt_secret_previous", "")
+
+    with pytest.raises(ValidationError) as ei:
+        await admin.handle_code_repo_add_branch(
+            CodeRepoAddBranchInput(org=ORG, namespace="code-widgets", branch="release/1.2")
+        )
+
+    assert ei.value.to_detail()["code"] == "CREDENTIAL_REFUSED"
+    assert "LOOM_JWT_SECRET_PREVIOUS" in ei.value.to_detail()["message"]
+    assert asked == []
+    rows = [r for t, rows in plane.ch.inserted if t == "loom.code_repos" for r in rows]
+    assert [r["namespace"] for r in rows] == ["code-widgets"]
+
+
+@pytest.mark.asyncio
+async def test_a_branch_of_an_entry_whose_token_the_previous_secret_opens_is_sealed_under_the_root(
+    plane, monkeypatch
+) -> None:
+    """Fails when, during a rotation of the root secret, a branch is refused or its row's
+    token does not open with the root secret alone."""
+    from server.settings import settings
+
+    await admin.handle_code_repo_add(
+        CodeRepoAddInput(org=ORG, repo="acme/widgets", branch="main", access_token="ghp_one")
+    )
+    asked = _serves_the_stored_row(plane, monkeypatch)
+    monkeypatch.setattr(settings, "jwt_secret", "another-root-secret")
+    monkeypatch.setattr(settings, "jwt_secret_previous", "unit-test-secret")
+
+    await admin.handle_code_repo_add_branch(
+        CodeRepoAddBranchInput(org=ORG, namespace="code-widgets", branch="release/1.2")
+    )
+
+    rows = [r for t, rows in plane.ch.inserted if t == "loom.code_repos" for r in rows]
+    assert asked == ["acme/widgets"] and rows[-1]["git_branch"] == "release/1.2"
+    monkeypatch.setattr(settings, "jwt_secret_previous", "")
+    assert reg.decrypt_token(rows[-1]["github_token_enc"]) == "ghp_one"
+
+
 def _erasing(plane: Any, namespace: str) -> None:
     plane.erasing.append(
         {
