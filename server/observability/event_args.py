@@ -709,7 +709,8 @@ def read_args(raw: dict[Any, Any], model: type[BaseModel] | None) -> dict[Any, A
     credential, at any depth; every argument `model` does not declare, when it carries a
     credential; and, whatever `model` carries, an argument it does not declare whose name
     marks a credential (`audit.marks_credential`). The last two are where a credential
-    sent under another name than its field's lands. With no `model`, `raw` as it is."""
+    sent under another name than its field's lands; the keys of `_ANY_OP_KEYS` are
+    neither. With no `model`, `raw` as it is."""
     sent: dict[Any, Any] = without_credentials(model, raw, keep=_ANY_OP_KEYS)
     known = known_fields(model, include_forbidden=True) if model is not None else None
     if known is None:

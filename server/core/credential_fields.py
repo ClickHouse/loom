@@ -93,12 +93,12 @@ def without_credentials(
     model: Any, value: Any, maps: int = 0, *, keep: frozenset[str] = frozenset()
 ) -> Any:
     """`value`, what a call sent for `model`, without the fields marked as carrying a
-    credential, at any depth, and without the keys a model on the way does not declare:
-    a credential sent under another name than the field's is left out too. `keep` names
-    keys of `value` itself that stay though `model` declares none of them. A list or
-    tuple is read item by item and `maps` mappings value by value; a value of another
-    shape than the model's is returned as it is, and so is any value when `model`
-    carries no credential."""
+    credential, at any depth, and without the keys that `model` and each model walked on
+    the way to such a field do not declare: a credential sent under another name than the
+    field's is left out too. `keep` names keys of `value` itself that stay though `model`
+    declares none of them. A list or tuple is read item by item and `maps` mappings value
+    by value; a value of another shape than the model's is returned as it is, and so is
+    any value when `model` carries no credential."""
     if not carries_credential(model):
         return value
     if isinstance(value, list | tuple):

@@ -14491,23 +14491,23 @@ in ClickHouse as before.
 
 645. **The ledger's digest of a call leaves its credential out** (no migration, no
      statement; the stored form is `args['_sha256']` of a `loom.agent_events` row): N
-     builds the `args` map of a call without the input fields its op marks as carrying
-     a credential, at any depth, without every argument an op that takes a credential
-     does not declare, and without an undeclared argument whose name marks a credential
-     (`event_args.read_args`). The row of a `policy.check` call reads the arguments of
-     the call it judges the same way, and leaves them out when `operation` names no op
-     or they are no object. N-1 digests the whole body, so its digest of a call N leaves
-     something out of is another value; for every other call both builds store the same
-     digest. Each build writes its own rows and no build rewrites one, so a row N-1
-     wrote keeps its digest for as long as the ledger keeps the row:
-     `LOOM_RETENTION_AGENT_EVENTS_DAYS` days or the namespace's `retention_days`, and
-     forever with neither. One reader compares these digests: a history rule whose leaf
-     names `_sha256` in `args_equal`, on the gate and in `policy.check`. For a call N
-     leaves something out of, such a leaf matches only the rows of the build that judges
-     the call, until every replica runs N and the leaf's window has passed. Rolled back,
-     N-1 reads the rows N wrote for such a call as rows of another call.
-     `tests/unit/test_ledger_credential_args.py` checks N's side; the mixed-version gate
-     does not check this rule.
+     builds the `args` map of a call without the input fields its op marks as carrying a
+     credential, at any depth, without every argument that an op which takes a
+     credential does not declare and no transport reads, and without an undeclared
+     argument whose name marks a credential (`event_args.read_args`). The row of a
+     `policy.check` call reads the arguments of the call it judges the same way, and
+     leaves them out when `operation` names no op or they are no object. N-1 digests the
+     whole body, so its digest of a call N leaves something out of is another value; for
+     every other call both builds store the same digest. Each build writes its own rows
+     and no build rewrites one, so a row N-1 wrote keeps its digest for as long as the
+     ledger keeps the row: `LOOM_RETENTION_AGENT_EVENTS_DAYS` days or the namespace's
+     `retention_days`, and forever with neither. One reader compares these digests: a
+     history rule whose leaf names `_sha256` in `args_equal`, on the gate and in
+     `policy.check`. For a call N leaves something out of, such a leaf matches only the
+     rows of the build that judges the call, until every replica runs N and the leaf's
+     window has passed. Rolled back, N-1 reads the rows N wrote for such a call as rows
+     of another call. `tests/unit/test_ledger_credential_args.py` checks N's side; the
+     mixed-version gate does not check this rule.
 
 ## What checks them
 

@@ -4241,11 +4241,11 @@ Task inbox webhooks and memory webhooks share one sender (`server/core/webhooks.
 - **Ledger arguments.** `loom.agent_events` stores free-text arguments as
   `sha256:<digest>/<length>`, not text (`server/observability/event_args.py`). The digest
   of a call's arguments (`args['_sha256']`) and every entry of the map are built without
-  the fields the op marks as carrying a credential, without every argument an op that
-  takes a credential does not declare and without an undeclared argument whose name marks
-  a credential, so they are the same whatever such an argument holds; the row of a
-  `policy.check` call reads the call it judges the same way, and the `error` entry of a
-  refused call names the field and the rule it broke.
+  the fields the op marks as carrying a credential, without every argument that an op
+  which takes a credential does not declare and no transport reads, and without an
+  undeclared argument whose name marks a credential, so they are the same whatever such
+  an argument holds; the row of a `policy.check` call reads the call it judges the same
+  way, and the `error` entry of a refused call names the field and the rule it broke.
 - **Errors.** A 500 carries only the request id, never exception text.
 - **Repository.** `make lint` runs `scripts/gates/check_no_secrets.py` over tracked files.
   It catches prefixed provider keys and tokens, private-key blocks, chat tokens with a 24+
