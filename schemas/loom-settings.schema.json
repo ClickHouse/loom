@@ -6699,16 +6699,11 @@
           "type": "integer",
           "description": "Pre-built entity summaries memory.search's entity-summary leg fetches per namespace."
         },
-        "memory_search_excerpt_bodies_k": {
-          "default": 15,
-          "type": "integer",
-          "description": "Above this top_k a search that pinned no `bodies` serves excerpts, and per-hit explanation / score_components ride only under `explain: true`. Keys, order and scores are unchanged. 0 = never. Deprecated: the next minor release removes this setting; a search that pins no `bodies` then serves the write-time clip at every `top_k`, and an unset `explain` is off at every `top_k`."
-        },
         "memory_search_excerpt_chars": {
           "default": 200,
           "minimum": 1,
           "type": "integer",
-          "description": "Body length (chars) for bodies=\"excerpt\" (the MCP search default); a decision or constraint row keeps its stored excerpt."
+          "description": "Body length (chars) for bodies=\"excerpt\"; a decision or constraint row keeps its stored excerpt."
         },
         "memory_search_fact_codes_fetch_multiplier": {
           "default": 3.0,

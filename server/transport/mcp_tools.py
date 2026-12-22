@@ -37,7 +37,7 @@ from server.knowledge.domain.session_refs import (
 from server.knowledge.domain.snippet import SNIPPET_MAX, SNIPPET_MIN
 from server.knowledge.domain.synced_from import HITS_HEADER, document_part, imported_line
 from server.knowledge.domain.text_owner import named_path
-from server.memory.api.models_loom_search import SearchInput, SearchOutput, SectionName
+from server.memory.api.models_loom_search import BODIES, SearchInput, SearchOutput, SectionName
 from server.memory.api.models_search import MemorySearchInput
 from server.memory.app.loom_search.answer_first import held_back_note
 from server.memory.app.loom_search.tracker_leg import tracker_text_lines
@@ -280,7 +280,7 @@ _UNLISTED_SEARCH_FIELDS: dict[str, frozenset[str]] = {
 }
 
 
-# search.query names no body budget: its memory leg spends memory.search's default.
+# The body budget `bodies: "unit"` spends when the call sends none: memory.search's default.
 _UNIT_BUDGET_TOKENS = MemorySearchInput.model_fields["body_budget_tokens"].default
 
 
@@ -414,13 +414,12 @@ def _synthetic_tool_descriptors_core() -> list[dict[str, Any]]:
                     **_SECTION_OPTIONS,
                     "bodies": {
                         "type": "string",
-                        "enum": ["full", "excerpt", "none", "unit"],
-                        "default": "excerpt",
+                        "enum": list(BODIES),
                         "description": (
-                            "Memory: excerpt (200 chars), full (1,200 chars; a "
-                            "summary its head), unit (whole values within "
-                            f"{_UNIT_BUDGET_TOKENS:,} tokens), "
-                            "or none (keys, scores). More via memory.get."
+                            "Memory: unset or full is the stored clip (1,200 chars; a "
+                            "summary its head), excerpt (200 chars), unit (whole values "
+                            f"in {_UNIT_BUDGET_TOKENS:,} tokens), none (keys, scores). "
+                            "More via memory.get."
                         ),
                     },
                     **_SHAPING_OPTIONS,

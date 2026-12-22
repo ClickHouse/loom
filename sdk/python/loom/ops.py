@@ -39832,7 +39832,8 @@ class SearchQueryInput(TypedDict, total=False):
     recipe: NotRequired[
         Literal["", "fast", "balanced", "quality", "verbatim", "code", "temporal", "graph"]
     ]
-    bodies: NotRequired[Literal["full", "excerpt", "none", "unit"]]
+    bodies: NotRequired[Optional[Literal["full", "excerpt", "none", "unit"]]]
+    body_budget_tokens: NotRequired[Optional[int]]
     explain: NotRequired[bool]
     live: NotRequired[bool]
     live_deadline_ms: NotRequired[Optional[int]]
@@ -39900,7 +39901,8 @@ class SearchQueryBody(TypedDict, total=False):
     recipe: NotRequired[
         Literal["", "fast", "balanced", "quality", "verbatim", "code", "temporal", "graph"]
     ]
-    bodies: NotRequired[Literal["full", "excerpt", "none", "unit"]]
+    bodies: NotRequired[Optional[Literal["full", "excerpt", "none", "unit"]]]
+    body_budget_tokens: NotRequired[Optional[int]]
     explain: NotRequired[bool]
     live: NotRequired[bool]
     live_deadline_ms: NotRequired[Optional[int]]

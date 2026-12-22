@@ -1217,16 +1217,13 @@ async def test_two_rows_of_one_decision_key_count_as_one_decision(monkeypatch) -
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("top_k", "explain", "kept"),
-    [(10, None, True), (20, None, False), (20, True, True), (10, False, False)],
+    [(10, None, False), (50, None, False), (50, True, True), (10, False, False)],
 )
 async def test_merged_decisions_explain_as_the_home_search_does(
     monkeypatch, top_k, explain, kept
 ) -> None:
-    # the pass asks with explain=True, and its merged hits keep or drop their
-    # score_components by the caller's top_k and explain
-    from server.settings import settings
-
-    monkeypatch.setattr(settings, "memory_search_excerpt_bodies_k", 15)
+    # the pass asks with explain=True, and its merged hits keep their score_components
+    # only under the caller's explain=True, at any top_k
     calls: list[Any] = []
     monkeypatch.setattr("server.memory.app.search.handle_memory_search", _search(PLANES, calls))
     inp = BASE.model_copy(update={"top_k": top_k, "explain": explain})
@@ -1238,12 +1235,22 @@ async def test_merged_decisions_explain_as_the_home_search_does(
 
 
 @pytest.mark.asyncio
-async def test_merged_decisions_follow_the_home_searchs_settled_top_k(monkeypatch) -> None:
-    # a role ceiling settles the home search at 10: its hits are explained and credited
-    # at 10, so are the decisions merged into them, though the request asked for 20
-    from server.settings import settings
+@pytest.mark.parametrize("repo_ns", [TRUNK, ""])
+async def test_the_home_search_names_search_query_for_a_larger_budget(monkeypatch, repo_ns) -> None:
+    # A shared row the body budget cuts names the call that serves it whole: under
+    # search.query that is search.query with a larger body_budget_tokens.
+    from server.memory.domain.cut_mark import SEARCH_QUERY_LARGER_BUDGET_NEXT
 
-    monkeypatch.setattr(settings, "memory_search_excerpt_bodies_k", 15)
+    calls: list[MemorySearchInput] = []
+    await _leg(monkeypatch, repo_ns, calls, inp=BASE.model_copy())
+    home = next(c for c in calls if c.namespace == "me")
+    assert home._larger_budget_next == SEARCH_QUERY_LARGER_BUDGET_NEXT
+
+
+@pytest.mark.asyncio
+async def test_merged_decisions_follow_the_home_searchs_settled_top_k(monkeypatch) -> None:
+    # a role ceiling settles the home search at 10: its hits are credited at 10, so are
+    # the decisions merged into them, though the request asked for 20
     search = _search(PLANES, [])
 
     async def capped(inp: MemorySearchInput) -> MemorySearchOutput:
@@ -1259,7 +1266,7 @@ async def test_merged_decisions_follow_the_home_searchs_settled_top_k(monkeypatc
 
     monkeypatch.setattr("server.memory.app.search.handle_memory_search", capped)
     monkeypatch.setattr("server.memory.app.search.telemetry.credit_merged_hits", credit)
-    inp = BASE.model_copy(update={"top_k": 20})
+    inp = BASE.model_copy(update={"top_k": 20, "explain": True})
     out = await repo_decisions.memory_with_repo_decisions(inp, repo_namespace=TRUNK)
     (decision,) = [h for h in out.results if h.memory_key == "decision:evict"]
     assert not getattr(decision, "_elide", frozenset()) and credited == [10]

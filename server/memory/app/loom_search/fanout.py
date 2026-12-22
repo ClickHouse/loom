@@ -597,7 +597,6 @@ def _memory_input(plan: SearchPlan) -> MemorySearchInput:
         exclude_tags=list(plan.input.exclude_tags),
         namespace_scope=plan.namespace_scope,
         recipe=plan.input.recipe,
-        bodies=plan.input.bodies,
         # A summary is read by its head; memory.get holds the rest.
         short_summaries=True,
         # The agent surface always gets the "there is more" affordance.
@@ -613,6 +612,7 @@ def _memory_input(plan: SearchPlan) -> MemorySearchInput:
         until=plan.input.until,
         exclude_keys=list(plan.exclude.keys),
         **_memory_mode(plan.input),
+        **memory_shaping(plan.input),
     )
     # Each decision hit of the first page says where its outcome quote was said.
     asked._serve_quotes = True
@@ -625,6 +625,16 @@ def _memory_mode(input: SearchInput) -> dict[str, Any]:
     semantic, which memory ranks alike; else none, and memory keeps its own default."""
     sent = "search_mode" in input.model_fields_set and input.search_mode != "hybrid"
     return {"search_mode": input.search_mode} if sent else {}
+
+
+def memory_shaping(input: SearchInput) -> dict[str, Any]:
+    """What `input` asks each memory hit to carry, as memory.search takes it: `bodies`,
+    `body_budget_tokens` and a true `explain`, each only when sent, so memory.search's own
+    default serves the rest (the write-time clip, its body budget, no ranking terms)."""
+    asked = {"bodies": input.bodies, "body_budget_tokens": input.body_budget_tokens}
+    return {k: v for k, v in asked.items() if v is not None} | (
+        {"explain": True} if input.explain else {}
+    )
 
 
 # The kinds a search with no time field returns and the memory section at another time
@@ -652,9 +662,9 @@ async def _memory_at(plan: SearchPlan, instants: Instants) -> SectionResult:
                 tags=list(plan.input.tags),
                 tags_every=plan.input.tags_every,
                 exclude_tags=list(plan.input.exclude_tags),
-                bodies=plan.input.bodies,
                 exclude_keys=list(plan.exclude.keys),
                 **_memory_mode(plan.input),
+                **memory_shaping(plan.input),
             ),
             instants,
             searched=left_out,

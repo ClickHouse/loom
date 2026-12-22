@@ -468,22 +468,24 @@ async def test_the_scan_that_names_next_never_costs_a_copy_its_body(monkeypatch)
 
 
 @pytest.mark.asyncio
-async def test_a_search_taking_no_budget_scans_no_copy_for_a_hint(monkeypatch):
-    # search.query takes no body_budget_tokens, so a copy its budget cuts is not scanned
-    # for a larger budget it would not name; memory.search scans the same copy to name it.
-    from server.memory.domain.cut_mark import LARGER_BUDGET_NEXT
+async def test_a_larger_budget_is_named_only_where_the_reply_holds_the_body(monkeypatch):
+    # A 10,000-token copy a 200-token budget cuts names the input's larger-budget call
+    # with no reply budget, and names none, scanned for nothing, under a reply of 8,000
+    # characters (2,000 tokens), which no body budget can fill past.
+    from server.core.read_envelope import ReplyBudget, bind_budget
+    from server.memory.domain.cut_mark import SEARCH_QUERY_LARGER_BUDGET_NEXT
 
     scanned = _scanned_copies(monkeypatch, {"clean": json.dumps("c" * 40_000)})
-    (queried,) = _shared_hits("clean")
-    taking_none = _input(body_budget_tokens=200)
-    taking_none._no_larger_budget = True
-    counts = await _expand_unit_bodies([queried], taking_none)
+    queried = _input(body_budget_tokens=200, _larger_budget_next=SEARCH_QUERY_LARGER_BUDGET_NEXT)
+    (bounded,) = _shared_hits("clean")
+    with bind_budget(ReplyBudget(chars=8_000, bound_by="call")):
+        counts = await _expand_unit_bodies([bounded], queried)
     assert scanned == []
-    assert (queried.content_excerpt, queried.body_truncated, queried.next) == (CLIP, True, "")
+    assert (bounded.content_excerpt, bounded.body_truncated, bounded.next) == (CLIP, True, "")
     assert counts == (0, 1, 0)
-    (searched,) = _shared_hits("clean")
-    await _expand_unit_bodies([searched], _input(body_budget_tokens=200))
-    assert scanned == [40_000] and searched.next == LARGER_BUDGET_NEXT
+    (unbounded,) = _shared_hits("clean")
+    await _expand_unit_bodies([unbounded], queried)
+    assert scanned == [40_000] and unbounded.next == SEARCH_QUERY_LARGER_BUDGET_NEXT
 
 
 @pytest.mark.asyncio

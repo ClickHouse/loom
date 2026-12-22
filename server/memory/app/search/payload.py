@@ -13,6 +13,7 @@ from typing import Any
 from server.core import pg
 from server.core.ch import get_client
 from server.core.naming import SENTINEL
+from server.core.read_envelope import current_budget
 from server.identity.app.request_scope import request_scope
 from server.memory.api.models_search import SEARCH_BODY_BUDGET_MAX
 from server.memory.app.read_receipts import note_memory, note_row
@@ -545,13 +546,20 @@ async def _copy_reads_high(h: Any, text: str) -> bool:
     return reads_high(text) or value_reads_high(text)
 
 
+def _largest_budget() -> int:
+    """The largest body budget a larger-budget call can be served: `SEARCH_BODY_BUDGET_MAX`,
+    or the request's reply budget in tokens (chars / 4, as a body is costed) where lower,
+    since a body the reply cannot hold is cut again by the transport."""
+    chars = current_budget().chars
+    return SEARCH_BODY_BUDGET_MAX if chars is None else min(SEARCH_BODY_BUDGET_MAX, chars // 4)
+
+
 async def _spend_bodies(bodied: _Bodied, budget: int, input: Any) -> tuple[int, int, int]:
     """Serve each body `_fills` places at `budget`, and mark each row it cuts and each row
     no read returned whose clip is as long as the write-time clip. A row cut here names
-    the memory.get that reads it, and a shared row cut here names `LARGER_BUDGET_NEXT` when
-    the same fill at `SEARCH_BODY_BUDGET_MAX` serves it whole: places it, and its copy does
-    not read as high. Its `next` is "" otherwise, and on an input marked `_no_larger_budget`
-    (search.query, which takes no `body_budget_tokens`), where no copy is scanned for it.
+    the memory.get that reads it, and a shared row cut here names the input's
+    `_larger_budget_next` when the same fill at `_largest_budget`, above `budget`, serves
+    it whole: places it, and its copy does not read as high. Its `next` is "" otherwise.
     Returns (returned, elided, tokens)."""
     returned = elided = tokens = 0
     served = _fills(bodied, budget)
@@ -586,11 +594,12 @@ async def _spend_bodies(bodied: _Bodied, budget: int, input: Any) -> tuple[int, 
         else:
             h.next = _get_call(h, input)
     if pending:
-        no_budget = getattr(input, "_no_larger_budget", False)
-        reach = set() if no_budget else _fills(bodied, SEARCH_BODY_BUDGET_MAX)
+        largest = _largest_budget()
+        reach = _fills(bodied, largest) if largest > budget else set()
+        call = getattr(input, "_larger_budget_next", LARGER_BUDGET_NEXT)
         for h, text in pending:
             whole = id(h) in reach and not await _copy_reads_high(h, text)
-            h.next = LARGER_BUDGET_NEXT if whole else ""
+            h.next = call if whole else ""
     return (returned, elided, tokens)
 
 

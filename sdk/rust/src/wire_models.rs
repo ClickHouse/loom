@@ -120778,9 +120778,15 @@ pub struct SearchInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        deserialize_with = "present_value"
+        deserialize_with = "present_nullable"
     )]
-    pub bodies: Option<SearchInputBodies>,
+    pub bodies: Option<Option<SearchInputBodies>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub body_budget_tokens: Option<Option<Integer>>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -120987,6 +120993,7 @@ impl SearchInput {
             order: None,
             recipe: None,
             bodies: None,
+            body_budget_tokens: None,
             explain: None,
             live: None,
             live_deadline_ms: None,
@@ -121166,7 +121173,19 @@ impl SearchInput {
         self
     }
     pub fn bodies(mut self, bodies: SearchInputBodies) -> Self {
-        self.bodies = Some(bodies);
+        self.bodies = Some(Some(bodies));
+        self
+    }
+    pub fn bodies_null(mut self) -> Self {
+        self.bodies = Some(None);
+        self
+    }
+    pub fn body_budget_tokens(mut self, body_budget_tokens: impl Into<Integer>) -> Self {
+        self.body_budget_tokens = Some(Some(body_budget_tokens.into()));
+        self
+    }
+    pub fn body_budget_tokens_null(mut self) -> Self {
+        self.body_budget_tokens = Some(None);
         self
     }
     pub fn explain(mut self, explain: bool) -> Self {

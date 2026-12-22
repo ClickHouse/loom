@@ -1016,6 +1016,41 @@ def test_a_top_k_past_the_setting_is_clamped_over_mcp_and_named(
     assert result.applied == [capped[0], held]
 
 
+@pytest.mark.parametrize("sent", [{}, {"bodies": None}, {"bodies": ""}, {"bodies": "bogus"}])
+def test_an_unset_or_unknown_bodies_is_left_unset_over_mcp(sent: dict[str, Any]) -> None:
+    """Over MCP an unset or unknown `bodies` sends none, so each section serves its stored
+    unit: fails when MCP pins a body tier of its own."""
+    from server.transport.mcp_defaults import coerce_search_arguments
+
+    arguments = {"query": "q", **sent}
+    coerce_search_arguments(arguments)
+    assert "bodies" not in arguments
+
+
+@pytest.mark.parametrize("bodies", ["full", "excerpt", "none", "unit"])
+def test_a_named_bodies_is_kept_over_mcp(bodies: str) -> None:
+    from server.transport.mcp_defaults import coerce_search_arguments
+
+    arguments = {"query": "q", "bodies": bodies}
+    coerce_search_arguments(arguments)
+    assert arguments["bodies"] == bodies
+
+
+@pytest.mark.parametrize(
+    ("sent", "served"),
+    [(50, 200), (8000, 8000), ("8000", 8000), (99_999, 32_000), ("x", None), (-5, None)],
+)
+def test_a_body_budget_is_clamped_into_its_bounds_over_mcp(sent: Any, served: Any) -> None:
+    """Over MCP a `body_budget_tokens` past its bounds reads the nearer bound, and one that
+    is no whole number is dropped, where HTTP would refuse both; `top_k` still clamps."""
+    from server.transport.mcp_defaults import coerce_search_arguments
+
+    arguments: dict[str, Any] = {"query": "q", "body_budget_tokens": sent, "top_k": 500}
+    coerce_search_arguments(arguments)
+    assert arguments.get("body_budget_tokens") == served
+    assert arguments["top_k"] == 100
+
+
 def test_stage_kept_only_when_undecided() -> None:
     decided = {"memory_key": "a", "said_by": "user", "stage": "decided", "value": "x"}
     undecided = {"memory_key": "b", "said_by": "assistant", "stage": "undecided", "value": "y"}

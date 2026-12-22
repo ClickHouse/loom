@@ -1,0 +1,43 @@
+"""bench/search_reply_chars.py: what it counts and how it sums a call, with no server."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+from bench import search_reply_chars as src
+
+
+def test_explanation_characters_are_counted_apart_from_the_hit():
+    hits = [
+        {"memory_key": "a", "explanation": "dense leg", "score_components": {"rank_score": 0.5}},
+        {"memory_key": "b", "content_excerpt": "no ranking terms"},
+        "not a hit",
+    ]
+    assert src.explain_chars(hits) == len('"dense leg"') + len('{"rank_score":0.5}')
+    assert src.explain_chars([]) == 0
+    assert src.chars({"a": "é"}) == len('{"a":"é"}')
+
+
+def test_a_call_is_summed_as_its_median_and_p95():
+    sizes = [(n * 100, n) for n in range(1, 21)]
+    row = src.summary("after", "loom_search", sizes)
+    assert row == {
+        "build": "after",
+        "call": "loom_search",
+        "questions": 20,
+        "median": 1050,
+        "p95": 1900,
+        "explain_median": 10,
+        "explain_p95": 19,
+    }
+    assert src.summary("before", "loom_search", [])["median"] == 0
+
+
+def test_each_question_reads_the_namespace_its_kept_run_wrote(tmp_path: Path):
+    kept = tmp_path / "run.csv"
+    kept.write_text("question_id,namespace,recall\nq1,lme-a,1\nq2,,0\nq3,lme-c,0\n")
+    assert src.kept_namespaces(kept) == {"q1": "lme-a", "q3": "lme-c"}
+    dataset = tmp_path / "dataset.json"
+    dataset.write_text(json.dumps([{"question_id": "q2", "question": "unkept"}]))
+    assert src.main(["--reuse-csv", str(kept), "--build", "x", "--dataset", str(dataset)]) == 2
