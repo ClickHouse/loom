@@ -6943,6 +6943,11 @@ fn knowledge_source_list_org() {
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.source.list_org:next"
     );
+    assert_eq!(
+        encoded["sync_concurrency"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.list_org:sync_concurrency"
+    );
 }
 #[test]
 fn knowledge_catalog() {
@@ -12938,6 +12943,23 @@ fn org_domain_remove() {
             .unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
+}
+#[test]
+fn credentials_list() {
+    let value: clickhouse_loom::CredentialsListInput = serde_json::from_str("{}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::CredentialsListOutput = serde_json::from_str(
+        "{\"credentials\":[],\"max_age_days\":1,\"uses_note\":\"sample\",\"as_of\":\"sample\"}",
+    )
+    .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["next_cursor"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "credentials.list:next_cursor"
+    );
 }
 #[test]
 fn person_alias_add() {

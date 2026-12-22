@@ -1326,7 +1326,7 @@ def stored_reads_as(options: Mapping[str, Any]) -> dict[str, tuple[str, ...]] | 
 
 # Which bound cut a source's last turn short; '' means the turn ran to its end. A closed
 # set: nothing else is written or answered.
-CUT_DOCUMENTS = "documents"  # the pass's document bound was spent
+CUT_DOCUMENTS = "documents"  # the turn's document bound (the pass's if mirrored) was spent
 CUT_TIME = "time"  # the pass's time budget was spent
 CUT_RATE_LIMITED = "rate_limited"  # the source limited the requests
 # The source's own reader stopped before the end of its listing: a listing the store

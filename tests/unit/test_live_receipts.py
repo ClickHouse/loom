@@ -278,8 +278,16 @@ def test_search_query_answers_the_served_legs_off_the_wire(
     leg = _leg()
 
     async def build_plan(_input: Any, **_: Any) -> Any:
+        # A plan of what is held now (no instants), with no named set of namespaces.
         return SimpleNamespace(
-            repo_namespace="", live_applied=None, view=None, order="relevance", order_applied=None
+            repo_namespace="",
+            live_applied=None,
+            view=None,
+            order="relevance",
+            order_applied=None,
+            instants=None,
+            named=None,
+            unread_count=None,
         )
 
     async def sections(_plan: Any, _deadline: Any) -> tuple[dict[str, Any], Any]:
