@@ -4,6 +4,7 @@ site render them."""
 from __future__ import annotations
 
 import re
+from collections.abc import Iterator
 from pathlib import Path
 
 from markdown_it import MarkdownIt
@@ -31,6 +32,7 @@ _IN_TEXT = re.compile(
 # Only the blocks are parsed: the scan reads the text of each one as it is written.
 _BLOCKS = MarkdownIt("commonmark").enable("table")
 _BLOCKS.core.ruler.disable("inline")
+_CELL_END = re.compile(r"(?<!\\)\|")
 
 
 def slug(heading: str) -> str:
@@ -93,6 +95,25 @@ def site_ids(headings: list[tuple[int, str]]) -> list[str | None]:
     return ids
 
 
+def _runs(page: str) -> Iterator[tuple[int, str, re.Pattern[str]]]:
+    """Each run of a page's text outside its fences: the number of lines above it, the text
+    as it is written and the scan that reads it. A table row is read from its source line,
+    cell by cell: the parser keeps no cell past the header's columns, and MDX reads them all."""
+    lines = page.split("\n")
+    table = False
+    for block in _BLOCKS.parse(page):
+        table = block.type == "table_open" or (table and block.type != "table_close")
+        if block.map is None:
+            continue
+        if block.type == "tr_open":
+            for cell in _CELL_END.split(lines[block.map[0]]):
+                yield block.map[0], cell, _IN_TEXT
+        elif block.type == "html_block":
+            yield block.map[0], block.content, _IN_HTML
+        elif block.type == "code_block" or (block.type == "inline" and not table):
+            yield block.map[0], block.content, _IN_TEXT
+
+
 def bare_angles(text: str) -> list[tuple[int, str]]:
     """Each bare `<` of a Markdown page, with its line and the token it starts. Outside a
     fence, a code span and a leading front matter block, a `<` is followed by white space,
@@ -103,14 +124,9 @@ def bare_angles(text: str) -> list[tuple[int, str]]:
     read as written, so a link's text and an image's label are read with it. Indented code
     is read as a paragraph, which it is to MDX."""
     page = _FRONT_MATTER.sub(lambda front: "\n" * front[0].count("\n"), text)
-    scans = {"inline": _IN_TEXT, "code_block": _IN_TEXT, "html_block": _IN_HTML}
-    found: list[tuple[int, str]] = []
-    for block in _BLOCKS.parse(page):
-        scan = scans.get(block.type)
-        if scan is None or block.map is None:
-            continue
-        for angle in scan.finditer(block.content):
-            if angle["bare"]:
-                above = block.content.count("\n", 0, angle.start())
-                found.append((block.map[0] + above + 1, angle["bare"]))
-    return found
+    return [
+        (above + run.count("\n", 0, angle.start()) + 1, angle["bare"])
+        for above, run, scan in _runs(page)
+        for angle in scan.finditer(run)
+        if angle["bare"]
+    ]

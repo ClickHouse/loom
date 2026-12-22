@@ -43,7 +43,7 @@ def ident(name: str) -> str:
 def prose(text: str) -> str:
     """`text` for a Markdown page: outside a code span, a `<` that no white space follows
     is written `&lt;`, so a placeholder such as `<id>` shows as written and opens no
-    element."""
+    element. A backslash escapes nothing here: no description writes one before a `<`."""
     return _CODE_SPAN_OR_ANGLE.sub(lambda found: found[0] if found["ticks"] else "&lt;", text)
 
 

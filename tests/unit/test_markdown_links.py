@@ -128,6 +128,16 @@ def test_bare_angles_are_the_placeholders_and_comparisons_outside_code() -> None
         pytest.param("Fewer than <*n* or <`n`.\n", [(1, "<*n*"), (1, "<`n`.")], id="before markup"),
         pytest.param("Fewer than <\nthis, or <  \nthat.\n", [], id="before a line break"),
         pytest.param("An open <a href, or <br.\n", [(1, "<a"), (1, "<br.")], id="no tag"),
+        pytest.param(
+            "An open <a href, or <name>.\n",
+            [(1, "<a"), (1, "<name>")],
+            id="no tag runs over the next one",
+        ),
+        pytest.param(
+            "Send <agent> on <branch>, per <divider>.\n",
+            [(1, "<agent>"), (1, "<branch>"), (1, "<divider>")],
+            id="an element's name ends at white space or the bracket",
+        ),
         pytest.param("A <BR>, a <br/> and a <br />.\n", [(1, "<BR>")], id="a tag as written"),
         pytest.param("SQL <-> C++, a <- b.\n", [(1, "<->"), (1, "<-")], id="an arrow"),
         pytest.param("With 1<2<3.\n", [(1, "<2"), (1, "<3.")], id="one glued to the next"),
@@ -162,6 +172,16 @@ def test_bare_angles_are_the_placeholders_and_comparisons_outside_code() -> None
             "| A | B | C |\n| --- | --- | --- |\n| `a | <b>` | `a \\| <c>` |\n",
             [(3, "<b>")],
             id="a table cell ends a code span at a pipe",
+        ),
+        pytest.param(
+            "| A |\n| --- |\n| x | <name> |\n\nAfter <it>.\n",
+            [(3, "<name>"), (5, "<it>")],
+            id="a table cell past the header's columns",
+        ),
+        pytest.param(
+            "| A | B |\n| --- | --- |\n| `a | <b>` | `a \\| <c>` <d> |\n",
+            [(3, "<b>"), (3, "<d>")],
+            id="an escaped pipe in a cell past the header's columns",
         ),
         pytest.param(
             '<div>\n<a href="x.md">guide</a><name>\n`<code>`\n</div><port>\n',
