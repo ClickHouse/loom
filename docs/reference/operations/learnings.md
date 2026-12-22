@@ -17,6 +17,9 @@ List learnings candidates by status (pending by default, promoted, rejected).
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `status` | `Literal['pending', 'promoted', 'rejected'] \| None` | `None` | None = pending |
@@ -37,6 +40,9 @@ Per-namespace approve-ratio rollup of the learnings queue.
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str \| None` | `None` | None = org-wide rollup |
 | `source_kind` | `str \| None` | `'conversation_seeder'` | Only candidates from this producer; None counts every producer. |

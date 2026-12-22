@@ -31,6 +31,7 @@ from pydantic import (
 from typing_extensions import TypedDict
 
 from server.core.content_tag import CONTENT
+from server.core.evidence import MatchedBy
 from server.core.read_envelope import (
     Applied,
     Coverage,
@@ -61,8 +62,10 @@ from server.knowledge.api.models_knowledge import NamedNamespaces
 from server.knowledge.domain.catalog_card import IndexCardType
 from server.knowledge.domain.documents import SEARCH_TOP_K_WIRE_MAX
 from server.knowledge.domain.lifecycle import LifecycleOption
-from server.live.domain.model import LegResult
+from server.live.domain import cards
+from server.live.domain.model import LegResult, ProbeState
 from server.memory.domain.quote_turns import LinkKind
+from server.memory.domain.rerank_names import RerankName
 from server.memory.domain.search_types import RecentNote
 from server.memory.domain.use_guidance import UseGuidance
 from server.operations.arguments import PerItemInput
@@ -109,8 +112,8 @@ class SearchInput(ReplyChars, PerItemInput):
     )
     # auto: identifier-shaped words of the query (ids, symbols, file names, quoted text)
     # also run as whole-identifier passes over the documents, and their hits rank first;
-    # off: no such passes. Default off.
-    literal: LiteralPass = Field(default="off", json_schema_extra=MCP_HIDDEN)
+    # off: no such passes. Default auto.
+    literal: LiteralPass = Field(default="auto", json_schema_extra=MCP_HIDDEN)
     # Knowledge hits under this similarity are left out and counted in
     # `coverage.trimmed.below_floor`; 0 turns the floor off. A literal match is never left
     # out, nor under `literal: "auto"` a match by words or by key. Unset = the
@@ -190,8 +193,9 @@ class SearchInput(ReplyChars, PerItemInput):
     bodies: Literal["full", "excerpt", "none", "unit"] = "excerpt"
     # Every section unwithheld, and the ranking terms of each memory hit.
     explain: bool = False
-    # Search the asker's connected sources without storing their results; off by default.
-    # Not run with tags, `exclude_tags`, `since`, `until`, `reviewed_only` or a page.
+    # Search the asker's connected sources and the search operations of the live sources
+    # of the namespaces read, without storing their results; off by default. Not run with
+    # tags, `exclude_tags`, `since`, `until`, `reviewed_only` or a page.
     live: StrictBool = False
     # Milliseconds the live sources may take, default `knowledge_live_search_timeout_s`,
     # clamped to `knowledge_live_search_timeout_max_s` and named in `applied` when clamped.
@@ -225,7 +229,8 @@ class SearchInput(ReplyChars, PerItemInput):
     include_turns: bool = False
     # The corpora to search, each named once; unset searches every one. A corpus left
     # out is not searched, its section answers `{"results": [], "skipped": "sections"}`
-    # and coverage does not list it; `catalog` left out, or on a later page, is absent.
+    # (the tracker's and the catalogue's are absent) and coverage does not list it. On a
+    # later page `catalog` holds only the card hits the first page's cut parked.
     sections: list[SectionName] | None = Field(default=None, min_length=1, max_length=8)
     # How much the coverage block lists: `summary` keeps it within 1,000 characters,
     # `full` lists every leg, source and namespace; default `summary`.
@@ -234,10 +239,10 @@ class SearchInput(ReplyChars, PerItemInput):
     # `include` (the default) keeps their rank, `down_rank` multiplies their score by the
     # namespace's factor, `exclude_archived` leaves them out and counts them in coverage.
     lifecycle: LifecycleOption = Field(default="include", json_schema_extra=MCP_HIDDEN)
-    # Refs not to serve again, such as those of an earlier answer: a document hit's or a
-    # conversation turn's `ref`, a memory key, or the `catalog://` address a catalogue
-    # hit's `next` reads. A knowledge hit one of whose `alternates` is excluded is left
-    # out too. At most `search_exclude_max`. Empty = none.
+    # Refs not to serve again, such as those of an earlier answer: a document hit's, a
+    # catalogue card hit's or a conversation turn's `ref`, a memory key, or the
+    # `catalog://` address a catalogue hit's `next` reads. A knowledge hit one of whose
+    # `alternates` is excluded is left out too. At most `search_exclude_max`. Empty = none.
     exclude: list[SeenRef] = Field(
         default_factory=list,
         max_length=EXCLUDE_WIRE_MAX,
@@ -302,6 +307,12 @@ class SearchInput(ReplyChars, PerItemInput):
     # Rank the documents by brute force even where a namespace's index is on: slower,
     # highest recall. Default false.
     brute_force: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
+    # Reranker for the knowledge section's fused head: "" = the deployment default
+    # (LOOM_KNOWLEDGE_SEARCH_RERANK_DEFAULT), "none" = off, "builtin:openai[:<model>]",
+    # "builtin:cohere[:<model>]", "builtin:local[:<alias>]" or an endpoint name in
+    # LOOM_RERANK_ENDPOINTS_JSON (no URL). A skip is named in the knowledge leg's
+    # `coverage.legs[].rerank`.
+    rerank: RerankName = Field(default="", json_schema_extra=MCP_HIDDEN)
 
     # The options knowledge.search does not take, each with why, and those both take that
     # this op reads otherwise, each with how; the op reference lists both and
@@ -382,13 +393,46 @@ class LiveSearchHit(BaseModel):
     source_class: Literal["external"] = "external"
 
 
+class LiveRowHit(BaseModel):
+    """One row a live source's search operation answered."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    # The operation that answered it, `<namespace>/<live source>/<operation>`.
+    op: str
+    namespace: str
+    # The live source's name.
+    source: str
+    # The row's `id`, `title` and `url` columns; the URL is always http or https.
+    id: str = Field(min_length=1, max_length=cards.HIT_ID_MAX)
+    title: str = Field(max_length=cards.HIT_TITLE_MAX)
+    url: str = Field(min_length=1, max_length=cards.HIT_URL_MAX)
+    # The row's `content` column, cut to 200 characters; empty without one or under
+    # `bodies: "none"`.
+    content: str = Field(default="", max_length=cards.HIT_EXCERPT_MAX)
+    live: Literal[True] = True
+    # Read live from an upstream: its title and text are fenced wherever a model reads them
+    # (`prompt_fence.fence_untrusted`).
+    source_class: Literal["external"] = "external"
+
+
 class LiveSearchResults(BaseModel):
-    """Connected-source results returned only in this response."""
+    """Connected-source hits and live-source rows returned only in this response."""
 
     model_config = ConfigDict(extra="forbid")
 
     live: Literal[True] = True
     results: list[LiveSearchHit] = Field(default_factory=list)
+    # Rows of the live sources' search operations, after the connected-source hits; at
+    # most `top_k` and `knowledge_live_search_max_hits`. Absent when none answered.
+    rows: list[LiveRowHit] = Field(default_factory=list)
+
+    @model_serializer(mode="wrap")
+    def _drop_no_rows(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        data: dict[str, Any] = handler(self)
+        if not data.get("rows"):
+            data.pop("rows", None)
+        return data
 
 
 def _preserve_section_order(value: Any, handler: ValidatorFunctionWrapHandler) -> dict[str, Any]:
@@ -464,10 +508,12 @@ class SearchSection(  # type: ignore[call-arg]  # mypy does not read PEP 728 `ex
 class CatalogSearchHit(BaseModel):
     """A catalogue card the query names or means: where to read, never an answer.
 
-    Its `next` fetches the whole card (`catalog://<namespace>/<card>`); an item's fetches
-    its source's card."""
+    Its `next` fetches the whole card (`catalog://<namespace>/<card>`, and a provider's
+    card under its type, such as `catalog://<namespace>/registration/<live source>`); an
+    item's fetches its source's card, and an operation's calls it."""
 
-    # source or item.
+    # source, item, registration (a live source) or operation (one of its approved
+    # operations).
     type: IndexCardType
     name: str
     namespace: str
@@ -479,8 +525,22 @@ class CatalogSearchHit(BaseModel):
     # `none`); null for an item the reader sees by name alone.
     mode: str | None = None
     state: SourceState
+    # The card's address, which `knowledge.get` reads in `namespace`: an item's is its
+    # source's card, and an operation's its live source's.
+    source_uri: str = ""
+    # The hit's stable ref: the same card gives the same ref on every search, and
+    # `exclude` takes it. It names no stored address.
+    ref: str = ""
+    # How the hit matched: `key` for a card the query names exactly, else `meaning`, and
+    # `words` when its line holds a word of the query.
+    matched_by: list[MatchedBy] = Field(default_factory=list)
+    # An operation's last golden-parameter probe: ok, failing or unknown; null for every
+    # other hit.
+    probe_state: ProbeState | None = None
     # A catalogue hit carries no record time: it says where to look.
     evidence: Literal["discovery"] = "discovery"
+    # How to read on: `knowledge.get` of the card, or for an operation a `live.query` call
+    # with its golden parameters that can be sent unchanged.
     next: NextCall | None = None
 
 
@@ -554,7 +614,8 @@ class SearchOutput(BaseModel):
     # is left out when its `url` is the hit's `source_link`; `duplicate_dropped` is absent
     # when none was.
     tracker: Annotated[dict[str, Any] | None, CONTENT] = None
-    # Ephemeral connected-source hits; absent unless the optional live leg answered.
+    # Ephemeral connected-source hits and live-source rows; absent unless the optional
+    # live section answered.
     live: LiveSearchResults | None = None
     # Request options served differently from how they were asked, such as a
     # `live_deadline_ms` past its ceiling; absent when every option was served as sent.
@@ -571,10 +632,11 @@ class SearchOutput(BaseModel):
     # reader block, without the hits the calibration flagged below its threshold
     # (unless every hit is flagged).
     memory: Annotated[SearchSection, WrapValidator(_preserve_section_order)] = {}
-    # The `knowledge.search` result plus the scoped repository's documents, hits below
-    # the knowledge similarity floor (`min_similarity`) dropped and counted in
-    # `below_floor_dropped` (absent when none was), a literal match never among them.
-    # Its coverage is the answer's `knowledge` leg.
+    # The `knowledge.search` result plus the scoped repository's documents, less the hits
+    # under the similarity floor (`min_similarity`), which keeps a literal match and, under
+    # the default `literal: "auto"`, a match by words or by key. The hits it left out are
+    # counted in `below_floor_dropped`, absent when none was. Its coverage is the answer's
+    # `knowledge` leg.
     knowledge: Annotated[SearchSection, WrapValidator(_preserve_section_order)] = {}
     # Profile sections whose label or text matches the query words, then by meaning.
     profile: Annotated[dict[str, Any], CONTENT] = Field(default_factory=dict)
@@ -582,7 +644,9 @@ class SearchOutput(BaseModel):
     conversations: Annotated[dict[str, Any], CONTENT] = Field(default_factory=dict)
     # Catalogue cards the query names, then those whose line it means at the catalogue
     # similarity floor (`mcp_loom_search_catalog_min_similarity`) or above, each as its
-    # reader is shown it. Absent when the request's `sections` leave it out, on a later
-    # page, at another time (`known_as_of`, `as_of`), and when the deployment turns it
-    # off (`mcp_loom_search_catalog_enabled`) for a request that names no `sections`.
+    # reader is shown it. Absent when the request's `sections` leave it out, at another
+    # time (`known_as_of`, `as_of`), and when the deployment turns it off
+    # (`mcp_loom_search_catalog_enabled`) for a request that names no `sections`. On a
+    # later page it holds the card hits the first page's cut parked, each read again, and
+    # is absent when the cut parked none.
     catalog: CatalogSearchSection | None = None

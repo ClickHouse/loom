@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 import uuid
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from typing import Any
 
 import asyncpg
@@ -74,6 +76,10 @@ class _Table:
         found = [r for r in self.rows.values() if r["org"] == args[0]]
         return [dict(r) for r in sorted(found, key=lambda r: r["connection_id"])]
 
+    @asynccontextmanager
+    async def transaction(self) -> AsyncIterator[_Table]:
+        yield self
+
     async def fetchrow(self, sql: str, *args: Any) -> dict[str, Any] | None:
         self.statements.append(sql)
         org, cid, issuer, client_id, sealed, domains, jit, group, enabled = args
@@ -122,8 +128,8 @@ def table(monkeypatch: pytest.MonkeyPatch) -> _Table:
     t = _Table()
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg, "fetch", t.fetch)
-    monkeypatch.setattr(pg, "fetchrow", t.fetchrow)
-    monkeypatch.setattr(pg, "execute", t.execute)
+    monkeypatch.setattr(pg, "transaction", t.transaction)
+    monkeypatch.setattr(pg, "execute_in_transaction", t.execute)
     monkeypatch.setattr(settings, "org_host_suffix", "loom.example")
     monkeypatch.setattr(settings, "oidc_issuer", "https://idp.deployment.example")
     monkeypatch.setattr(settings, "oauth_login_provider", "password")
@@ -265,6 +271,28 @@ async def test_the_unique_keys_answer_409_naming_which(table: _Table) -> None:
     await org_sso.handle_set(_set(issuer="https://idp2.acme.example", enabled=False))
     await org_sso.handle_set(_set(org="beta"))
     assert len((await org_sso.handle_get(OrgSsoGetInput(org="acme"))).connections) == 2
+
+
+@pytest.mark.parametrize(
+    "unread",
+    [
+        pg.PostgresUnavailableError("Postgres did not answer"),
+        pg.PgPoolBusyError("every pooled Postgres connection of this process is in use"),
+        BackendUnavailableError("the orgs' SCIM tokens could not be read; retry shortly"),
+    ],
+)
+async def test_a_set_whose_answer_cannot_be_read_is_reported_as_in_force(
+    table: _Table, monkeypatch: pytest.MonkeyPatch, unread: Exception
+) -> None:
+    async def no_answer(sql: str, *args: Any) -> Any:
+        raise unread
+
+    monkeypatch.setattr(pg, "fetch", no_answer)
+    with pytest.raises(type(unread)) as raised:
+        await org_sso.handle_set(_set())
+    # The read's own error, with its code and retry hint, marked as a write that landed.
+    assert raised.value is unread and unread.extra["outcome_unknown"] is True
+    assert [row["issuer"] for row in table.rows.values()] == [ISSUER]
 
 
 async def test_delete_removes_the_row_and_reopens_the_org(table: _Table) -> None:

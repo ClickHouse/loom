@@ -1,9 +1,10 @@
 """The bearer credential of a request, read and verified one way.
 
 `bearer_token` reads an `Authorization` header for every route and both
-transports: absent or blank is no credential, `Bearer <token>` (the scheme
-is case-insensitive) is the token, and anything else is a credential Loom
-cannot read, refused like a bad token.
+transports: absent or blank is no credential, `Bearer <token>` or `DPoP <token>`
+(the scheme is case-insensitive) is the token, and anything else is a credential
+Loom cannot read, refused like a bad token. Which scheme was sent, and the proof a
+DPoP token needs, are checked where the token is verified (`server.auth.dpop`).
 
 The op endpoint (`server.transport.http`) and the routes outside the
 registry (`/v1/me/*`, `/v1/admin/*`, the task-watch stream) answer a bad
@@ -18,9 +19,11 @@ and the SLI rollup none at all.
 
 from __future__ import annotations
 
+from typing import ClassVar
+
 from fastapi import HTTPException
 
-from server.auth import bot_flags
+from server.auth import bot_flags, dpop
 from server.auth.context import quota_key_for
 from server.auth.gateway import is_end_user
 from server.auth.jwt import (
@@ -33,18 +36,23 @@ from server.auth.jwt import (
 from server.core.ch import set_quota_key
 from server.observability.metrics import auth_refusal_reason, record_auth_refusal
 
+# The schemes a token is sent under: a bearer token, and one bound to a proof key.
+_SCHEMES = frozenset({"bearer", "dpop"})
+
 
 def bearer_token(authorization: str | None) -> str | None:
     """The token an `Authorization` header carries, None when it carries no
     credential. Raises TokenError for a header that is neither blank nor
-    `Bearer <token>` (another scheme, or the scheme with no token)."""
+    `Bearer <token>` or `DPoP <token>` (another scheme, or the scheme with no token)."""
     text = (authorization or "").strip()
     if not text:
         return None
     scheme, _, token = text.partition(" ")
     token = token.strip()
-    if scheme.lower() != "bearer" or not token:
-        raise TokenError("authorization header must be `Bearer <token>`", reason="malformed")
+    if scheme.lower() not in _SCHEMES or not token:
+        raise TokenError(
+            "authorization header must be `Bearer <token>` or `DPoP <token>`", reason="malformed"
+        )
     return token
 
 
@@ -57,12 +65,16 @@ MISSING_BEARER = (
 
 def refused_token(error: TokenError | None) -> HTTPException:
     """The 401 for a refused bearer: its message and the bounded `reason` the refusal
-    is counted under (`missing` for none), never a claim value."""
+    is counted under (`missing` for none), never a claim value; for a proof reason, a
+    `DPoP` challenge."""
     message = MISSING_BEARER if error is None else str(error)
     reason = auth_refusal_reason(error)
+    # A token bound to a proof key, sent without a valid proof, is told the scheme it needs.
+    challenge = {"WWW-Authenticate": dpop.CHALLENGE} if reason in dpop.PROOF_REASONS else None
     return HTTPException(
         status_code=401,
         detail={"code": "AUTH_INVALID", "message": message, "reason": reason},
+        headers=challenge,
     )
 
 
@@ -80,6 +92,7 @@ async def verify_bearer_header(
     fallback_org: str | None = None,
     surface: str = "other",
     op_gate: bool = False,
+    serves_delegation: bool = False,
 ) -> AuthInfo | None:
     """The principal an `Authorization` header names, None when it carries
     no credential; HTTPException 401 / 503 as `verify_bearer`, and 403 for an
@@ -87,7 +100,10 @@ async def verify_bearer_header(
     the op endpoint and downloads, which gate every read by grant). `surface`
     labels the refusals: `op` on a route whose calls write a counted ledger row.
     `op_gate`: the op endpoint, whose gate answers a grants-only bot per op; every
-    other route refuses it 403 `grants_only`."""
+    other route refuses it 403 `grants_only`. `serves_delegation`: a route that gates
+    every call by the token's grants, so a delegation token's consent and its bot's roles
+    bound it; every other route refuses one 403 `delegation_route`, since it would act
+    there as the person with no bound."""
     try:
         token = bearer_token(authorization)
     except TokenError as e:
@@ -104,6 +120,8 @@ async def verify_bearer_header(
         raise gateway_refused()
     if info is not None and not op_gate and bot_flags.refuses(info):
         raise grants_only_refused(surface=surface)
+    if info is not None and not serves_delegation and info.act:
+        raise delegation_refused(surface=surface)
     return info
 
 
@@ -125,6 +143,31 @@ def grants_only_refused(*, surface: str = "other") -> HTTPException:
     """The 403 for a grants-only bot's token on a route outside the op endpoint,
     counted in `loom.auth.refusals` as `grants_only`."""
     refused = bot_flags.route_refusal(transport="http", surface=surface)
+    return HTTPException(
+        status_code=403,
+        detail={"code": "AUTH_INSUFFICIENT", "message": str(refused), "reason": refused.reason},
+    )
+
+
+# What a delegation token is told on any other route than those that pass
+# `serves_delegation` and whoami, which reads the token itself; this names them all.
+NOT_FOR_DELEGATION = (
+    "a delegation token is served by the op endpoint over HTTP and MCP, downloads, uploads,"
+    " the chat route, the task-watch stream and /v1/whoami only"
+)
+
+
+class DelegationRouteRefused(PermissionError):
+    """A delegation token on a route that its consent and its bot's roles do not bound."""
+
+    reason: ClassVar[str] = "delegation_route"
+
+
+def delegation_refused(*, surface: str = "other") -> HTTPException:
+    """The 403 for a delegation token on a route that does not serve one, counted in
+    `loom.auth.refusals` as `delegation_route`."""
+    refused = DelegationRouteRefused(NOT_FOR_DELEGATION)
+    record_auth_refusal(refused, transport="http", surface=surface)
     return HTTPException(
         status_code=403,
         detail={"code": "AUTH_INSUFFICIENT", "message": str(refused), "reason": refused.reason},

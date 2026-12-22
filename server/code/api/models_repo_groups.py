@@ -24,7 +24,7 @@ from server.code.domain.repo_groups import (
 )
 from server.core.content_tag import CONTENT
 from server.operations.arguments import PerItemInput
-from server.operations.reply_shape import ReplyChars
+from server.operations.reply_shape import ReplyResume
 
 
 class CodeRepoGroupSetInput(PerItemInput):
@@ -55,7 +55,7 @@ class CodeRepoGroupDeleteInput(BaseModel):
     repo_group: str = Field(pattern=GROUP_NAME_RE)
 
 
-class CodeRepoGroupListInput(ReplyChars, PerItemInput):
+class CodeRepoGroupListInput(ReplyResume, PerItemInput):
     """The repository groups the caller can see: those with a member the caller reads."""
 
     org: str = ""

@@ -14,7 +14,9 @@ from server.code.domain.units import reply_chars
 from server.core import llm_free, request_work
 from server.core.invisible_chars import json_literal
 from server.core.naming import present
+from server.core.read_envelope import lists_at, value_at, with_values
 from server.memory.app import read_receipts
+from server.memory.domain import prompt_fence
 from server.observability import degradations, genai
 from server.transport import mcp_tools, reply_budget
 from server.transport._common import ledger_identity
@@ -161,12 +163,20 @@ def page_expired_result() -> dict[str, Any]:
 class _SentText:
     """The text block of an MCP reply, rendered once per payload a fit measures: the reply
     sent reuses the text its last measure rendered, which is the fitted payload's. `lead`
-    is the length of the text blocks the reply sends before it."""
+    is the length of the text blocks the reply sends before it, and `fenced` says the
+    structured content is sent fenced (`_AdmittedCall.fenced_structured`)."""
 
     def __init__(
-        self, render: Callable[[Any], str], payload: Any = None, text: str = "", *, lead: int = 0
+        self,
+        render: Callable[[Any], str],
+        payload: Any = None,
+        text: str = "",
+        *,
+        lead: int = 0,
+        fenced: bool = False,
     ) -> None:
         self._render, self._payload, self._text, self._lead = render, payload, text, lead
+        self.fenced = fenced
 
     def text_of(self, payload: Any) -> str:
         if payload is not self._payload:
@@ -175,8 +185,13 @@ class _SentText:
 
     def measure(self, payload: Any) -> int:
         """What the reply of `payload` sends: the longer of its text blocks and its
-        structured content as the client counts it (`reply_chars`)."""
-        return max(self._lead + len(self.text_of(payload)), reply_chars(payload))
+        structured content as the client counts it (`reply_chars`), fenced as
+        `lean_results.fence_structured` sends it when `fenced`: a fence lengthens each
+        string it wraps, by as much under any nonce."""
+        structured = payload
+        if self.fenced:
+            structured, _ = prompt_fence.fence_untrusted(payload, prompt_fence.new_nonce())
+        return max(self._lead + len(self.text_of(payload)), reply_chars(structured))
 
 
 async def _search_answer(call: _AdmittedCall, result: Any) -> dict[str, Any]:
@@ -220,20 +235,28 @@ async def _search_answer(call: _AdmittedCall, result: Any) -> dict[str, Any]:
 
     text, structured = rendered(full)
     structured = request_work.flag_response(structured)
-    sent = _SentText(text_of, structured, text, lead=sum(len(block["text"]) for block in flag))
+    sent = _SentText(
+        text_of,
+        structured,
+        text,
+        lead=sum(len(block["text"]) for block in flag),
+        fenced=call.fenced_structured,
+    )
     fitted = await fit_answer(
         call.op,
         result,
         structured,
         input_obj=call.input_obj,
         auth=call.auth,
-        measure=Measure(whole=sent.measure, ascii=True),
+        measure=Measure(whole=sent.measure, ascii=True, fenced=sent.fenced),
         render=lambda next_call: render_next(next_call, call.listing()),
     )
     structured, text = fitted.payload, sent.text_of(fitted.payload)
+    # Before the marking: a read whose receipts must be committed first and were not is
+    # refused, and sends no rule.
+    await read_receipts.flush_deferred(structured, dropped=fitted.dropped, kept=fitted.kept)
     if rule_due and mcp_tools.prints_reading_rule(shown["memory"]):
         mcp_tools.reading_rule_sent(session)
-    read_receipts.flush_deferred(structured, dropped=fitted.dropped, kept=fitted.kept)
     answer: dict[str, Any] = {
         "content": [*flag, {"type": "text", "text": text}],
         "isError": False,
@@ -291,16 +314,18 @@ def _kept_hits(
     the hits of a section one for one, in order. A field rendered from a section the cut
     shortened or clipped in (`ReplyShape.derived`: the memory section's reader block,
     rendered from every memory hit whole) is left out, so the text prints the kept hits'
-    own lines and no excerpt of a hit the reply does not carry. An answer the fit did not
-    cut is `full` as it is."""
+    own lines and no excerpt of a hit the reply does not carry, and so is a continuation
+    the reply left out for the cut's `next` (`ReplyShape.replaced_by_next`). The text
+    names the notes the reply does (`degraded`), the cut's own among them. An answer the
+    fit did not cut is `full` as it is."""
     cut = fitted.get("cut")
     if shape is None or not isinstance(cut, dict):
         return full, None
     kept: dict[str, list[Any]] = {}
     left_out: dict[str, int] = {}
     cut_paths: list[str] = []
-    for path, held in reply_budget.lists_at(full, shape.paths):
-        served = dict(reply_budget.lists_at(fitted, (path,))).get(path, [])
+    for path, held in lists_at(full, shape.paths):
+        served = dict(lists_at(fitted, (path,))).get(path, [])
         clips = [_clipped_text(lean) for lean in served[: len(held)]]
         kept[path] = [
             {**hit, **clip} if isinstance(hit, dict) else hit
@@ -310,9 +335,11 @@ def _kept_hits(
             left_out[path.split(".")[0]] = len(held) - len(served)
         if len(served) < len(held) or any(clips):
             cut_paths.append(path)
-    out = reply_budget.without(
-        reply_budget.with_lists(full, kept), reply_budget.derived_of(shape, cut_paths)
-    )
+    replaced = [path for path in shape.replaced_by_next if value_at(fitted, path) is None]
+    left = [*reply_budget.derived_of(shape, cut_paths), *replaced]
+    out = reply_budget.without(with_values(full, kept), left)
+    if "degraded" in fitted:
+        out["degraded"] = fitted["degraded"]
     return out, mcp_tools.SearchCut(cut, left_out, shape.narrow)
 
 
@@ -401,18 +428,18 @@ async def _success_response(
     if isinstance(lean_dict, dict):  # a non-home default says so
         lean_dict = request_work.flag_response({**lean_dict, **default_namespace_note()})
     lean_dict = fit_for_assistant(op.name, lean_dict)
-    sent = _SentText(lambda p: tool_text(op.output_model, p))
+    sent = _SentText(lambda p: tool_text(op.output_model, p), fenced=call.fenced_structured)
     fitted = await fit_answer(
         op,
         handled,
         lean_dict,
         input_obj=input_obj,
         auth=auth,
-        measure=Measure(whole=sent.measure, ascii=True),
+        measure=Measure(whole=sent.measure, ascii=True, fenced=sent.fenced),
         render=lambda next_call: render_next(next_call, call.listing()),
     )
     lean_dict = fitted.payload
-    read_receipts.flush_deferred(lean_dict, dropped=fitted.dropped, kept=fitted.kept)
+    await read_receipts.flush_deferred(lean_dict, dropped=fitted.dropped, kept=fitted.kept)
     return request_work.flag_response(
         _ok(
             req_id,

@@ -214,7 +214,7 @@ class AdminRoutes:
         )
 
     async def ratelimit_set(self, body: dict[str, Any] | None = None) -> Any:
-        """`POST /v1/admin/ratelimit.set` (platform_admin). Install a per-(namespace|org) rate-limit override."""
+        """`POST /v1/admin/ratelimit.set` (platform_admin). Install a per-(namespace|org) rate-limit override, or a bot's own quota."""
         return await self._agent.transport.request_json(
             "POST", "/v1/admin/ratelimit.set", json=body or {}
         )
@@ -244,7 +244,7 @@ class AdminRoutes:
         )
 
     async def settings_list(self, body: dict[str, Any] | None = None) -> Any:
-        """`POST /v1/admin/settings.list` (platform_admin). Every setting with its value in force in this process, its default, where the value came from (override, dashboard, env, env_file, settings_file, inferred, default) and whether it is live; and the oldest ClickHouse replica's version against Loom's floor."""
+        """`POST /v1/admin/settings.list` (platform_admin). Every setting with its value in force in this process, its default, where the value came from (override, dashboard, env, env_file, settings_file, inferred, default) and whether it is live; the oldest ClickHouse replica's version against Loom's floor; and the notices that hold while a value is in force."""
         return await self._agent.transport.request_json(
             "POST", "/v1/admin/settings.list", json=body or {}
         )

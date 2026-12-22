@@ -10,7 +10,7 @@ import asyncio
 import json
 import threading
 import time
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
@@ -21,6 +21,7 @@ import pytest
 from server.auth.machines import ROLLOUT_INCOMPLETE
 from server.code.app.index.pass_budget import PassBudget
 from server.core import leases, rmt_carry
+from server.core.ch import current_query_tag, query_tag
 from server.core.errors import OverloadedError
 from server.core.paths import MIGRATIONS_DIR
 from server.knowledge.app import anchoring, item_links_write, source_governance
@@ -81,8 +82,9 @@ SID = "0b6f3a52-9c1e-4d7a-8e21-5f4c3b2a1d09"
 
 
 class Store:
-    """Every version every insert wrote, by table, and each insert in order; an insert
-    into a table named in `fail` raises at the call `fail` counts down to."""
+    """Every version every insert wrote, by table, each insert in order, and the query tag
+    each store call ran under; an insert into a table named in `fail` raises at the call
+    `fail` counts down to."""
 
     def __init__(self) -> None:
         self.links: list[dict[str, Any]] = []
@@ -92,6 +94,7 @@ class Store:
         self.fail: dict[str, int] = {}
         # (namespace, source key, bound) of each read of pending items
         self.pending_reads: list[tuple[str, str, int]] = []
+        self.tags: list[str] = []
 
     def install(self, monkeypatch: pytest.MonkeyPatch) -> Store:
         for name in (
@@ -106,8 +109,15 @@ class Store:
             "insert_aliases",
             "insert_derivations",
         ):
-            monkeypatch.setattr(store, name, getattr(self, name))
+            monkeypatch.setattr(store, name, self._tagged(getattr(self, name)))
         return self
+
+    def _tagged(self, call: Callable[..., Awaitable[Any]]) -> Callable[..., Awaitable[Any]]:
+        async def tagged(*args: Any, **kwargs: Any) -> Any:
+            self.tags.append(current_query_tag())
+            return await call(*args, **kwargs)
+
+        return tagged
 
     def _insert(self, table: str, into: list[dict[str, Any]], rows: list[dict[str, Any]]) -> None:
         if table in self.fail:
@@ -2190,6 +2200,80 @@ async def test_a_failed_carry_is_logged_and_never_raises(
         await carry_on_move(here, there, actor="ops@example.com")
     assert links.live(A.owner_uri, "team") == {}
     assert "not carried: ConnectionError" in caplog.text
+
+
+# ---- the query tag ----
+
+
+def _moved() -> Any:
+    here, there = (
+        doc(A.owner_uri, namespace=ns, actor="agent:bot", tags=()) for ns in (NS, "team")
+    )
+    return carry_on_move(here, there, actor="ops@example.com")
+
+
+@pytest.mark.parametrize("outer", ["knowledge.move rq1", "worker.knowledge_source_sync"])
+@pytest.mark.parametrize(
+    ("step", "run"),
+    [
+        pytest.param(
+            "knowledge.links.assert",
+            lambda: declare(A, assertion("kb://docs/b.md")),
+            id="assert_links",
+        ),
+        pytest.param(
+            "knowledge.links.assert",
+            lambda: assert_aliases(
+                ORG,
+                NS,
+                {A.owner_uri: [AliasAssertion("kb://docs/old.md", A.owner_uri, AliasReason.MOVED)]},
+                writer=PERSON,
+                reasons=frozenset({AliasReason.MOVED}),
+            ),
+            id="assert_aliases",
+        ),
+        pytest.param(
+            "knowledge.links.derive",
+            lambda: on_wave([stored(doc("kb://docs/d.md", refs=["kb://docs/x.md"]))]),
+            id="on_wave",
+        ),
+        pytest.param(
+            "knowledge.links.retract_source", lambda: retract_source(_source()), id="retract_source"
+        ),
+        pytest.param(
+            "knowledge.links.retract_source",
+            lambda: item_links_write.mark_source_pending(_source()),
+            id="mark_source_pending",
+        ),
+        pytest.param(
+            "knowledge.links.retract_source",
+            lambda: item_links_write.holds_items(_source()),
+            id="holds_items",
+        ),
+        pytest.param(
+            "knowledge.links.catch_up",
+            lambda: catch_up(_source(), ["kb://docs/d.md"], lambda: False),
+            id="catch_up",
+        ),
+        pytest.param("knowledge.links.move", _moved, id="carry_on_move"),
+    ],
+)
+async def test_a_link_steps_statements_keep_their_callers_tag_first(
+    links: Store,
+    contributing: None,
+    heads: dict[str, DocumentRow],
+    outer: str,
+    step: str,
+    run: Callable[[], Awaitable[Any]],
+) -> None:
+    """Fails when a step tags its statements with its own name alone:
+    `insights.store.usage_measures` counts a request's statements by the operation and
+    the request id first in the tag, and `insights.store.usage` counts a worker's by the
+    `worker.` prefix."""
+    with query_tag(outer):
+        await run()
+    assert links.tags
+    assert set(links.tags) == {f"{outer} {step}"}
 
 
 def test_source_asserters_are_the_derive_owned_prefixes() -> None:

@@ -13,6 +13,9 @@ from pydantic import AfterValidator, BaseModel, Field, PrivateAttr, field_valida
 
 from server.core.content_tag import CONTENT
 from server.core.input_bounds import ClosedModel
+
+# A wire model alone, so the live plane still loads no knowledge app module at import time.
+from server.knowledge.api.models_catalog import KnowledgeSourceRate
 from server.live.domain.model import (
     COLUMN_PATTERN,
     NAME_PATTERN,
@@ -22,13 +25,14 @@ from server.live.domain.model import (
     CheckState,
     CredentialMode,
     OpKind,
+    ProbeState,
     ServingState,
 )
 from server.live.domain.spec import LiveColumnIn, LiveParamIn
 from server.operations.arguments import PerItemInput
 from server.operations.base import CREDENTIAL
 from server.operations.read_projection import ProjectedRow
-from server.operations.reply_shape import ReplyChars
+from server.operations.reply_shape import ReplyResume
 from server.settings.catalog import ascii_host
 
 # A name another part of the live plane keeps for itself.
@@ -39,7 +43,8 @@ SPEC_MAX_BYTES: Final = 256 * 1024
 # Where a person approves a spec, and the command that does it, as the MCP refusal of an
 # approval names them; the HTTP refusal names the command too.
 APPROVE_PLACE: Final = (
-    "over HTTP or an SDK, where a namespace admin approves a live source's spec by its digest"
+    "the dashboard's Live tab under Library → Sources, where a namespace admin approves a "
+    "live source's spec by its digest"
 )
 APPROVE_COMMAND: Final = (
     "`loom live source approve --namespace <namespace> --name <name> --digest <digest>`"
@@ -206,15 +211,19 @@ class LiveSourceRotateInput(PerItemInput):
 
 
 class LiveSourceRemoveInput(BaseModel):
-    """Remove a live source and its stored credential; without `apply`, say what would be
-    removed."""
+    """Remove a live source, its stored credential and its schema cards: every document
+    under `live-card:<name>:`, whoever wrote it and whether or not a source holds the name,
+    except one a legal hold keeps. Without `apply`, say what would be removed."""
 
     org: str
     namespace: str
     name: str = Field(pattern=NAME_PATTERN, description="The source's name in the namespace.")
     apply: bool = Field(
         default=False,
-        description="Remove it; default false, which only says what would be removed.",
+        description=(
+            "Remove it and delete every document under `live-card:<name>:` but one a legal "
+            "hold keeps; default false, which only says what would be removed."
+        ),
     )
 
 
@@ -258,7 +267,63 @@ class LiveOperationCard(BaseModel):
     params: list[LiveParamIn] = Field(default_factory=list)
     columns: list[LiveColumnIn] = Field(default_factory=list)
     # What the operation's last golden-parameter probe found.
-    probe_state: Literal["ok", "failing", "unknown"] = "unknown"
+    probe_state: ProbeState = "unknown"
+    # When the last probe ran; null before the first.
+    probed_at: datetime | None = None
+    # Why the last probe failed; "" when it passed or none ran.
+    probe_reason: str = ""
+
+
+class LiveOpChange(BaseModel):
+    """One operation that approving the spec adds, changes or removes."""
+
+    id: str
+    change: Literal["added", "changed", "removed"]
+    # The keys that differ: the audience first, then the statement or view, the
+    # parameters, the columns and the rest.
+    fields: list[str] = Field(default_factory=list)
+    # Those keys' approved values; the whole operation when removed, null when added.
+    before: dict[str, Any] | None = None
+    # Those keys' new values; the whole operation when added, null when removed.
+    after: dict[str, Any] | None = None
+    # A changed operation whose new audience may admit someone the approved one did not.
+    widens_audience: bool = False
+
+
+class LiveHeaderChange(BaseModel):
+    """The card texts approving the spec changes."""
+
+    # "description", "cards"
+    fields: list[str] = Field(default_factory=list)
+    before: dict[str, Any] = Field(default_factory=dict)
+    after: dict[str, Any] = Field(default_factory=dict)
+
+
+class LiveSpecDiff(BaseModel):
+    """What approving a spec changes against the approved one."""
+
+    added: list[str] = Field(default_factory=list)
+    changed: list[str] = Field(default_factory=list)
+    removed: list[str] = Field(default_factory=list)
+    # The same, field by field.
+    changes: list[LiveOpChange] = Field(default_factory=list)
+    header: LiveHeaderChange | None = None
+
+
+class LivePendingSpec(BaseModel):
+    """A live source's spec waiting for approval, as a namespace admin's list row shows it."""
+
+    # What `live.source.approve` takes.
+    digest: str
+    diff: LiveSpecDiff
+    # The source's hosts that approving the digest lets the org's live calls reach and the
+    # outbound host allowlist does not list, sorted: read for each answer, never stored.
+    hosts_added: list[str] = Field(default_factory=list)
+    # Who set the spec, as its writer was recorded.
+    set_by: str = ""
+    # When the spec was set; null for an approved spec that a move to another target left
+    # waiting again, since its approval rewrote its rows.
+    set_at: datetime | None = None
 
 
 class LiveSourceRow(ProjectedRow):
@@ -307,11 +372,31 @@ class LiveSourceRow(ProjectedRow):
     # Why the caller cannot turn the switch on: deployment (live_sql_enabled is off) or
     # role (it needs an org admin); null when the caller can.
     ad_hoc_sql_off: Literal["deployment", "role"] | None = None
+    # The spec waiting for approval and what approving it changes, filled only in
+    # `live.source.list` for a namespace admin; null elsewhere and with none.
+    pending: LivePendingSpec | None = None
+    # The source's live legs across the deployment, filled only in `live.source.list` for
+    # a namespace admin: open when any live process's breaker is open, half_open when any
+    # is probing; null elsewhere and when unread.
+    breaker: Literal["closed", "open", "half_open"] | None = None
+    # When the earliest open breaker opened, filled only in `live.source.list` for a
+    # namespace admin; null elsewhere and unless one is open.
+    opened_at: datetime | None = None
+    # Legs over the last 24 hours by outcome, "<state>" or "<state>:<reason>", filled only
+    # in `live.source.list` for a namespace admin; null elsewhere and when unread.
+    outcomes_24h: dict[str, int] | None = None
+    # Live legs the org may run at once across the deployment (live_legs_in_flight_per_org),
+    # filled only in `live.source.list` for a namespace admin; null elsewhere.
+    org_cap: int | None = None
+    # The upstream budget the source's legs draw on, filled only in `live.source.list` for
+    # a namespace admin; null elsewhere and when the budget store did not answer.
+    rate: KnowledgeSourceRate | None = None
 
 
-class LiveSourceListInput(ReplyChars, PerItemInput):
+class LiveSourceListInput(ReplyResume, PerItemInput):
     """List the namespace's live sources. Connection details and checks are shown to
-    namespace admins only."""
+    namespace admins only, as are each source's breaker, outcomes, rate and the spec
+    waiting for approval."""
 
     fields: list[str] | None = Field(default=None, fail_fast=True)
     org: str
@@ -331,7 +416,13 @@ class LiveSourceRemoveOutput(BaseModel):
     name: str
     # The approved spec's operations the source held.
     operations: int = 0
-    # One sentence saying what was, or would be, removed.
+    # Schema cards an applied remove retired from search, or a dry run says it would
+    # retire, for a name no source holds too.
+    cards_retired: int = 0
+    # Schema cards an applied remove kept in search, or a dry run says it would keep: under
+    # a legal hold, or while the legal holds could not be read, as the summary names them.
+    cards_kept: int = 0
+    # What was, or would be, removed, then what becomes of the source's schema cards.
     summary: str
 
 
@@ -356,31 +447,6 @@ class LiveSourceSetSpecInput(BaseModel):
         if len(json.dumps(value, separators=(",", ":")).encode()) > SPEC_MAX_BYTES:
             raise ValueError("spec: at most 256 KiB of JSON")
         return value
-
-
-class LiveOpChange(BaseModel):
-    """One operation that approving the spec adds, changes or removes."""
-
-    id: str
-    change: Literal["added", "changed", "removed"]
-    # The keys that differ: the audience first, then the statement or view, the
-    # parameters, the columns and the rest.
-    fields: list[str] = Field(default_factory=list)
-    # Those keys' approved values; the whole operation when removed, null when added.
-    before: dict[str, Any] | None = None
-    # Those keys' new values; the whole operation when added, null when removed.
-    after: dict[str, Any] | None = None
-    # A changed operation whose new audience may admit someone the approved one did not.
-    widens_audience: bool = False
-
-
-class LiveHeaderChange(BaseModel):
-    """The card texts approving the spec changes."""
-
-    # "description", "cards"
-    fields: list[str] = Field(default_factory=list)
-    before: dict[str, Any] = Field(default_factory=dict)
-    after: dict[str, Any] = Field(default_factory=dict)
 
 
 class LiveSourceSetSpecOutput(BaseModel):

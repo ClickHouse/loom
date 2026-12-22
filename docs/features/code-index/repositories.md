@@ -104,7 +104,7 @@ chunks carry a vector; until then `code.search` answers lexically
 | `code.repo.remote_branches` | viewer | what the Git remote shows before anything is written: provider, branches and heads, default branch, release-shaped branches, quota and readiness warnings                                |
 | `code.repo.add`             | writer | add `repo@branch` (blank discovers the remote default), optionally more `branches`; access, filters, `scip_producer`, `access_token`, `indexer`                                          |
 | `code.repo.add_branch`      | admin  | index another branch of a repository you maintain, one whose remote is a path on the server included; it inherits remote, token, prefixes and access, and reuses its source's embeddings |
-| `code.repo.set_access`      | admin  | set `classification` (`standard` / `restricted`) and `join_policy` (`open` / `approval` / `closed`)                                                                                      |
+| `code.repo.set_access`      | admin  | set `classification` (`standard` / `restricted`) and `join_policy` (`open` / `approval` / `closed`), a trunk's with its inheriting branches; or `inherits_trunk_access`                  |
 | `code.repo.set_source`      | admin  | link the tracker namespaces this repository reads, primary first ([tracker overview](../tracker/overview.md#linking-a-tracker-to-a-repository))                                          |
 | `code.repo.set_documents`   | admin  | turn the repository's Markdown files into documents, in its code namespace or a collection, or off ([Markdown files as documents](#markdown-files-as-documents))                         |
 | `code.repo.remove`          | admin  | retire an index, however it was added; `confirm` must equal the namespace                                                                                                                |
@@ -136,6 +136,22 @@ Rules:
   with `REPO_EXISTS`; join an index instead. A branch of an operator-configured entry
   with no first index yet is refused with `REPO_NOT_INDEXED` until `loom code backfill`
   has run for it.
+- A branch takes what its entry holds when the branch is added, read at that moment: a
+  server whose copy of the registry is older decides none of it. A branch added from a
+  self-service entry takes that entry's registry row: its remote, classification, whether
+  it is open to join, path rules and access token. A branch of an operator-configured
+  entry takes the entry's configuration, token included, under the classification and
+  join rule a maintainer has set for it with `code.repo.set_access`. When neither
+  `LOOM_JWT_SECRET` nor `LOOM_JWT_SECRET_PREVIOUS` opens the stored token,
+  `code.repo.add_branch` answers `CREDENTIAL_REFUSED` before it asks the remote: the
+  branch would be registered without a token. Ask the operator to set
+  `LOOM_JWT_SECRET_PREVIOUS` to the secret that sealed it and run `loom secrets reseal`,
+  or add the branch as an entry of its own with `code.repo.add`, giving the token and the
+  entry's `classification`, `join_policy` and filters: that operation inherits none of
+  them, so without them the branch is a standard, open index of the whole tree, and it
+  embeds its files itself instead of reusing the entry's vectors. `code.repo.add` takes
+  no `closed` policy: for a closed entry add the branch with `approval`, then close it
+  with `code.repo.set_access`.
 - An operator entry's remote can be a path on the server: a mirror or a checkout on its
   disk. `code.repo.add_branch` on such an entry reads the repository at that path and
   registers the branch over the same path, as the entry writes it; a branch of that
@@ -246,8 +262,12 @@ Rules:
   (`code.repo.add` sets `approval`). Widening a restricted index to standard needs
   `confirm` equal to the namespace.
 - A private repository's token is stored encrypted with a key derived from
-  `LOOM_JWT_SECRET` and never returned. Rotating that secret makes stored tokens
-  unusable until a maintainer enters them again.
+  `LOOM_JWT_SECRET` and never returned. A rotation of that secret keeps stored tokens
+  usable when the operator sets `LOOM_JWT_SECRET_PREVIOUS` to the old secret and runs
+  `loom secrets reseal`; a token sealed under a secret the deployment no longer holds is
+  unusable until then. Where that secret is lost, no operation takes a new token for an
+  entry: remove the entry (`code.repo.remove`, which erases its index) and add it again
+  with the token.
 - `code.repo.remove` retires the registry rows, clearing the stored token, deletes the
   namespace and erases what Loom stores in it, the `code_*` rows and any memories and
   documents, through a resumable erasure saga. Copies an external trace backend holds
@@ -353,7 +373,8 @@ curl -fsS -X POST "$LOOM_BASE_URL/v1/code.repo.add" \
 ```
 
 Until its first shipment is applied the entry has no index, and `code.index_status` says
-so. `code.repo.add_branch` refuses it with `INDEXED_ELSEWHERE`. A registry row whose
+so. On the indexer instance, [`loom code ship`](shipping.md) sends the index and keeps it
+current. `code.repo.add_branch` refuses it with `INDEXED_ELSEWHERE`. A registry row whose
 `indexer` is neither `local` nor `external`, which only a direct write to the table can
 store, reads as `external`, so nothing clones it, and the server logs a warning for it.
 
@@ -950,6 +971,88 @@ the token and grant any change to its row takes
 A `code.repo.set_access` row wins over the configured classification and join policy
 and survives restarts. `code.refresh` (writer) and the admin ops always need a grant.
 
+### Branches take their trunk's readers
+
+A branch is read by whoever reads its repository's trunk. A repository with operator
+entries takes its trunk only from them: the entry with `"trunk": true`, else the operator's
+entry on `master` or `main`; with neither, it has no trunk, whatever was added from the
+page. A repository added from the page takes its entry on `master` or `main` registered
+first. A repository with two entries marked `trunk`, two operator entries on `master` and
+`main`, or two page entries on those branches registered in the same second has no trunk,
+and `code.repos` lists its branches with `inheritance_blocked_by: several_trunks`.
+A branch added before a trunk added from the page takes none of that trunk's readers
+(`newer_trunk`). A grant on the trunk, a token claim that names it, a join, an
+org-readable entry and a delegated read within its ceiling all read the branch too, with
+no grant on the branch. This holds only while the branch is classified as its trunk is,
+its join rule is no stricter than the trunk's, and its `inherits_trunk_access` is true.
+Writes and admin ops on a branch keep their own grants, and so does a member's team row
+there.
+
+- `code.repo.add_branch` takes `inherits_trunk_access`, true by default. Send false to
+  keep the new branch's readers its own from creation. On a repository with no trunk yet,
+  and from a branch added before its trunk, true leaves the branch undecided, and the
+  same rule as for a branch registered before the upgrade decides it.
+- An operator entry takes `"inherits_trunk_access": true` or `false`. An entry that
+  leaves it out takes its trunk's readers unless it is restricted or its join rule is
+  stricter.
+- A branch registered before the column existed is undecided, and the code-repos
+  refresher decides it once by the same rule. Until then it keeps its own readers.
+- To keep a branch's readers its own, give it a join rule stricter than its trunk's, or
+  another classification, with `code.repo.set_access`.
+- Branches take their trunk's readers only once every live Loom process runs migration
+  337 ([upgrades](../../operations/upgrades.md#branches-take-their-trunks-readers)).
+
+`code.repos` lists each branch's `inherits_trunk_access`, `inheritance` (`inherits`,
+`from_upgrade` or `off`) and, for `off`, `inheritance_blocked_by`, and the repository's card
+shows one line per branch. A refusal on a branch never names its trunk. How the trunk is
+found and how the gate decides is in
+[branch inheritance](../../architecture/branch-inheritance.md).
+
+#### Changing a repository's access
+
+A change of classification or join rule on the trunk applies to the trunk and to every
+branch that takes its readers, in one `code.repo.set_access` call. Of the branches
+`code.repos` lists to you, the answer names the changed ones in `applied_to` and those
+that keep their own readers in `left_unchanged`. A branch that stops taking the trunk's
+readers while the call runs keeps its own access too. A narrowing change writes the
+branches before the trunk, so a call that stops part way leaves no branch wider than its
+trunk; repeat it. A widening change writes the trunk first, so a call that stops part way
+leaves each branch it had not reached with its own, narrower access: repeated, the call
+names those branches in `left_unchanged` and leaves them, and each is opened or loosened
+on its own. A call that finds the trunk's access changed while it ran answers 503
+`GRANT_BUSY`; send it again. The audit row names every branch the call changed, and
+`audit.list` names to each reader only the branches `code.repos` lists to that reader,
+counting the others in `hidden_branches`.
+
+`code.repos` names each row's trunk in `trunk_namespace`: the row's own namespace on the
+trunk, and empty where the repository has no trunk, on a branch registered before its
+trunk, and on another entry on `master` or `main`. In the card's Settings, the trunk's
+controls say they reach the inheriting branches, and opening a restricted trunk lists the
+branches that keep their own readers and stay as they are. Each branch that keeps its own
+readers has its own controls. Opening one of them asks for that branch's own namespace,
+typed. When opening or loosening the trunk fails on the server's side, the page says that
+a branch the change had not reached keeps its own readers, to be changed on its own row.
+
+A change on a branch that sets it apart from its trunk, classified differently or with a
+stricter join rule, also turns its `inherits_trunk_access` off, and the answer says so in
+`inheritance_turned_off`.
+
+Each branch row has an **Inherit trunk access** switch, which sends `inherits_trunk_access`
+alone:
+
+- Off: the branch's maintainer turns it off in one call.
+- On, on a standard repository: the branch's maintainer turns it on in one call.
+- On, on a restricted repository: only an org admin with a direct admin grant on the
+  branch turns it on (`code.repos` sets `may_turn_on_inheritance` for them). A dry run
+  (`dry_run: true`) answers how many people and accounts with a direct grant on the trunk
+  would read the branch and a `preview_sha256`, and the confirm sends that hash back. If
+  the trunk's grants changed in between, the confirm answers 409 with reason
+  `preview_changed`, and the page previews again.
+
+The switch is off and disabled while something other than its value keeps the branch
+apart from its trunk, such as its classification, its join rule or a trunk added after it:
+its line says why. Turning it on there answers 422 `inherit_not_allowed`.
+
 ## Repository groups
 
 The Repositories page lists the org's [repository groups](repository-groups.md) that hold
@@ -1299,7 +1402,7 @@ operation.
 | Adding a repository answers `SANDBOX_UNAVAILABLE`        | this deployment cannot run the sandbox: list the repository in `LOOM_CODE_REPOS_JSON` instead (unless `LOOM_CODE_SANDBOX_REQUIRED` is set, which skips those too), or see the [sandbox requirements](../../operations/code-index-operations.md#repository-job-sandbox)                                                                                                                                                                                                                                                                                                                                                                                                                |
 | Adding a repository answers `AUTH_INSUFFICIENT`          | the message names `LOOM_CODE_SELF_SERVICE_PLATFORM_ADMIN_ONLY`: only platform admins add repositories and branches on this deployment, with a token of their own that is not scoped to namespaces                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | A self-service card stays at `error`                     | read `stage_detail` in `code.repos`; a failed clone retries next pass (timeout `LOOM_CODE_BOOTSTRAP_CLONE_TIMEOUT_S`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
-| A private self-service repository stops fetching         | `LOOM_JWT_SECRET` was rotated; re-enter the token                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| A private self-service repository stops fetching         | `LOOM_JWT_SECRET` was rotated and no longer opens the stored token; the operator sets `LOOM_JWT_SECRET_PREVIOUS` to the old secret and runs `loom secrets reseal`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | An entry is missing from `code.repos`                    | check `loom.code.repos_config_errors`; `code.repos` lists only what the caller may read, plus permitted request-only and adoption rows with `readable: false`. To a caller who may not read it, an entry is listed only once its namespace has an active directory row and, to a caller with no grant or request there, its rule is not `closed` (a flat admin still sees a standard one); a restricted one only as [who can read](#who-can-read) says. A failed read of the directory rows or of the repository's maintainers hides such an entry, and a failed read of the caller's grants hides one listed only for the caller's own grant or request, until a later read succeeds |
 | A deleted repository namespace cannot be found or joined | `namespace.delete` keeps its directory row, inactive, and no ingest pass makes it active again: an admin of the namespace reactivates it with `namespace.register`, or adds the repository again once no entry holds the name ([who can read](#who-can-read))                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | Revoking or lowering an admin answers busy               | a revoke on a code namespace first re-reads `loom.code_repos`, so it sees the branches added here from another process, and answers busy while that read fails; retry once the read succeeds                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |

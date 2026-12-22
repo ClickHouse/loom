@@ -1472,6 +1472,7 @@ ROUTES: dict[str, str] = {
     "/v1/auth/agent-signup POST": "named",
     "/v1/auth/login POST": "password sign-in: the account is this cell's",
     "/v1/auth/org-signup POST": "mails a sign-up link for an org that does not exist yet",
+    "/v1/auth/security-events POST": "named",
     "/v1/auth/self-signup POST": "named",
     "/v1/connect/{kind}/start POST": "token",
     "/v1/connect/{kind}/callback GET": "named",
@@ -1528,6 +1529,8 @@ _NAME_NOT_SENT = {
     "/v1/admin/bots.disable POST": _ROW_ORG,
     "/v1/admin/bots.provision_agent POST": _ROW_ORG,
     "/v1/auth/agent-signup POST": _SIGN_UP_ORG,
+    "/v1/auth/security-events POST": "the orgs are the ones the deployment configures for "
+    "the event's transmitter; the event names none",
     "/v1/auth/self-signup POST": _SIGN_UP_ORG,
     "/v1/connect/{kind}/callback GET": "the org is the one the pending connection's row "
     "holds, found by the state",
@@ -1539,6 +1542,7 @@ _NO_PRINCIPAL = {
     "/org/claim POST": "an owner claim, checked against the org's row: writes nothing",
     "/org/claim/redeem POST": "an owner claim: the account does not exist yet",
     "/v1/auth/agent-signup POST": "a sign-up: the account does not exist yet",
+    "/v1/auth/security-events POST": "a security event signed by a configured transmitter",
     "/v1/auth/self-signup POST": "a sign-up: the account does not exist yet",
     "/v1/connect/{kind}/callback GET": "the provider's redirect, bound by its state and cookie",
 }

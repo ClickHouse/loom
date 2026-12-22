@@ -749,6 +749,34 @@ they chose and belongs to them: revoking the person ends it. One a third-party
 MCP client's session creates ends with that session. Long-running bots use one
 of the above, so they do not stop with someone's offboarding.
 
+### Tokens bound to the bot's key (DPoP)
+
+A bot's token can be bound to a key the bot holds (RFC 9449, DPoP), so a copy of the token
+is useless without that key. Turn it on with `LOOM_AUTH_SENDER_CONSTRAINED_TOKENS=on` (a
+live setting), and run the bot with `LOOM_DPOP=1`:
+
+```bash
+LOOM_CLIENT_ID=deploy LOOM_WORKLOAD_AUDIENCE=loom LOOM_DPOP=1 python deploy.py
+```
+
+The SDKs then make a key for the process, never written down, and send a proof of it with
+the token request. Loom answers `token_type: DPoP` with a token bound to that key, and the
+SDK sends every request as `Authorization: DPoP <token>` with a fresh proof. The SDKs do
+this for keyed bots, CI jobs and agents of a trust. Loom binds the code redemption and the
+refresh exchange of a bot that reads as a person too, when the bot's own client sends the
+`DPoP` header, as any other client does: to `/oauth/token` and with each request. The
+metadata lists the proof algorithms in `dpop_signing_alg_values_supported` while the
+setting is on.
+
+A bound token is refused without its proof (401, reason `dpop_proof_required` or
+`dpop_proof_invalid`, with a `WWW-Authenticate: DPoP` challenge), even after the setting is
+turned off: the setting only stops new tokens from being bound. A bot without `LOOM_DPOP`
+gets a bearer token as before, and Loom binds nothing until every replica runs migration
+337 (rule 629 of [rolling upgrades](../architecture/rolling-upgrades.md)). `/v1/whoami`
+says `"sender_constrained": true` for a bound token. A proof is good for 60 seconds, so one
+captured with its token can be replayed for that minute, to the same URL. Before rolling
+back past this release, see [upgrades](upgrades.md#rollback).
+
 ### Bots that read as a person
 
 A bot registered with `--delegation consented` may ask people for consent to read as
@@ -789,16 +817,16 @@ answers 503 with `reason: not_recorded`, and `outcome_unknown: true` once the co
 write was sent; a code that cannot be signed once the consent is recorded gets a page that
 says the approval was recorded but the bot was not told, and `delegation.grant` answers 503
 with `reason: bot_not_told`. Neither is retryable. A Deny whose store fails gets a page that
-says the bot was not told. No endpoint exchanges the code for a token: Loom records the
-consent, and the bot reads with its own roles.
+says the bot was not told.
 
 The page shows only what the person reads themself, through their own grants and their
 sign-in's claims: a namespace of the bot's the person cannot read, a restricted one or a
 collection among them, is left out with no name or count, and each role shown is the lower
 of the bot's and the person's. An org admin's or platform admin's reach past their grants
 counts for nothing here. Approve records each namespace shown that the bot still holds a
-role on, at the role shown, and records nothing when it holds none of them any more. The
-consent is a record of what the person approved: the bot still reads with its own roles. A
+role on, at the role shown, and records nothing when it holds none of them any more. A
+token the bot gets under the consent reads each namespace at the lower of the role shown
+and the bot's role then. A
 person other than the one the link was made for, or of another org, gets a refusal page
 and nothing is recorded; `loom.auth.delegation{outcome="hint_mismatch"}` counts them. A
 person whose sign-in Loom has revoked, outright or by a cutoff after the sign-in, gets a
@@ -829,6 +857,13 @@ earlier version is served as the consent again. A consent narrowed since, whose 
 version no longer names the namespace, stays as that version, and only its older versions
 that name it are deleted. An expired consent is revoked too while a token minted under it
 may still live.
+
+The bot redeems the code at `/oauth/token` with a proof of its key for a token that reads
+as the person and a refresh grant, then exchanges the grant for a token every few minutes
+([tokens that read as the person](../guides/tokens-and-grants.md#tokens-that-read-as-the-person)).
+The redemption and the exchange wait until every replica runs migration 336 (503
+`temporarily_unavailable`, `Retry-After: 30`). Disabling the bot, deactivating the person or
+revoking the consent ends its tokens on every replica within the revocation poll.
 
 ## Sessions and logout
 
@@ -864,7 +899,7 @@ may still live.
   `auth.jit_provisioned`, `auth.org_owner_claimed`, `auth.org_owner_ungrant_failed`, `auth.sso_linked`, `auth.sso_unlinked`, `auth.sso_link_declined`, `auth.password_set`, `auth.agent_claimed`, `auth.machine_created`, `auth.machine_moved`, `auth.machine_token`, `auth.machine_disabled`, `auth.agent_provisioned`, `auth.platform_admin_minted`,
   `auth.session_revoked`, `auth.scim_deactivated`, `auth.scim_reactivated`,
   `auth.scim_deleted`, `auth.scim_collateral`, `auth.delegation_granted`,
-  `auth.delegation_revoked`.
+  `auth.delegation_token`, `auth.delegation_revoked`.
 
 ## Deprovisioning with SCIM
 
@@ -1253,6 +1288,53 @@ revoked outright back in, narrow the revocation rather than remove it: with
 `loom revoke-token --subject <it> --issued-before <now>`, tokens made from then
 on work and everything from before stays dead.
 
+## Session revocation events
+
+An identity provider that sends OpenID CAEP `session-revoked` events (security event
+tokens, RFC 8417, delivered by push, RFC 8935) can end a person's Loom sessions when it ends
+theirs, without waiting for the next refresh. Register Loom as a push receiver at
+`https://<loom>/v1/auth/security-events`, and name the transmitter in
+`LOOM_AUTH_SECURITY_EVENT_TRANSMITTERS_JSON` (restart to apply):
+
+```json
+{
+  "https://idp.example.com": {
+    "jwks_url": "https://idp.example.com/.well-known/jwks.json",
+    "audience": "https://loom.example.com/v1/auth/security-events",
+    "orgs": ["acme"]
+  }
+}
+```
+
+The key is the `iss` of the provider's events; `jwks_url` is where it publishes its signing
+keys (https), and `audience` the `aud` it puts on events for this receiver. `orgs` names the
+orgs whose people its events may name, each by name: a pattern would reach orgs no one
+listed. List only orgs whose people the provider signs in. A transmitter's issuer may not
+also be a token issuer (`LOOM_JWT_TRUSTED_ISSUERS`, `LOOM_JWT_END_USER_ISSUERS_JSON`).
+
+A `session-revoked` event whose subject is an email (format `email`, or `complex` with an
+email `user`) names a person only when a listed org has an account with that email
+verified: one made by single sign-on, or linked to the address. It then revokes every token
+issued before the event to the people that org's directory pairs with the email: their
+sessions, and the tokens they made. They sign in again as usual. As with
+`loom revoke-token --subject`, the revocation is the person's: it ends their tokens issued
+before the event in every org, not only the listed one. An email no listed org holds is
+ignored, so a provider cannot end the sessions of someone outside its orgs. Every replica
+refuses those tokens within `LOOM_JWT_REVOCATION_CACHE_TTL_SECONDS`. Other event types and
+subject formats are accepted and ignored.
+
+Loom answers 202 to an event it took, 400 with the RFC 8935 error code (`invalid_issuer`,
+`invalid_key`, `invalid_audience`, `invalid_request`) to one that does not verify, 503 with
+`Retry-After` while it cannot read the provider's keys or its stores (the provider
+retries), and 404 while the setting is unset. An event older than a day is refused, and so
+is one whose `event_timestamp` is later than its `iat`. Loom remembers each event it
+handled for that day, by its issuer and `jti`, so a replay changes nothing.
+`loom.auth.security_events` counts events by `outcome`; a rising `unverifiable` count
+usually means the provider's keys URL or audience changed.
+
+With several cells, each cell revokes only for the orgs it holds: register the receiver of
+every cell with the provider, with the same setting on each.
+
 ## Behind a proxy
 
 The sign-in limits per 15 minutes (10 wrong device codes, 30 new device
@@ -1452,6 +1534,12 @@ SCIM provisioning for every person, a connection serves only while the org holds
 token of its own (below). The rules are in
 [security](../architecture/security.md#an-orgs-own-sign-in-connection).
 
+A call that answers 503 with `outcome_unknown: true` may have made its change: read the
+connection with `org.sso.get` before sending it again. A new connection that is listed
+there answers 409 when sent again and has no audit row: send `org.sso.set` with its
+`connection_id` instead, whose audit row records the connection as stored
+([a write sent alone](../architecture/storage-authority.md#a-write-sent-alone)).
+
 ### An org's own SCIM token
 
 The org's admin can also let the org's own provider deprovision the org's people:
@@ -1463,6 +1551,11 @@ The org's admin can also let the org's own provider deprovision the org's people
 3. To rotate, issue a second token, switch the provider to it, then call `org.scim.revoke`
    with the first one's `token_id`. With no `token_id` it revokes every token of the org. A
    revoked token is refused at its next request.
+
+An `org.scim.issue` that answers 503 with `outcome_unknown: true` may have left a live token
+nobody was shown. The error carries that token's `token_id`: call `org.scim.revoke` with
+it, then issue again. The org's other tokens stay live
+([a write sent alone](../architecture/storage-authority.md#a-write-sent-alone)).
 
 The token reads and writes only the org's own SCIM users. A deactivation or delete through
 it revokes the person's subjects and stops their connected accounts in that org alone; the

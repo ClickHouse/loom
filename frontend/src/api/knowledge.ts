@@ -1261,6 +1261,24 @@ export type MatchedBy = "literal" | "words" | "meaning" | "key" | "title";
 export interface ReadCoverage {
   complete: boolean;
   summary: string;
+  /** Each corpus the read searched; a server older than the field sends none. */
+  legs?: ReadCoverageLeg[];
+}
+
+/** One corpus a read of now searched, as far as the passage search shows it: the
+ *  reranker its head went through, or why it was skipped. */
+export interface ReadCoverageLeg {
+  leg: string;
+  rerank?: RerankLeg | null;
+}
+
+/** The reranker of a leg's head. `words` is the server's sentence for a skip ("Rerank
+ *  skipped: timed out."), shown as sent. */
+export interface RerankLeg {
+  endpoint: string;
+  state: "applied" | "skipped";
+  reason?: string | null;
+  words?: string | null;
 }
 
 /** A passage `knowledge.search` found: its document, where it sits (`locator`, read for
@@ -1289,6 +1307,11 @@ export interface KnowledgeHit {
   ref?: string;
   /** How the hit matched, the most exact first. */
   matched_by?: MatchedBy[];
+  /** The score the reranker gave the passage; null when no reranker scored it. */
+  rerank_score?: number | null;
+  /** What ranked the passage: `fusion`, or `rerank:<endpoint>` for one the reranker
+   *  ordered; null on a search ordered by date. */
+  ranked_by?: string | null;
   /** How the passage may be used. `freshness.source` is `not_syncing` for a copy whose
    *  source needs a person, failed its last turn or was verified by nobody for over a
    *  day; a server older than the field sends none. */
@@ -1342,6 +1365,8 @@ export interface KnowledgeSearchResult {
   /** The legs (`lexical`, `keys`) whose chunks of one score at the end of the page were
    *  chosen through the vector read's short list; empty when none was. */
   tie_shortlisted_legs?: string[];
+  /** The reranker that ordered the head; "" when none did. */
+  reranked_by?: string;
   /** What the answer covers: on a search at a record time, the past-time block, and an
    *  answer to one without it is from a server that did not read the time; on any other,
    *  the block of the sources read, absent from an older server. */
@@ -1810,6 +1835,26 @@ export async function cancelIngestion(
   ingestionId: string,
 ): Promise<IngestCancelResult> {
   return post("/v1/knowledge.ingest_cancel", { org: id.org, namespace: id.namespace, ingestion_id: ingestionId });
+}
+
+export interface IngestRetryResult {
+  /** False when no job of this id is in the namespace. */
+  found: boolean;
+  /** `pending` when this call queued it again, else the state it is in. */
+  state: string;
+  /** True when this call queued the job again. */
+  retried: boolean;
+  next_attempt_at?: string | null;
+}
+
+/** POST /v1/knowledge.ingest_retry: a namespace admin runs a failed job again from its stored
+ *  upload. A job in any other state answers as it stands; a cancelled job, an upload no
+ *  longer stored and a later write of the document are refused (409 with a `reason`). */
+export async function retryIngestion(
+  id: Pick<Identity, "org" | "namespace">,
+  ingestionId: string,
+): Promise<IngestRetryResult> {
+  return post("/v1/knowledge.ingest_retry", { org: id.org, namespace: id.namespace, ingestion_id: ingestionId });
 }
 
 /** How the Library shows an original file. An uploaded file is

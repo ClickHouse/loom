@@ -36,6 +36,10 @@ async def _embed(text: str) -> list[float]:
 
     try:
         return list(await get_embedder().embed(text[:4000]))
+    except ModelEndpointInsecure as e:
+        # held unsent (logged where held): as for a failed embed, the other signals rank
+        degradations.partial("embedder", "fusion_vector_leg_dropped", e)
+        return []
     except customer.HOLDS:
         raise  # the org's model calls are held: the request answers that
     except Exception as e:  # noqa: BLE001 — no vector leg, the others still rank
@@ -131,8 +135,10 @@ async def _read_and_embed(
     *,
     carried: Sequence[tuple[str, str]],
 ) -> tuple[list[dict[str, Any]], list[float]] | None:
-    """A window read and the report's embedding, both run to their end: a held
-    embed is raised even when the read failed first. None when either failed.
+    """A window read and the report's embedding, both run to their end. `_embed` leaves
+    the vector out on any failure but a hold the request answers (a `customer.HOLDS` other
+    than an endpoint hold), which is raised even when the read failed first. None when
+    the read failed, or the embed failed outside `_embed`'s catch.
     `read` is a callable because a source without `window_prs` fails on the call.
     `carried` names the namespaces whose text `text` is, which judge its embedding."""
 
@@ -367,6 +373,7 @@ async def rerank_stage(
     except customer.HOLDS:
         raise  # the org's model calls are held: the request answers that
     except Exception as e:  # noqa: BLE001 — the fused order stands
+        logger.info("bisect rerank failed: %s", e)
         return _fused_order(pool, extras, weak, e)
     picked = [
         (head[int(x["i"]) - 1].pr_number, float(x.get("p") or 0.0))
@@ -402,7 +409,6 @@ def _fused_order(
     """The fused order with the wider window's extras after it, for a rerank that failed
     or was held (`e`)."""
     degradations.partial("llm", "bisect_rerank_skipped", e)
-    logger.info("bisect rerank failed: %s", e)
     return [*pool, *(extras or [])], {"status": "failed", "trigger": "weak" if weak else "asked"}
 
 

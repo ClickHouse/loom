@@ -120,7 +120,8 @@ _INSPECT_HELP = (
 )
 _CHECK_HELP = (
     "Probe a stored source now with its own credential or its owner's connection and "
-    "print what the probe found; nothing is written (knowledge.source.check). Exit 0 only "
+    "print what the probe found; nothing is written but the release of a source whose "
+    "upstream API was turned off (knowledge.source.check). Exit 0 only "
     "when the source was reached: 1 when it was not, or when the server refused or did "
     "not answer; 2 when the command line is wrong."
 )

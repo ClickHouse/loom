@@ -223,6 +223,16 @@ def recorded_settings(state: IndexState) -> dict[str, str]:
     return _texts(_recorded_object(state, SHIPMENT_SETTINGS_KEY))
 
 
+def stage_stamp_key(stage: str) -> str:
+    """The state row that holds the extractor stamp of ingest stage `stage`."""
+    return f"extractor_stamp_{stage}"
+
+
+def language_stamp_key(family: str) -> str:
+    """The state row that holds the extractor stamp of language family `family`."""
+    return f"extractor_stamp_lang_{family}"
+
+
 def shipped_stamps(state: IndexState) -> tuple[dict[str, str], dict[str, str]]:
     """The stage and the language stamps the rows of an entry another Loom instance indexes
     are at: the maps its last complete snapshot recorded (`SHIPMENT_STAMPS_KEY`), whatever
@@ -237,8 +247,8 @@ def shipped_stamps(state: IndexState) -> tuple[dict[str, str], dict[str, str]]:
         return str((state.get(key) or {}).get("value") or "")
 
     return (
-        {s: value(f"extractor_stamp_{s}") for s in STAGES},
-        {f: value(f"extractor_stamp_lang_{f}") for f in LANGUAGE_FAMILIES},
+        {s: value(stage_stamp_key(s)) for s in STAGES},
+        {f: value(language_stamp_key(f)) for f in LANGUAGE_FAMILIES},
     )
 
 

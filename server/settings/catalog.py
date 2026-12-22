@@ -25,7 +25,7 @@ from dataclasses import field as dataclass_field
 from email.message import EmailMessage
 from email.utils import getaddresses
 from types import MappingProxyType
-from typing import Annotated, Any, Final, Literal
+from typing import Annotated, Any, Final, Literal, get_args
 from urllib.parse import urlsplit
 
 import httpx
@@ -54,7 +54,7 @@ from server.settings._env import (
     decode_json_or_b64,
     json_map_items,
 )
-from server.settings._live import LIVE
+from server.settings._live import LIVE, UNECHOED
 
 # Validation context of a check of values already loaded (`Settings.validated`): what a
 # load said about them is not said again.
@@ -104,6 +104,9 @@ class AssistantSettings(BaseModel):
     # Seconds an answer's first model call waits, at most, for the answer writing the same
     # prompt prefix to the provider's cache to begin its response; 0 sends at once.
     assistant_prompt_cache_wait_s: Annotated[float, LIVE] = Field(default=10.0, ge=0, le=60)
+    # Seconds a completed answer's turn key keeps refusing a repeat of its question, at
+    # most the idempotency store's 24 h row lifetime, so its marker expires with the row.
+    assistant_turn_key_window_s: Annotated[int, LIVE] = Field(default=3600, ge=60, le=86400)
     # The online answer judge's input token budget, which its fingerprint names
     # (`answer_judge.fingerprint_in_force`).
     answer_judge_max_input_tokens: Annotated[int, LIVE] = Field(
@@ -182,6 +185,50 @@ class EndUserIssuer:
     def signs_for(self, org: str) -> bool:
         """Whether this issuer's tokens may name `org`: listed, or under a `prefix*`."""
         return any(star_patterns.matches(o, org) for o in self.orgs)
+
+
+@functools.lru_cache(maxsize=4)
+def _security_event_transmitters(raw: str) -> dict[str, Transmitter]:
+    """Decoded once per raw value: every pushed event reads it."""
+    if not raw:
+        return {}
+    parsed = decode_json_or_b64(raw, "auth_security_event_transmitters_json")
+    if not isinstance(parsed, dict):
+        raise ValueError("auth_security_event_transmitters_json must map issuer to its stream")
+    return {str(issuer): Transmitter.parse(str(issuer), spec) for issuer, spec in parsed.items()}
+
+
+@dataclass(frozen=True)
+class Transmitter:
+    """One security event transmitter: where its keys are, the audience its events name
+    this receiver by, and the orgs whose directories may map an event's email to people."""
+
+    jwks_url: str
+    audience: str
+    orgs: tuple[str, ...]
+
+    @classmethod
+    def parse(cls, issuer: str, spec: object) -> Transmitter:
+        if not isinstance(spec, dict):
+            raise ValueError(f"transmitter {issuer!r}: expected {{jwks_url, audience, orgs}}")
+        unknown = sorted(set(spec) - {"jwks_url", "audience", "orgs"})
+        if unknown:
+            raise ValueError(f"transmitter {issuer!r}: unknown fields {unknown}")
+        jwks_url, audience, orgs = spec.get("jwks_url"), spec.get("audience"), spec.get("orgs")
+        if not isinstance(jwks_url, str) or not jwks_url.startswith("https://"):
+            raise ValueError(f"transmitter {issuer!r}: `jwks_url` is an https URL")
+        if not isinstance(audience, str) or not 0 < len(audience) <= 256:
+            raise ValueError(f"transmitter {issuer!r}: `audience` is 1 to 256 characters")
+        if (
+            not isinstance(orgs, list)
+            or not orgs
+            or not all(isinstance(o, str) and o.strip() for o in orgs)
+        ):
+            raise ValueError(f"transmitter {issuer!r}: `orgs` lists the orgs its events reach")
+        # An event revokes in each org by name, so a pattern would reach orgs no one listed.
+        if any("*" in o for o in orgs):
+            raise ValueError(f"transmitter {issuer!r}: name its orgs, with no `*`")
+        return cls(jwks_url=jwks_url, audience=audience, orgs=tuple(o.strip() for o in orgs))
 
 
 def _one_mailbox(raw: str) -> str:
@@ -643,8 +690,9 @@ class AuthSettings(BaseModel):
     # Under the Postgres authority, seconds a registered OAuth client is kept while no
     # sign-in has used it; one a sign-in used is kept 90 days after its registration.
     oauth_unused_client_seconds: Annotated[int, LIVE] = Field(default=86400, ge=60)
-    # Workload-token exchanges (RFC 8693) one trust may make in 10 minutes,
-    # deployment-wide; past it /oauth/token answers 429 until older ones age out.
+    # Token exchanges (RFC 8693) one trust may make in 10 minutes, deployment-wide: a
+    # workload's, and a delegating bot's for every person it reads as; past it
+    # /oauth/token answers 429 until older ones age out.
     workload_exchanges_per_trust: int = Field(default=50000, ge=1)
     # Workload-token exchanges one agent of a trust (a token with an agent claim) may
     # make in 10 minutes, so one agent's loop cannot spend the trust's. A trust without
@@ -755,6 +803,17 @@ class AuthSettings(BaseModel):
         """issuer → what it may sign. Empty when none set."""
         return _end_user_issuers(self.jwt_end_user_issuers_json.strip())
 
+    # `on`: a bot that sends a DPoP proof to /oauth/token gets a token bound to its key
+    # (RFC 9449); `off` binds no new token (a bound one still needs its proof).
+    auth_sender_constrained_tokens: Annotated[Literal["off", "on"], LIVE] = "off"
+    # Transmitters whose session-revoked events end a person's earlier tokens: JSON or base64
+    # {issuer: {"jwks_url", "audience", "orgs"}}. Empty: /v1/auth/security-events answers 404.
+    auth_security_event_transmitters_json: str = ""
+
+    def security_event_transmitters(self) -> dict[str, Transmitter]:
+        """issuer → its stream. Empty when none set."""
+        return _security_event_transmitters(self.auth_security_event_transmitters_json.strip())
+
     @model_validator(mode="after")
     def _end_user_issuers_stand_apart(self) -> AuthSettings:
         issuers = self.end_user_issuers()
@@ -765,6 +824,11 @@ class AuthSettings(BaseModel):
                 f"{both} are both end-user and trusted issuers (LOOM_JWT_ISSUER, "
                 "LOOM_JWT_TRUSTED_ISSUERS)"
             )
+        # An event's signing key never verifies a token, so a transmitter issues none.
+        token_issuers = set(issuers) | self.trusted_issuers()
+        signing = sorted(set(self.security_event_transmitters()) & token_issuers)
+        if signing:
+            raise ValueError(f"{signing} are both security event transmitters and token issuers")
         # A federated key verifies any token of a trusted `iss`, Loom-shaped ones
         # included, so an end-user service's key is never one.
         federated = self.federated_key_numbers()
@@ -930,14 +994,21 @@ class AuthSettings(BaseModel):
     policy_namespace_rows_ttl_seconds: Annotated[int, LIVE] = Field(default=300, gt=0)
 
     # Lets bots registered with delegation consented ask people for consent to read as them,
-    # and records each approval. No endpoint exchanges an approval's code for a token, so a
-    # bot reads with its own roles. Off: no consent link is issued and no approval is
-    # recorded.
+    # records each approval and issues the tokens it allows. Off: no consent link is
+    # issued, no approval is recorded, no delegation token is issued and every one already
+    # issued is refused. Turn it on once every replica runs a build that serves the
+    # authorization page.
     auth_delegation_enabled: Annotated[bool, LIVE] = False
     # Days a consent lasts from its approval.
     auth_delegation_max_days: Annotated[int, LIVE] = Field(default=90, ge=1, le=365)
     # Seconds a consent link can be opened; a stale link records nothing.
     auth_delegation_link_ttl_s: Annotated[int, LIVE] = Field(default=600, ge=60, le=3600)
+    # Seconds a delegation access token lives; the bot exchanges again for the next one.
+    auth_delegation_token_ttl_s: Annotated[int, LIVE] = Field(default=300, ge=60, le=900)
+    # Days before a consent expires that the token exchange and whoami carry a renewal
+    # link, which the bot shows the person, at most half of auth_delegation_max_days;
+    # 0 sends none.
+    auth_delegation_renew_notice_days: Annotated[int, LIVE] = Field(default=7, ge=0, le=30)
 
     # ---- timeouts, budgets and caches ----
     # Seconds a machine issuer's discovery document (its JWKS URL) is cached.
@@ -2361,7 +2432,9 @@ class CodeSettings(BaseModel):
     # values as the per-request `rerank`: a builtin or a name in
     # LOOM_RERANK_ENDPOINTS_JSON; rerank="none" turns it off). Empty = no default rerank.
     # A builtin:local alias that is not pinned or that LOOM_LOCAL_RERANKERS does not list
-    # fails the load; with no fastembed the server refuses to start.
+    # fails the load; with no fastembed the server refuses to start. A name no endpoint of
+    # the URL map holds reranks nothing, and the health finding rerank_endpoint_unmatched
+    # says so.
     code_search_rerank_default: str = ""
     # Prose question kinds the default rerank applies to (`any` = all);
     # symbol-shaped or constrained searches are never default-reranked.
@@ -3088,7 +3161,9 @@ class KnowledgeSettings(BaseModel):
     # A builtin:local alias that is not pinned or that LOOM_LOCAL_RERANKERS does not list
     # fails the load; a live change naming one is refused, and a stored override a replica
     # cannot run is ignored there. With no fastembed the server refuses to start, and a
-    # live change to builtin:local is logged once as not used.
+    # live change to builtin:local is logged once as not used. A live change naming no
+    # endpoint of the URL map is refused; such a name from the environment reranks nothing,
+    # and the health finding rerank_endpoint_unmatched says so.
     knowledge_search_rerank_default: Annotated[str, LIVE] = ""
     # How many fused hits a rerank reads (the legs fetch at least this many);
     # builtin:local scores at most the first 30, the rest keeping their fused order.
@@ -3098,8 +3173,15 @@ class KnowledgeSettings(BaseModel):
     knowledge_search_rerank_excerpt_chars: Annotated[int, LIVE] = Field(
         default=800, ge=100, le=4000
     )
-    # Seconds a knowledge.search waits on its reranker before it keeps the fused order.
+    # Seconds a document search waits on its reranker before it keeps the fused order,
+    # for an endpoint with no timeout_s of its own (rerank_endpoint_options_json).
     knowledge_search_rerank_timeout_s: Annotated[float, LIVE] = Field(default=8.0, gt=0)
+    # Share of a rerank endpoint's calls over 15 minutes that end in a timeout or an
+    # error, above which the LoomRerankSkipping alert fires for the endpoint. Exported as
+    # the gauge loom.rerank.skip_incident_share, so the alert reads the value in force.
+    knowledge_search_rerank_skip_incident_share: Annotated[float, LIVE] = Field(
+        default=0.2, ge=0.01, le=1.0
+    )
     # How many passage authors, 1 to 200, a search hit's `locator.authors` lists;
     # `locator.authors_total` counts them all.
     knowledge_hit_authors_max: Annotated[int, LIVE] = Field(default=20, ge=1, le=200)
@@ -3420,13 +3502,15 @@ class KnowledgeSettings(BaseModel):
     # asks; a larger ask is served this and named in `applied`. At most 600, the shipped
     # proxy's read timeout, which is also the wire bound of `live_deadline_ms`.
     knowledge_live_search_timeout_max_s: Annotated[float, LIVE] = Field(default=30.0, ge=1, le=600)
-    # Connected registrations one live search runs, each as its own leg in parallel; a
-    # further one reads `skipped: source_limit`. An admin limit: raise it only after every
+    # Connected registrations one live search runs, each as its own leg in parallel, and
+    # apart from them as many live sources whose search operations it runs; a further one
+    # of either reads `skipped: source_limit`. An admin limit: raise it only after every
     # replica runs a build without the old bound of 3.
     knowledge_live_search_max_sources: Annotated[int, LIVE] = Field(default=16, ge=1)
-    # Live hits across all registrations of one search, and the per-provider page bound.
-    # An admin limit: raise it only after every replica runs a build without the old bound
-    # of 10.
+    # Live hits across all connected registrations of one search, and the per-provider
+    # page bound; the rows of the live sources' search operations have a budget of their
+    # own of this size. An admin limit: raise it only after every replica runs a build
+    # without the old bound of 10.
     knowledge_live_search_max_hits: Annotated[int, LIVE] = Field(default=100, ge=1)
     # Bytes read from one live-search provider response; the document-source download
     # limit may shorten it. An admin limit: raise it only after every replica runs a build
@@ -3488,6 +3572,10 @@ class KnowledgeSettings(BaseModel):
     # and check answers reachable: false; on a crawl source each of them answers
     # BACKEND_UNAVAILABLE.
     knowledge_source_probe_timeout_s: Annotated[float, LIVE] = Field(default=20.0, gt=0, le=25.0)
+    # Seconds between two golden-parameter probes of one approved operation of a ready live
+    # source; the live_registration_check worker passes every 60 s and probes the
+    # operations this spacing makes due.
+    source_probe_interval_seconds: Annotated[int, LIVE] = Field(default=300, ge=60, le=86_400)
     # The knowledge_source_sync worker: pulls each registered document source's changed
     # files into its namespace's documents. Off by default: it needs each source's
     # credential, spends embedding calls on every changed document and model calls
@@ -3570,6 +3658,9 @@ class KnowledgeSettings(BaseModel):
     # Seconds between passes that found no source to sync; one idle sleep plus one
     # pass stays under three intervals, so the worker never reads as stalled.
     knowledge_source_sync_idle_interval_seconds: int = Field(default=1800, ge=60)
+    # Seconds between passes while an embedder or store outage holds the sync: the next
+    # pass asks again soon after the hold's backoff (at most 300 s) ends.
+    knowledge_source_sync_held_interval_seconds: int = Field(default=60, ge=10, le=300)
     # Seconds one sync pass may run before it is cancelled; it stops starting sources
     # at three quarters of it. At least 180: 90 for the sync, then 60 of read time for
     # one document's extraction and 30 for its writes before the deadline.
@@ -3857,8 +3948,9 @@ class LiveSettings(BaseModel):
     # Who may turn on a live source's ad hoc SQL: admin (a namespace admin) or org_admin.
     # Raised to org_admin, it turns off every switch a namespace admin turned on.
     live_sql_approval_role: Annotated[Literal["admin", "org_admin"], LIVE] = "admin"
-    # Run the live_registration_check worker, which runs each live source's checklist again.
-    # Off, no source is checked again, so each stops serving at its check's maximum age.
+    # Run the live_registration_check worker, which runs each live source's checklist again
+    # and probes its approved operations. Off, no source is checked again, so each stops
+    # serving at its check's maximum age, and no operation is probed.
     live_registration_check_enabled: bool = True
     # Seconds between two checklist runs of one live source; the worker passes every 60 s
     # and checks the sources this spacing makes due.
@@ -3867,6 +3959,9 @@ class LiveSettings(BaseModel):
     # read unavailable: registration_refused and live.source.list shows it stale. At least
     # live_registration_recheck_s.
     live_registration_check_max_age_s: Annotated[int, LIVE] = Field(default=7200, ge=60)
+    # Distinct values of one admin-selected column that join its table's schema card. A
+    # column with more is left out of the index. Zero turns the value index off.
+    live_value_index_max_values: Annotated[int, LIVE] = Field(default=1000, ge=0, le=100_000)
     # The operator's settings profile a live ClickHouse registration's user must have
     # enabled, else its checklist refuses it. Empty = none.
     ch_profile_live: OperatorProfile = ""
@@ -3916,6 +4011,9 @@ class McpSettings(BaseModel):
     mcp_loom_search_catalog_min_similarity: Annotated[float, LIVE] = Field(
         default=0.30, ge=0.0, le=1.0
     )
+    # The most a caller's own catalogue card reads of the last 30 days lift a card, as a share
+    # of the best score, among the 20 after the exact names, which stay first. 0 = off.
+    search_catalog_usage_prior_weight: Annotated[float, LIVE] = Field(default=0.0, ge=0.0, le=0.06)
     # loom_search's profile leg: sections the words missed pass by cosine
     # against `label\nvalue` at this hard floor. 0 = lexical only.
     mcp_loom_search_profile_min_similarity: float = 0.38
@@ -5202,10 +5300,11 @@ class MemorySearchSettings(BaseModel):
     # it as one more leg; off serves the request with no rewrite, named in `applied`.
     search_rewrite_enabled: Annotated[bool, LIVE] = False
 
-    # Seconds memory.search's reranker (a named endpoint of rerank_endpoints_json,
-    # builtin:cohere, builtin:openai or builtin:local) may take to answer, connect
-    # included; past it the search keeps its input order and says so in `degraded`. It
-    # also bounds builtin:local for code.search.
+    # Seconds memory.search's reranker (builtin:cohere, builtin:openai, builtin:local, or a
+    # named endpoint of rerank_endpoints_json with no timeout_s of its own in
+    # rerank_endpoint_options_json) may take to answer, connect included; past it the
+    # search keeps its input order and says so in `degraded`. It also bounds builtin:local
+    # for code.search.
     memory_search_rerank_timeout_s: Annotated[float, LIVE] = Field(default=8.0, gt=0)
     # Places a memory or knowledge search hit moves down within the served results when
     # its linked code (or a knowledge hit's section's described code) changed, was not
@@ -5342,9 +5441,15 @@ class MemorySearchSettings(BaseModel):
     memory_exposure_ledger_enabled: Annotated[bool, LIVE] = True
     # Read receipts in loom.read_receipts: one row per memory row, document chunk or
     # namespace's skill a read's answer carried, with the revision the read held (version
-    # and hash, never content or query text). Off stops new rows; stored ones expire by
-    # the table's TTL.
+    # and hash, never content or query text). Off stops new rows, except those of a read
+    # `audit_reads_required` covers; stored ones expire by the table's TTL.
     read_receipts_enabled: Annotated[bool, LIVE] = True
+    # Which reads commit their receipts before the reply, and are refused when they cannot:
+    # "off" (none), "bots" (a read a bot makes or is behind) or "all" (every read with a token).
+    audit_reads_required: Annotated[Literal["off", "bots", "all"], CaseFolded, LIVE] = "off"
+    # Milliseconds a covered read's receipts wait in ClickHouse's shared async-insert buffer:
+    # lower adds less latency and writes more parts (at most 1000 / this value a second).
+    audit_receipt_commit_ms: Annotated[int, LIVE] = Field(default=50, ge=10, le=500)
     # Cosine floor: hits below it are dropped as noise (ANN always returns
     # top_k). The backstop when rerank is bypassed or fails.
     memory_search_min_similarity: float = 0.22
@@ -6466,6 +6571,175 @@ def local_rerank_refusal(name: str, served: tuple[str, ...], *, package: bool = 
 
 # A configured rerank endpoint's name: what a request or a namespace sends instead of a URL.
 RERANK_NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
+# The request shapes a rerank endpoint takes: Loom's candidate contract (`loom`), or the
+# common body {query, documents, top_n} read back as results[{index, relevance_score}].
+RerankShape = Literal["loom", "common"]
+RERANK_SHAPES: Final[tuple[RerankShape, ...]] = get_args(RerankShape)
+# The bounds of a rerank endpoint's own timeout, in seconds.
+RERANK_TIMEOUT_MIN_S: Final = 0.05
+RERANK_TIMEOUT_MAX_S: Final = 60.0
+
+
+@dataclass(frozen=True)
+class RerankEndpoint:
+    """A configured rerank endpoint: its name and URL, the request shape it takes, and its
+    own timeout (None: the calling search's rerank timeout)."""
+
+    name: str
+    url: str
+    shape: RerankShape = "loom"
+    timeout_s: float | None = None
+
+
+def _rerank_name_refusal(setting: str, name: str) -> str:
+    """Why `name` is no rerank endpoint name in `setting`; "" when it is one."""
+    if RERANK_NAME_RE.fullmatch(name) and name != "none":
+        return ""
+    return (
+        f"{setting}: {name[:64]!r} is not a valid name "
+        "(letters, digits, '_' or '-', at most 64, not 'none')"
+    )
+
+
+@functools.lru_cache(maxsize=16)
+def rerank_options(raw: str) -> tuple[tuple[str, RerankShape, float | None], ...]:
+    """LOOM_RERANK_ENDPOINT_OPTIONS_JSON as (name, shape, timeout_s) entries, decoded and
+    checked once per raw value: each name a valid endpoint name, each entry an object of
+    `shape` (`loom` or `common`) and `timeout_s` (seconds within the bounds) alone.
+    ValueError naming the entry otherwise."""
+    if not raw.strip():
+        return ()
+    setting = "LOOM_RERANK_ENDPOINT_OPTIONS_JSON"
+    parsed = decode_json_or_b64(raw, "rerank_endpoint_options_json")
+    if not isinstance(parsed, dict):
+        raise ValueError(f"{setting} must be a JSON object")
+    out: list[tuple[str, RerankShape, float | None]] = []
+    for name, entry in parsed.items():
+        if refusal := _rerank_name_refusal(setting, str(name)):
+            raise ValueError(refusal)
+        if not isinstance(entry, dict) or set(entry) - {"shape", "timeout_s"}:
+            raise ValueError(f"{setting}: {name!r} takes an object of shape and timeout_s only")
+        shape = entry.get("shape", "loom")
+        if shape not in RERANK_SHAPES:
+            raise ValueError(f"{setting}: {name!r} shape is one of {', '.join(RERANK_SHAPES)}")
+        timeout = entry.get("timeout_s")
+        if timeout is not None and (
+            isinstance(timeout, bool)
+            or not isinstance(timeout, int | float)
+            or not RERANK_TIMEOUT_MIN_S <= timeout <= RERANK_TIMEOUT_MAX_S
+        ):
+            raise ValueError(
+                f"{setting}: {name!r} timeout_s is seconds from {RERANK_TIMEOUT_MIN_S} "
+                f"to {RERANK_TIMEOUT_MAX_S:g}"
+            )
+        out.append((str(name), shape, None if timeout is None else float(timeout)))
+    return tuple(out)
+
+
+def rerank_endpoint_map(raw: str) -> dict[str, str]:
+    """The rerank endpoints a LOOM_RERANK_ENDPOINTS_JSON value names, name → URL. A
+    caller passes the setting as it reads it, so an override reaches the next call."""
+    return dict(json_map_items(raw, "rerank_endpoints_json")) if raw.strip() else {}
+
+
+@functools.lru_cache(maxsize=16)
+def rerank_endpoints(urls: str, options: str) -> Mapping[str, RerankEndpoint]:
+    """The rerank endpoints of LOOM_RERANK_ENDPOINTS_JSON value `urls`, each joined with
+    its entry of LOOM_RERANK_ENDPOINT_OPTIONS_JSON value `options`, once per pair of
+    values; an options entry naming no endpoint is left out."""
+    url_of = rerank_endpoint_map(urls)
+    joined = {name: RerankEndpoint(name, url) for name, url in url_of.items()}
+    for name, shape, timeout_s in rerank_options(options):
+        if name in joined:
+            joined[name] = RerankEndpoint(name, url_of[name], shape, timeout_s)
+    return MappingProxyType(joined)
+
+
+# A rerank URL's fault when it holds userinfo, a query string or a fragment.
+_RERANK_URL_CARRIES: Final = "carries a credential or a query"
+
+
+@functools.lru_cache(maxsize=16)
+def rerank_tokens(raw: str) -> Mapping[str, str]:
+    """LOOM_RERANK_ENDPOINT_TOKENS_JSON as endpoint URL → bearer token, each URL without a
+    trailing `/` (`rerank_url_key`), decoded and checked once per raw value: each URL one
+    the URL map may hold (`rerank_url_fault`), and no two naming one URL. ValueError naming
+    the entry, never the URL or the token, otherwise."""
+    if not raw.strip():
+        return MappingProxyType({})
+    setting = "LOOM_RERANK_ENDPOINT_TOKENS_JSON"
+    out: dict[str, str] = {}
+    items = json_map_items(raw, "rerank_endpoint_tokens_json", strings_only=True)
+    for i, (url, token) in enumerate(items, 1):
+        if fault := rerank_url_fault(url):
+            raise ValueError(f"{setting}: entry {i} {fault}")
+        key = rerank_url_key(url)
+        if key in out:  # `https://x/v1` and `https://x/v1/`: one token would be dropped
+            raise ValueError(f"{setting}: entry {i} names the URL of an earlier entry again")
+        out[key] = token
+    return MappingProxyType(out)
+
+
+def rerank_url_key(url: str) -> str:
+    """What a token entry's URL and an endpoint's URL are matched by: the URL without a
+    trailing `/`, so `https://x/v1` and `https://x/v1/` name one endpoint, as extractor
+    tokens are matched."""
+    return url.rstrip("/")
+
+
+def rerank_url_fault(url: str) -> str:
+    """What keeps `url` from being a rerank endpoint's URL, which a stored and audited map
+    may show: not http(s) with a host, or holding userinfo, a query string or a fragment
+    (`_RERANK_URL_CARRIES`); "" when nothing does."""
+    parts = urlsplit(url)
+    if parts.scheme not in ("http", "https") or not parts.hostname:
+        return "is not an http(s) URL"
+    if parts.username is not None or parts.password is not None or parts.query or parts.fragment:
+        return _RERANK_URL_CARRIES
+    return ""
+
+
+# The LIVE fields `rerank_unmatched` joins, whose live write can leave an entry
+# unmatched; the token map and the code search default it also reads are read at startup
+# only.
+RERANK_JOINED_LIVE = frozenset(
+    {"rerank_endpoints_json", "rerank_endpoint_options_json", "knowledge_search_rerank_default"}
+)
+
+
+def rerank_unmatched(values: Any) -> list[str]:
+    """One sentence per entry of the token or options map of `values`, and per rerank
+    default, that names no endpoint of its URL map, with its effect, sorted: a token entry
+    by its place, an options entry or a default by its name, never a token or URL.
+    `values` is any object with the rerank settings' fields: the settings, or a copy of
+    their values. A default names an endpoint when it is an endpoint's name
+    (`RERANK_NAME_RE`, not `none`): a builtin or a URL names none."""
+    known = rerank_endpoint_map(values.rerank_endpoints_json)
+    served = {rerank_url_key(url) for url in known.values()}
+    defaults = (
+        ("LOOM_CODE_SEARCH_RERANK_DEFAULT", values.code_search_rerank_default.strip()),
+        ("LOOM_KNOWLEDGE_SEARCH_RERANK_DEFAULT", values.knowledge_search_rerank_default.strip()),
+    )
+    return sorted(
+        [
+            f"LOOM_RERANK_ENDPOINT_TOKENS_JSON: entry {i} names no URL of "
+            "LOOM_RERANK_ENDPOINTS_JSON, so its token is sent nowhere"
+            for i, url in enumerate(rerank_tokens(values.rerank_endpoint_tokens_json), 1)
+            if url not in served
+        ]
+        + [
+            f"LOOM_RERANK_ENDPOINT_OPTIONS_JSON: {name!r} names no endpoint of "
+            "LOOM_RERANK_ENDPOINTS_JSON, so its options are not used"
+            for name, _, _ in rerank_options(values.rerank_endpoint_options_json)
+            if name not in known
+        ]
+        + [
+            f"{env}: {name!r} names no endpoint of LOOM_RERANK_ENDPOINTS_JSON, so it "
+            "reranks nothing"
+            for env, name in defaults
+            if not _rerank_name_refusal(env, name) and name not in known
+        ]
+    )
 
 
 # RFC 9110 token characters: what an HTTP header name may hold.
@@ -7068,18 +7342,28 @@ class ProviderSettings(ModelSettings):
     llm_policy_by_traffic_class: Annotated[str, JsonObject] = '{"bench": {"llm_cache": true}}'
     # JSON {name: url}: the rerank endpoints a request's `rerank`, a namespace's
     # `rerank_endpoint`, LOOM_CODE_SEARCH_RERANK_DEFAULT and
-    # LOOM_KNOWLEDGE_SEARCH_RERANK_DEFAULT may name. Names are
-    # short identifiers, URLs http(s). Loom posts candidate text only to these. A
-    # secret: its URLs can carry a credential, though one in the query string is no key
-    # (model_endpoint_insecure_allowed).
-    rerank_endpoints_json: Annotated[str, JsonObject] = "{}"
+    # LOOM_KNOWLEDGE_SEARCH_RERANK_DEFAULT may name. Names are short identifiers, URLs
+    # http(s) with a host and no userinfo, query string or fragment: a credential goes in
+    # LOOM_RERANK_ENDPOINT_TOKENS_JSON. Loom posts candidate text only to these.
+    rerank_endpoints_json: Annotated[str, JsonObject, LIVE, UNECHOED] = "{}"
+    # JSON {URL: bearer token}: the token Loom sends the rerank endpoint at that URL, a
+    # trailing `/` aside, as `Authorization: Bearer <token>`, so none holds another's, and a
+    # live change of LOOM_RERANK_ENDPOINTS_JSON sends no token to another host. A URL no
+    # endpoint in force names is not used, and the health finding rerank_endpoint_unmatched
+    # says so.
+    rerank_endpoint_tokens_json: Annotated[str, JsonObject] = "{}"
+    # JSON {name: {"shape": "loom" or "common", "timeout_s": 0.05-60}}: each rerank
+    # endpoint's options. `loom` (the default) posts Loom's candidate contract; `common`
+    # posts {query, documents, top_n} and reads results[{index, relevance_score}]. An
+    # endpoint with no timeout_s waits as long as the calling search's rerank timeout. A
+    # live write may not name an endpoint the URL map lacks; such a name from the
+    # environment is not used, and the health finding rerank_endpoint_unmatched says so.
+    rerank_endpoint_options_json: Annotated[str, JsonObject, LIVE] = "{}"
 
-    def rerank_endpoint_map(self) -> dict[str, str]:
-        """The operator's rerank endpoints, name → URL."""
-        raw = self.rerank_endpoints_json.strip()
-        if not raw:
-            return {}
-        return dict(json_map_items(raw, "rerank_endpoints_json"))
+    def rerank_endpoint_token(self, url: str) -> str:
+        """The bearer token of the rerank endpoint at `url`, a trailing `/` aside
+        (`rerank_url_key`); "" when it has none."""
+        return rerank_tokens(self.rerank_endpoint_tokens_json).get(rerank_url_key(url), "")
 
     # JSON {host: reason}: the plain-HTTP or keyless model endpoints that may receive
     # restricted content; '{}' allows none beyond loopback.
@@ -7111,7 +7395,7 @@ class ProviderSettings(ModelSettings):
         out = _model_roots(self.model_dump(include=set(_GATEWAY_CHECKED)), local=local)
         if self._dashboard_local_llm_root:
             out.append(("Models & keys", self._dashboard_local_llm_root))
-        for name, url in self.rerank_endpoint_map().items():
+        for name, url in rerank_endpoint_map(self.rerank_endpoints_json).items():
             out.append((f"rerank_endpoints_json[{name}]", url))
         return out
 
@@ -7168,9 +7452,9 @@ class ProviderSettings(ModelSettings):
                 f"LOOM_INFERENCE_GATEWAY_HOSTS does not list {host}, the host of "
                 "LOOM_INFERENCE_TOKEN_URL: the token exchange goes to the gateway too"
             )
-        for name, url in self.rerank_endpoint_map().items():
+        for name, url in rerank_endpoint_map(self.rerank_endpoints_json).items():
             if self.off_gateway(url):
-                # The entry, never its URL: it can carry a credential.
+                # The entry, never its URL, as every rerank endpoint refusal names it.
                 return (
                     f"{why} refuses LOOM_RERANK_ENDPOINTS_JSON entry {name!r}: not a gateway host"
                 )
@@ -7217,17 +7501,27 @@ class ProviderSettings(ModelSettings):
 
     @model_validator(mode="after")
     def _check_rerank_endpoints(self) -> ProviderSettings:
-        """Every name is a short identifier and every URL http(s) with a host. The
-        error names the entry, never the URL (it can carry a credential)."""
-        for name, url in self.rerank_endpoint_map().items():
-            if not RERANK_NAME_RE.fullmatch(name) or name == "none":
-                raise ValueError(
-                    f"LOOM_RERANK_ENDPOINTS_JSON: {name[:64]!r} is not a valid name "
-                    "(letters, digits, '_' or '-', at most 64, not 'none')"
+        """Every endpoint name is a short identifier and every URL, of the map and of the
+        token map, http(s) with a host and no userinfo, query string or fragment
+        (`rerank_url_fault`), so the map, which a live write stores and audits, holds no
+        credential; no two token entries name one URL (`rerank_tokens`). Every options
+        name is a valid name and every options entry well formed. That each token URL and
+        options name is one of the map is judged on a live write only
+        (`settings_overrides`): at startup the map in force is not known before the stored
+        overrides are laid over it. An error names the entry, never the URL or a token."""
+        setting = "LOOM_RERANK_ENDPOINTS_JSON"
+        for name, url in rerank_endpoint_map(self.rerank_endpoints_json).items():
+            if refusal := _rerank_name_refusal(setting, name):
+                raise ValueError(refusal)
+            if fault := rerank_url_fault(url):
+                where = (
+                    "; a credential goes in LOOM_RERANK_ENDPOINT_TOKENS_JSON, keyed by the URL"
+                    if fault == _RERANK_URL_CARRIES
+                    else ""
                 )
-            parts = urlsplit(url)
-            if parts.scheme not in ("http", "https") or not parts.hostname:
-                raise ValueError(f"LOOM_RERANK_ENDPOINTS_JSON: {name!r} is not an http(s) URL")
+                raise ValueError(f"{setting}: {name!r} {fault}{where}")
+        rerank_tokens(self.rerank_endpoint_tokens_json)
+        rerank_options(self.rerank_endpoint_options_json)
         return self
 
     # Skip the rerank when the vector top hit's cosine is ≥ this (strong
@@ -7278,6 +7572,9 @@ class RateLimitSettings(BaseModel):
     # token that earns only refusals empties its own bucket, not its org's. 1.0 = the
     # org bucket's size; a trusted caller draws none.
     ratelimit_subject_fraction: Annotated[float, LIVE] = Field(default=1.0, gt=0, le=1)
+    # On a rate limiter error: refuse (503 rate_limiter_unavailable), admit_interactive (a
+    # person's own interactive reads) or admit (every call).
+    ratelimit_on_error: Annotated[Literal["refuse", "admit_interactive", "admit"], LIVE] = "refuse"
     # Share rate buckets across one server's web workers via a memory-mapped file, so a
     # keep-alive client pinned to one worker sees the full rate. auto = when
     # web_workers > 1; on = always; off = per-process buckets whose rate is divided by
@@ -7390,8 +7687,8 @@ class RuntimeSettings(BaseModel):
     # before the next. 0 reads on every check.
     budget_spend_cache_seconds: Annotated[float, LIVE] = Field(default=60.0, ge=0, le=600)
     # Seconds the last read still answers a check that goes ahead uncapped when its read
-    # fails (a request's paid call) while the next reads fail; at least
-    # budget_spend_cache_seconds.
+    # fails (a request's paid call), and a bot's daily cost quota, while the next reads
+    # run or fail; at least budget_spend_cache_seconds.
     budget_spend_stale_seconds: Annotated[float, LIVE] = Field(default=600.0, ge=0, le=3600)
     # True: reads call no LLM (ask synthesis: 409), skip the spelling-fix and set-expansion
     # embeddings, and rerank only as named, since a reranker is a model call.
@@ -7967,7 +8264,11 @@ class StorageSettings(BaseModel):
     # rows from, so a page should end well inside pg_commit_lock_timeout_ms, which a
     # commit queued behind a migration's ALTER waits. A memory with more revisions is a
     # page of its own, and a user page also scans the consolidated heads of those
-    # namespaces.
+    # namespaces. It also bounds a page of a user erasure's verifier rewrite
+    # (`pg_verified_by.scrub`): the heads of any writer, and as many commits, that one
+    # transaction rewrites while holding those heads' locks, so a commit of one of them
+    # waits for that page, and each page is followed by a wait for the publishers that
+    # may still send a row it rewrote.
     pg_erasure_page_rows: Annotated[int, LIVE] = Field(default=2000, ge=1)
 
     # ---- timeouts, budgets and caches ----
@@ -8862,6 +9163,12 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # The bot's row, the person's directory rows and view, the link's nonce, then, under
     # the consent's claim, its version read, its row and its journal record.
     "delegation.grant": 300,
+    # Directory, view, one page of consents, then last uses capped at consent.LAST_USE_READ_S.
+    "delegation.list": 300,
+    # The consent by id, the caller's checks (its spellings, view or namespace roles),
+    # then, under the consent's claim, its version read, the revocation, the restrictive
+    # record and the tombstone version.
+    "delegation.revoke": 300,
     # A strict identity read of the names (150 ms), the preview counts in the 150 ms
     # left; a commit adds the audit row, the identity key and the decision's rows.
     "entity.decide": 300,
@@ -9096,6 +9403,9 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "knowledge.grep": 3000,
     "knowledge.ingest": 60,
     "knowledge.ingest_cancel": 60,
+    # The job, its cancel, its stored original and the live document read, then one
+    # conditional write of the job.
+    "knowledge.ingest_retry": 120,
     "knowledge.ingest_status": 40,
     # Thirteen reads: eight of the documents, chunks and retired ingestions (one a join), one
     # of the extractions' coverage, three of the knowledge.ingest jobs (each a GROUP BY
@@ -9231,9 +9541,14 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # One head read, the checklist on the target within its 40 s bound, then the
     # namespace's claim, a second head read, the erasure ledger and one waited insert.
     "live.source.check": 45000,
-    # The namespace's claim, one head, the spec's operation count, and with `apply` the
-    # fleet read, the erasure ledger and one waited insert.
-    "live.source.remove": 1000,
+    # With `apply`: the fleet read, the registration's cards claim (waiting up to 20 s for
+    # a cards step) and the read of its cards owed to ClickHouse, then within its 150 s
+    # bound one head, the pages of stored cards and each card's delete and audit row, four
+    # at a time, the namespace's claim (waiting up to 5 s), a second head, the spec's
+    # operation count, the erasure ledger and one waited insert. A dry run is the
+    # namespace's claim, one head and the count, then up to four pages of stored cards and
+    # one read of their legal holds.
+    "live.source.remove": 170000,
     # The admin verdict, one page of the namespace's registrations and one read of their
     # approved operations.
     "live.source.list": 250,

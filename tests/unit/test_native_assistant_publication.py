@@ -84,9 +84,12 @@ def publication(monkeypatch):
     async def authorize(*args):
         return None
 
-    ticket = SimpleNamespace(mirrored=True, release=lambda: None)
+    async def end_turn():
+        return None
 
-    async def admitted(*args):
+    ticket = SimpleNamespace(mirrored=True, release=lambda: None, end_turn=end_turn)
+
+    async def admitted(*args, **kwargs):
         return ticket
 
     async def stream(ticket, messages, answer, **kwargs):
@@ -113,7 +116,7 @@ async def _whole_response(state, surface):
         if state.stage == "accounting":
             state.current = False
 
-    def close(error):
+    async def close(error):
         assert error is None
         request_tail.defer_required(accounting)
 
@@ -123,7 +126,7 @@ async def _whole_response(state, surface):
         held = SimpleNamespace(answer=answer, close=close, row=SimpleNamespace(request_id="r"))
         return await routes._whole(runtime.stream(state.ticket, messages, answer), held)
     answer = await runtime.ask(state.auth, "acme", "n", messages)
-    close(None)
+    await close(None)
     return JSONResponse({"answer": "".join(answer.text)})
 
 
@@ -211,7 +214,7 @@ def test_stream_terminal_renews_nested_proofs_after_accounting(
         if stage == "accounting":
             state.current = False
 
-    def close(error):
+    async def close(error):
         if error is None:
             request_tail.defer_required(accounting)
 
@@ -284,7 +287,7 @@ def test_stream_never_sends_private_content_after_source_proof_loss(publication,
     async def accounting():
         accounted.append(True)
 
-    def close(error):
+    async def close(error):
         if not released:
             released.append(error)
             assert request_tail.defer_required(accounting)

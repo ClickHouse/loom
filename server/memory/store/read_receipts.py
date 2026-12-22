@@ -10,7 +10,8 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
-from server.core.ch_writes import async_insert_settings
+from server.core.ch import without_quota_key
+from server.core.ch_writes import async_insert_settings, quorum_async_insert_settings
 from server.core.datetimes import naive_utc_now_seconds
 from server.core.naming import SENTINEL, named
 from server.core.repo_base import _CHClient
@@ -113,6 +114,22 @@ async def insert(
     )
 
 
+async def insert_committed(
+    table: str, rows: list[dict[str, Any]], *, ch: _CHClient | None = None
+) -> None:
+    """Write a read's rows to `table` (TABLE or PRIVATE_TABLE) before its reply: one waited
+    async insert whose buffer every process's such reads into the table share, written
+    within `audit_receipt_commit_ms` and answered once a majority of the table's replicas
+    hold it. It sends no caller's quota key, which would give each caller a buffer of its
+    own (`without_quota_key`). Raises what the client raises."""
+    from server.core.repo_base import _default_client
+
+    with without_quota_key():
+        await (ch or _default_client()).insert(
+            table, rows, settings=quorum_async_insert_settings(settings.audit_receipt_commit_ms)
+        )
+
+
 async def insert_cursor(rows: list[dict[str, Any]], *, ch: _CHClient | None = None) -> None:
     """Write a position's receipt and wait for it: the caller answers that it is kept, and
     reads it back on the next call. A request waits on it, so it takes the request window
@@ -195,6 +212,50 @@ async def request_items(
         },
     )
     return {(str(r["kind"]), str(r["item_key"])) for r in rows}
+
+
+async def card_reads(
+    org: str,
+    cards: Sequence[tuple[str, str]],
+    *,
+    kind: str,
+    actor: str,
+    days: int,
+    ch: _CHClient | None = None,
+) -> dict[tuple[str, str], int]:
+    """How many receipts of `kind` naming `actor` each of `cards`, `(namespace, item_key)`,
+    has in `org` from the last `days` days; a card with none is left out. A receipt filed
+    for an end user, or one that names a person, an audience or a bot, is of a read made
+    for another party, and is not counted. Each card is one prefix of the sort key cut to
+    the window. No card, no statement."""
+    from server.core.repo_base import _default_client
+
+    pairs = list(dict.fromkeys((str(ns), str(key)) for ns, key in cards))
+    if not pairs:
+        return {}
+    rows = await (ch or _default_client()).query_all(
+        """
+        SELECT namespace, item_key, count() AS reads
+        FROM loom.read_receipts
+        WHERE org = {org:String} AND kind = {kind:String}
+          AND (namespace, item_key) IN {cards:Array(Tuple(String, String))}
+          AND actor = {actor:String} AND user_id = {no_user:String}
+          AND person = '' AND empty(audience) AND bot = ''
+          AND ts >= now() - toIntervalDay({days:UInt16})
+        GROUP BY namespace, item_key
+        LIMIT {n:UInt32}
+        """,
+        params={
+            "org": org,
+            "kind": kind,
+            "cards": pairs,
+            "actor": actor,
+            "no_user": SENTINEL,
+            "days": days,
+            "n": len(pairs),
+        },
+    )
+    return {(str(r["namespace"]), str(r["item_key"])): int(r["reads"]) for r in rows}
 
 
 async def keys_served_to_run(

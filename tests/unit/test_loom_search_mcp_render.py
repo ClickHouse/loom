@@ -249,33 +249,33 @@ def _payload(kind: str) -> dict[str, Any]:
     if kind == "tracker":
         return {"tracker": copy.deepcopy(_TRACKER), **base}
     if kind == "stale_code":
-        from server.memory.app.ask.reader_render import render_reader_block
+        from server.memory.app.ask.reader_render import reader_block
 
         hits = _code_hits()
         base["memory"] = {
             "results": [h.model_dump() for h in hits],
-            "reader_block": render_reader_block(hits, "q"),
+            "reader_block": reader_block(hits, "q")[0],
         }
         return base
     if kind in ("moved_code", "moved_code_no_block"):
-        from server.memory.app.ask.reader_render import render_reader_block
+        from server.memory.app.ask.reader_render import reader_block
 
         hits = _moved_hits()
         base["memory"] = {"results": [h.model_dump() for h in hits]}
         if kind == "moved_code":
-            base["memory"]["reader_block"] = render_reader_block(hits, "q")
+            base["memory"]["reader_block"] = reader_block(hits, "q")[0]
         return base
     if kind in ("summaries", "summaries_no_block", "summaries_by_claude_code"):
-        from server.memory.app.ask.reader_render import READER_EXCERPT_CHARS, render_reader_block
+        from server.memory.app.ask.reader_render import READER_EXCERPT_CHARS, reader_block
         from server.memory.domain.cut_mark import marked
 
         hits = _summary_hits("claude-code" if kind == "summaries_by_claude_code" else "pr-bot")
         base["memory"] = {"results": [h.model_dump() for h in hits]}
         if kind != "summaries_no_block":
             # as `search_sections` renders it
-            base["memory"]["reader_block"] = render_reader_block(
+            base["memory"]["reader_block"] = reader_block(
                 [marked(h, READER_EXCERPT_CHARS) for h in hits], "q"
-            )
+            )[0]
         return base
     if kind == "no_block":
         base["memory"].pop("reader_block")
@@ -778,7 +778,7 @@ def _disputed_payload(
     `incomplete` is what each dispute object reads, `claim_class` the `source_class` of
     each other claim."""
     from server.memory.api.models_search import MemorySearchOutput, _MemorySearchHit
-    from server.memory.app.ask.reader_render import render_reader_block
+    from server.memory.app.ask.reader_render import reader_block
     from server.memory.domain.use_guidance import (
         DefinitionDisputeDetail,
         OtherClaim,
@@ -826,7 +826,7 @@ def _disputed_payload(
         hits.append(hit("definition/b", "ninety days", "definition/a", "thirty days"))
     memory = MemorySearchOutput(results=hits, embedding_model="test").model_dump()
     if block:
-        memory["reader_block"] = render_reader_block(hits, "q", namespace="team")
+        memory["reader_block"] = reader_block(hits, "q", namespace="team")[0]
     return {"memory": memory, "knowledge": {}, "profile": {}, "conversations": {}}
 
 
@@ -1131,6 +1131,7 @@ def _rendered(
         request_id=request_id,
         listing=lambda: mcp_listing(None, None),
         reads_by_address=lambda: True,
+        fenced_structured=False,
     )
     result = SimpleNamespace(model_dump=lambda: copy.deepcopy(payload))
     return asyncio.run(_search_answer(call, result))  # type: ignore[arg-type]
@@ -1369,6 +1370,37 @@ def test_a_listing_with_more_documents_says_which_call_lists_them() -> None:
         assert text.splitlines()[-1] == KNOWLEDGE_CUT_LINE, uris
     text = search_answer(_listing_page(["docs/a.md"], cut=False), {"query": ""}, "team")
     assert KNOWLEDGE_CUT_LINE not in text["content"][0]["text"]
+
+
+def test_a_cut_listing_text_names_its_next_documents_while_the_cut_names_no_next() -> None:
+    """The text of a cut listing is rendered with the knowledge section's page of its next
+    documents and the reply's notes when the reply kept that page (its cut names no
+    `next`), and without the page when the cut's `next` reads past it."""
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from server.transport.mcp_outcome import _kept_hits
+
+    shape = OPERATIONS_BY_NAME["search.query"].reply_shape
+    full = _listing_page(["docs/a.md", "docs/b.md"])
+    note = "search.query: cut_next_dropped (RuntimeError)"
+    knowledge = {**full["knowledge"], "results": full["knowledge"]["results"][:1]}
+    unstored = {
+        **full,
+        "knowledge": knowledge,
+        "cut": {"reason": "reply_budget", "dropped": 1},
+        "degraded": [note],
+    }
+    shown, _ = _kept_hits(full, unstored, shape)
+    assert shown["knowledge"]["cut"] == full["knowledge"]["cut"]
+    assert shown["degraded"] == [note]
+    next_call = {"op": "search.query", "arguments": {"page": "page/c@0"}}
+    parked = {
+        **full,
+        "knowledge": {"results": knowledge["results"]},
+        "cut": {"reason": "reply_budget", "dropped": 1, "next": next_call},
+    }
+    shown, _ = _kept_hits(full, parked, shape)
+    assert "cut" not in shown["knowledge"] and "degraded" not in shown
+    assert len(shown["knowledge"]["results"]) == 1
 
 
 def test_a_page_shows_every_document_it_served() -> None:

@@ -113,6 +113,11 @@ def test_the_row_a_writer_stores_reads_back_as_the_same_flags(flags: BotFlags) -
     assert bot_flags.from_row(row) == flags
 
 
+def test_a_row_stores_each_words_default_as_empty() -> None:
+    row = bot_flags.to_row(NO_FLAGS)
+    assert (row["grants_only_max_role"], row["acting_for"]) == ("", "")
+
+
 def test_a_false_in_a_claim_reads_as_unset() -> None:
     claim = {"read_only": False, "grants_only": False, "require_audience": False}
     assert bot_flags.from_claim(claim) == NO_FLAGS
@@ -324,6 +329,24 @@ def test_a_grants_only_bots_grant_ops_pass_to_their_own_checks(op: str) -> None:
     assert bot_flags.refusal(auth, OPERATIONS_BY_NAME[op], "acme", "team") is None
 
 
+def test_a_grants_only_bot_is_refused_every_op_but_the_grant_ops() -> None:
+    """Fails when the op gate serves a grants-only bot an op beyond the grant ops, or
+    refuses it one of them, or when the refusal the gate words disagrees with the one the
+    MCP screen reads."""
+    auth = _bot(BotFlags(grants_only=True))
+    served = {n for n, op in OPERATIONS_BY_NAME.items() if not bot_flags.refuses_op(auth, op)}
+    assert served == bot_flags.GRANT_OPS
+    for op in OPERATIONS_BY_NAME.values():
+        refused = bot_flags.refusal(auth, op, "acme", "team")
+        assert (refused is not None) == bot_flags.refuses_op(auth, op), op.name
+
+
+@pytest.mark.parametrize("most", [Role.VIEWER, Role.WRITER])
+def test_a_grants_only_bot_refuses_routes_at_either_maximum(most: Role) -> None:
+    flags = BotFlags(grants_only=True, grants_only_max_role=most)
+    assert bot_flags.refuses(_bot(flags))
+
+
 @pytest.mark.parametrize(("op", "screened"), [("grants.list", True), ("memory.search", False)])
 async def test_the_mcp_screen_reads_a_grants_only_bots_namespace_for_a_grant_op_alone(
     monkeypatch: pytest.MonkeyPatch, op: str, screened: bool
@@ -348,10 +371,15 @@ async def test_the_mcp_screen_reads_a_grants_only_bots_namespace_for_a_grant_op_
 
 
 def test_any_other_token_has_no_bot_flag_refusal() -> None:
-    assert bot_flags.refuses(_bot(BotFlags(grants_only=True)))
-    for flags in (NO_FLAGS, BotFlags(reads_as=("support",)), BotFlags(read_only=True)):
+    for flags in (
+        NO_FLAGS,
+        BotFlags(reads_as=("support",)),
+        BotFlags(read_only=True),
+        BotFlags(acting_for="strict"),
+    ):
         assert not bot_flags.refuses(_bot(flags))
         for op in ("code.search", "grants.create"):
+            assert not bot_flags.refuses_op(_bot(flags), OPERATIONS_BY_NAME[op])
             assert bot_flags.refusal(_bot(flags), OPERATIONS_BY_NAME[op], "acme", "team") is None
     assert bot_flags.said_reason(PermissionError("no")) is None
 
