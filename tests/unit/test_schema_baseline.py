@@ -396,7 +396,7 @@ def test_the_journal_files() -> None:
         "325_entity_records.sql",
         "326_knowledge_source_card_contract.sql",
         "327_person_erasure_sources_gate.sql",
-        "327_ingestion_failure_class.sql",
+        "328_ingestion_failure_class.sql",
     ]
 
 
