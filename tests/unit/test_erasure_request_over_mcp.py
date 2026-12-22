@@ -221,14 +221,15 @@ def test_a_description_that_names_erasure_request_names_the_session_it_serves() 
         "coding": mcp_descriptions.CODING_TOOL_DESCRIPTIONS,
         "assistant": mcp_descriptions.ASSISTANT_TOOL_DESCRIPTIONS,
     }
-    clauses = {
-        (roster, name): clause.strip()
+    # A list, so a description naming the op in two clauses has both read.
+    clauses = [
+        (roster, name, clause.strip())
         for roster, texts in rosters.items()
         for name, text in texts.items()
         if name != OP.name
         for clause in re.split(r"[;\n]|\. ", text)
         if OP.name in clause
-    }
+    ]
 
-    assert ("core", "memory.delete") in clauses
-    assert {said: clause for said, clause in clauses.items() if "session" not in clause} == {}
+    assert ("core", "memory.delete") in {(roster, name) for roster, name, _ in clauses}
+    assert [said for said in clauses if "session" not in said[2]] == []
