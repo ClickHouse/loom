@@ -1273,15 +1273,21 @@ async def _build(
 async def _owe_whole(
     repo: CodeRepo, cfg: RepoConfig, retry: dict[str, str], modules: Iterable[str]
 ) -> None:
-    """Owe each of `modules` that `retry`, the map the retry key holds, names from a commit
-    from a full run's base "" instead, in `retry` and in the key. An apply calls it before
-    it writes the modules' rows (`_apply_run`): those rows then hold this pass's build,
-    which a run from that commit does not answer for (a window that puts back the commit's
-    `go.mod` changes nothing from it), and the key keeps the module until the pass's move
-    has landed and ended its marks (`_run_repo`), so a pass that stops before then, in a
-    later apply or run included, leaves it to run whole. A delta refused before its apply
-    leaves the module owed from its commit, whose run it holds (`refusal_held`)."""
+    """Owe from a full run's base "" each of `modules` that `retry` (the map the retry key
+    holds) names from a commit, in `retry` and in the key. An apply calls it before it
+    writes the modules' rows (`_apply_run`): those rows then hold this pass's build, which a
+    run from that commit does not answer for (a window that puts back the commit's `go.mod`
+    changes nothing from it), and the key keeps the module until the pass's move has landed
+    and ended its marks (`_run_repo`), so a pass that stops before then, in a later apply or
+    run included, leaves it to run whole. A delta refused before its apply leaves the
+    module owed from its commit, whose run it holds (`refusal_held`).
+    The pass claims the tier's rows first (`claim_tier_rows`), so one that another pass
+    superseded while it built writes no key (`BuildSuperseded`). Its map then stands for the
+    key's: no pass has moved the watermark since this one read the key, and one that wrote
+    the key and stopped before its move left its window owed from that watermark, which
+    this pass runs from."""
     if whole := {m for m in modules if retry.get(m)}:
+        await claim_tier_rows(repo, cfg.org, cfg.namespace)
         retry.update(dict.fromkeys(whole, ""))
         await repo.set_state(cfg.org, cfg.namespace, RETRY, json.dumps(retry, sort_keys=True))
 

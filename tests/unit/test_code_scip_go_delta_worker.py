@@ -3864,3 +3864,192 @@ async def test_a_window_base_the_checkout_lacks_stays_owed_for_the_full_run(
     with pytest.raises(w.BaseUnknown):
         await w._run_repo(repo, cfg, w.CodeScipGoDeltaResult())
     assert json.loads(state[w.DELETED_SINCE]) == [_B] and state[w.WATERMARK] == _B
+
+
+def _stop_a_pass(monkeypatch: pytest.MonkeyPatch, repo: AsyncMock, stop: str) -> None:
+    """Make the pass stop at `stop`: at the retire of its owed deletions, at its move, at
+    the end of the unbuilt marks once the move landed, or at the retry's clear after that;
+    any other stop is the test's own."""
+    stops = {"retire": "_retire_owed", "move": "_move_watermark", "end": "_end_unbuilt"}
+    if stop in stops:
+        monkeypatch.setattr(w, stops[stop], AsyncMock(side_effect=TimeoutError(stop)))
+    put = repo.set_state.side_effect
+
+    async def kept(org: str, ns: str, key: str, value: str, *args: Any, **kw: Any) -> Any:
+        if stop == "clear" and key == w.RETRY and not value:
+            raise TimeoutError(stop)
+        return await put(org, ns, key, value, *args, **kw)
+
+    repo.set_state.side_effect = kept
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stop", ["apply", "retire", "move", "end", "clear"])
+async def test_a_retried_module_whose_delta_applied_runs_whole_after_any_stop(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, stop: str
+) -> None:
+    """`svc` is owed from `a`, and `c` changes its `go.mod`: its run from `a` applies the
+    module's delta, before which the key names `svc` from a full run's base. The pass
+    stops in that apply, at the retire of its owed deletions, at its move, at the end of
+    the marks once the move landed, or at the retry's clear. `d` puts `a`'s `go.mod` back,
+    so a run from `a` finds nothing to build, while the rows hold `c`'s build: the next pass
+    runs `svc` in full and clears the key."""
+    from server.code.app.index.scip_delta import ScipApplyStats
+
+    a, b, c, d = (n * 40 for n in "abcd")
+    mod = "svc/go.mod"
+    windows = {(a, c): [mod], (b, c): [mod], (a, d): [], (b, d): [mod], (c, d): [mod]}
+    state = {"git_head": c, w.WATERMARK: b, w.RETRY: json.dumps({"svc": a})}
+    calls: list[tuple[str, str, list[str]]] = []
+
+    async def harness(co, base, head, out, modules, cfg):
+        calls.append((base, head, list(modules)))
+        if base != "--full" and not windows[base, head]:
+            return _built(out, head, modules, "skip svc (no Go change in window)\n")
+        return _built(out, head, modules, "done svc\n")
+
+    async def changed(co, base, head, *, deleted_only=False):
+        return [] if deleted_only else windows[base, head]
+
+    async def apply(repo, org, ns, delta, **kw):
+        if stop == "apply" and delta.commit == c:
+            raise TimeoutError(stop)
+        return ScipApplyStats()
+
+    _host(monkeypatch, tmp_path)
+    monkeypatch.setattr(w, "git", AsyncMock())
+    monkeypatch.setattr(w, "_run_harness", harness)
+    monkeypatch.setattr(w, "_module_dirs", AsyncMock(return_value=["svc"]))
+    monkeypatch.setattr(w, "_workspace_dirs", AsyncMock(return_value=[]))
+    monkeypatch.setattr(w, "_tracked_files", AsyncMock(return_value=[]))
+    monkeypatch.setattr(w, "_changed_paths", changed)
+    monkeypatch.setattr("server.code.app.index.scip_delta.apply_delta", apply)
+    repo = _stateful_repo(state)
+    put = repo.set_state.side_effect
+    with monkeypatch.context() as stopped:
+        _stop_a_pass(stopped, repo, stop)
+        p1, p2 = _patched(repo, [_Cfg()])
+        with p1, p2:
+            assert (await w.run_pass()).errors
+    repo.set_state.side_effect = put
+    state["git_head"] = d
+    with p1, p2:
+        assert not (await w.run_pass()).errors
+    assert ("--full", d, ["svc"]) in calls and (a, d, ["svc"]) not in calls
+    assert state[w.RETRY] == "" and state[w.WATERMARK] == d
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "log", ["done svc\n", "skip svc (no Go files)\n"], ids=["applies", "nothing-to-build"]
+)
+async def test_a_full_run_owes_a_retried_module_in_full_before_it_writes_its_rows(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, log: str
+) -> None:
+    """With the watermark gone the pass runs in full, `svc` among its modules, which the
+    key names from `a`. The run writes `svc`'s rows, by its delta or, when it finds nothing
+    to build, by the retire and the marks of its files (`_apply_run`), and the key names it
+    from a full run's base before that. The pass stops once its move landed: the next one
+    runs `svc` in full, where a run from `a` would answer for none of those rows."""
+    from server.code.app.index.scip_delta import ScipApplyStats
+
+    a, c, d = "a" * 40, "c" * 40, "d" * 40
+    state = {"git_head": c, w.WATERMARK: "", w.RETRY: json.dumps({"svc": a})}
+    calls: list[tuple[str, str, list[str]]] = []
+
+    async def harness(co, base, head, out, modules, cfg):
+        calls.append((base, head, list(modules)))
+        return _built(out, head, modules, log if head == c else "done svc\n")
+
+    _host(monkeypatch, tmp_path)
+    monkeypatch.setattr(w, "git", AsyncMock())
+    monkeypatch.setattr(w, "_run_harness", harness)
+    monkeypatch.setattr(w, "_module_dirs", AsyncMock(return_value=["svc"]))
+    monkeypatch.setattr(w, "_changed_paths", AsyncMock(return_value=[]))
+    monkeypatch.setattr(
+        "server.code.app.index.scip_delta.apply_delta", AsyncMock(return_value=ScipApplyStats())
+    )
+    repo = _stateful_repo(state)
+    p1, p2 = _patched(repo, [_Cfg()])
+    with monkeypatch.context() as stopped:
+        _stop_a_pass(stopped, repo, "end")
+        with p1, p2:
+            assert (await w.run_pass()).errors
+    assert calls == [("--full", c, [])]
+    assert json.loads(state[w.RETRY]) == {"svc": ""} and state[w.WATERMARK] == c
+    state["git_head"] = d
+    with p1, p2:
+        assert not (await w.run_pass()).errors
+    assert calls[1:] == [("--full", d, ["svc"])] and state[w.RETRY] == ""
+
+
+def _versioned_repo(state: dict[str, str]) -> AsyncMock:
+    """`_stateful_repo` whose rows carry the version each write gives them, one past the
+    row the writer read (`past`) or past the key's last, as `set_state` does."""
+    repo = _stateful_repo(state)
+    versions: dict[str, int] = {}
+    entry, put = repo.get_state_entry.side_effect, repo.set_state.side_effect
+
+    async def get_state_entry(org, ns, key):
+        if (found := await entry(org, ns, key)) is not None:
+            found["version"] = versions.get(key, 0)
+        return found
+
+    async def set_state(org, ns, key, value, detail="", updated_at=None, past=None):
+        versions[key] = past + 1 if past is not None else versions.get(key, 0) + 1
+        await put(org, ns, key, value, detail, updated_at, past)
+        return versions[key]
+
+    repo.get_state_entry.side_effect = get_state_entry
+    repo.set_state.side_effect = set_state
+    return repo
+
+
+@pytest.mark.asyncio
+async def test_a_pass_another_pass_superseded_while_it_built_writes_no_retry_key(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Two passes of one entry build at once, as where no lease keeps them apart: `svc` is
+    owed from `a`, the watermark is at `b`, and both target `c`, which changes `lib`. While
+    the second builds `svc`, the first runs: `svc` builds, `lib` fails, and it leaves `lib`
+    owed from `b` with the watermark at `c`. The second's claim, before its first apply,
+    finds the watermark moved, so it writes nothing, its key included, and the next pass
+    runs `lib` again from `b`."""
+    from server.code.app.index.entry_lock import tier_rows
+    from server.code.app.index.scip_delta import ScipApplyStats
+
+    a, b, c = "a" * 40, "b" * 40, "c" * 40
+    state = {"git_head": c, w.WATERMARK: b, w.RETRY: json.dumps({"svc": a})}
+    repo, cfg = _versioned_repo(state), _Cfg()
+    calls: list[tuple[str, str, list[str]]] = []
+
+    async def native() -> bool | str:
+        async with tier_rows(w.WATERMARK, cfg.org, cfg.namespace):  # as `run_tier` runs it
+            try:
+                return await w._run_repo(repo, cfg, w.CodeScipGoDeltaResult())
+            except Exception as e:  # noqa: BLE001 — the pass's outcome is what is checked
+                return type(e).__name__
+
+    overlaps = [True]  # once: the first pass runs while the second builds `svc`
+
+    async def harness(co, base, head, out, modules, cfg_):
+        calls.append((base, head, list(modules)))
+        if overlaps and overlaps.pop():
+            assert await native() == "TierDegraded"
+            assert json.loads(state[w.RETRY]) == {"lib": b} and state[w.WATERMARK] == c
+        log = "done svc\n" if "svc" in modules else "skip lib: scip-go failed: x\n"
+        return _built(out, head, modules, log)
+
+    _host(monkeypatch, tmp_path)
+    monkeypatch.setattr(w, "git", AsyncMock())
+    monkeypatch.setattr(w, "_run_harness", harness)
+    monkeypatch.setattr(w, "_module_dirs", AsyncMock(return_value=["lib", "svc"]))
+    monkeypatch.setattr(w, "_changed_paths", AsyncMock(return_value=["lib/a.go"]))
+    monkeypatch.setattr(
+        "server.code.app.index.scip_delta.apply_delta", AsyncMock(return_value=ScipApplyStats())
+    )
+    assert await native() == "BuildSuperseded"
+    assert json.loads(state[w.RETRY]) == {"lib": b}
+    del calls[:]
+    assert await native() == "TierDegraded"  # `lib` still fails, from `b`
+    assert calls == [(b, c, ["lib"])] and json.loads(state[w.RETRY]) == {"lib": b}

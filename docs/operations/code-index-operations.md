@@ -3412,7 +3412,8 @@ the key names from a commit (the module's delta, or any module in a full run), i
 the module there from a full run's base instead: those rows then hold the pass's build,
 which a run from that commit does not answer for (a branch that puts back its `go.mod`
 changes nothing from it), so a pass that stops after that, in a later run's build,
-before its move or after it, leaves the module to run in full.
+before its move or after it, leaves the module to run in full. It writes the key once it
+holds the tier's rows, so a pass that another one superseded while it built writes none.
 A batch whose apply or move fails marks each file its delta names stale at its commit
 and gives the key up before it is recorded failed, so a later native move does not read
 those rows current; a later delta that applies a file ends its mark. While the key still
