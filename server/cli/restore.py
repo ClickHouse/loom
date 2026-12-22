@@ -1,7 +1,8 @@
 """`loom reconcile`: after a restore of ClickHouse or of the Postgres authority, run again
 in the restored store what the other records past the restore point, so nothing erased
 or redacted after it comes back (docs/operations/backup-and-recovery.md). It then asks
-every document vector index to be built again, and searches scan until each is ready.
+every document vector index to be built again, and searches scan until each is ready. An
+applied run ends with a `restore.reconciled` record in the governance outbox.
 
 Run it with every server and worker stopped: nothing it does waits for one, and a live
 delivery worker would publish what it holds back before the erasures it predates. It
@@ -31,6 +32,7 @@ import json
 import shlex
 import sys
 import time
+import uuid
 from collections.abc import Iterator
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime, timedelta
@@ -548,12 +550,47 @@ async def _reconcile(
     offloads = 0 if failed else await _context_offloads(ch, store, live=live, steps=steps)
     conversations = await _conversations(ch, store, after, failed=failed, live=live, steps=steps)
     # Last, whether or not an erasure failed: the org index alone decides which jobs stay.
+    transfers = await _transfers(ch, store, apply=True, live=live, steps=steps)
+    replayed = {
+        "erasures": len(erasures),
+        "open_erasures": len(still_open),
+        "redactions": len(redactions),
+    }
     return max(
-        shared,
-        offloads,
-        conversations,
-        await _transfers(ch, store, apply=True, live=live, steps=steps),
+        shared, offloads, conversations, transfers, await _restore_mark(store, point, replayed)
     )
+
+
+async def _restore_mark(store: Restored, point: datetime, replayed: dict[str, int]) -> int:
+    """The applied run's `restore.reconciled` governance record, written whether or not a
+    step failed: the store restored, its point and what each step ran again, ids and
+    counts only. The journal then shows the restore before the checkpoints the audit
+    verifier seals again after the point. 0, or 1 with the refusal printed."""
+    from server.core import governance_journal
+    from server.core.datetimes import iso_utc_ms
+    from server.core.errors import GovernanceOutboxUnavailable
+    from server.erasure.app.replay import REPLAY_ACTOR
+
+    run_id = str(uuid.uuid4())
+    change = governance_journal.Change(
+        "restore.reconciled",
+        "restrictive",
+        "",
+        "",
+        "deployment",
+        {"run_id": run_id, "points": [[store, iso_utc_ms(point)]], "replayed": replayed},
+        actor=REPLAY_ACTOR,
+        record_id=governance_journal.stable_record_id("restore.reconciled", run_id),
+    )
+    try:
+        await governance_journal.record(change)
+    except GovernanceOutboxUnavailable:
+        print(
+            "loom reconcile: the governance outbox refused the restore's record; run again",
+            file=sys.stderr,
+        )
+        return 1
+    return 0
 
 
 async def _transfers(

@@ -97,17 +97,21 @@ The plan and the stream refuse the same way:
 
 Each export writes a `compliance.export` audit row when it starts and a
 `compliance.exported` row naming the manifest's SHA-256 and the pack's size before
-`manifest.json`, `manifest.sig` and the zip's central directory are sent. A pack whose
-stream stopped before that row, for a failed read, the size limit, a lost lease, a client
-that left (`client_gone`), the server stopping (`cancelled`), an error of the stream's own
-(`stream_failed`) or an audit row that could not be written, holds no signature and never
-verifies, even with its central directory rebuilt from the entries it holds; its export
-row is `failed` and a `compliance.export_failed` audit row names the reason. An export
-refused once its row is written ends the same way: its `compliance.export` audit row
-could not be written, its lease was lost, the steps before the stream ran out of time
-(`prepare_timeout`), or the server stopped during them (`cancelled`). The export lease is
-given back before a whole pack's response ends, so the org's next export can start at
-once.
+`manifest.json`, `manifest.sig` and the zip's central directory are sent. With a
+[governance journal](../../architecture/governance-journal.md#evidence-records) store
+configured, it hands the governance outbox a `compliance.export` record of the export id,
+the window, the sections, the manifest's SHA-256 and the key id before that row. A pack
+whose stream stopped before that row, for a failed read, the size limit, a lost lease, a
+client that left (`client_gone`), the server stopping (`cancelled`), an error of the
+stream's own (`stream_failed`), an outbox that refused the record (`evidence_unavailable`)
+or an audit row that could not be written, holds no signature and never verifies, even
+with its central directory rebuilt from the entries it holds; its export row is `failed`
+and a `compliance.export_failed` audit row names the reason. The journal store itself may
+be down: only the outbox must take the record. An export refused once its row is written
+ends the same way: its `compliance.export` audit row could not be written, its lease was
+lost, the steps before the stream ran out of time (`prepare_timeout`), or the server
+stopped during them (`cancelled`). The export lease is given back before a whole pack's
+response ends, so the org's next export can start at once.
 
 ## Verifying
 

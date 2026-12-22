@@ -1,0 +1,322 @@
+"""Evidence records in the governance outbox: a sealed checkpoint, an evidence pack's
+manifest and an erasure's completion, each written in its order against the row it backs,
+under a record id every attempt shares (`governance_journal.EVIDENCE_KINDS`). CH-free."""
+
+from __future__ import annotations
+
+import hashlib
+import io
+import json
+import uuid
+import zipfile
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+import pytest
+
+from server.core import governance_journal
+from server.core.errors import GovernanceOutboxUnavailable
+from server.core.store import governance_outbox
+from server.erasure.store import ledger as erasure_ledger
+from server.insights.app import compliance as pack
+from server.insights.domain import audit_verify as verify
+from server.insights.domain.audit_checkpoints import Checkpoint
+from server.insights.store import audit as audit_repo
+from server.insights.workers import audit_verifier as mod
+from server.settings import settings
+from server.workers import pass_context
+from tests.unit._audit_key_fake import fake_audit_key
+from tests.unit._evidence_pack import capture, hold_of, plan_of, stream
+from tests.unit.erasure_saga_stub import saga_runner
+
+T0 = datetime(2026, 9, 11, 10, 0, 0)
+
+
+def _id(key: str) -> str:
+    return str(uuid.uuid5(governance_journal.OUTBOX_NS, key))
+
+
+class Outbox:
+    """The ClickHouse outbox's inserts in order, beside the writes they precede."""
+
+    def __init__(self, log: list[tuple[str, Any]]) -> None:
+        self.log = log
+        self.refuse: set[str] = set()  # kinds whose insert fails
+
+    async def insert_ch(self, rows: list[dict[str, Any]], *, ch: Any = None) -> None:
+        if {r["kind"] for r in rows} & self.refuse:
+            raise RuntimeError("outbox down")
+        self.log.extend(("outbox", dict(r)) for r in rows)
+
+    def records(self, kind: str) -> list[dict[str, Any]]:
+        return [r for what, r in self.log if what == "outbox" and r["kind"] == kind]
+
+    def evidence(self, kind: str) -> list[dict[str, Any]]:
+        """The records of an evidence kind, each restrictive."""
+        assert kind in governance_journal.EVIDENCE_KINDS
+        found = self.records(kind)
+        assert {r["effect"] for r in found} <= {"restrictive"}
+        return found
+
+
+@pytest.fixture
+def log() -> list[tuple[str, Any]]:
+    return []
+
+
+@pytest.fixture
+def outbox(monkeypatch: pytest.MonkeyPatch, log: list[tuple[str, Any]]) -> Outbox:
+    """A bucket journal store under the ClickHouse authority: the outbox is ClickHouse's."""
+    monkeypatch.setattr(settings, "document_object_store", "s3")
+    monkeypatch.setattr(settings, "storage_authority", "clickhouse")
+    monkeypatch.setattr(settings, "governance_journal_store", "")
+    fake = Outbox(log)
+    monkeypatch.setattr(governance_outbox, "insert_ch", fake.insert_ch)
+    return fake
+
+
+def _cp(hour: int, *, h: str = "", note: str = "") -> Checkpoint:
+    return Checkpoint(
+        window_start=T0 + timedelta(hours=hour),
+        window_end=T0 + timedelta(hours=hour + 1),
+        row_count=hour,
+        rows_digest="d" * 64,
+        prev_checkpoint_hash="p" * 64,
+        checkpoint_hash=h or f"{hour:064d}",
+        receipt_count=2,
+        receipts_digest="r" * 64,
+        note=note,
+        key_id="ak-1" if note else "",
+    )
+
+
+def _epoch(hour: int) -> int:
+    return int((T0 + timedelta(hours=hour)).replace(tzinfo=UTC).timestamp())
+
+
+class Sealed:
+    """The checkpoint table as the walk reads it: each read from `start`, oldest first."""
+
+    def __init__(self) -> None:
+        self.rows: list[Checkpoint] = []
+        self.reads: list[datetime] = []
+
+    async def between(
+        self, start: datetime, end: Any, *, limit: int | None = None, ch: Any = None
+    ) -> list[Checkpoint]:
+        assert end is None
+        self.reads.append(start)
+        found = sorted((c for c in self.rows if c.window_start >= start), key=_start)
+        return found[:limit]
+
+
+def _start(cp: Checkpoint) -> datetime:
+    return cp.window_start
+
+
+@pytest.fixture
+def sealed(monkeypatch: pytest.MonkeyPatch) -> Sealed:
+    table = Sealed()
+    monkeypatch.setattr(audit_repo, "checkpoints_between", table.between)
+    return table
+
+
+def _starts(outbox: Outbox) -> list[int]:
+    return [json.loads(r["body"])["window_start"] for r in outbox.evidence("audit.checkpoint")]
+
+
+# -- checkpoints ---------------------------------------------------------------------
+
+
+async def test_the_first_walk_hands_every_checkpoint_oldest_first_with_its_row(
+    outbox: Outbox, sealed: Sealed
+) -> None:
+    """With no record handed yet the walk starts at the oldest checkpoint, unsigned ones
+    included, and each record holds its row as sealed."""
+    sealed.rows += [_cp(1, note="signed note\n\n— loom k1\n"), _cp(0)]
+    assert await mod.journal_checkpoints(None) == (_epoch(1), 2)
+    assert sealed.reads == [datetime(1970, 1, 1)]
+    records = outbox.evidence("audit.checkpoint")
+    assert _starts(outbox) == [_epoch(0), _epoch(1)]
+    assert json.loads(records[1]["body"]) == {
+        "window_start": _epoch(1),
+        "window_end": _epoch(2),
+        "row_count": 1,
+        "rows_digest": "d" * 64,
+        "prev_checkpoint_hash": "p" * 64,
+        "checkpoint_hash": f"{1:064d}",
+        "receipt_count": 2,
+        "receipts_digest": "r" * 64,
+        "note": "signed note\n\n— loom k1\n",
+        "key_id": "ak-1",
+    }
+    assert {(r["org"], r["namespace"], r["filed_on"], r["actor"]) for r in records} == {
+        ("", "", "deployment", mod.ACTOR)
+    }
+
+
+async def test_a_window_handed_again_keeps_its_record_id(outbox: Outbox, sealed: Sealed) -> None:
+    """A pass that stopped before its progress row hands the same record again; a window
+    sealed again with other contents is a record of its own."""
+    sealed.rows.append(_cp(0))
+    await mod.journal_checkpoints(None)
+    await mod.journal_checkpoints(None)
+    sealed.rows.append(_cp(0, h="f" * 64))
+    await mod.journal_checkpoints(None)
+    ids = [r["record_id"] for r in outbox.evidence("audit.checkpoint")]
+    first = _id(f"audit.checkpoint:{_epoch(0)}:{0:064d}")
+    assert ids[:2] == [first] * 2
+    assert sorted(ids[2:]) == sorted([first, _id(f"audit.checkpoint:{_epoch(0)}:{'f' * 64}")])
+
+
+async def test_the_walk_resumes_after_the_last_window_handed(
+    outbox: Outbox, sealed: Sealed
+) -> None:
+    sealed.rows += [_cp(0), _cp(1), _cp(2)]
+    assert await mod.journal_checkpoints(_epoch(1)) == (_epoch(2), 1)
+    assert sealed.reads == [T0 + timedelta(hours=1, seconds=1)]
+    assert await mod.journal_checkpoints(_epoch(2)) == (_epoch(2), 0)
+    assert _starts(outbox) == [_epoch(2)]
+
+
+async def test_a_full_page_leaves_its_last_window_to_the_next_pass(
+    outbox: Outbox, sealed: Sealed, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A window sealed twice across the page's end is read whole by the next pass."""
+    monkeypatch.setattr(mod, "JOURNAL_PER_PASS", 3)
+    sealed.rows += [_cp(0), _cp(1), _cp(2), _cp(2, h="f" * 64), _cp(3)]
+    after, handed = await mod.journal_checkpoints(None)
+    assert (after, handed) == (_epoch(1), 2)
+    assert await mod.journal_checkpoints(after) == (_epoch(2), 2)
+    assert await mod.journal_checkpoints(_epoch(2)) == (_epoch(3), 1)
+    assert _starts(outbox) == [_epoch(h) for h in (0, 1, 2, 2, 3)]
+
+
+async def test_a_refused_outbox_moves_nothing_and_notes_the_pass(
+    outbox: Outbox, sealed: Sealed
+) -> None:
+    sealed.rows.append(_cp(0))
+    outbox.refuse.add("audit.checkpoint")
+    with pytest.raises(GovernanceOutboxUnavailable):
+        await mod.journal_checkpoints(None)
+    p = verify.Progress(through=0, journalled_through=_epoch(-1))
+    result = mod.AuditVerifierResult()
+    with pass_context.ensure_pass("audit_verifier") as ctx:
+        await mod._journal(p, result)
+    assert (p.journalled_through, result.checkpoints_journalled, ctx.count) == (_epoch(-1), 0, 1)
+
+
+async def test_with_no_store_the_walk_reads_nothing_and_starts_over_later(
+    monkeypatch: pytest.MonkeyPatch, sealed: Sealed
+) -> None:
+    """A store configured later walks from the oldest checkpoint again."""
+    monkeypatch.setattr(settings, "document_object_store", "clickhouse")
+    monkeypatch.setattr(settings, "storage_authority", "clickhouse")
+    monkeypatch.setattr(settings, "governance_journal_store", "")
+    sealed.rows.append(_cp(0))
+    p = verify.Progress(through=0, journalled_through=_epoch(0))
+    await mod._journal(p, mod.AuditVerifierResult())
+    assert p.journalled_through is None and sealed.reads == []
+
+
+def test_the_progress_row_keeps_the_walk_and_an_older_row_starts_it_over() -> None:
+    """An older build's progress row has no field: the next walk starts at the oldest
+    checkpoint, and hands records the journal holds again under their ids."""
+    p = verify.Progress(through=7200, journalled_through=3600)
+    assert verify.decode(json.dumps(verify.encode(p))).journalled_through == 3600
+    older = {k: v for k, v in verify.encode(p).items() if k != "journalled_through"}
+    assert verify.decode(json.dumps(older)).journalled_through is None
+
+
+# -- erasure receipts ----------------------------------------------------------------
+
+
+@pytest.fixture
+def erasure(monkeypatch: pytest.MonkeyPatch, log: list[tuple[str, Any]], outbox: Outbox) -> Any:
+    """A whole saga over the stub store, its ledger checkpoints logged beside the outbox."""
+    run = saga_runner(monkeypatch)
+
+    async def checkpoint_row(row: Any) -> None:
+        log.append(("checkpoint", row["status"]))
+
+    monkeypatch.setattr(erasure_ledger, "insert_request_checkpoint", checkpoint_row)
+    return run
+
+
+def _order(log: list[tuple[str, Any]]) -> list[str]:
+    return [r["kind"] if what == "outbox" else f"{what}:{r}" for what, r in log]
+
+
+async def test_a_completed_erasure_records_its_receipt_before_its_completed_row(
+    erasure: Any, outbox: Outbox, log: list[tuple[str, Any]]
+) -> None:
+    await erasure("namespace", "A")
+    out = erasure.last["out"]
+    order = _order(log)
+    assert order.index("erasure.receipt") == order.index("checkpoint:completed") - 1
+    (receipt,) = outbox.evidence("erasure.receipt")
+    assert receipt["record_id"] == _id("erasure.receipt:" + out.erasure_id)
+    assert (receipt["org"], receipt["namespace"], receipt["filed_on"]) == ("o", "A", "namespace")
+    body = json.loads(receipt["body"])
+    assert body["erasure_id"] == out.erasure_id
+    assert (body["scope_type"], body["urgency"], body["residue"]) == ("namespace", "normal", 0)
+    assert body["steps_completed"] == sorted(out.steps_completed)
+    assert body["requested_at"].endswith("Z") and body["completed_at"].endswith("Z")
+    # The requester's free text stays in the ledger row: a journal record is never erased.
+    assert "requester" not in body and "reference" not in body
+
+
+async def test_a_refused_receipt_leaves_the_erasure_open(
+    erasure: Any, outbox: Outbox, log: list[tuple[str, Any]]
+) -> None:
+    """The recovery worker completes it later, under the same record id."""
+    outbox.refuse.add("erasure.receipt")
+    with pytest.raises(GovernanceOutboxUnavailable):
+        await erasure("namespace", "B")
+    assert "checkpoint:completed" not in _order(log)
+    assert outbox.records("erasure.request") and not outbox.records("erasure.receipt")
+
+
+# -- evidence packs ------------------------------------------------------------------
+
+PAGES = {"audit": [[{"event_type": "memory.set", "org": "acme"}]]}
+
+
+async def test_an_export_records_its_manifest_digest_before_the_manifest(
+    monkeypatch: pytest.MonkeyPatch, outbox: Outbox
+) -> None:
+    keys = fake_audit_key(monkeypatch)
+    got = capture(monkeypatch)
+    data, error = await stream(hold_of(plan_of(["audit"]), PAGES))
+    assert error is None
+    with zipfile.ZipFile(io.BytesIO(data)) as z:
+        digest = hashlib.sha256(z.read("manifest.json")).hexdigest()
+    (record,) = outbox.evidence("compliance.export")
+    assert record["record_id"] == _id("compliance.export:e-1")
+    assert (record["org"], record["filed_on"], record["actor"]) == (
+        "acme",
+        "org",
+        "human:ana@example.com",
+    )
+    body = json.loads(record["body"])
+    assert body == {
+        "export_id": "e-1",
+        "since": "2026-01-01T00:00:00.000Z",
+        "until": "2026-02-01T00:00:00.000Z",
+        "sections": ["audit"],
+        "manifest_sha256": digest,
+        "key_id": keys.kids[0],
+    }
+    assert got.audit[-1] == ("compliance.exported", got.audit[-1][1])
+    assert got.audit[-1][1]["manifest_sha256"] == digest
+
+
+async def test_a_refused_export_record_stops_the_pack_before_its_manifest(
+    monkeypatch: pytest.MonkeyPatch, outbox: Outbox
+) -> None:
+    fake_audit_key(monkeypatch)
+    got = capture(monkeypatch)
+    outbox.refuse.add("compliance.export")
+    data, error = await stream(hold_of(plan_of(["audit"]), PAGES))
+    assert isinstance(error, pack.PackAborted) and error.reason == "evidence_unavailable"
+    assert b"manifest.json" not in data and got.audit == []

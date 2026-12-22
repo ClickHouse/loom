@@ -15808,6 +15808,19 @@ in ClickHouse as before.
      `frontend/src/views/admin/Audit.test.tsx` check N's side; the mixed-version gate
      does not check this rule.
 
+692. **Evidence records in the governance outbox** (no migration; the kinds in
+     `governance_journal.EVIDENCE_KINDS`, and `journalled_through` in the audit verifier's
+     progress row). Wherever a journal store is configured, N hands the outbox a record of
+     each sealed checkpoint, each evidence pack's manifest, each erasure it completes and
+     each applied `loom reconcile`. N-1 writes none of them, so an erasure N-1 completes
+     has no receipt and a pack it exports no record; nothing reads these records yet.
+     N-1's verifier decodes N's progress row and writes its own without
+     `journalled_through`, so the next checkpoint leg N runs walks from the oldest
+     checkpoint again, at most 1,000 records a run, each under the id it had. A rollback
+     leaves the records in the outbox, which N-1 never reads.
+     `tests/unit/test_governance_journal_evidence.py` checks a progress row without the
+     field; the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

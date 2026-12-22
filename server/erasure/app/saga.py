@@ -32,6 +32,7 @@ from server.core import (
     write_deadline,
 )
 from server.core.background import create_deferred_task
+from server.core.datetimes import iso_utc_ms
 from server.core.error_summary import error_summary
 from server.core.errors import (
     BackendUnavailableError,
@@ -341,6 +342,37 @@ async def record_erasure_again(input: ErasureRequestInput, erasure_id: str, acto
     `begin_erasure` writes, under the same record id, so an outbox that holds it keeps
     its one row. GovernanceOutboxUnavailable when it cannot be written."""
     await governance_journal.record(_erasure_change(input, erasure_id, actor))
+
+
+def _receipt_change(
+    run: _Run, completed_at: datetime, census: Mapping[str, int] | None
+) -> governance_journal.Change:
+    """The erasure's completion record, filed where its request's record is
+    (`_erasure_change`): what a replay after a restore that lost the ledger row needs
+    beside that record, ids, times and counts only. `residue` is None when a store went
+    uncounted."""
+    input, row = run.input, run.row
+    namespace = audit_namespace(input.scope_type, input.scope_value)
+    body = {
+        "erasure_id": run.erasure_id,
+        "scope_type": input.scope_type,
+        "urgency": input.urgency,
+        "requested_at": iso_utc_ms(run.requested_at),
+        "completed_at": iso_utc_ms(completed_at),
+        "steps_completed": sorted(run.completed),
+        "residue": None if census is None else int(run.verify.get("count") or 0),
+        "mirror_marked": bool(row.get("mirror_marked")),
+    }
+    return governance_journal.Change(
+        "erasure.receipt",
+        "restrictive",
+        input.org,
+        "" if namespace == "-" else namespace,
+        "org" if namespace == "-" else "namespace",
+        body,
+        actor=audit_actor(row),
+        record_id=governance_journal.stable_record_id("erasure.receipt", run.erasure_id),
+    )
 
 
 async def begin_erasure(
@@ -828,6 +860,9 @@ async def _record_completed(run: _Run) -> ErasureRequestOutput:
     )
     completed_at = datetime.now(UTC).replace(tzinfo=None)
     census = _census(run.verify)
+    # Before the completed row, so every completed erasure has its record; a run that
+    # stops in between writes the same record id again.
+    await governance_journal.record(_receipt_change(run, completed_at, census))
     reach = await _reach(run, census, completed_at)
     row["detail"] = receipts.with_reach(row.get("detail", ""), reach, completed_at)
     await checkpoint(

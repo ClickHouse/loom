@@ -1628,6 +1628,55 @@ def test_a_reconcile_ends_with_each_steps_seconds_and_rows(
         assert datetime.fromisoformat(step.started) <= datetime.fromisoformat(step.ended)
 
 
+@pytest.mark.parametrize("refused", [False, True])
+def test_an_applied_reconcile_leaves_one_restore_record(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], refused: bool
+) -> None:
+    """The journal then shows the restore before the checkpoints the audit verifier seals
+    again after the point. A dry run leaves none; a refused record fails the run."""
+    from server.core import governance_journal
+    from server.core.datetimes import iso_utc_ms
+    from server.core.store import governance_outbox
+
+    _timed_steps(monkeypatch, ManualClock(t=100.0))
+    monkeypatch.setattr(settings, "document_object_store", "s3")
+    monkeypatch.setattr(settings, "governance_journal_store", "")
+    rows: list[dict[str, Any]] = []
+
+    async def insert(batch: list[dict[str, Any]], **_: Any) -> None:
+        if refused:
+            raise RuntimeError("outbox down")
+        rows.extend(batch)
+
+    monkeypatch.setattr(governance_outbox, "insert_ch", insert)
+    point = _now()
+    rc = asyncio.run(cli_restore.reconcile("clickhouse", point, apply=False, ch=_CH(), steps=[]))
+    assert rc == 0 and rows == []
+    rc = asyncio.run(cli_restore.reconcile("clickhouse", point, apply=True, ch=_CH(), steps=[]))
+    if refused:
+        assert rc == 1 and rows == []
+        assert "governance outbox refused the restore's record" in capsys.readouterr().err
+        return
+    assert rc == 0
+    (mark,) = [r for r in rows if r["kind"] == "restore.reconciled"]
+    assert mark["kind"] in governance_journal.EVIDENCE_KINDS
+    assert (mark["effect"], mark["filed_on"], mark["org"], mark["actor"]) == (
+        "restrictive",
+        "deployment",
+        "",
+        replay.REPLAY_ACTOR,
+    )
+    body = json.loads(mark["body"])
+    assert body == {
+        "run_id": body["run_id"],
+        "points": [["clickhouse", iso_utc_ms(point)]],
+        "replayed": {"erasures": 1, "open_erasures": 1, "redactions": 1},
+    }
+    assert mark["record_id"] == governance_journal.stable_record_id(
+        "restore.reconciled", body["run_id"]
+    )
+
+
 def test_a_step_time_keeps_its_width_on_a_whole_second(monkeypatch: pytest.MonkeyPatch) -> None:
     class WholeSecond(datetime):
         @classmethod

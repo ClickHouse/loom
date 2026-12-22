@@ -1,5 +1,6 @@
 """``POST /v1/compliance/pack``: the evidence pack `compliance.export` plans, streamed as a
-zip. Nothing is stored but the export's row of ids, sizes and the manifest's digest.
+zip. Nothing is stored but the export's row of ids, sizes and the manifest's digest, and
+its governance record of the same ids and digest.
 
 One export per org runs at a time, under the org's lease, renewed once the steps before
 the stream end and while the response streams, and given back once the export's done row
@@ -7,9 +8,10 @@ is written, before the response ends. Every section is read for its first page b
 the first byte is sent, so a section that cannot be read refuses the pack whole; of the
 read summary only the scope is checked then, and a monthly statement of it that fails as
 its file is written leaves an incomplete pack.
-The manifest names the audit key read at signing, after the files, and the
-`compliance.exported` audit row naming it is written before the manifest, its signature
-and the central directory leave the server: a pack whose row was not written holds no
+The manifest names the audit key read at signing, after the files. The export's
+`compliance.export` governance record goes to the outbox, and the `compliance.exported`
+audit row naming the manifest is written, before the manifest, its signature and the
+central directory leave the server: a pack whose record or row was not written holds no
 signature and never verifies.
 """
 
@@ -32,10 +34,15 @@ from starlette.requests import ClientDisconnect
 
 from server.auth.context import set_current_auth
 from server.auth.jwt import AuthInfo
-from server.core import audit_keys, leases, shielded
+from server.core import audit_keys, governance_journal, leases, shielded
 from server.core.content_disposition import content_disposition
 from server.core.datetimes import iso_utc_ms, utc_now
-from server.core.errors import BackendUnavailableError, LoomServerError, PreconditionFailedError
+from server.core.errors import (
+    BackendUnavailableError,
+    GovernanceOutboxUnavailable,
+    LoomServerError,
+    PreconditionFailedError,
+)
 from server.core.logging_config import log_value
 from server.core.request_ids import bind_request, request_id_from
 from server.insights.api.models_compliance import PACK_PATH, ComplianceExportInput
@@ -205,6 +212,22 @@ async def _signing_key() -> tuple[audit_keys.AuditKey, tuple[tuple[str, str], ..
     return key, history
 
 
+def _export_change(hold: _Hold, manifest_sha256: str, key_id: str) -> governance_journal.Change:
+    """The export's `compliance.export` record: the manifest's digest pins every file of
+    the pack, and the record is written before the manifest, so a pack whose record the
+    outbox refused has none."""
+    return governance_journal.Change(
+        "compliance.export",
+        "restrictive",
+        hold.plan.org,
+        "",
+        "org",
+        {**hold.subject(), "manifest_sha256": manifest_sha256, "key_id": key_id},
+        actor=hold.actor,
+        record_id=governance_journal.stable_record_id("compliance.export", hold.export_id),
+    )
+
+
 async def _body(hold: _Hold) -> AsyncGenerator[bytes, None]:
     plan, sink = hold.plan, hold.sink
     files = pack.write_pack(plan, hold.opened, sink, hold.files, request_id=hold.request_id)
@@ -230,6 +253,10 @@ async def _body(hold: _Hold) -> AsyncGenerator[bytes, None]:
         note = await audit_keys.sign_note(note_body(msha), kids=[key.kid])
     except Exception as e:  # a key that does not sign leaves the pack unsigned
         raise pack.PackAborted("audit_failed") from e
+    try:
+        await governance_journal.record(_export_change(hold, msha, key.kid))
+    except GovernanceOutboxUnavailable as e:  # a pack the journal cannot hold never verifies
+        raise pack.PackAborted("evidence_unavailable") from e
     # The manifest, its signature and the central directory leave the server only once the
     # audit row names them: a stream cut after the row over-reports, never under.
     tail = sink.finish(manifest, note)

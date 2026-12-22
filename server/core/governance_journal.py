@@ -88,6 +88,14 @@ CONTENT_KEYS: Final = frozenset({"content", "text", "title", "summary", "query",
 # The namespace of the deterministic record ids: a widening change's, and a removal's that
 # may be recorded again (`stable_record_id`).
 OUTBOX_NS: Final = uuid.UUID("5f0c2e3a-6d4b-5e7f-9a1b-2c3d4e5f6a7b")
+# The records that change nothing and are kept as evidence: a sealed audit checkpoint, an
+# evidence pack's manifest, an erasure's completion and an applied `loom reconcile`. Each
+# is `restrictive`, since it widens nothing, under a `stable_record_id` that every attempt
+# at it shares. A restore never applies one: it is read when the journal is checked
+# against what the stores hold.
+EVIDENCE_KINDS: Final = frozenset(
+    {"audit.checkpoint", "compliance.export", "erasure.receipt", "restore.reconciled"}
+)
 
 
 @dataclass(frozen=True)
@@ -999,8 +1007,9 @@ def text_field(key: str, value: str) -> dict[str, Any]:
 
 def stable_record_id(kind: str, key: str) -> str:
     """The record id of a removal that may be recorded again, an erasure's saga run or an
-    org deletion's job pass: the same for every attempt at the removal `key` names, so the
-    outbox keeps one record of it."""
+    org deletion's job pass, and of an evidence record (`EVIDENCE_KINDS`): the same for
+    every attempt at the removal or evidence `key` names, so the outbox keeps one record
+    of it."""
     return str(uuid.uuid5(OUTBOX_NS, f"{kind}:{key}"))
 
 
