@@ -377,12 +377,6 @@ _PATHS: dict[str, PathRule] = {
             "the document recorded it"
         ),
     ),
-    "code.reindex": PathRule(
-        "replace",
-        frozenset({"loom.code_files", "loom.code_chunks"}),
-        "worker",
-        reason="re-derived from the repository at its indexed commit; a restore re-indexes",
-    ),
     "conversation.state_reconcile": PathRule(
         "replace",
         frozenset(
