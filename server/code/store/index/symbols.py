@@ -680,12 +680,15 @@ class SymbolsMixin(CodeRepoBase):
     async def scip_marks_written_since(
         self, org: str, ns: str, tier: str, version: int, *, limit: int, after: str = ""
     ) -> list[str]:
-        """The paths whose `tier` mark (`SCIP_STALE_PREFIX`) is ended, by a row written at
+        """The paths whose `tier` mark (`SCIP_STALE_PREFIX`) is ended, or is a build's mark
+        for a row it did not compile (`REVISION_MARK`), which a later move ends once the row
+        holds the build's bytes again (`scip_delta.end_tied_marks`), by a row written at
         `version` or later: the files an uploaded batch, or a native pass, whose move did not
         follow its apply may have ended the mark of without writing a compiler row, as an
         apply that finds a file's rows unchanged and writes none again may
-        (`scip_delta._apply_file`, `entry_lock.mark_unmoved_rows`). The
-        newest row of each mark is read (`FINAL`): a mark set since, or ended and set again,
+        (`scip_delta._apply_file`, `entry_lock.mark_unmoved_rows`), or put such a mark in
+        place of one, as a Go retry with nothing to build does (`scip_go_delta._end_unbuilt`).
+        The newest row of each mark is read (`FINAL`): a mark set since, or ended and set again,
         stands as it was written, with its own end. At most `limit`, in path order from past
         `after`: the last path of a full page is the next page's `after`."""
         rows = await self._ch.query_all(
@@ -696,7 +699,8 @@ class SymbolsMixin(CodeRepoBase):
                     arrayStringConcat(arraySlice(splitByChar(':', state_key), 3), ':') AS path
                 FROM loom.code_index_state FINAL
                 WHERE org = {org:String} AND namespace = {ns:String}
-                  AND startsWith(state_key, {mark:String}) AND state_value = ''
+                  AND startsWith(state_key, {mark:String})
+                  AND (state_value = '' OR startsWith(state_value, {revision:String}))
                   AND version >= {since:UInt64}
             )
             WHERE path > {after:String}
@@ -707,6 +711,7 @@ class SymbolsMixin(CodeRepoBase):
                 "org": org,
                 "ns": ns,
                 "mark": f"{SCIP_STALE_PREFIX}{tier}:",
+                "revision": REVISION_MARK,
                 "since": max(0, int(version)),
                 "after": after,
                 "limit": int(limit),
