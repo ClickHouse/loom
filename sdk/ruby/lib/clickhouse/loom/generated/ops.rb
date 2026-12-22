@@ -2950,7 +2950,7 @@ module ClickHouse
         end
 
         # `live.source.remove` (admin, experimental).
-        # Remove a live source and its stored credential; without `apply`, say what would be
+        # Remove a live source, its stored credential and its schema cards: every document
         # Required: org, namespace, name.
         def source_remove(body = nil, request_options: nil, **fields)
           call_op("live.source.remove", body, fields, request_options)

@@ -659,7 +659,7 @@ Fields for every `live` op: [operations/live.md](operations/live.md).
 | [`live.source.approve`](operations/live.md#livesourceapprove) | Approve a live source's pending spec by its digest. | admin | write | hidden | yes |
 | [`live.source.check`](operations/live.md#livesourcecheck) | Run a live source's checklist again with its stored credential, and store what it found: a passing run keeps the source serving for live_registration_check_max_age_s, a failing one refuses it until a… | admin | write | no | yes |
 | [`live.source.list`](operations/live.md#livesourcelist) | List the namespace's live sources. | viewer | read | no |  |
-| [`live.source.remove`](operations/live.md#livesourceremove) | Remove a live source and its stored credential; without `apply`, say what would be removed. | admin | write | hidden | yes |
+| [`live.source.remove`](operations/live.md#livesourceremove) | Remove a live source, its stored credential and its schema cards: every document under `live-card:<name>:`, whoever wrote it and whether or not a source holds the name, except one a legal hold keeps. | admin | write | hidden | yes |
 | [`live.source.rotate`](operations/live.md#livesourcerotate) | Replace a live source's credential. | admin | write | hidden | yes |
 | [`live.source.set_spec`](operations/live.md#livesourceset_spec) | Set a live source's spec, its named operations, for approval. | admin | idempotent | no | yes |
 

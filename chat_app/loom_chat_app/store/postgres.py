@@ -124,6 +124,13 @@ UPDATE chat_turns
            @> jsonb_build_array(jsonb_build_object('key', $2::jsonb->>'key'))
 """
 
+# A concurrent setter's id wins: the turn keeps the first one.
+_SET_REQUEST_ID = """
+UPDATE chat_turns SET request_id = $2, updated_at = now()
+WHERE turn_id = $1 AND request_id = ''
+RETURNING request_id
+"""
+
 _RENEW = """
 UPDATE chat_turns SET lease_until = now() + make_interval(secs => $3), updated_at = now()
 WHERE turn_id = ANY($1::text[]) AND lease_holder = $2 AND state = 'running'
@@ -326,6 +333,15 @@ class PostgresStore:
         async with self._conn() as conn:
             row = await conn.fetchrow("SELECT * FROM chat_turns WHERE turn_id = $1", turn_id)
         return None if row is None else _turn(row)
+
+    async def set_request_id(self, turn_id: str, request_id: str) -> str:
+        async with self._conn() as conn:
+            stored = await conn.fetchval(_SET_REQUEST_ID, turn_id, request_id)
+            if stored is None:
+                stored = await conn.fetchval(
+                    "SELECT request_id FROM chat_turns WHERE turn_id = $1", turn_id
+                )
+        return str(stored or request_id)
 
     async def renew(self, turn_ids: Sequence[str], holder: str, ttl_s: int) -> set[str]:
         if not turn_ids:

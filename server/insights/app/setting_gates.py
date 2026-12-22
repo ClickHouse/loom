@@ -5,11 +5,13 @@ on the release that applies it is refused at save while an older process serves.
 route (`/v1/admin/settings.set`) and `loom settings set` refuse alike. A value set in a
 process's startup settings (the environment or the settings file) is a per-process choice
 no save passes through; Health names an outbound host `enforce` set there, with or
-without the implicit listing (`egress_pending`). A save of `enforce` reads the listing in
-force in the process that takes it, its startup settings' included
-(`hosts.egress_gate_migration`), after that process has read the stored overrides again:
-a listing another replica stored off counts at once. A change of an outbound host setting
-is also judged on what it leaves in force, whichever of them it names (`ENFORCE_ALONE`).
+without the implicit listing (`egress_pending`), and Deployment settings and `loom doctor`
+name an `audit_reads_required` in force while the fleet is not at its migration
+(`setting_notices`). A save of `enforce` reads the listing in force in the process that
+takes it, its startup settings' included (`hosts.egress_gate_migration`), after that
+process has read the stored overrides again: a listing another replica stored off counts
+at once. A change of an outbound host setting is also judged on what it leaves in force,
+whichever of them it names (`ENFORCE_ALONE`).
 """
 
 from __future__ import annotations
@@ -26,7 +28,9 @@ from server.core.errors import PreconditionFailedError
 from server.core.repo_base import _CHClient
 from server.erasure.domain.keep_out import KEEP_OUT_BEFORE_GATE, KEEP_OUT_UIDS_MIGRATION
 from server.knowledge.domain.sources import DOCUMENTS_BEFORE_GATE, MAX_DOCUMENTS_MIGRATION
+from server.memory.domain.read_receipts import RECEIPT_COMMIT_MIGRATION
 from server.settings import (
+    AUDIT_READS_REQUIRED_SETTING,
     KEEP_OUT_MAX_SETTING,
     MAX_DOCUMENTS_SETTING,
     OUTBOUND_HOSTS_ALLOWLIST_SETTING,
@@ -66,6 +70,11 @@ FLEET_GATED: dict[str, Gate] = {
     # list as unreadable, which stops every discussion write of that namespace.
     KEEP_OUT_MAX_SETTING: Gate(
         lambda: KEEP_OUT_UIDS_MIGRATION, lambda bound: bound <= KEEP_OUT_BEFORE_GATE
+    ),
+    # A process before the gate migration ignores the setting and serves the reads it
+    # covers with their receipts queued after the answer, never committed before it.
+    AUDIT_READS_REQUIRED_SETTING: Gate(
+        lambda: RECEIPT_COMMIT_MIGRATION, lambda required: required == "off"
     ),
 }
 

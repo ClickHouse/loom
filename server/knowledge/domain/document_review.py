@@ -22,7 +22,11 @@ from typing import Literal
 
 from server.core.errors import ValidationError
 from server.knowledge.domain.catalog_card import CARD_URI_SCHEME
-from server.knowledge.domain.sources import REPO_DOCUMENTS_ACTOR, SYNC_WORKER_ACTOR
+from server.knowledge.domain.sources import (
+    LIVE_CARDS_REVIEW_ROUTE,
+    REPO_DOCUMENTS_ACTOR,
+    SYNC_WORKER_ACTOR,
+)
 from server.memory.domain import review_policy
 
 # The migrations that add protection and Agent drafts: each is turned on only once every
@@ -128,6 +132,7 @@ ROUTES: tuple[Route, ...] = (
             "knowledge.source.held",
             "instance.import",
             "internal:repo-documents",
+            LIVE_CARDS_REVIEW_ROUTE,
             "internal:source-sync",
             "internal:source-retire",
             "internal:rechunk",
@@ -141,10 +146,10 @@ ROUTES: tuple[Route, ...] = (
             "internal:held-release",
             "internal:held-purge",
         ),
-        "the text's owner (a source, the repository mirror, an operator command, erasure, "
-        "retention, a privacy removal, namespace deletion, an attribution opt-out, a "
-        "namespace admin's release or purge of a held value) or a rewrite of the stored "
-        "revision's own text: never refused",
+        "the text's owner (a source, the repository mirror, a live source's schema cards, an "
+        "operator command, erasure, retention, a privacy removal, namespace deletion, an "
+        "attribution opt-out, a namespace admin's release or purge of a held value) or a "
+        "rewrite of the stored revision's own text: never refused",
     ),
 )
 

@@ -1,6 +1,7 @@
 """Live source registrations (`loom.live_sources`): one row per version of each
-registration, the newest one serving. The credential stays sealed on this boundary, and
-the namespace list leaves it out.
+registration, the newest one serving. The credential stays sealed on this boundary, the
+namespace list leaves it out, and the read of several namespaces' registrations leaves
+out the description of their tables too.
 
 Every write of a registration reads its head first under the namespace's registration
 claim, so the head read is a decision statement: sequentially consistent, with the
@@ -26,6 +27,10 @@ M_LV_SOURCES: Final = 290
 COLUMNS: Final = tuple(SourceRow.__dataclass_fields__)
 _SELECT = ", ".join(COLUMNS)
 _LISTED = ", ".join(c for c in COLUMNS if c != "credential_enc")
+# What `rows_of` leaves out: the credential, and the description of the tables, which
+# holds every column of every allowed table.
+ROWS_LEFT_OUT: Final = ("credential_enc", "objects_json")
+_ROWS_SELECT = ", ".join(c for c in COLUMNS if c not in ROWS_LEFT_OUT)
 # Every column of loom.live_specs: a spec row is written whole, so FINAL never serves a
 # column's default over the value an earlier version held.
 SPEC_COLUMNS: Final = (
@@ -75,9 +80,10 @@ async def head(
 async def rows_of(
     org: str, namespaces: Sequence[str], *, ch: _CHClient | None = None
 ) -> list[dict[str, Any]]:
-    """The live registrations of `namespaces`, every column, in key order."""
+    """The live registrations of `namespaces`, in key order, every column but those of
+    ROWS_LEFT_OUT."""
     return await (ch or _default_client()).query_all(
-        f"SELECT {_SELECT} FROM {TABLE} FINAL "
+        f"SELECT {_ROWS_SELECT} FROM {TABLE} FINAL "
         "WHERE org = {org:String} AND namespace IN {nss:Array(String)} AND deleted = 0 "
         "ORDER BY namespace, source_name LIMIT {lim:UInt32}",
         params={"org": org, "nss": list(namespaces), "lim": _ROWS_MAX},

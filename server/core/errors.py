@@ -150,7 +150,9 @@ class ValidationError(LoomServerError):
     `credential_required` for a call that must send the credential. Nothing was stored, and
     a rotate keeps the stored credential. `live.source.set_spec` answers it with `reason`
     `spec_invalid` and `findings` (each finding's field, rule, detail, operation id and
-    sentence) for a spec that fails its checks, and `description_lint` with `findings` for
+    sentence) for a spec that fails its checks, `card_unknown` with `field` for card text
+    that names a table the source may not read or a column its table lacks, and
+    `description_lint` with `findings` for the source's description, a table's card text,
     an operation's title, description, tags or parameter description that instructs
     agents, names an operation or a `loom_` word, links anywhere or holds a hidden or
     control character; `live.source.approve` with `digest_mismatch` for a digest that is
@@ -540,7 +542,15 @@ class AuthInsufficientError(LoomServerError, PermissionError):
     and with `reason: delegation_not_registered` for a bot that is gone, disabled, not
     registered with `delegation: consented`, or that no longer registers the link's return
     URL. `delegation.grant` answers it with `reason: revoked` when the person is revoked
-    outright, or a cutoff of theirs is later than their sign-in.
+    outright, or a cutoff of theirs is later than their sign-in. The connected-account ops,
+    `knowledge.source_add` of a connected source and a non-admin owner's sync and retirement
+    controls on a connected or worker source answer it with `reason:
+    sign_in_session_required` to a caller with no sign-in session of its own (a password
+    sign-in to the dashboard, a minted or service token, a token acting for another
+    account): single sign-on in the dashboard or `loom login` gives one. The connect route
+    answers it to those and to an MCP client's sign-in, which is not first-party: connect
+    from the dashboard signed in with single sign-on. With sign-in off the message names
+    `LOOM_AUTH_REQUIRED=true` instead.
     """
 
     code = "AUTH_INSUFFICIENT"
@@ -835,7 +845,8 @@ class PreconditionFailedError(LoomServerError):
     (`outbound_hosts_mode=enforce`, `outbound_hosts_implicit=false`, a save or a reset of
     an outbound host setting that leaves `enforce` with no allowlist entry,
     `knowledge_source_max_documents` above 200,000, `erasure_keep_out_max_entries` above
-    10,000): set or reset it once the rollout ends.
+    10,000, `audit_reads_required` other than `off`): set or reset it once the rollout
+    ends.
     A confirmed widening (`knowledge.source.worker_assign` from `mirrored` to
     `namespace`) answers it with `reason: "preview_required"` when sent without the
     `preview_sha256` of its dry run, and with `reason: "preview_changed"` when that hash
@@ -1826,6 +1837,12 @@ class BackendUnavailableError(LoomServerError):
     and a 5 s wait while `ratelimit_on_error` refuses such calls (its default): nothing ran.
     A call of a bot with a daily cost quota answers it with `reason: "bot_spend_unread"` and
     a 5 s wait when the bot's spend could not be read: nothing ran.
+
+    A read that `audit_reads_required` covers answers it with `reason:
+    "read_receipts_unavailable"` and a 5 s wait when its read receipts could not be
+    committed before the reply (the receipt store, or a majority of the receipt table's
+    replicas, did not confirm them, or not every live replica is known to be able to erase
+    them yet): nothing was served, so resend the read.
 
     The router sends the code without raising this class; on an operator change it means
     the change may have been made.

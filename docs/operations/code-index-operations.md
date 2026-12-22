@@ -365,9 +365,10 @@ reads it; an older build ignores it and clones the entry's remote
 
 The indexer instance uploads the entry's index with `code.paths_ingest`, as a writer on the
 entry's namespace, in parts under one batch id: part 0 carries the header, each part a slice
-of the body (base64 of gzip, one JSON record a line). The operation is off until
-`LOOM_CODE_PATHS_APPLY_ENABLED=true`; off, every part answers 422 `SHIPMENTS_OFF`. A part
-for an entry this deployment indexes answers 422 `INDEXED_HERE`.
+of the body (base64 of gzip, one JSON record a line);
+[`loom code ship`](../features/code-index/shipping.md) is that sender. The operation is off
+until `LOOM_CODE_PATHS_APPLY_ENABLED=true`; off, every part answers 422 `SHIPMENTS_OFF`. A
+part for an entry this deployment indexes answers 422 `INDEXED_HERE`.
 
 - **The header must fit the entry.** Part 0 is refused whole, 422 `INDEXER_MISMATCH`, when
   its format version is not the one this build reads or its shape differs from the entry's:
@@ -378,7 +379,8 @@ for an entry this deployment indexes answers 422 `INDEXED_HERE`.
   does not compare them: the apply holds a delta to the stamps and settings the entry
   records ([the apply](#the-apply-of-a-shipped-index)). `code.paths_status` without a
   `batch_id` shows the format version and the shape this deployment holds the entry to,
-  the stamps and settings recorded on it and its newest batch.
+  the stamps and settings recorded on it, the batch it applied last (`index_shipment`) and
+  its newest batch.
 - **A stored header or part never changes.** An upload of the same content again is taken
   and writes nothing; other content under the same batch id or part number answers 422
   `BATCH_CONFLICT`. A part before its batch's part 0 answers 422 `BATCH_NOT_STARTED`. A
@@ -728,6 +730,14 @@ After the pass it rechecks the memories linked to the namespace's code under the
 worker's per-repository lease, with no model call, so link state does not wait for the
 `memory_code_links` interval; a busy lease or a failed recheck is logged and left to
 that worker.
+
+`loom code backfill`, except with `--phase embed`, and `loom code reconcile --heal` take the
+namespace's refresh lease (`code_refresh:<org>/<namespace>`) too, from before the run
+resolves the head to its end. Each waits for it up to the `code_ingest` deadline, so neither
+a refresh nor, in Postgres mode, the pass indexes the entry beside it, and `loom code ship`
+exits 75 while it writes. When the lease store does not answer, the run stops in Postgres
+mode and goes on without the lease under ClickHouse alone, as a refresh does. A run that
+loses the lease stops; run it again to resume.
 
 Open pull requests are not indexed; the working tree stays the client's own.
 

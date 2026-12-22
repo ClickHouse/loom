@@ -1616,6 +1616,7 @@ Report a shipped index: a batch's parts and how far it is applied, and, asked wi
 | `commit_sha` | `str` | The commit the batch's rows are at. |
 | `applied_at` | `str` | When the batch was applied; '' until then. |
 | `git_head` | `str` | The namespace's indexed commit now; '' before its first applied shipment. |
+| `index_shipment` | `str` | The batch id of the shipment the namespace applied last; '' before its first. |
 | `format_version` | `int` | The shipment format version this deployment reads. |
 | `shape` | `dict[str, str]` | The entry a shipment must be built for (a header's `shape`), each value as canonical JSON; {} when the namespace has no entry indexed elsewhere. |
 | `extractor_stamp` | `str` | The extractor stamp the entry's rows were recorded at; '' when none is. |

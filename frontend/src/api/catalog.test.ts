@@ -17,6 +17,7 @@ import fixture from "./catalog.fixture.json";
 
 const ADMIN: KnowledgeCatalogOutput = fixture.admin;
 const VIEWER: KnowledgeCatalogOutput = fixture.viewer;
+const LIVE: CatalogCard = fixture.live;
 const SCOPE = { org: "acme", namespace: "eng" };
 
 let answer: (body: Record<string, unknown>) => KnowledgeCatalogOutput;
@@ -47,6 +48,14 @@ describe("the fixture's pages", () => {
     expect(admin.cost_30d?.window_days).toBe(30);
     expect(admin.rate?.state).toBe("throttled");
     expect(admin.card_lint?.[0].rule).toBe("missing_limits");
+  });
+
+  // Fails when a live source's card stops carrying its operations' calls and schema cards.
+  it("carry a live source's operations", () => {
+    const [op] = LIVE.live?.operations ?? [];
+    expect(op?.example.op).toBe("live.query");
+    expect(op?.params.map((p) => p.name)).toEqual(["start", "level"]);
+    expect(LIVE.live?.schema_cards).toEqual(["live-card:events:db.errors"]);
   });
 });
 

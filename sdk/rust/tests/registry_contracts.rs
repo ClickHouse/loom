@@ -8039,6 +8039,16 @@ fn live_source_remove() {
         serde_json::from_str::<serde_json::Value>("0").unwrap(),
         "live.source.remove:operations"
     );
+    assert_eq!(
+        encoded["cards_retired"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "live.source.remove:cards_retired"
+    );
+    assert_eq!(
+        encoded["cards_kept"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "live.source.remove:cards_kept"
+    );
 }
 #[test]
 fn live_source_list() {
@@ -18813,6 +18823,11 @@ fn code_paths_status() {
         encoded["git_head"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "code.paths_status:git_head"
+    );
+    assert_eq!(
+        encoded["index_shipment"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "code.paths_status:index_shipment"
     );
     assert_eq!(
         encoded["format_version"],

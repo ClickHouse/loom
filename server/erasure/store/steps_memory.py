@@ -10,7 +10,7 @@ import asyncio
 import json
 import logging
 import time
-from collections.abc import Awaitable, Callable, Collection, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Sequence
 from datetime import datetime
 from functools import partial
 from itertools import groupby
@@ -20,7 +20,13 @@ from clickhouse_connect.driver.exceptions import DatabaseError
 
 from server.core import leases, object_store, pg
 from server.core.background import gather_or_cancel
-from server.core.ch import class_timeout_s, own_write_reads, sequential_reads, statement_timeout
+from server.core.ch import (
+    class_timeout_s,
+    decision_reads,
+    own_write_reads,
+    sequential_reads,
+    statement_timeout,
+)
 from server.core.ch_errors import error_code
 from server.core.ch_params import chunks, chunks_multi, fits, pair_widths, rendered_width
 from server.core.datetimes import naive_utc_now
@@ -31,6 +37,7 @@ from server.core.vectors.index import pg_state
 from server.core.vectors.index.state import fill_wait_sql
 from server.erasure.domain.scopes import ERASED
 from server.erasure.domain.step_claims import StepClaimBusy, step_holder
+from server.erasure.store import steps_held as held_steps
 from server.erasure.store import steps_pg as pg_steps
 from server.erasure.store.ledger import open_user_erasures
 from server.erasure.store.mutations import (
@@ -2527,6 +2534,129 @@ async def delete_document_blobs_by_namespace(
     return await delete_scoped(
         "loom.document_blobs", org=org, scope_where=NS_EQ, params={"ns": namespace}, ch=ch
     )
+
+
+# Of the hashes bound, those no bytes row of the namespace holds (`location` ''): the
+# difference is ClickHouse's. The hashes are in order, as many of a page's as one
+# parameter carries, and the first and last bound the read to that part of the table's
+# key.
+_NO_BYTES_ROW = (
+    "SELECT sha FROM (SELECT arrayJoin({shas:Array(String)}) AS sha)"
+    " WHERE sha NOT IN (SELECT toString(sha256) FROM loom.document_blobs"
+    " WHERE org = {org:String} AND namespace = {ns:String}"
+    " AND sha256 >= {first:String} AND sha256 <= {last:String} AND location = '')"
+)
+
+
+def _listable(org: str, namespace: str, row: pg_steps.CatalogRow, bucket: str) -> bool:
+    """Whether the stores can show the row's bytes are gone: it names no object, or one a
+    listing of the namespace's prefix reaches, under the configured bucket and prefix
+    and in the prefix of the row's own original."""
+    if not row.location:
+        return True
+    if not bucket or not row.under_root:
+        return False
+    key = object_store.Location.parse(row.location).key
+    return key.startswith(object_store.original_prefix(org, namespace, row.sha))
+
+
+async def _stored_in_bucket(
+    org: str, namespace: str, first: str, last: str, bucket: str
+) -> set[str]:
+    """The hashes from `first` to `last` of the namespace's originals with an object in
+    the bucket. One range listing of the namespace's prefix answers them
+    (`object_store.keys_between`): its keys are in hash order, as a catalog page is. A
+    key that is not an original's is left out."""
+    keys = await object_store.keys_between(
+        bucket,
+        object_store.namespace_prefix(org, namespace),
+        object_store.original_prefix(org, namespace, first),
+        object_store.original_prefix(org, namespace, last),
+    )
+    return {scope[2] for key in keys if (scope := object_store.scope_of(key)) is not None}
+
+
+async def _without_bytes(
+    org: str, namespace: str, page: Sequence[pg_steps.CatalogRow], bucket: str, ch: _CHClient
+) -> list[pg_steps.CatalogRow]:
+    """The rows of one page of a namespace's catalog, in hash order, whose bytes are
+    gone: those neither store holds bytes of. ClickHouse answers which of the page's
+    hashes loom.document_blobs holds no bytes row of, a statement for as many hashes
+    as one parameter carries. With a bucket, one range listing then answers which of
+    those originals have an object under their prefix, from the first of them to the
+    last. A row naming an object no listing reaches is never one (`_listable`): nothing
+    shows its bytes are gone."""
+    bare: set[str] = set()
+    for part in chunks([row.sha for row in page]):
+        rows = await ch.query_all(
+            _NO_BYTES_ROW,
+            params={"org": org, "ns": namespace, "shas": part, "first": part[0], "last": part[-1]},
+        )
+        bare.update(str(r["sha"]) for r in rows)
+    gone = [row for row in page if row.sha in bare and _listable(org, namespace, row, bucket)]
+    if not bucket or not gone:
+        return gone
+    stored = await _stored_in_bucket(org, namespace, gone[0].sha, gone[-1].sha, bucket)
+    return [row for row in gone if row.sha not in stored]
+
+
+async def catalog_rows_without_bytes(
+    org: str, namespaces: Sequence[str], *, ch: _CHClient | None = None
+) -> AsyncIterator[tuple[str, list[pg_steps.CatalogRow]]]:
+    """Under the Postgres authority, the catalog rows of the held namespaces
+    `namespaces` whose bytes are gone (`_without_bytes`) and whose original no held head
+    names: each namespace's catalog in hash order, a page of `pg_erasure_page_rows` at a
+    time, as (namespace, the page's rows). One walk for the namespace's step, which
+    deletes the rows of a page before it asks for the next, and for its census, which
+    counts them a page at a time. Read sequentially consistent, as a decision: a replica
+    behind a bytes row, or a short answer, would name an original that is stored. A page
+    with a row whose bytes are gone asks which of those originals a held head names
+    (`steps_held.held_originals_among`: Postgres once, then ClickHouse with one
+    statement per 64 KiB of hashes), after one read of the namespace's holds for the
+    walk: a hold keeps the catalog row and the upload records of an original its
+    document names, also where neither store holds the bytes. A failed read or listing
+    raises, with nothing of its page answered, and so do holds that cannot be read."""
+    ch = ch or _default_client()
+    bucket = settings.document_s3_bucket
+    root = object_store.Location(bucket, object_store.root_prefix()).uri()
+    limit = settings.pg_erasure_page_rows
+    for namespace in namespaces:
+        after = ""
+        holds: held_steps.NamespaceHolds | None = None
+        while True:
+            page = await pg_steps.catalog_page(org, namespace, after, limit, root)
+            if not page:
+                break
+            with sequential_reads(), decision_reads():
+                gone = await _without_bytes(org, namespace, page, bucket, ch)
+                if gone:
+                    holds = holds or await held_steps.namespace_holds(org, namespace, ch=ch)
+                    kept = await held_steps.held_originals_among(
+                        org, namespace, [row.sha for row in gone], holds, ch=ch
+                    )
+                    gone = [row for row in gone if row.sha not in kept]
+            if gone:
+                yield namespace, gone
+            if len(page) < limit:
+                break
+            after = page[-1].sha
+
+
+async def delete_catalog_rows_without_bytes(
+    org: str, namespace: str | Sequence[str], *, ch: _CHClient | None = None
+) -> int:
+    """Beside a legal hold, the catalog rows of the scope's held namespaces
+    (`steps_pg.held_namespaces_in`) whose bytes are gone and whose original no held head
+    names, each page's with the upload records of its originals: `documents.tombstone`
+    erased those originals, and the documents that named them are deleted, so the stores
+    are what says which they are. An original whose bytes stay keeps its row, and so
+    does one a held head names. Nothing with no hold, where `pg_document_catalog.delete`
+    deletes every row of the scope. The rows deleted."""
+    held = pg_steps.held_namespaces_in(namespaces_of(namespace))
+    n = 0
+    async for ns, gone in catalog_rows_without_bytes(org, held, ch=ch):
+        n += await pg_steps.delete_catalog_rows_as_read(org, ns, gone)
+    return n
 
 
 async def delete_blob_uploads_by_namespace(

@@ -59,7 +59,7 @@ export function ConnectedAccounts() {
       ) : (
         <p role="status" className="text-sm text-text-muted">
           {isAuthDisabled()
-            ? "Sign-in is off on this server. Connected accounts need it (LOOM_AUTH_REQUIRED=true)."
+            ? "Sign-in is off on this server. Connected accounts need it (LOOM_AUTH_REQUIRED=true and an identity provider other than single-user)."
             : "Sign in with a personal account to manage connected accounts."}
         </p>
       )}

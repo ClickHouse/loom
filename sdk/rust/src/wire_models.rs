@@ -24371,6 +24371,8 @@ pub struct CodePathsStatusOutput {
     pub applied_at: String,
     #[serde(default = "default_code_paths_status_output_git_head")]
     pub git_head: String,
+    #[serde(default = "default_code_paths_status_output_index_shipment")]
+    pub index_shipment: String,
     #[serde(default = "default_code_paths_status_output_format_version")]
     pub format_version: Integer,
     #[serde(default = "default_code_paths_status_output_shape")]
@@ -49699,6 +49701,71 @@ pub struct CostView {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct LiveParamView {
+    pub name: String,
+    #[serde(rename = "type")]
+    pub r#type: String,
+    #[serde(default = "default_live_param_view_required")]
+    pub required: bool,
+    #[serde(default = "default_live_param_view_values")]
+    pub values: Vec<String>,
+    #[serde(default = "default_live_param_view_max_range_s")]
+    pub max_range_s: Option<f64>,
+    #[serde(default = "default_live_param_view_pair")]
+    pub pair: Option<String>,
+    #[serde(default = "default_live_param_view_description")]
+    pub description: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum LiveOperationViewProbeState {
+    #[serde(rename = "ok")]
+    Ok,
+    #[serde(rename = "failing")]
+    Failing,
+    #[serde(rename = "unknown")]
+    Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct LiveOperationView {
+    pub id: String,
+    pub address: String,
+    pub kind: String,
+    pub title: String,
+    #[serde(default = "default_live_operation_view_description")]
+    pub description: String,
+    #[serde(default = "default_live_operation_view_params")]
+    pub params: Vec<LiveParamView>,
+    #[serde(default = "default_live_operation_view_columns")]
+    pub columns: Vec<(String, String)>,
+    #[serde(default = "default_live_operation_view_probe_state")]
+    pub probe_state: LiveOperationViewProbeState,
+    #[serde(default = "default_live_operation_view_probed_at")]
+    pub probed_at: Option<String>,
+    #[serde(default = "default_live_operation_view_probe_reason")]
+    pub probe_reason: String,
+    pub example: NextCall,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct LiveCardView {
+    pub source_name: String,
+    pub engine: String,
+    pub active_spec: String,
+    #[serde(default = "default_live_card_view_operations")]
+    pub operations: Vec<LiveOperationView>,
+    #[serde(default = "default_live_card_view_schema_cards")]
+    pub schema_cards: Vec<String>,
+    #[serde(default = "default_live_card_view_ad_hoc_sql")]
+    pub ad_hoc_sql: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct CatalogCard {
     #[serde(rename = "type", default = "default_catalog_card_type")]
     pub r#type: CatalogCardType,
@@ -49752,6 +49819,8 @@ pub struct CatalogCard {
     pub rate: Option<KnowledgeSourceRate>,
     #[serde(default = "default_catalog_card_cost_30d")]
     pub cost_30d: Option<CostView>,
+    #[serde(default = "default_catalog_card_live")]
+    pub live: Option<LiveCardView>,
     #[serde(default = "default_catalog_card_continued")]
     pub continued: bool,
 }
@@ -73495,6 +73564,10 @@ pub struct LiveOperationCard {
     pub columns: Vec<LiveColumnIn>,
     #[serde(default = "default_live_operation_card_probe_state")]
     pub probe_state: LiveOperationCardProbeState,
+    #[serde(default = "default_live_operation_card_probed_at")]
+    pub probed_at: Option<String>,
+    #[serde(default = "default_live_operation_card_probe_reason")]
+    pub probe_reason: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -74640,6 +74713,10 @@ pub struct LiveSourceRemoveOutput {
     pub name: String,
     #[serde(default = "default_live_source_remove_output_operations")]
     pub operations: Integer,
+    #[serde(default = "default_live_source_remove_output_cards_retired")]
+    pub cards_retired: Integer,
+    #[serde(default = "default_live_source_remove_output_cards_kept")]
+    pub cards_kept: Integer,
     pub summary: String,
 }
 
@@ -119316,6 +119393,12 @@ pub enum CatalogSearchHitType {
     Source,
     #[serde(rename = "item")]
     Item,
+    #[serde(rename = "registration")]
+    Registration,
+    #[serde(rename = "operation")]
+    Operation,
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -119346,6 +119429,17 @@ pub enum CatalogSearchHitMatchedByItem {
     Key,
     #[serde(rename = "title")]
     Title,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum CatalogSearchHitProbeState {
+    #[serde(rename = "ok")]
+    Ok,
+    #[serde(rename = "failing")]
+    Failing,
+    #[serde(rename = "unknown")]
+    Unknown,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -119382,6 +119476,8 @@ pub struct CatalogSearchHit {
     pub r#ref: String,
     #[serde(default)]
     pub matched_by: Option<Vec<CatalogSearchHitMatchedByItem>>,
+    #[serde(default = "default_catalog_search_hit_probe_state")]
+    pub probe_state: Option<CatalogSearchHitProbeState>,
     #[serde(default = "default_catalog_search_hit_evidence")]
     pub evidence: CatalogSearchHitEvidence,
     #[serde(default = "default_catalog_search_hit_next")]
@@ -136159,6 +136255,9 @@ fn default_code_paths_status_output_applied_at() -> String {
 fn default_code_paths_status_output_git_head() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
+fn default_code_paths_status_output_index_shipment() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_code_paths_status_output_format_version() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
@@ -139703,6 +139802,51 @@ fn default_cost_view_window_days() -> Integer {
     serde_json::from_str("30").expect("schema default")
 }
 fn default_catalog_card_cost_30d() -> Option<CostView> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_live_operation_view_description() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_live_param_view_required() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_live_param_view_values() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_live_param_view_max_range_s() -> Option<f64> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_live_param_view_pair() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_live_param_view_description() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_live_operation_view_params() -> Vec<LiveParamView> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_live_operation_view_columns() -> Vec<(String, String)> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_live_operation_view_probe_state() -> LiveOperationViewProbeState {
+    serde_json::from_str("\"unknown\"").expect("schema default")
+}
+fn default_live_operation_view_probed_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_live_operation_view_probe_reason() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_live_card_view_operations() -> Vec<LiveOperationView> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_live_card_view_schema_cards() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_live_card_view_ad_hoc_sql() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_catalog_card_live() -> Option<LiveCardView> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_catalog_card_continued() -> bool {
@@ -143606,6 +143750,12 @@ fn default_live_operation_card_columns() -> Vec<LiveColumnIn> {
 fn default_live_operation_card_probe_state() -> LiveOperationCardProbeState {
     serde_json::from_str("\"unknown\"").expect("schema default")
 }
+fn default_live_operation_card_probed_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_live_operation_card_probe_reason() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_live_check_item_statement() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
@@ -143643,6 +143793,12 @@ fn default_live_source_list_output_sources() -> Vec<LiveSourceListOutputLiveSour
     serde_json::from_str("[]").expect("schema default")
 }
 fn default_live_source_remove_output_operations() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_live_source_remove_output_cards_retired() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_live_source_remove_output_cards_kept() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
 fn default_live_source_set_spec_output_added() -> Vec<String> {
@@ -149446,6 +149602,9 @@ fn default_catalog_search_hit_source_uri() -> String {
 }
 fn default_catalog_search_hit_ref() -> String {
     serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_catalog_search_hit_probe_state() -> Option<CatalogSearchHitProbeState> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_catalog_search_hit_evidence() -> CatalogSearchHitEvidence {
     serde_json::from_str("\"discovery\"").expect("schema default")

@@ -10,7 +10,8 @@ from typing import Any
 
 import pytest
 from conftest import ask
-from loom_chat_app import adapters, app, intake
+from loom_chat_app import app, intake
+from loom_chat_app.adapters import testing
 from loom_chat_app.adapters.base import PlatformError, PlatformEvent
 from loom_chat_app.adapters.testing import MemoryPlatform
 from loom_chat_app.config import ChatAppConfig, ConfigError
@@ -61,9 +62,7 @@ async def test_an_event_naming_another_platform_is_refused(
 async def test_a_replica_refuses_an_adapter_that_names_itself_otherwise(
     make_config: Callable[..., ChatAppConfig], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setitem(
-        adapters._FACTORIES, "testing", lambda cfg: MemoryPlatform(name="elsewhere")
-    )
+    monkeypatch.setattr(testing, "factory", lambda cfg: MemoryPlatform(name="elsewhere"))
     with pytest.raises(ConfigError, match="unknown_adapter at platform.adapter"):
         await app.main(make_config())
 
@@ -80,7 +79,7 @@ async def test_an_intake_error_ends_the_replica_with_that_error(
 ) -> None:
     platform = AckRefused()
     platform.emit(ask(platform, "m1"))
-    monkeypatch.setitem(adapters._FACTORIES, "testing", lambda cfg: platform)
+    monkeypatch.setattr(testing, "factory", lambda cfg: platform)
     with pytest.raises(PlatformError, match="ack_refused"):
         await asyncio.wait_for(app.main(make_config()), timeout=10)
     assert '"event": "intake_ended", "error": "PlatformError"' in capsys.readouterr().err
@@ -97,7 +96,7 @@ async def test_the_end_of_the_adapter_s_events_ends_the_replica_with_an_error(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     platform = EventsEnd()
-    monkeypatch.setitem(adapters._FACTORIES, "testing", lambda cfg: platform)
+    monkeypatch.setattr(testing, "factory", lambda cfg: platform)
     with pytest.raises(intake.IntakeEnded):
         await asyncio.wait_for(app.main(make_config()), timeout=10)
     assert [e.key for e in platform.acks] == ["m1"]  # the event before the end is taken
