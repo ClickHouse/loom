@@ -537,8 +537,8 @@ async def authorize(
     # anywhere else it names nothing, and is never a namespace of its own.
     if target.named_namespace == PERSONAL_ALIAS:
         raise PermissionError(f"{PERSONAL_ALIAS!r} names an end user's personal collection")
-    # Before the auth-off return: no call names a mirror or a code store, whatever the
-    # deployment's auth.
+    # Before the auth-off return: no call names a mirror, a code store or a derived shadow,
+    # whatever the deployment's auth.
     # The namespace the request names, or the plane default it would register
     # (`authz_target`); other namespace fields are refused where they are read.
     if target.register_namespace and is_reserved_name(target.register_namespace):

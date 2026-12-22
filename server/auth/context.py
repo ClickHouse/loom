@@ -264,7 +264,7 @@ async def resolve_my_namespaces(org: str, subject: str | None = None) -> list[st
 
     candidates = jwt_namespaces | grant_namespaces
     if auth is None:
-        # No gate runs to refuse a mirror or a code store here, so its name is left out by hand.
+        # No gate runs to refuse a reserved name here, so it is left out by hand.
         return sorted(ns for ns in candidates if not is_reserved_name(ns))
     others = sorted(ns for ns in candidates if not sharing.is_collection(ns))
     readable = await _gate_readable(auth, org, others, gate)

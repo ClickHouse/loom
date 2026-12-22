@@ -783,7 +783,9 @@ async def _step_delete_label_state_by_ns(org: str, namespace: _NS) -> int:
     n = await label_steps.delete_label_state_by_namespace(org, namespace)
     named = [ns for ns in namespaces_of(namespace) if ns and not is_reserved_name(ns)]
     settings_rows = await label_steps.delete_label_settings_by_namespace(org, named)
-    if settings_rows:
+    if named:
+        # On every run, whatever the delete counted: a rerun after a delete that landed
+        # before a crash finds no row, and must still move the watermark.
         await grant_cache.changed(org, kind=namespace_labels.KIND)
     return n + settings_rows
 

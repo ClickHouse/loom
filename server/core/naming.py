@@ -177,7 +177,8 @@ def reserved_name_sql(column: str = "namespace") -> str:
 
 
 def not_reserved_sql(column: str = "namespace") -> str:
-    """A WHERE term that leaves mirrors and code stores out of a read over `column`."""
+    """A WHERE term that leaves mirrors, code stores and derived shadows out of a read over
+    `column`."""
     return f"NOT {reserved_name_sql(column)}"
 
 

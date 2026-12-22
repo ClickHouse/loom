@@ -852,6 +852,14 @@ FROM loom.namespaces FINAL
 WHERE match(namespace, '^.+~derived$') AND active;
 ```
 
+Under the Postgres memory authority, run it in Postgres, without `FINAL`:
+
+```sql
+SELECT org, namespace
+FROM loom.namespaces
+WHERE namespace ~ '^.+~derived$' AND active;
+```
+
 Migration 348 adds the label columns to the head and dependent tables and creates the
 label state tables, and Postgres migration 151 adds their Postgres twins and the
 working-memory columns. While a replica of the previous build serves, it writes version

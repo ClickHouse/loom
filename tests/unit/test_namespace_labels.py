@@ -17,6 +17,7 @@ from server.auth.jwt import AuthInfo, AuthorizationClaims
 from server.core import ch as ch_module
 from server.core import grant_cache
 from server.core.errors import BackendUnavailableError
+from server.core.naming import NOT_RESERVED_PG, shadow_of
 from server.memory.app import copy_rule_standing
 from server.operations.base import Role
 from server.settings import settings
@@ -227,6 +228,44 @@ async def test_this_build_labels_no_write() -> None:
     assert await namespace_labels.capability() == "pending"
 
 
+@pytest.mark.parametrize(
+    ("scope", "settings_left", "named"),
+    [
+        ([HIDDEN, shadow_of(HIDDEN)], 1, [HIDDEN]),
+        ([HIDDEN, shadow_of(HIDDEN)], 0, [HIDDEN]),
+        (["acl-" + "0" * 24], 0, []),
+    ],
+    ids=["first run", "rerun after the delete landed", "a mirror alone"],
+)
+async def test_an_erasure_moves_the_watermark_on_every_run(
+    scope: list[str], settings_left: int, named: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.erasure.app import saga_steps
+    from server.erasure.store import steps_labels
+
+    asked: list[list[str]] = []
+    watermarks: list[str] = []
+
+    async def no_state(org: str, namespace: Any, **kw: Any) -> int:
+        return 0
+
+    async def settings(org: str, namespaces: list[str], **kw: Any) -> int:
+        asked.append(list(namespaces))
+        return settings_left
+
+    async def changed(org: str, subjects: Any = None, *, kind: str) -> None:
+        watermarks.append(kind)
+
+    monkeypatch.setattr(steps_labels, "delete_label_state_by_namespace", no_state)
+    monkeypatch.setattr(steps_labels, "delete_label_settings_by_namespace", settings)
+    monkeypatch.setattr(grant_cache, "changed", changed)
+    assert await saga_steps._step_delete_label_state_by_ns(ORG, scope) == settings_left
+    # The settings of the named namespace alone, never of its shadow or a mirror; a scope
+    # that names one moves the watermark whatever the delete counted.
+    assert asked == [named]
+    assert watermarks == ([namespace_labels.KIND] if named else [])
+
+
 # --- the gate --------------------------------------------------------------------------
 
 
@@ -310,8 +349,18 @@ async def test_a_kept_authority_takes_no_label_step(monkeypatch: pytest.MonkeyPa
 @pytest.mark.usefixtures("hidden")
 async def test_an_org_wide_scope_leaves_the_namespace_out_with_auth_off() -> None:
     scope = await context.resolve_org_scope(ORG)
-    assert scope.accessible and HIDDEN in scope.hidden
-    assert HIDDEN in [v for p in scope.params.values() for v in (p if isinstance(p, list) else [p])]
+    assert scope.accessible and scope.hidden == (HIDDEN,)
+    assert scope.params == {"ns_hidden": [HIDDEN]}
+    # Postgres renders the same filter, so a read of the rows Postgres holds with auth off
+    # (a projection repair) leaves the namespace out too.
+    bound: list[Any] = []
+
+    def bind(value: Any) -> str:
+        bound.append(value)
+        return f"${len(bound)}"
+
+    assert scope.pg_terms(bind) == [NOT_RESERVED_PG, "NOT (namespace = ANY($1::text[]))"]
+    assert bound == [[HIDDEN]]
 
 
 @pytest.mark.usefixtures("hidden")

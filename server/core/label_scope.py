@@ -86,12 +86,10 @@ def as_bigint(label_set_id: int) -> int:
     return label_set_id - (1 << 64) if label_set_id >= 1 << 63 else label_set_id
 
 
-def carried(
-    row: Mapping[str, Any] | Any, columns: Mapping[str, Any] = HEAD_COLUMNS
-) -> dict[str, Any]:
+def carried(row: object, columns: Mapping[str, Any] = HEAD_COLUMNS) -> dict[str, Any]:
     """The label `columns` of `row`, the row a write replaces or the head a dependent row is
-    built from (a mapping or an object with those attributes), each as it is stored: a
-    column the row lacks takes its default."""
+    built from, each as it is stored: a column the row lacks takes its default. `row` is a
+    mapping of column to value, or an object with the columns as attributes."""
     get = row.get if isinstance(row, Mapping) else lambda c, d=None: getattr(row, c, d)
     out: dict[str, Any] = {}
     for column, default in columns.items():
