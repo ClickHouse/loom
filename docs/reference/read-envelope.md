@@ -380,6 +380,13 @@ A search about another time (`known_as_of`) serves what its hits' documents say 
 of the version it found nor its sources' grades: its hits' `text_range` is `null` and
 `authority` is `unrated`.
 
+`knowledge.get` answers `created_at`, `authority` and `synced_from` of a live document
+with the values a search hit of it carries, read by the same rules. A read at another
+time or of one revision, and a deleted document's, leaves `authority` at `unrated` and
+`synced_from` at `null`. Every read takes `created_at` from the metadata of the row it
+serves whole; an answer of an earlier ingestion's passages (`as_recorded: "identified"`)
+carries `null`.
+
 `authority` is read on every search, so a grade an admin changes through
 `knowledge.source.update` shows on the next search, and no stored chunk or vector is
 written again. `synced_from.synced_at` is a string, `""` when unknown, never `null`; the
@@ -582,12 +589,13 @@ renders each continuation its op's output declares (a document hit's `next`, a c
 string under `next`, such as a memory hit's or a refusal's next step, and JSON a caller
 wrote, such as a task's `brief`, are left as they are.
 
-Over MCP a document hit leaves out its evidence fields at their documented default
-([results](mcp.md#results)). It also leaves out its `next` when that is the read of its
-own whole document, `knowledge.get` with its `source_uri` and `namespace`, except on a
-compact-shaped profile. HTTP keeps both. On `?schema_profile=full` each tool's
-`outputSchema` declares a continuation as rendered, `{tool, arguments}`, and also accepts
-`{op, arguments}`, as a previous build serves it during a rolling upgrade.
+Over MCP a document hit, and a `knowledge.get` answer, leaves out its evidence fields at
+their documented default ([results](mcp.md#results)). A document hit also leaves out its
+`next` when that is the read of its own whole document, `knowledge.get` with its
+`source_uri` and `namespace`, except on a compact-shaped profile. HTTP keeps both. On
+`?schema_profile=full` each tool's `outputSchema` declares a continuation as rendered,
+`{tool, arguments}`, and also accepts `{op, arguments}`, as a previous build serves it
+during a rolling upgrade.
 
 ## Related
 

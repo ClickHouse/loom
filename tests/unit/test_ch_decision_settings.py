@@ -65,6 +65,7 @@ from server.knowledge.store import (
     transcribed_audio,
 )
 from server.knowledge.store import catalog as catalog_store
+from server.knowledge.store import rolling as rolling_store
 from server.knowledge.store import sources as source_store
 from server.knowledge.store.ingestions import Lane
 
@@ -587,6 +588,15 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         "docs",
         "source:notes",
         ["kb://acme/notes.md"],
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "rolling source addresses past their age": lambda c: rolling_store.stale_addresses(
+        "acme",
+        "docs",
+        "source:notes",
+        stale_before=datetime(2026, 1, 1),
+        after="",
+        limit=10,
         ch=c,  # type: ignore[arg-type]
     ),
     "source revalidation page": lambda c: source_store.revalidation_page(

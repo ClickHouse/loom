@@ -273,3 +273,29 @@ async def test_the_cascade_counts_of_several_sources_come_from_one_read(ch: Kept
     for name in names:
         alone = await store.cascade_counts("o", "docs", source_name=name, ch=ch)  # type: ignore[arg-type]
         assert found.get(name, {}) == alone
+
+
+async def test_a_sources_edges_come_in_keyset_pages_of_its_own_namespace(ch: KeptCH) -> None:
+    """Fails when a deleted edge, another source's, another namespace's or a copy read
+    from another namespace is answered, or when a page repeats or skips an edge."""
+    rows = [
+        ("decision:1", "a.md", "calls", "live"),
+        ("decision:1", "b.md", "calls", "retired"),
+        ("decision:2", "a.md", "calls", "kept"),
+        ("decision:3", "c.md", "calls", "deleted"),
+        ("decision:4", "d.md", "decks", "live"),
+    ]
+    for key, uri, source, state in rows:
+        edge = _edge(key=key, uri=uri, source_name=source, state=state)
+        await _put(ch, replace(edge, key=("docs", *edge.key[1:]), doc_namespace="docs"))
+    # The source's documents cited from another namespace, and read from another one.
+    other = _edge(key="decision:5", uri="z.md", source_name="calls")
+    await _put(ch, replace(other, key=("elsewhere", *other.key[1:]), doc_namespace="elsewhere"))
+    read = _edge(key="decision:6", uri="y.md", source_name="calls")
+    await _put(ch, replace(read, key=("docs", *read.key[1:]), doc_namespace="elsewhere"))
+    pages: list[list[tuple[str, str]]] = []
+    after = ("", "")
+    while page := await store.edges_of_source("o", "docs", "calls", after=after, limit=2, ch=ch):  # type: ignore[arg-type]
+        pages.append([(e.key[4], e.source_uri) for e in page])
+        after = (page[-1].key[4], page[-1].source_uri)
+    assert pages == [[("decision:1", "a.md"), ("decision:1", "b.md")], [("decision:2", "a.md")]]
