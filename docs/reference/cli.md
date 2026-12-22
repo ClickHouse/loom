@@ -198,21 +198,21 @@ Commands fall into three kinds:
     as it is, after the credential and the server it asked, so its `act`,
     `acting_for_mode` and `audience` are the endpoint's own. Refused, or answered that
     the server verifies no one with it (exit 1), it names the `loom login` to run for a
-    session; a key or bot is to be replaced or unset,
-    the named file replaced, deleted or unset, and `~/.loom/config.json` or
-    `~/.loom/token` replaced, deleted or outranked by a `loom login`. A refusal of
-    `--on-behalf-of` or `--audience` names no credential: a value no header can carry is
-    refused before anything is sent, and the server's refusal of either header, such as a
-    subject no trusted caller may act for, prints as that error (exit 1). A call that sent no
-    token and is refused for it names, in place of the server's line, `LOOM_API_KEY`, the
-    `loom login` to run and `~/.loom/token`, or the file `LOOM_API_KEY_FILE` names. That
-    file is read as the server package reads it: the path as written and the whole file. While the default profile holds a session
-    for another server, it names no `loom login` of that profile, which would end the
+    session; a key or bot is to be replaced or unset, the named file replaced, deleted or
+    unset, and `~/.loom/config.json` or `~/.loom/token` replaced, deleted or outranked by
+    a `loom login`. A refusal of `--on-behalf-of` or `--audience` names no credential: a
+    value no header can carry is refused before anything is sent, and the server's
+    refusal of either header, such as a subject no trusted caller may act for, prints as
+    that error (exit 1). A call that sent no token and is refused for it names, in place
+    of the server's line, `LOOM_API_KEY`, the `loom login` to run and `~/.loom/token`, or
+    the file `LOOM_API_KEY_FILE` names. That file is read as the server package reads it:
+    the path as written and the whole file. While the default profile holds a session for
+    another server, it names no `loom login` of that profile, which would end the
     session: it names the `loom whoami --profile` that asks it and the `loom login` that
     signs in beside it under another profile, and no other of these commands names a
     `loom login` of that profile either. `loom login` refuses that profile's placeholder
-    `<name>`. `loom logout` takes `--profile` alone;
-    `loom instructions sync` and `loom git-hook` work on local files and take neither.
+    `<name>`. `loom logout` takes `--profile` alone; `loom instructions sync` and
+    `loom git-hook` work on local files and take neither.
   - `loom token create|list|revoke` makes, lists and revokes your own tokens for CI and
     agents, and `loom call` reaches any operation or route with the session
     ([Calling an operation](#calling-an-operation)).

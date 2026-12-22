@@ -275,7 +275,7 @@ from loom.cli_docs import _escaped
 from loom.errors import BackendUnavailable
 from loom.ops import OPS
 from loom.run import run_header
-from loom.transport import _is_header_value
+from loom.transport import HEADER_VALUE_RULE, is_header_value
 
 
 class _Family(Protocol):
@@ -368,8 +368,8 @@ def _run_id(value: str) -> str:
 
 def _header_value(value: str) -> str:
     """A flag's value that goes as a header, refused here so the refusal names the flag."""
-    if not _is_header_value(value):
-        raise argparse.ArgumentTypeError("must be printable ASCII text with no space at either end")
+    if not is_header_value(value):
+        raise argparse.ArgumentTypeError(HEADER_VALUE_RULE)
     return value
 
 
