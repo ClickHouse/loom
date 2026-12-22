@@ -22,6 +22,7 @@ from server.memory import store as mr
 from server.memory.app import pg_delivery, snapshot_rows
 from server.memory.store import pg_memory, record_rewrites, records, session_briefs
 from server.memory.store.rows import memory_head_state
+from tests.unit.clickhouse_local import CLICKHOUSE, EMBEDDINGS, KeptCH, ddl, run
 from tests.unit.memory_rows import memory_head
 
 LABEL = {
@@ -37,6 +38,68 @@ NOW = datetime(2031, 5, 7, 12, 0, 0)
 
 def _labels(row: Any, columns: Any = label_scope.HEAD_COLUMNS) -> dict[str, Any]:
     return label_scope.carried(row, columns)
+
+
+_LOCAL = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+_KEY = ("o", "n", "a", "-", "-", "k")
+
+
+class _Embedder:
+    model_name, dim = "m", 2
+
+
+async def _stored(tmp_path: Path, **over: Any) -> KeptCH:
+    """clickhouse-local on the production tables, holding one labelled head of `_KEY` in
+    loom.memory and its history: a case reads it back through its own path's statement,
+    so a read that leaves the label columns out fails it."""
+    org, namespace, agent, user_id, session_id, memory_key = _KEY
+    kept = KeptCH(tmp_path, *EMBEDDINGS, ddl("memory"), ddl("memory_versions"))
+    row = {
+        "org": org,
+        "namespace": namespace,
+        "agent": agent,
+        "user_id": user_id,
+        "session_id": session_id,
+        "memory_key": memory_key,
+        "memory_type": "semantic",
+        "value": '"Alice lives in Paris"',
+        "memory_id": "11111111-1111-1111-1111-111111111111",
+        "content_sha256": "c" * 64,
+        "version": 5,
+        "created_at": NOW,
+        **LABEL,
+        **over,
+    }
+    for table in ("loom.memory", "loom.memory_versions"):
+        await kept.insert(table, [row])
+    return kept
+
+
+def _embedding_inserts(monkeypatch: pytest.MonkeyPatch, module: Any) -> list[dict[str, Any]]:
+    """The rows each `insert_embedding_rows` of `module` writes, all admitted."""
+    written: list[dict[str, Any]] = []
+
+    async def insert(rows: list[dict[str, Any]], **_k: Any) -> list[dict[str, Any]]:
+        written.extend(rows)
+        return rows
+
+    monkeypatch.setattr(module, "insert_embedding_rows", insert)
+    return written
+
+
+async def _head(kept: KeptCH) -> Any:
+    """`_KEY`'s head as a write path reads the row it replaces (`get_by_key`)."""
+    from server.identity.domain.read_scope import WHOLE_NAMESPACE
+
+    org, namespace, agent, user_id, session_id, memory_key = _KEY
+    identity = mr.Identity(
+        org=org, namespace=namespace, agent=agent, user_id=user_id, session_id=session_id
+    )
+    head = await mr.get_by_key(
+        identity, memory_key, scope=WHOLE_NAMESPACE, ch=kept, include_tombstoned=True
+    )
+    assert head is not None
+    return head
 
 
 # --- memory --------------------------------------------------------------------------
@@ -212,6 +275,204 @@ async def test_an_instance_export_refuses_a_labelled_row_and_keeps_no_bundle(
             await exp._memories(w, None, {"o": ["n"]}, {})
             await exp._documents(w, None, {"o": ["n"]}, {})
     assert list(out.iterdir()) == []
+
+
+@_LOCAL
+@pytest.mark.label_state
+@pytest.mark.parametrize(
+    ("setting", "refused"),
+    [("default_label", "['hr']"), ("working_for", "['bot:triage']"), ("declassify_role", None)],
+)
+async def test_an_instance_export_refuses_a_namespace_with_label_settings_and_writes_nothing(
+    setting: str, refused: str | None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The bundle carries no label setting: on the target the namespace would read as one
+    # with none, served to every reader. A row at the defaults sets nothing.
+    from server.cli import instance_export as exp
+    from server.cli.instance_bundle import TransferRefused
+    from server.core import ch as ch_module
+
+    value = refused or "'admin'"
+    setup = [
+        ddl("erasure_requests"),
+        ddl("storage_authority"),
+        "INSERT INTO loom.storage_authority (authority, epoch, deployment_id) "
+        "VALUES ('clickhouse', 1, 'src')",
+        ddl("namespaces"),
+        "INSERT INTO loom.namespaces (org, namespace) VALUES ('acme', 'notes'), ('acme', 'team')",
+        ddl("namespace_grants"),
+        ddl("namespace_label_settings"),
+        f"INSERT INTO loom.namespace_label_settings (org, namespace, {setting}, version) "
+        f"VALUES ('acme', 'team', {value}, 1)",
+    ]
+
+    class Local:
+        async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[Any]:
+            return run(setup, sql, params)
+
+        async def query_one(self, sql: str, params: Any = None, **_: Any) -> Any:
+            return next(iter(run(setup, sql, params)), None)
+
+    async def stream_rows(ch: Any, sql: str, params: Any, **_: Any) -> Any:
+        for r in run(setup, sql, params):
+            yield r
+
+    class _Written(Exception):
+        pass
+
+    async def written(*_a: Any) -> Any:
+        raise _Written
+
+    monkeypatch.setattr(ch_module, "get_client", Local)
+    monkeypatch.setattr(exp, "stream_rows", stream_rows)
+    monkeypatch.setattr(exp, "_identity_sections", written)  # past every check
+    out = tmp_path / "bundle"
+    if refused is None:
+        with pytest.raises(_Written):
+            await exp.export(Local(), orgs=["acme"], namespaces=None, out=out)
+        return
+    match = "^acme/team holds label settings, which a bundle of this release does not carry"
+    with pytest.raises(TransferRefused, match=match):
+        await exp.export(Local(), orgs=["acme"], namespaces=None, out=out)
+    assert not out.exists()
+
+
+# --- the rewrites that read the row they carry from ----------------------------------
+
+
+@_LOCAL
+async def test_a_profile_reembed_stub_keeps_the_label_of_the_section_it_reads(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.memory.app import profile_search
+
+    kept = await _stored(tmp_path, memory_type="profile", value='{"timezone":"Paris"}')
+    stubs = _embedding_inserts(monkeypatch, mr)
+    monkeypatch.setattr("server.embedding.get_embedder", _Embedder)
+    assert await profile_search.reembed_after_write("o", _KEY[1:], ch=kept) == 1
+    (stub,) = stubs
+    assert _labels(stub, label_scope.DEPENDENT_COLUMNS) == DEPENDENT
+
+
+@_LOCAL
+@pytest.mark.usefixtures("no_blacklisted_values")
+async def test_a_rollback_keeps_the_label_of_the_version_it_reinstates(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.memory.app import namespace_rollback as rb
+    from server.memory.domain.rollback import RollbackAction, RollbackPlan
+
+    kept = await _stored(tmp_path)
+    planned: list[Any] = []
+
+    async def write(batch: list[Any], **_k: Any) -> None:
+        planned.extend(batch)
+
+    monkeypatch.setattr(rb, "_write", write)
+    monkeypatch.setattr("server.embedding.get_embedder", _Embedder)
+    action = RollbackAction(
+        agent="a",
+        user_id="-",
+        session_id="-",
+        memory_key="k",
+        action="reinstate",
+        version_from=6,
+        version_to=5,
+    )
+    plan = RollbackPlan(reinstate=[action], remove=[])
+    await rb.apply_rollback("o", "n", plan, applied_at=NOW, ch=kept, applied=rb.Applied())
+    (reinstated,) = planned
+    assert _labels(reinstated.row) == LABEL
+    assert _labels(reinstated.stub, label_scope.DEPENDENT_COLUMNS) == DEPENDENT
+
+
+@_LOCAL
+async def test_a_restored_search_row_keeps_the_label_of_the_head_it_restores(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from types import SimpleNamespace
+
+    from server.memory.app import restore
+
+    kept = await _stored(tmp_path, tombstoned_at=NOW)
+    written = _embedding_inserts(monkeypatch, mr)
+    org, namespace, agent, user_id, session_id, memory_key = _KEY
+    request = SimpleNamespace(
+        org=org,
+        namespace=namespace,
+        agent=agent,
+        user_id=user_id,
+        session_id=session_id,
+        memory_key=memory_key,
+    )
+    await restore._restore_embedding_mirror(
+        kept, request, await _head(kept), "semantic", version=6, status="active"
+    )
+    (row,) = written
+    assert _labels(row, label_scope.DEPENDENT_COLUMNS) == DEPENDENT
+
+
+@_LOCAL
+async def test_an_updates_search_row_keeps_the_label_of_the_row_it_revises(
+    tmp_path: Path,
+) -> None:
+    from server.memory.app import update
+
+    existing = await _head(await _stored(tmp_path))
+    version = mr.build_memory_version_row(existing, value='"Alice lives in Lyon"', version=6)
+    row = update._update_embedding_row(
+        existing, version, _Embedder(), [0.0, 1.0], [], has_key=False
+    )
+    assert _labels(row, label_scope.DEPENDENT_COLUMNS) == DEPENDENT
+
+
+@_LOCAL
+async def test_the_embedding_workers_fill_and_tombstone_keep_the_stubs_label(
+    tmp_path: Path,
+) -> None:
+    from server.memory.workers import embedding as worker
+
+    kept = await _stored(tmp_path)
+    org, namespace, agent, user_id, session_id, memory_key = _KEY
+    stub = {
+        "org": org,
+        "namespace": namespace,
+        "agent": agent,
+        "user_id": user_id,
+        "session_id": session_id,
+        "memory_key": memory_key,
+        "memory_type": "semantic",
+        "scope": "private",
+        "content_excerpt": "Alice lives in Paris",
+        # Another model's stub: the fill is a new row, and the stub is tombstoned.
+        "embedding_model": "old",
+        "embedding_dim": 0,
+        "embedding": [0.0] * 3072,
+        "memory_key_embedding": [0.0] * 3072,
+        "version": 5,
+        "created_at": NOW,
+        **DEPENDENT,
+    }
+    await kept.insert("loom.memory_embeddings", [stub])
+    (read,) = await mr.find_embedding_stubs(batch_size=10, max_attempts=3, exclude_orgs=(), ch=kept)
+    rows = worker._replacement_rows(read, [0.0, 1.0], _Embedder(), [], NOW)
+    assert [r["tombstoned_at"] is None for r in rows] == [True, False]
+    assert all(_labels(r, label_scope.DEPENDENT_COLUMNS) == DEPENDENT for r in rows)
+
+
+@_LOCAL
+async def test_a_queued_stub_keeps_the_label_of_the_head_it_mirrors(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.memory.store import embeddings
+
+    kept = await _stored(tmp_path)
+    stubs = _embedding_inserts(monkeypatch, embeddings)
+    heads = await mr.memory_mirror_rows_for_keys([_KEY], ch=kept)
+    await mr.queue_heads_for_embedding(heads, embedding_model="m", ch=kept)
+    (stub,) = stubs
+    assert stub["embedding_dim"] == 0
+    assert _labels(stub, label_scope.DEPENDENT_COLUMNS) == DEPENDENT
 
 
 # --- documents and chunks ------------------------------------------------------------

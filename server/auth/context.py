@@ -682,6 +682,19 @@ async def org_wide_read_hidden(org: str) -> list[str]:
     return ["*"] if repositories == ["*"] else sorted(set(hidden) | set(repositories))
 
 
+async def org_wide_hidden_names(org: str) -> list[str]:
+    """What an org-wide read of rows by the current caller leaves out by name:
+    `org_wide_read_hidden`'s names and the namespaces the gate reads as missing for their
+    label settings (`namespace_labels.hidden_names`), auth off too, sorted; `["*"]` when
+    the first cannot be told. An erasure's own check keeps `org_wide_read_shows`: an org
+    admin may erase a namespace with a default label."""
+    hidden = await org_wide_read_hidden(org)
+    if hidden == ["*"]:
+        return hidden
+    labelled = await namespace_labels.hidden_names(org)
+    return sorted({*hidden, *labelled}) if labelled else hidden
+
+
 async def org_wide_read_shows(gate: CachedGate, ns: str) -> bool | None:
     """Whether an org-wide read by `gate.auth` shows `ns`, decided for that one name as
     `org_wide_read_hidden` decides the whole org: a restricted namespace only where the
@@ -711,11 +724,11 @@ async def every_namespace_scope(org: str, *, column: str = "namespace") -> OrgSc
     """WHERE fragment for a caller that reads every namespace of `org`
     (`reads_every_namespace`): all of them EXCEPT the restricted namespaces
     it holds no grant + claim for and the repositories an org admin's reach
-    leaves out (`org_wide_read_hidden`), the namespaces its claim names that the
-    gate refuses (a claim capped at a revoked grant), the namespaces the gate reads as
-    missing for their label settings (`namespace_labels.hidden_names`), the collections it
-    cannot read, and every mirror, code store and derived shadow."""
-    hidden = await org_wide_read_hidden(org)
+    leaves out and the namespaces the gate reads as missing for their label settings
+    (`org_wide_hidden_names`), the namespaces its claim names that the gate refuses (a
+    claim capped at a revoked grant), the collections it cannot read, and every mirror,
+    code store and derived shadow."""
+    hidden = await org_wide_hidden_names(org)
     if hidden == ["*"]:
         return OrgScopeFilter(accessible=False, where="", params={})
     auth = current_auth()
@@ -723,8 +736,6 @@ async def every_namespace_scope(org: str, *, column: str = "namespace") -> OrgSc
         named = named_claims(auth, org)
         refused = set(named) - set(await readable_named_claims(auth, org))
         hidden = sorted(set(hidden) | refused)
-    if labelled := await namespace_labels.hidden_names(org):
-        hidden = sorted(set(hidden) | set(labelled))
     where, params = await collection_clause(org, column)
     scope = _scope_hiding(column, where + _not_reserved_sql(column), params, hidden)
     return await _for_audience(org, scope, column)
@@ -865,6 +876,7 @@ __all__ = [
     "flat_star_claim",
     "listing_hidden_from",
     "named_claims",
+    "org_wide_hidden_names",
     "org_wide_read_hidden",
     "org_wide_read_shows",
     "readable_collections",

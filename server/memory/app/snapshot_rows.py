@@ -127,7 +127,7 @@ def snapshot_fields(r: Mapping[str, Any], keep: Container[str]) -> dict[str, Any
     columns in `keep` (the payload model's fields), None dropped, each coerced to
     its payload type. A row that carries a label or a removal, which the payload cannot
     hold, refuses the snapshot: restored without it, the row would read wider."""
-    if label_scope.carried(r) != label_scope.head_defaults():
+    if label_scope.is_labelled(r):
         raise PreconditionFailedError(
             "The namespace holds a memory with a label or a removal, which a snapshot from "
             "this release does not carry; nothing was exported. Take the snapshot on a "

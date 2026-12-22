@@ -88,7 +88,8 @@ async def authorize_op(
     (`agents.owns`), the owner a first write named to a read of the row it may
     complete (`namespace.owner_reads`: `namespace.get`), or the member rule admits the
     call and the request is marked so its handler refuses another principal's row. None of
-    them admits a namespace the gate's label step refused (`namespace_labels.LabelHidden`).
+    them admits a namespace the gate's label step hides (`namespace_labels.filter_reach`),
+    whichever check refused first.
     A read-only bot's token (`bot_flags`) is never admitted as a member's, so it writes no
     team rule. A member whose token's claim leaves the repository out gets
     `_claim_refusal`, whatever their grant: the claim is what refuses them, where the
@@ -96,7 +97,7 @@ async def authorize_op(
     from server.auth import agents
     from server.auth.authz import check_authorized
     from server.auth.delegation import write_ceiling
-    from server.auth.namespace_labels import LabelHidden
+    from server.auth.namespace_labels import filter_reach
 
     _member_write.set(False)
     name = str(getattr(op, "name", ""))
@@ -111,11 +112,12 @@ async def authorize_op(
             member_write=member_op,
             **flags,
         )
-    except LabelHidden:
-        raise  # the namespace reads as missing: no owner or member admits the call
     except PermissionError:
         from server.identity.app.namespace import owner_reads
 
+        # The caller's own check can refuse before the label step runs, and the owner's
+        # fallback checks the org alone: a namespace that reads as missing stays missing.
+        await filter_reach(auth, org, namespace, op.required_role)
         if await agents.owns(auth, name, org, namespace):
             return
         if await owner_reads(auth, name, org, namespace):

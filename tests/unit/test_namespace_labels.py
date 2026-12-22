@@ -171,6 +171,37 @@ async def test_a_failed_read_refuses_and_the_next_request_reads_again(
 
 
 @pytest.mark.label_state
+async def test_an_org_level_check_reads_no_label_state(monkeypatch: pytest.MonkeyPatch) -> None:
+    # No setting is held on the org's own rows or on every namespace, so a check of either
+    # answers while the state cannot be read, and a check that names a namespace refuses.
+    def down(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        raise ConnectionError("the read failed")
+
+    ch = _reads(RecordingCH(), down).install(monkeypatch)
+    for namespace in ("-", "*"):
+        await namespace_labels.filter_reach(_admin(), ORG, namespace, Role.VIEWER)
+    assert ch.statements(kind="query_all") == []
+    with pytest.raises(namespace_labels.LabelStateUnavailable):
+        await namespace_labels.filter_reach(_admin(), ORG, OPEN, Role.VIEWER)
+
+
+async def test_the_configured_names_are_those_with_a_setting_off_its_default(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        namespace_labels,
+        "_load",
+        _state(
+            payroll={"default_label": ["hr"]},
+            ops={"working_for": ["bot:triage"]},
+            plain={"declassify_role": "admin"},
+        ),
+    )
+    assert await namespace_labels.configured_names(ORG) == ["ops", "payroll"]
+    assert await namespace_labels.hidden_names(ORG) == ["payroll"]
+
+
+@pytest.mark.label_state
 @pytest.mark.parametrize(("stored", "served"), [(2, True), (3, False)])
 async def test_an_org_past_the_bound_fails_closed(
     stored: int, served: bool, monkeypatch: pytest.MonkeyPatch
@@ -535,11 +566,12 @@ async def test_namespace_list_leaves_the_namespace_out_by_name(
     assert left_out == [[HIDDEN]]
 
 
+@pytest.mark.usefixtures("hidden")
 @pytest.mark.parametrize(
     ("fallback", "op_name"),
     [("agent", "memory.set"), ("owner", "namespace.get"), ("member", "memory.set")],
 )
-async def test_no_fallback_of_the_op_gate_admits_a_label_refusal(
+async def test_no_fallback_of_the_op_gate_admits_a_namespace_with_a_default_label(
     fallback: str, op_name: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from server.auth import agents, delegation
@@ -556,10 +588,9 @@ async def test_no_fallback_of_the_op_gate_admits_a_label_refusal(
 
         return answer
 
-    refusal: list[PermissionError] = []
-
     async def refuse(*args: Any, **kw: Any) -> None:
-        raise refusal[0]
+        # The caller's own check refuses before the label step runs: no grant, no claim.
+        raise PermissionError("no grant")
 
     monkeypatch.setattr(authz, "check_authorized", refuse)
     monkeypatch.setattr(agents, "owns", answers("agent"))
@@ -567,12 +598,11 @@ async def test_no_fallback_of_the_op_gate_admits_a_label_refusal(
     monkeypatch.setattr(member_writes, "is_member", answers("member"))
     monkeypatch.setattr(delegation, "write_ceiling", lambda *args: Role.WRITER)
     op, auth = OPERATIONS_BY_NAME[op_name], _admin()
-    # Any other refusal is the fallback's to settle.
-    refusal[:] = [PermissionError("cannot access")]
-    await member_writes.authorize_op(auth, op, org=ORG, namespace=HIDDEN)
+    # On a namespace with no setting, the refusal is the fallback's to settle.
+    await member_writes.authorize_op(auth, op, org=ORG, namespace=OPEN)
     assert asked[-1] == fallback
     asked.clear()
-    refusal[:] = [namespace_labels.LabelHidden("cannot access")]
-    with pytest.raises(namespace_labels.LabelHidden):
+    with pytest.raises(PermissionError) as refused:
         await member_writes.authorize_op(auth, op, org=ORG, namespace=HIDDEN)
+    assert str(refused.value) == authz._missing_words(auth, op.required_role, ORG, HIDDEN)
     assert asked == []

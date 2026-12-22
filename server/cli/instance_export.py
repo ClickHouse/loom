@@ -18,7 +18,14 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from server.auth import pg_machines, pg_revocation, pg_scim, pg_service_accounts, pg_sso_links
+from server.auth import (
+    namespace_labels,
+    pg_machines,
+    pg_revocation,
+    pg_scim,
+    pg_service_accounts,
+    pg_sso_links,
+)
 from server.auth.revocation import SCIM_PREFIX
 from server.cli.instance_bundle import BundleWriter, TransferRefused
 from server.core import label_scope, pg, pg_code_repos, pg_grants, pg_namespace_types, pg_registry
@@ -516,11 +523,24 @@ def _count(counts: Counts, org: str, ns: str, section: str) -> None:
 def refuse_labelled(row: Mapping[str, Any], org: str, ns: str, kind: str) -> None:
     """A memory or document that carries a label or a removal refuses the export: the bundle
     carries neither, so the target would serve the row to readers the source refuses it."""
-    if label_scope.carried(row) != label_scope.head_defaults():
+    if label_scope.is_labelled(row):
         raise TransferRefused(
             f"{org}/{ns} holds a {kind} with a label or a removal, which a bundle of this "
             "release does not carry: export on a later release."
         )
+
+
+async def refuse_label_settings(selected: Mapping[str, Sequence[str]]) -> None:
+    """A selected namespace with label settings refuses the export: the bundle carries no
+    setting, so the target would serve a namespace with a default label, which the source
+    answers as missing, to every reader."""
+    for org, names in selected.items():
+        configured = set(await namespace_labels.configured_names(org))
+        if held := [ns for ns in names if ns in configured]:
+            raise TransferRefused(
+                f"{org}/{held[0]} holds label settings, which a bundle of this release does "
+                "not carry: export on a later release."
+            )
 
 
 async def _memories(
@@ -884,6 +904,7 @@ async def _export(
     missing = sorted(set(orgs) - set(content)) + sorted(set(namespaces or ()) - found)
     if missing:
         raise TransferRefused(f"no memory namespace to export: {', '.join(missing)}")
+    await refuse_label_settings(selected)
     await refuse_unpublished_documents(content)
     async with BundleWriter(out) as w:
         rows = [r for r in rows if r["namespace"] in selected.get(r["org"], ())]

@@ -99,6 +99,11 @@ def carried(row: object, columns: Mapping[str, Any] = HEAD_COLUMNS) -> dict[str,
     return out
 
 
+def is_labelled(row: object) -> bool:
+    """Whether `row` (as `carried` reads it) holds a head column other than its default."""
+    return carried(row) != head_defaults()
+
+
 # --- Content tables that carry no label column, each with its reason ---------------------
 
 _PROMOTED = (

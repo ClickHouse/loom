@@ -41,6 +41,8 @@ log = logging.getLogger(__name__)
 KIND: Final = "labels"
 # The settings rows one org's read takes; an org holding more fails closed.
 ROWS_MAX: Final = 10_000
+# The names an org-level check passes: the org's own rows and every namespace.
+_ORG_LEVEL: Final = frozenset({"-", "*"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -77,11 +79,6 @@ class LabelStateUnavailable(BackendUnavailableError):
         )
 
 
-class LabelHidden(PermissionError):
-    """The gate's label step refused a namespace whose settings carry a default label. Final:
-    no fallback of the op gate admits the call after it (`member_writes.authorize_op`)."""
-
-
 @dataclass(frozen=True, slots=True)
 class _OrgState:
     # Each namespace's stored settings, at incarnation 0.
@@ -109,20 +106,27 @@ async def hidden_names(org: str) -> list[str]:
     return sorted((await _state(org)).hidden)
 
 
+async def configured_names(org: str) -> list[str]:
+    """The org's namespaces whose stored settings differ from the defaults, sorted. Raises
+    `LabelStateUnavailable` when unread."""
+    return sorted(name for name, f in (await _state(org)).settings.items() if f != _DEFAULT)
+
+
 async def filter_reach(
     auth: AuthorizationClaims | None, org: str | None, namespace: str | None, required_role: Role
 ) -> None:
     """The label step of the gate (the last of `authz._check_authorized_claims`): refuse a
     namespace whose settings carry a default label in the words of a namespace that does
-    not exist (`LabelHidden`), for every caller and with auth off. One cached value per org;
-    never a read per namespace."""
-    if not org or not namespace:
+    not exist, for every caller and with auth off. One cached value per org; never a read
+    per namespace. An org-level check (`-`, `*`) names no namespace that holds a setting,
+    so it reads nothing."""
+    if not org or not namespace or namespace in _ORG_LEVEL:
         return
     if namespace not in (await _state(org)).hidden:
         return
     from server.auth import authz  # authz calls this function
 
-    raise LabelHidden(authz._missing_words(auth, required_role, org, namespace))
+    raise PermissionError(authz._missing_words(auth, required_role, org, namespace))
 
 
 async def capability() -> Literal["pending", "enforced"]:

@@ -62,7 +62,9 @@ LIMIT {lim:UInt32}
 # stay in WHERE, after the merge.
 PROFILE_FETCH_SQL = f"""
 SELECT namespace, agent, user_id, session_id, memory_key, value, created_at,
-       cityHash64(concat(memory_key, '\\n', value)) AS text_hash
+       cityHash64(concat(memory_key, '\\n', value)) AS text_hash,
+       -- the row's label set and removals, which a re-embed stub carries
+       label_set_id, reach_removed
 FROM loom.memory FINAL
 PREWHERE org = {{org:String}}
   AND (namespace, agent, user_id, session_id, memory_key)

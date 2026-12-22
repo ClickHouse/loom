@@ -72,8 +72,11 @@ memory with a label or a removal refuses with 409 `PRECONDITION_FAILED`
 (`reason: "labels_not_in_release"`) and exports nothing, so no restore writes such a row
 back without its label. An instance export refuses the same way for a memory or a document
 that carries one (`instance_export.refuse_labelled`), and removes what it wrote: the bundle
-carries no label either. The head-state hash leaves the columns out, so it reads the same
-on builds with and without them.
+carries no label either. Nor does it carry label settings: an export that selects a
+namespace whose settings differ from the defaults refuses before it writes anything
+(`instance_export.refuse_label_settings`), or the target would serve a namespace with a
+default label to every reader. The head-state hash leaves the columns out, so it reads the
+same on builds with and without them.
 
 ## Label state
 
@@ -100,6 +103,12 @@ served as if no namespace had a setting. Both writes are quorum inserts
 (`ch.quorum_writes`), and both reads see every write acknowledged before them
 (`ch.sequential_reads`).
 
+The label state lives in ClickHouse alone, under the Postgres memory authority too. Every
+gate check that names a namespace reads it, so once `grant_cache_ttl_seconds` passes with
+ClickHouse unreachable, such a check answers 503 `label_state_unavailable`, the point reads
+and writes Postgres serves included. A check of the org's own rows (`-`) or of every
+namespace (`*`) reads nothing ([storage authority](storage-authority.md#failure)).
+
 ## A namespace with a default label
 
 This build applies no label, so a namespace whose settings name a default label is
@@ -107,18 +116,21 @@ answered as missing to every read:
 
 - The gate's last step, `namespace_labels.filter_reach` at the end of
   `authz._check_authorized_claims`, refuses it in the words of a namespace that does not
-  exist (`LabelHidden`), for every caller and with auth off. Every request form passes
-  through it: `check_authorized`, `row_reach`, `row_in_scope` and the cached gate. With
-  auth off the op gate checks no claim or grant, so it takes the label step alone
-  (`gates.authorize`). The op gate's fallbacks, an agent's own namespace, an owner
-  completing a registration and a repository member's write, never admit a call the
-  label step refused (`member_writes.authorize_op`).
+  exist, for every caller and with auth off. Every request form passes through it:
+  `check_authorized`, `row_reach`, `row_in_scope` and the cached gate. With auth off the
+  op gate checks no claim or grant, so it takes the label step alone (`gates.authorize`).
+  The op gate's fallbacks, an agent's own namespace, an owner completing a registration
+  and a repository member's write, never admit it: the caller's own check can refuse
+  before the label step runs, so the op gate takes that step again before any fallback
+  (`member_writes.authorize_op`).
 - An org-wide read leaves it out of its namespaces (`context.every_namespace_scope`, and
   the org scope with auth off), and so does the caller's fan-out over its own namespaces,
   `all_mine` searches and `namespace.list_mine` included (`context.resolve_my_namespaces`,
   collections and auth off too).
-- `namespace.list`, `admin.users`, the audit log's org rows and the unread sources an
-  erasure's status names leave it out by name (`context.listing_hidden_from`).
+- `namespace.list`, `admin.users` and the unread sources an erasure's status names leave
+  it out by name (`context.listing_hidden_from`). `erasure.export` leaves its rows out by
+  name, with auth off too, and so does the audit log's list of the erasure rows under `-`
+  (`context.org_wide_hidden_names`); the gate refuses a signed-in export of it by name.
 - A copy rule from it stands as restricted, before any grant is read
   (`copy_rule_standing`).
 
