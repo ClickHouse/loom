@@ -18,6 +18,7 @@ import logging
 import math
 import os
 import subprocess
+import sys
 import time
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from contextvars import ContextVar
@@ -406,10 +407,20 @@ SANDBOX_REQUIRED_SKIP = (
 # Workers whose tier runs the repository's own build (CMake configure, Maven, Gradle, sbt):
 # an entry added through `code.repo.add` gets them only inside the sandbox
 BUILDS_REPO_CODE = frozenset({"code_scip_delta", "code_scip_full", "code_scip_jvm_delta"})
+# Workers whose tier runs on Linux alone.
+LINUX_ONLY = frozenset({"code_scip_jvm_delta"})
 # (worker, org, namespace) whose skip was logged.
 _unsandboxed_logged: TtlCache[tuple[str, str, str], bool] = TtlCache(
     math.inf, name="code.unsandboxed_logged", maxsize=10_000
 )
+
+
+def platform_skip(worker: str) -> str:
+    """Why `worker` skips every entry on this host whatever its settings, '' when it does
+    not. The one place that says which platform a tier needs."""
+    if worker in LINUX_ONLY and sys.platform != "linux":
+        return "the JVM tier runs on Linux only"
+    return ""
 
 
 def unsandboxed_reason(

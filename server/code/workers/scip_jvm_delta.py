@@ -62,6 +62,7 @@ from server.code.app.index.compiler_tier import (
     harness_failure,
     open_tier_delta,
     passthrough_env,
+    platform_skip,
     refusal_held,
     resolve_checkout,
     run_harness,
@@ -165,7 +166,7 @@ class JvmDirs(NamedTuple):
 def runs_here() -> bool:
     """Whether this install's code_scip_jvm_delta worker can run: switched on, on Linux,
     the only host where it passes. The upload harness yields to it only then."""
-    return settings.code_scip_jvm_delta_enabled and sys.platform == "linux"
+    return settings.code_scip_jvm_delta_enabled and not platform_skip("code_scip_jvm_delta")
 
 
 async def run_pass() -> CodeScipJvmDeltaResult:
@@ -257,8 +258,8 @@ def _tools() -> tuple[_Tools | None, str]:
     `tool_mounts` refuses, is not seen inside the sandbox): without it the harness skips
     each sbt root, and the pass after it is installed where the job sees it rebuilds every
     root."""
-    if sys.platform != "linux":
-        return None, "the JVM tier runs on Linux only"
+    if reason := platform_skip("code_scip_jvm_delta"):
+        return None, reason
     search = _search_path()
     scip_java, missing = _scip_java(search)
     if scip_java is None:

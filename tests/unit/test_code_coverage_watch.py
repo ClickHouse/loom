@@ -11,6 +11,7 @@ import json
 import subprocess
 from datetime import UTC, datetime
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -664,6 +665,43 @@ async def test_a_first_run_the_entry_cannot_get_here_holds_back_no_watch(
         assert (await svc.notify_once()).emitted == 0 and not fake.events
     else:
         assert out.ready and out.emitted and len(fake.events) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("platform", "storage", "waits"),
+    [("darwin", "chdb", False), ("linux", "chdb", True), ("darwin", "clickhouse", True)],
+    ids=["lite-macos", "lite-linux", "server-macos"],
+)
+async def test_a_tier_this_platform_cannot_run_holds_back_no_watch(
+    fake: Fake,
+    history: tuple[str, list[str]],
+    monkeypatch: pytest.MonkeyPatch,
+    platform: str,
+    storage: str,
+    waits: bool,
+) -> None:
+    """The JVM worker runs on Linux alone. With uploads off, Loom Lite elsewhere never gives
+    Java its first run, so the watch is delivered. On a server a workers pod may run Linux."""
+    from server.code.app.index import compiler_tier, tier_health
+    from server.settings import LITE_DEFAULTS, settings
+
+    _, (_, b, _) = history
+    monkeypatch.setattr(settings, "storage", storage)
+    for name, value in LITE_DEFAULTS.items():
+        if name.startswith("code_scip_") and name.endswith("_enabled"):
+            monkeypatch.setattr(settings, name, value)
+    monkeypatch.setattr(settings, "code_scip_apply_enabled", False)
+    monkeypatch.setattr(settings, "code_scip_jvm_delta_enabled", True)
+    monkeypatch.setattr(compiler_tier, "sys", SimpleNamespace(platform=platform), raising=False)
+    fake.tree = {"pom.xml"}
+    fake.state = {"git_head": {"value": b}, "scip_commit": {"value": b}}
+
+    out = await h.handle_code_coverage_watch(_watch(b))
+    assert out.commit_coverage is not None
+    assert out.commit_coverage.waiting_on == (["Java / Kotlin / Scala"] if waits else [])
+    assert (out.ready, len(fake.events)) == (not waits, 0 if waits else 1)
+    assert ("jvm" in tier_health.unfed_producers()) is not waits
 
 
 @pytest.mark.asyncio
