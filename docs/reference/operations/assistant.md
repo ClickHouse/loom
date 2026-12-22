@@ -38,7 +38,7 @@ Ask the Loom assistant one question about this namespace and get one cited answe
 | `coverage` | `Coverage \| None` | The union of the coverage blocks of the answer's searches; null when it made no search that reports one. |
 | `wrapped_up` | `bool` | True when the answer was asked to finish from the evidence it held before a hard budget ended it; false by default. |
 | `not_checked` | `list[AssistantNotChecked]` | The calls the answer asked for after it began wrapping up, which were not sent, in call order, at most 64; empty by default. |
-| `history_used` | `AssistantHistoryUsed` | How many earlier messages the model read, whole or cut, how many were left out to fit the history budget, and how many it read were cut. |
+| `history_used` | `AssistantHistoryUsed` | How many earlier messages with text the model read, whole or cut, how many were left out to fit the history budget, and how many it read were cut. |
 | `completion` | `AssistantCompletion \| None` | How the answer ran: its cost, time, usage, ids and outcome. |
 
 <!-- prettier-ignore-end -->

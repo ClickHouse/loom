@@ -59,10 +59,18 @@ class AssistantMessage(BaseModel):
 
 
 class AssistantHistoryUsed(BaseModel):
-    """What the answer did with the caller's earlier messages to fit its history budget."""
+    """What the answer did with the caller's earlier messages to fit its history budget.
 
-    read: int = Field(default=0, ge=0, description="Messages the model read, whole or cut.")
-    left_out: int = Field(default=0, ge=0, description="Messages left out to fit the budget.")
+    The counts cover the earlier user and assistant messages that hold text: a message
+    dropped before fitting, one with no text or on the chat route a system or tool
+    message, is in no count."""
+
+    read: int = Field(
+        default=0, ge=0, description="Earlier messages with text the model read, whole or cut."
+    )
+    left_out: int = Field(
+        default=0, ge=0, description="Earlier messages with text left out to fit the budget."
+    )
     cut: int = Field(default=0, ge=0, description="Messages read only up to a cut mark.")
 
 
@@ -417,8 +425,8 @@ class AssistantAskOutput(BaseModel):
     history_used: AssistantHistoryUsed = Field(
         default_factory=AssistantHistoryUsed,
         description=(
-            "How many earlier messages the model read, whole or cut, how many were left out "
-            "to fit the history budget, and how many it read were cut."
+            "How many earlier messages with text the model read, whole or cut, how many were "
+            "left out to fit the history budget, and how many it read were cut."
         ),
     )
     completion: AssistantCompletion | None = Field(

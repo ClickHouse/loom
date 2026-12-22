@@ -308,9 +308,9 @@ export interface AssistantNotChecked {
 }
 
 export interface AssistantHistoryUsed {
-  /** Messages the model read, whole or cut. */
+  /** Earlier messages with text the model read, whole or cut. */
   read?: number;
-  /** Messages left out to fit the budget. */
+  /** Earlier messages with text left out to fit the budget. */
   left_out?: number;
   /** Messages read only up to a cut mark. */
   cut?: number;
@@ -372,7 +372,7 @@ export interface AssistantAskOutput {
   wrapped_up?: boolean;
   /** The calls the answer asked for after it began wrapping up, which were not sent, in call order, at most 64; empty by default. */
   not_checked?: AssistantNotChecked[];
-  /** How many earlier messages the model read, whole or cut, how many were left out to fit the history budget, and how many it read were cut. */
+  /** How many earlier messages with text the model read, whole or cut, how many were left out to fit the history budget, and how many it read were cut. */
   history_used?: AssistantHistoryUsed;
   /** How the answer ran: its cost, time, usage, ids and outcome. */
   completion?: AssistantCompletion | null;

@@ -177,7 +177,8 @@ export interface AssistantNotChecked {
 
 /** What an answer did with the earlier turns sent in `history` to fit the server's history
  *  budget: the turns the model read, whole or cut (`read`), those left out, and how many of
- *  those read were cut. */
+ *  those read were cut. The counts cover the turns that hold text; one with none is dropped
+ *  and in no count. */
 export interface AssistantHistoryUsed {
   read: number;
   leftOut: number;

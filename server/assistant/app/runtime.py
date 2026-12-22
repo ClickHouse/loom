@@ -194,10 +194,11 @@ def admitted_messages(messages: Any) -> list[dict[str, Any]]:
     """The caller's `user` and `assistant` messages as text, in order, each with its
     `name` and `speaker` labels (`AssistantMessage`, the speaker filled by role when the
     caller set none). A `system` message would override the agent's instructions and a
-    tool message is the native runtime's own, so both are dropped, as are files and
-    images; the last message is the question. More messages than a request carries, an
-    earlier one over its length, or labels `AssistantMessage` refuses are the caller's
-    `history_invalid`, named by the message's index in `messages`."""
+    tool message is the native runtime's own, so both are dropped, as are files, images
+    and a message with no text, none of which `history_used` counts; the last message is
+    the question. More messages than a request carries, an earlier one over its length,
+    or labels `AssistantMessage` refuses are the caller's `history_invalid`, named by the
+    message's index in `messages`."""
     if not isinstance(messages, list):
         raise ValidationError(f"messages must be a list of at most {_MAX_MESSAGES}")
     if len(messages) > _MAX_MESSAGES:

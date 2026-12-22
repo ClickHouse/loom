@@ -499,7 +499,7 @@
           "type": "object"
         },
         "AssistantHistoryUsed": {
-          "description": "What the answer did with the caller's earlier messages to fit its history budget.",
+          "description": "What the answer did with the caller's earlier messages to fit its history budget.\n\nThe counts cover the earlier user and assistant messages that hold text: a message\ndropped before fitting, one with no text or on the chat route a system or tool\nmessage, is in no count.",
           "properties": {
             "cut": {
               "default": 0,
@@ -510,14 +510,14 @@
             },
             "left_out": {
               "default": 0,
-              "description": "Messages left out to fit the budget.",
+              "description": "Earlier messages with text left out to fit the budget.",
               "minimum": 0,
               "title": "Left Out",
               "type": "integer"
             },
             "read": {
               "default": 0,
-              "description": "Messages the model read, whole or cut.",
+              "description": "Earlier messages with text the model read, whole or cut.",
               "minimum": 0,
               "title": "Read",
               "type": "integer"
@@ -1642,7 +1642,7 @@
         },
         "history_used": {
           "$ref": "#/$defs/AssistantHistoryUsed",
-          "description": "How many earlier messages the model read, whole or cut, how many were left out to fit the history budget, and how many it read were cut."
+          "description": "How many earlier messages with text the model read, whole or cut, how many were left out to fit the history budget, and how many it read were cut."
         },
         "mirrored": {
           "default": false,

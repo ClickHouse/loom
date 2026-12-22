@@ -406,8 +406,8 @@ when no search reported one ([what an answer searched](../architecture/assistant
 `tool_calls`, `run_id`, `model`, `request_id`, `outcome` and `turn_key_checked`
 ([how an answer ran](../architecture/assistant.md#how-an-answer-ran); None from an older
 server), and `history_used`, what the server did with `history` to fit its budget: an
-`AssistantHistoryUsed` with `read`, `left_out` and `cut`
-([caller history](../architecture/assistant.md#caller-history); None from an older
+`AssistantHistoryUsed` with `read`, `left_out` and `cut`, counted over the messages
+that hold text ([caller history](../architecture/assistant.md#caller-history); None from an older
 server). Each `history` item is a mapping with `role` and `content`, and may carry a
 display `name` (at most 64 characters) and a `speaker` (`asker`, `person`, `bot` or
 `assistant`), labels the model reads as data, never identity. The server fits `history`

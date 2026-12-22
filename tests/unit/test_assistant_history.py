@@ -33,6 +33,7 @@ from tests.unit._assistant_script import ScriptedModel, Turn
 from tests.unit.test_assistant_authorization import HEADERS, NS, ORG, ROUTE, _caller
 from tests.unit.test_assistant_authorization import client as client  # the fixture
 from tests.unit.test_assistant_authorization import world as world  # the fixture
+from tests.unit.test_assistant_fitting import _json_bytes
 from tests.unit.test_assistant_outcomes import _over_mcp, _served
 
 ABSTAIN = "Nothing stored in Loom answers this."
@@ -89,11 +90,6 @@ def _history(request: list[dict[str, Any]]) -> str:
     (asked,) = [m["content"] for m in request if m["role"] == "user"]
     history: str = asked.rpartition("\n\nCaller context: ")[0]
     return history
-
-
-def _json_bytes(text: str) -> int:
-    """`text`'s bytes as the context bound counts them, inside the request's JSON."""
-    return len(json.dumps(text, ensure_ascii=False).encode()) - 2
 
 
 @pytest.mark.parametrize("streamed", [False, True])

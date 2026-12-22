@@ -220,12 +220,13 @@ The caller's earlier messages reach the model fitted, labelled and fenced
 (`server/assistant/domain/fitting.py`). A history longer than the context bound is never
 refused for its size: it is fitted into the smaller of `history_budget_chars` and
 `assistant_history_share` (0.3 by default) of `assistant_max_context_bytes`. Fitting
-keeps the first user message, then the newest whole messages. The first message that does
-not fit is cut, its start kept and `[cut]` after it, when at least 1,000 bytes of the
-budget are left, and fitting stops there. Messages before the first user message are left
-out, and one line after the first message counts every message left out. The question is
-never part of the history: it is the caller's last message, never fitted, and the plan
-reads it.
+keeps the first user message, then the others newest first, so messages before the first
+user message, the oldest, come last. The first message that does not fit is cut, its
+start kept and `[cut]` after it, when at least 1,000 bytes of the budget are left, and
+fitting stops there. A line stands in place of each run of messages left out and counts
+them: one after the first user message, and one before it when older messages were left
+out. The question is never part of the history: it is the caller's last message, never
+fitted, and the plan reads it.
 
 The budget counts each message's text, labels and fence markers as the context bound
 counts the request: UTF-8 bytes of its JSON, where a newline, carriage return, tab,
@@ -257,15 +258,17 @@ Ask AI labels each earlier message with its speaker and sends no name.
 
 `assistant.ask`, the whole chat response and the stream's `loom.citations` carry
 `history_used`: how many earlier messages the model read, whole or cut (`read`), how many
-were left out (`left_out`), and how many of those read were cut (`cut`). The answer's
-ledger row carries the same counts as `out_history_used`, `read/left_out/cut`. A name over
-64 characters, a speaker that does not go with its role, an earlier message over 20,000
-characters, more than 50 messages in `assistant.ask`'s `history`, or more than 51 in the
-chat route's `messages`, which counts its system messages and the question, is a 422
-`history_invalid` whose message names which. The chat route names a refused message by
-its index in the request's `messages`; `assistant.ask`'s input model refuses it under
-`history`. Loom stores no history: the labels exist only in the request and the model
-call.
+were left out to fit the budget (`left_out`), and how many of those read were cut (`cut`).
+The counts cover the earlier user and assistant messages that hold text: a message with no
+text, and on the chat route a system or tool message or one that holds only images, is
+dropped before fitting and is in no count. The answer's ledger row carries the same counts
+as `out_history_used`, `read/left_out/cut`. A name over 64 characters, a speaker that does
+not go with its role, an earlier message over 20,000 characters, more than 50 messages in
+`assistant.ask`'s `history`, or more than 51 in the chat route's `messages`, which counts
+its system messages and the question, is a 422 `history_invalid` whose message names
+which. The chat route names a refused message by its index in the request's `messages`;
+`assistant.ask`'s input model refuses it under `history`. Loom stores no history: the
+labels exist only in the request and the model call.
 
 Prior-value questions read `memory.history` after locating the key. A historical
 memory citation binds the requested key to the exact version and value returned in

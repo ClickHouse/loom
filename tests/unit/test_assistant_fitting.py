@@ -1,6 +1,6 @@
 """The caller's earlier messages fit an answer's history budget, counted in UTF-8 bytes of
 the request's JSON as the context bound counts them: the first user message, then the
-newest whole ones, one cut where room is left, one line for what was left out, and each
+newest whole ones, one cut where room is left, a line for each run left out, and each
 message fenced with its labels."""
 
 from __future__ import annotations
@@ -36,7 +36,8 @@ def _conversation(count: int, chars: int) -> list[HistoryItem]:
 
 
 def _json_bytes(text: str) -> int:
-    """`text`'s bytes as the context bound counts them, inside the request's JSON."""
+    """`text`'s bytes as the context bound counts them, inside the request's JSON: the
+    oracle `fitting` is checked against, written apart from it."""
     return len(json.dumps(text, ensure_ascii=False).encode()) - 2
 
 
@@ -113,13 +114,36 @@ def test_nothing_is_cut_with_less_than_the_cut_minimum_left() -> None:
     )
 
 
-def test_messages_before_the_first_user_message_are_left_out() -> None:
+def test_messages_before_the_first_user_message_are_history_like_any_other() -> None:
     greeting = _said("assistant", "Ask me about deploys.")
     question = _said("user", "When do deploys freeze?")
-    entries, used = fitting.fit([greeting, question], 30_000)
-    assert entries == [question, Omission(1)]
-    assert used == HistoryUsed(1, 1, 0)
-    assert fitting.fit([greeting], 30_000) == ([Omission(1)], HistoryUsed(0, 1, 0))
+    assert fitting.fit([greeting, question], 30_000) == ([greeting, question], HistoryUsed(2, 0, 0))
+    assert fitting.fit([greeting], 30_000) == ([greeting], HistoryUsed(1, 0, 0))
+
+
+def test_messages_before_the_first_user_message_are_fitted_after_the_newest() -> None:
+    older, newer = _said("assistant", "g0:" + "x" * 5_000), _said("assistant", "g1:" + "x" * 5_000)
+    question, answer = _said("user", "q"), _said("assistant", "a" * 5_000)
+    entries, used = fitting.fit([older, newer, question, answer], 8_000)
+    # The question and its answer whole, then the newer opening message cut: the older
+    # one's omission line sits before it, where it was left out.
+    omission, cut, *rest = entries
+    assert omission == Omission(1) and rest == [question, answer]
+    assert isinstance(cut, HistoryItem) and cut.content.startswith("g1:")
+    assert cut.content.endswith(CUT_MARK)
+    assert used == HistoryUsed(read=3, left_out=1, cut=1)
+    assert _bytes(entries) <= 8_000
+
+
+def test_an_omission_line_stands_where_each_run_was_left_out() -> None:
+    greeting, question = _said("assistant", "Ask me about deploys."), _said("user", "q")
+    answers = [_said("assistant", f"a{i}:" + "x" * 5_000) for i in range(3)]
+    entries, used = fitting.fit([greeting, question, *answers], 8_000)
+    before, first, after, cut, newest = entries
+    assert (before, first, after, newest) == (Omission(1), question, Omission(1), answers[2])
+    assert isinstance(cut, HistoryItem) and cut.content.startswith("a1:")
+    assert used == HistoryUsed(read=3, left_out=2, cut=1)
+    assert _bytes(entries) <= 8_000
 
 
 def test_a_multibyte_history_is_measured_in_bytes() -> None:

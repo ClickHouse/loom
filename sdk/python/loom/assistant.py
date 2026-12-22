@@ -151,7 +151,8 @@ class AssistantCompletion:
 class AssistantHistoryUsed:
     """What the answer did with the earlier messages sent in `history` to fit the
     server's history budget: how many the model read, whole or cut (`read`), how many
-    were left out, and how many of those read were cut."""
+    were left out, and how many of those read were cut. The counts cover the messages
+    that hold text; one with none is dropped and in no count."""
 
     read: int = 0
     left_out: int = 0

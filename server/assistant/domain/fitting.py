@@ -14,6 +14,7 @@ import json
 from bisect import bisect_right
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
+from itertools import groupby
 from typing import Final, Literal
 
 from server.assistant.domain.limits import MAX_HISTORY
@@ -35,7 +36,7 @@ class HistoryItem:
     """One earlier message: `user` or `assistant`, its text, and who said it as the
     caller labels it, untrusted: a display `name` ('' for none) and a `speaker`."""
 
-    role: str
+    role: Literal["user", "assistant"]
     content: str
     name: str
     speaker: Speaker
@@ -53,7 +54,7 @@ class HistoryUsed:
 
 @dataclass(frozen=True)
 class Omission:
-    """`count` earlier messages left out, in their place after the first one."""
+    """`count` earlier messages in a row left out, in their place."""
 
     count: int
 
@@ -117,36 +118,38 @@ def _cut(item: HistoryItem, room: int) -> HistoryItem:
 def fit(
     items: Sequence[HistoryItem], budget_bytes: int
 ) -> tuple[list[HistoryItem | Omission], HistoryUsed]:
-    """Keep the first user message, then the newest whole messages, within `budget_bytes`
-    (each message costs its text and label lines as `_json_bytes` counts them, and
-    `FENCE_BYTES`). The first message that does not fit is cut (its start kept, then
-    `CUT_MARK`) when at least `CUT_MIN` bytes are left, and fitting stops there. One
-    `Omission` goes after the first message when any message was left out; messages
-    before the first user message count as left out."""
-    first = next((i for i, item in enumerate(items) if item.role == "user"), len(items))
-    kept = items[first:]
-    if not kept:
-        return ([Omission(first)] if first else []), HistoryUsed(0, first, 0)
-    costs = [_cost(item) for item in kept]
-    if not first and sum(costs) <= budget_bytes:
-        return list(kept), HistoryUsed(len(kept), 0, 0)
-    room = budget_bytes - OMISSION_BYTES
-    taken: list[HistoryItem] = []
+    """Keep the first user message (the first message when none is the user's), then the
+    others newest first, within `budget_bytes` (each message costs its text and label
+    lines as `_json_bytes` counts them, and `FENCE_BYTES`). The first message that does
+    not fit is cut (its start kept, then `CUT_MARK`) when at least `CUT_MIN` bytes are
+    left, and fitting stops there. Each run of messages left out is one `Omission` in its
+    place: at most one before the first user message and one after it."""
+    costs = [_cost(item) for item in items]
+    if sum(costs) <= budget_bytes:
+        return list(items), HistoryUsed(len(items), 0, 0)
+    first = next((i for i, item in enumerate(items) if item.role == "user"), 0)
+    # Room left for an omission line after the first user message, and one before it
+    # when it is not the first message.
+    room = budget_bytes - OMISSION_BYTES * (2 if first else 1)
+    taken: dict[int, HistoryItem] = {}
     cut = 0
-    # The first user message, then the others newest first.
-    for i in (0, *range(len(kept) - 1, 0, -1)):
+    # The first user message, then those after it newest first, then those before it.
+    for i in (first, *range(len(items) - 1, first, -1), *range(first - 1, -1, -1)):
         if costs[i] <= room:
-            taken.append(kept[i])
+            taken[i] = items[i]
             room -= costs[i]
             continue
         if room >= CUT_MIN:
-            taken.append(_cut(kept[i], room))
+            taken[i] = _cut(items[i], room)
             cut = 1
         break
-    left_out = len(items) - len(taken)
-    omitted: list[HistoryItem | Omission] = [Omission(left_out)] if left_out else []
-    # The newest were taken newest first: back in order after the first message.
-    return [*taken[:1], *omitted, *reversed(taken[1:])], HistoryUsed(len(taken), left_out, cut)
+    entries: list[HistoryItem | Omission] = []
+    for kept, run in groupby(range(len(items)), key=taken.__contains__):
+        if kept:
+            entries.extend(taken[i] for i in run)
+        else:
+            entries.append(Omission(len(list(run))))
+    return entries, HistoryUsed(len(taken), len(items) - len(taken), cut)
 
 
 def render(entries: Sequence[HistoryItem | Omission], nonce: str) -> str:

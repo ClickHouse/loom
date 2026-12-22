@@ -310,8 +310,8 @@ reported one
 `queueMs`, `usage`, `steps`, `toolCalls`, `runId`, `model`, `requestId`, `outcome` and
 `turnKeyChecked`; [how an answer ran](../architecture/assistant.md#how-an-answer-ran);
 `null` from an older server), and `historyUsed`, what the server did with `history` to
-fit its budget (`AssistantHistoryUsed`: `read`, `leftOut` and `cut`;
-[caller history](../architecture/assistant.md#caller-history); `null` from an older
+fit its budget (`AssistantHistoryUsed`: `read`, `leftOut` and `cut`, counted over the
+turns that hold text; [caller history](../architecture/assistant.md#caller-history); `null` from an older
 server). Each `history` turn (`AssistantTurn`) may carry a display `name` (at most 64
 characters) and a `speaker` (`asker`, `person`, `bot` or `assistant`), labels the model
 reads as data, never identity. The server fits `history` into a budget counted in UTF-8
