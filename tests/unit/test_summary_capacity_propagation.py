@@ -9,6 +9,7 @@ from typing import Any
 import pytest
 
 from server.core.errors import VectorInputTooLargeError
+from server.knowledge.app.source_access import ReadPlan
 from server.memory.api.models_search import MemorySearchInput, MemorySearchOutput, _MemorySearchHit
 from server.memory.app.ask import pool, retrieval_legs
 from server.memory.app.loom_search import fanout, repo_decisions
@@ -205,7 +206,7 @@ async def test_section_gather_preserves_typed_refusal(
         raise failure
 
     async def prepare(*_args: Any) -> Any:
-        return None, SimpleNamespace(marked=False)
+        return None, ReadPlan("org")
 
     async def unavailable(*_args: Any) -> Any:
         raise RuntimeError("ordinary unavailable section")
