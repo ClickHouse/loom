@@ -4166,6 +4166,8 @@ pub struct RerankLeg {
     pub state: RerankLegState,
     #[serde(default = "default_rerank_leg_reason")]
     pub reason: Option<String>,
+    #[serde(default = "default_rerank_leg_words")]
+    pub words: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -110831,6 +110833,12 @@ pub struct SearchInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub rerank: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
     pub include_per_item: Option<Option<IncludePerItem>>,
@@ -110890,6 +110898,7 @@ impl SearchInput {
             formats: None,
             block_types: None,
             brute_force: None,
+            rerank: None,
             include_per_item: None,
         }
     }
@@ -111149,6 +111158,10 @@ impl SearchInput {
     }
     pub fn brute_force(mut self, brute_force: bool) -> Self {
         self.brute_force = Some(brute_force);
+        self
+    }
+    pub fn rerank(mut self, rerank: impl Into<String>) -> Self {
+        self.rerank = Some(rerank.into());
         self
     }
     pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
@@ -121845,6 +121858,9 @@ fn default_leg_coverage_vector() -> Option<Vec<VectorLeg>> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_rerank_leg_reason() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_rerank_leg_words() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_leg_coverage_rerank() -> Option<RerankLeg> {
