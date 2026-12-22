@@ -1135,7 +1135,9 @@ memory the workers process has. The full index of such a tree takes about an hou
   package's entries, or changes a link on the way to one: of each export target under
   every condition, and of its `types`, `typings`, `module`, `main` and `index`, each where
   `typesVersions` sends it too, the same forms with each extension the compiler tries,
-  `src/index.ts` and `src/index.d.ts` beside `src/index.js` among them, or any module
+  `src/index.ts` and `src/index.d.ts` beside `src/index.js` among them, and for a target
+  of another extension the declaration the compiler tries for it, `src/index.d.css.ts`
+  for `src/index.css` and `src/data.d.json.ts` for `src/data.json`, or any module
   below the source root a pattern target's entries lie in. A subpath import of a package
   with no `exports` names no entry. The rewrite leaves a config whose `extends` chain it
   cannot follow as it is, and patches no project a config references unless it patches
