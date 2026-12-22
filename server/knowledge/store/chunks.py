@@ -20,7 +20,7 @@ from clickhouse_connect.driver.exceptions import DatabaseError
 from clickhouse_connect.driver.external import ExternalData
 from pydantic import BaseModel, ConfigDict
 
-from server.core import ch_params, rmt_carry
+from server.core import ch_params, label_scope, rmt_carry
 from server.core.ch import late_send, start_guard, write_limit_s
 from server.core.ch_errors import TOO_MANY_ROWS_CODE, error_code
 from server.core.ch_writes import mirrored_insert_settings
@@ -162,6 +162,9 @@ class ChunkInsertRow(TypedDict):
     hidden: int
     # `screen.HELD_UNEMBEDDED` for a chunk that holds a held value's placeholder, else ''.
     embed_last_error: str
+    # The document head's label set and removals (`label_scope.DEPENDENT_COLUMNS`).
+    label_set_id: int
+    reach_removed: list[str]
 
 
 def build_chunk_rows(
@@ -185,6 +188,7 @@ def build_chunk_rows(
     hidden: Sequence[hidden_text.ChunkMark] | None = None,
     hidden_spans: int = 0,
     author_kinds: Sequence[str] | None = None,
+    head: Any = None,
 ) -> list[ChunkInsertRow]:
     """One ingestion's loom.chunks rows, every column set: each chunk with its
     context (`chunk_context`) and vector, the sha256 of the text the vector was
@@ -202,11 +206,14 @@ def build_chunk_rows(
     no duplicate count matches it. `hidden_spans`: the passages of the document default
     reads leave out, which each chunk's metadata records when there are any.
     `author_kinds`: who wrote each chunk's text, aligned with `chunks` (None: '' for
-    every chunk, unknown)."""
+    every chunk, unknown). `head`: the document row the chunks are written for (a row or
+    its insert dict), whose label set and removals each chunk carries (none: the
+    defaults)."""
     marks = hidden if hidden is not None else [hidden_text.VISIBLE] * len(chunks)
     kinds = author_kinds if author_kinds is not None else [""] * len(chunks)
     labels = _noise_labels(title, chunks, loom_titled=loom_titled(json_object(metadata)))
     counted: dict[str, object] = {"hidden_spans": hidden_spans} if hidden_spans > 0 else {}
+    head_label = label_scope.carried(head or {}, label_scope.DEPENDENT_COLUMNS)
     return [
         {
             "org": org,
@@ -240,6 +247,8 @@ def build_chunk_rows(
             "hidden_passage": mark.passage,
             "hidden": mark.hidden,
             "embed_last_error": HELD_UNEMBEDDED if held else "",
+            "label_set_id": head_label["label_set_id"],
+            "reach_removed": list(head_label["reach_removed"]),
         }
         for chunk, context, embedding, label, mark, kind in zip(
             chunks, contexts, embeddings, labels, marks, kinds, strict=True

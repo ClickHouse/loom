@@ -38,6 +38,7 @@ from server.observability import event_args
 from server.observability.event_args import (
     IDENTIFIER_KEYS,
     IDENTITY_KEYS,
+    NAME_LIST_KEYS,
     UNPLACED_ROW_KEYS,
     project_result,
 )
@@ -384,18 +385,23 @@ def test_a_verify_whose_body_fails_validation_names_no_namespace(
     assert _names(row) == []
 
 
+def _canary(key: str) -> Any:
+    """A value `key` is recorded from: a list for a key kept only as a list of names."""
+    return ["canary"] if key in NAME_LIST_KEYS else "canary"
+
+
 def test_a_row_no_check_placed_keeps_no_name_of_its_answer() -> None:
     """Fails when `project_result` without names keeps an identifier entry of the answer
     under a key outside `UNPLACED_ROW_KEYS`, or drops one under a key of it; or when with
     names, the default, it keeps another set of entries than every identifier key."""
     for key in sorted(IDENTIFIER_KEYS - IDENTITY_KEYS):
-        answer = {key: "canary"}
+        answer = {key: _canary(key)}
         named = {k for k, v in project_result(answer, names=True).items() if v == "canary"}
         assert named == {f"out_{key}"}, key
         assert project_result(answer) == project_result(answer, names=True), key
         kept = {k for k, v in project_result(answer, names=False).items() if v == "canary"}
         assert kept == ({f"out_{key}"} if key in UNPLACED_ROW_KEYS else set()), key
-    whole = dict.fromkeys(IDENTIFIER_KEYS, "canary")
+    whole = {key: _canary(key) for key in IDENTIFIER_KEYS}
     held = {
         k.removeprefix("out_")
         for k, v in project_result(whole, names=False).items()

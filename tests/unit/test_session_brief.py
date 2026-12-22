@@ -379,7 +379,7 @@ def _ddl_columns(table: str) -> list[str]:
 
 
 def test_builder_columns_match_the_table() -> None:
-    assert [*repo.COLUMNS, "version"] == _ddl_columns("session_briefs")
+    assert list(repo.COLUMNS) == [c for c in _ddl_columns("session_briefs") if c != "version"]
 
 
 def test_the_revisions_view_selects_every_revisions_column() -> None:

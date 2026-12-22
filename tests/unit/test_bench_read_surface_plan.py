@@ -154,11 +154,12 @@ def test_check_refuses_a_plan_the_checkout_no_longer_matches(
         data["tools"][3]["description"] = "Find a person's account id."
 
     _edit_json(inputs / "per_system.json", describe)
-    # tickets_find_user is in both cohorts' residual set, so B's hash moves with it.
+    # tickets_find_user is in both cohorts' residual set, so B's hash moves with it, and
+    # the fan-out arm's, which keeps B's residual tools.
     assert _check(plan, inputs) == [
         _moved(f"cohort {c} {entry}")
         for c in cohorts
-        for entry in ("per_system_sha256", "b_tools_sha256")
+        for entry in ("per_system_sha256", "b_tools_sha256", "fanout_off")
     ]
     shutil.copy(FIXTURES / "per_system.json", inputs / "per_system.json")
 

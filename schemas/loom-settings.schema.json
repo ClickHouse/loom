@@ -3275,7 +3275,7 @@
         "default_namespace": {
           "default": "local",
           "type": "string",
-          "description": "Where a call without a token that names no namespace lands on a single-user server, on the ops whose transport fills one (every MCP tool call but code.* and tracker.*, and the HTTP ops the HTTP reference lists), and the namespace the dashboard opens by default (provisioned at boot). Ignored when auth is required; `personal-*` and a mirror's or code store's name (`acl-` or `crs-` and 24 hex digits) are reserved and rejected."
+          "description": "Where a call without a token that names no namespace lands on a single-user server, on the ops whose transport fills one (every MCP tool call but code.* and tracker.*, and the HTTP ops the HTTP reference lists), and the namespace the dashboard opens by default (provisioned at boot). Ignored when auth is required; `personal-*`, a mirror's or code store's name (`acl-` or `crs-` and 24 hex digits) and a derived shadow's (one ending in `~derived`) are reserved and rejected."
         },
         "delete_version_check_batch_size": {
           "default": 200,

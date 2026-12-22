@@ -199,9 +199,10 @@ class LoopResult:
 
 class Dispatcher(Protocol):
     async def call(self, name: str, args: dict[str, Any], *, call_id: str = "") -> ToolOutcome:
-        """Never raises: a refused or failed call, HTTP or transport, returns
-        ToolOutcome(is_error=True) with a non-empty text. `call_id` is the model's
-        tool_use id; a Loom dispatcher may declare it as the call's tool_call_id."""
+        """A refused or failed call, HTTP or transport, returns ToolOutcome(is_error=True)
+        with a non-empty text. `call_id` is the model's tool_use id; a Loom dispatcher may
+        declare it as the call's tool_call_id, and raises ValueError for an id the
+        server's ledger would not record, which ends the whole loop, not one call."""
         ...
 
 

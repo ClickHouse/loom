@@ -221,6 +221,13 @@ EXEMPT: dict[str, str] = {
     ),
     # the code index: every purged table is a census row but the one a view rebuilds
     "loom.code_term_df": _CODE,
+    "loom.namespace_incarnations": (
+        "a counter per erased namespace, no content; a later owner of the name writes "
+        "under the incarnation it records, which no earlier label entry names"
+    ),
+    "loom.namespace_label_settings": (
+        "the name's label options; no content, and the namespace erasure deletes them"
+    ),
 }
 
 PG_EXEMPT: dict[str, str] = {
@@ -308,6 +315,10 @@ PG_EXEMPT: dict[str, str] = {
     "loom.namespace_invites": "made only on an active name, whose registry row keeps it",
     "loom.namespace_calibration": _DERIVED,
     "loom.oauth_state": "clients and refresh grants for names a registered row holds",
+    # Read through the rows that carry them, which the check reads; the namespace erasure
+    # deletes them with those rows.
+    "loom.label_sets": "label state: set ids and label entries, no content",
+    "loom.label_removals": "label state: removal entries, no content",
 }
 
 

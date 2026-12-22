@@ -2214,7 +2214,7 @@ async def test_a_page_of_a_search_with_include_hidden_is_read_by_a_person_over_h
     call = (
         invocation.http_call({}, "knowledge.search")
         if transport == "http"
-        else invocation.mcp_call({}, {}, "knowledge.search")
+        else invocation.mcp_call({}, {}, "knowledge.search", toolset="core")
     )
     with call, degradations.scoped() as noted:
         answer = await parked.serve_page(op="knowledge.search", found=("page/k", 0, blob))
