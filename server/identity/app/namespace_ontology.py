@@ -490,27 +490,18 @@ def _unsent_alias(
     held: Mapping[str, tuple[str | None, Mapping[str, Any]]],
     holders: Mapping[str, int],
 ) -> tuple[str, dict[str, str]]:
-    """The refusal of `alias`, which the write did not send and `other` holds as its name,
-    or as its alias `theirs` (`held` maps the folded form of each word another term holds
-    to its `theirs` and its row): the key of its text and the words that text adds to the
-    alias and the term holding it. `own` is the aliases the term would serve, and
-    `relation` the relation verb the write stores, None for another kind. Its first fix
-    changes no other term: the same write sending `rest`, those of `own` no other term
-    holds, unless the relation verb then serves an alias another term holds even so
-    (`_still_held`). Then a write that leaves the relation following the seed keeps
-    another relation field or alias set, and one that leaves it serving only aliases
-    other terms hold removes them and sets another. The `loom ontology set` flags that
-    send `rest` are named only for a write that command can make. Its second fix has
-    `other` give the word up, named only when that alone lets the write register: no other
-    alias of `own` is held, and no other word of another term folds as `alias` (`holders`
-    counts them)."""
+    """The key of the refusal text for `alias` and the words that text adds. `alias` is one
+    of `own`, the aliases the term serves after the write; the write did not send it, and
+    another term holds it. `relation` is the relation verb the write stores, None for
+    another kind. `held` and `holders` come from `_check_names`: for each folded word other
+    terms hold, its holder and the count of their words that fold to it. The first fix
+    changes no other term: the same write sending `rest`. The second has the holder give
+    `alias` up, and is named only when no other alias of `own` is held and `holders` counts
+    one word for `alias`, so that one command frees every alias of `own` other terms hold."""
     key = key_text(alias)
     # `rest` leaves out every alias another term holds, so the same write sending it is not
     # refused for the next one.
     rest = [a for a in own if key_text(a) not in held]
-    # With another alias of `own` held, or another word folding as `alias`, the write as
-    # sent is still refused once `other` gives `alias` up, so that fix is named only
-    # without either.
     others = [a for a in own if a not in rest and key_text(a) != key]
     or_fix = ""
     if not others and holders[key] == 1:
