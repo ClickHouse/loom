@@ -13381,7 +13381,37 @@ in ClickHouse as before.
      N-1, started again beside it, lists it and the runbook's rollback check counts it
      (`person_sources_wait_for_the_fleet`).
 
-608. **Deployment moves and absorbs** (`loom.deployment_moves`, `loom.move_partitions`
+608. **Copies folded, seen refs left out and one hit per document** (no migration; wire
+     change; `search_pages.store_page`). N's `search.query` and `knowledge.search` take
+     `exclude`, `dedupe` and `collapse_documents`, and N's `search.query` folds copies
+     of one passage into one hit by default. N-1 names `exclude` and
+     `collapse_documents` in `ignored_args`, and the SDKs raise their not-applied error
+     on such an answer. No SDK checks `dedupe`: N-1 serves the copies unfolded, the
+     answer `dedupe: false` gives. N's `memory.search` takes up to 2,000 `exclude_keys`
+     where N-1 refuses more than 200 with its pydantic body, so a caller sends more than
+     200 only once every replica runs N. A page N parks lists, beside each document hit,
+     the address of each copy folded into it and why, in the version 3 list and in the
+     version 4 listing in `loom.context_blobs`, and N reads both alike. N-1 serves a
+     version 3 page's hits without their alternates (a version 4 page it answers
+     `page_expired`, rule 604), and N serves the hits of a list N-1 parked without any.
+     `tests/unit/test_parked_refs.py` checks that N serves the alternates the caller
+     still reads, and the mixed-version gate does not check this rule.
+
+609. **What an answer searched** (no migration; wire change). N's `assistant.ask`, its
+     whole chat response and its stream's `loom.citations` event carry `searched` and
+     `coverage`. N-1 sends neither, and N's Python and TypeScript SDKs read them as
+     empty and null. N's Python, TypeScript, Rust and Go SDK readers skip a `loom.*`
+     event they do not know, so an event a later server adds changes nothing in the
+     answer they read. The document search's filters, which the model may send, are
+     offered by the replica that runs the answer: an N-1 replica offers fewer and
+     reports nothing of them. The answer's ledger facts `out_searched_count`,
+     `out_coverage_complete` and `out_coverage_legs` are keys of the row's existing map,
+     with no DDL, and a row an N-1 replica writes lacks them. Nothing is stored for an
+     answer, so erasure is unchanged. `tests/unit/test_assistant_contract.py` and
+     `tests/unit/test_sdk_assistant_client.py` check that an answer from an older server
+     reads as empty and null, and the mixed-version gate does not check this rule.
+
+610. **Deployment moves and absorbs** (`loom.deployment_moves`, `loom.move_partitions`
      and the columns `source` and `sealed` on `loom.instance_transfers`, migration
      `328_deployment_moves.sql`; under the Postgres authority `loom.absorb_copies`,
      Postgres migration `143_absorb_copies.sql`; the transfer kind `absorb`; the op
