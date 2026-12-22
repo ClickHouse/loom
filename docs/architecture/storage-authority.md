@@ -2306,15 +2306,32 @@ time, which the census also counts; a retry that takes over a fenced claim resta
 Two steps of a user erasure rewrite rows of any writer in place rather than remove the
 user's own: `pg_verified_by.scrub` writes `<erased>` where a memory head or journal row
 names the user as its verifier, and `documents.tombstone` (`scrub_pg_document_people`)
-where a document head or owed row names the user in a people column. Neither is paged.
-Each is one transaction that locks, by key, every head of the organization naming the
-user, then those rows' deliveries, and holds the locks until it commits: the verifier step
-scans the journal before it locks, and under the locks reads and rewrites only by key and
-by seq. A commit of one of those heads, such as another writer's update of a memory the
-user checked or of a document that names the user, waits for that transaction; a commit
-of any other head does not. The hold grows with the number of heads naming the user, not
-with the scope, so a user who checked or is named in many rows holds those writers'
-commits for the length of the rewrite.
+where a document head or owed row names the user in a people column. Each locks, by key,
+the heads of the organization naming the user and holds the locks until it commits. A
+commit of one of those heads, such as another writer's update of a memory the user
+checked or of a document that names the user, waits for that commit; a commit of any
+other head does not.
+
+The verifier step scans the journal under no lock, then runs in pages: transactions of at
+most `pg_erasure_page_rows` heads, by key from the last one the page before locked, and
+as many of the commits whose journal rows name the user, by (namespace, seq). A page
+locks and rewrites its heads, reads by seq the journal rows committed since the last read
+(among them any that a commit of one of its heads wrote before the lock), then fences the
+deliveries of its batch of commits, locks their markers and late-stamped rows and
+rewrites their journal rows, so a commit of a head the user checked waits for one page,
+not for the rewrite. Each page then waits out the leases its fence read. Only the last
+page marks the step, so a Postgres restore to a point between two pages leaves the step
+to run again. A run that stopped between a page's commit and its wait left a publisher
+that may still send a row as it was, and the next run finds that row rewritten: before
+its first page, each run reads the latest `fenced_until` of the organization's
+deliveries, which a fence keeps until the insert bound has passed after it, and waits
+that out with the first page's leases, a redaction's or another erasure's fence included.
+A head that comes to name the user after its key was passed is counted by the census,
+and the resumed saga runs the step again.
+
+The document step is one transaction that holds the locks of every document head naming
+the user, so its hold grows with the number of those heads, not with the scope, and a
+user named in many documents holds those writers' commits for the length of the rewrite.
 
 The audit trail outlives the memory, and the erasure does not wait for ClickHouse to
 take it: the delivery pass publishes the outbox once no publisher of those rows can
