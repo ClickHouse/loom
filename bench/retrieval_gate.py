@@ -9,7 +9,8 @@ must be one measurement (the same `instrument`) and differ in the arm alone: a r
 knob both carry in `params` (`--arm-field`), or a runtime setting changed between the
 two runs (`--arm-setting`), whose value in force each run recorded in `settings` (the
 harness's `--setting NAME`). Two runs of one arm are refused, so a setting that was not
-changed, or had not reached the server, never passes as a treatment.
+changed, or had not reached the server, never passes as a treatment; so is a report that
+does not carry the arm, whose request ran at the op's default.
 
 Per class the treatment is judged non-inferior by the paired bootstrap of each query's
 nDCG@10 over the report's clusters (`bench._gate.paired_score_gate`): `pass` when the
@@ -101,8 +102,9 @@ def check_pair(
     """Refuse (SystemExit naming the field) two reports that are not one measurement or
     differ in more than their one arm, a request knob (`arm_field`) or a runtime setting
     (`arm_setting`): `params` or recorded `settings` that differ on another key, an arm
-    that holds one value in both, and under `arm_setting` a report that does not record
-    the setting, whose treatment cannot be shown to have run."""
+    that holds one value in both, and a report that does not carry the arm. A knob a
+    report did not send ran at the op's default, which may be the other arm's value, and
+    a setting it did not record cannot be shown to have run."""
     if (arm_field is None) == (arm_setting is None):
         raise ValueError("one arm: a field or a setting")
     differ = _differ(baseline, treatment, "instrument")
@@ -112,6 +114,12 @@ def check_pair(
         differ = _differ(baseline, treatment, part, arm)
         if differ:
             raise SystemExit(f"the arms differ in more than their arm: on {', '.join(differ)}")
+    if arm_field is not None and any(
+        arm_field not in r.get("params", {}) for r in (baseline, treatment)
+    ):
+        raise SystemExit(
+            f"a report does not carry {arm_field}: run each arm with --param {arm_field}=VALUE"
+        )
     if arm_setting is not None and any(
         arm_setting not in r.get("settings", {}) for r in (baseline, treatment)
     ):

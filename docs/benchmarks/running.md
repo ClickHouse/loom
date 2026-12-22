@@ -570,7 +570,9 @@ knob both carry in `params` (`--arm-field rerank`), or a runtime setting changed
 the two runs under equal `params` (`--arm-setting search_fusion_weights`). A setting arm
 needs each run to record the setting's value in force (`--setting`, with an admin token),
 and the gate refuses two runs that record one value or none, so a change that never
-reached the server cannot pass. Per query class it judges the treatment's nDCG@10
+reached the server cannot pass. A field arm needs each run to send the knob
+(`--param rerank=VALUE`): a report without it ran at the op's default, which may be the
+other arm's value, and is refused. Per query class it judges the treatment's nDCG@10
 non-inferior at -3 points by the paired bootstrap
 ([the verdict](./methodology.md#the-verdict)). A class under 300 queries is `unresolved`,
 so the committed fixture is a smoke test; evidence takes a labelled set with 300 queries
