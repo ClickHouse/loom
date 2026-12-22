@@ -203,7 +203,9 @@ nothing, importing the same bundle again sends no concept or edge, except:
 - a concept the target merges into another key, which is sent again on every run and
   reinforces that row (counted as merged);
 - a concept whose [text was deleted at the target](#a-text-deleted-at-the-target), which
-  is sent again on every run and refused.
+  is sent again on every run and refused;
+- a concept the target stores as a proposal, which is sent again on every run until an
+  administrator accepts it (counted as stored as a proposal).
 
 The last line counts the target rows written, unchanged, merged and failed, and the
 concepts refused by a previous deletion. A concept the target refuses because a
