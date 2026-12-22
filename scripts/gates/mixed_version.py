@@ -416,7 +416,7 @@ import asyncio, sys
 from server.core import secrets_at_rest
 
 
-async def take_target():
+async def refresh_root():
     try:
         from server.auth import sealing
     except ImportError:
@@ -433,7 +433,7 @@ async def take_target():
 
 step, purpose, value = sys.argv[1:]
 if step == "seal":
-    asyncio.run(take_target())
+    asyncio.run(refresh_root())
     print(secrets_at_rest.seal(purpose, value))
 elif step == "open":
     print(secrets_at_rest.unseal(purpose, value, warn=False))
