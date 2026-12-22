@@ -11,7 +11,7 @@ under other rules are printed again without a flag (a checked text gone with a r
 reads as the baseline, and a change the older rules read settles as these read it), or
 baselined at head when their baseline cannot be printed again (a flagged row keeps its flag,
 its next change judged against the text it was last checked at when that was its
-baseline's), while a change behind them is still found, also when the backlog outlasts a
+baseline's, whose fingerprint it takes under new rules), while a change behind them is still found, also when the backlog outlasts a
 slice."""
 
 from __future__ import annotations
@@ -792,6 +792,29 @@ async def test_a_change_whose_baseline_cannot_be_printed_again_is_baselined_at_h
     assert result.errors and "cannot be printed again" in result.errors[0]
 
 
+@pytest.mark.parametrize("gone", ["commit", "definition"])
+async def test_a_move_whose_baseline_cannot_be_printed_again_takes_it_at_head_unreported(
+    table: RefsTable, repo: _Repo, gone: str
+) -> None:
+    c0 = repo.commit({"a.py": ACCOUNT})
+    row = await _baselined(table, c0, "a.py", "Account", kind="class", def_kind="container")
+    table.put(_unprintable(row, gone))
+    # the class moves down its file unchanged: the text at head has the baseline's
+    # fingerprint, so its prints are the baseline's and nothing is lost
+    c1 = repo.commit({"a.py": "X = 1\n\n\n" + ACCOUNT})
+    moved, result = await _followed(table, c0, c1)
+    assert moved["start_line"] != row["start_line"]
+    assert (moved["shown_state"], moved["baseline_commit"], moved["prints_version"]) == (
+        "current",
+        c1,
+        PRINTS_VERSION,
+    )
+    assert _baseline_prints(moved) == await _printed_at(
+        c1, "a.py", row["qualified_name"], "container"
+    )
+    assert (result.errors, result.baselined_at_head, result.flagged) == ([], 0, 0)
+
+
 async def test_a_rehash_whose_baseline_left_the_mirror_is_baselined_at_head(
     table: RefsTable, repo: _Repo
 ) -> None:
@@ -917,6 +940,47 @@ async def test_a_flagged_rehash_whose_baseline_left_the_mirror_keeps_its_flag(
     assert (edited["shown_state"], edited["change_kind"], edited["last_change_commit"]) == expected
     if edited["shown_state"] == shown:
         assert edited["state_since"] == flagged["state_since"]
+
+
+@pytest.mark.parametrize("shown", ["renamed", "missing"])
+async def test_a_flag_kept_over_a_fingerprint_bump_reads_no_change_by_itself(
+    table: RefsTable, repo: _Repo, monkeypatch: pytest.MonkeyPatch, shown: str
+) -> None:
+    state = _State()  # the follow's parked paths, read by the retry
+    monkeypatch.setattr(memory_links, "CodeRepo", lambda *_: state)
+    c0 = repo.commit({"a.py": ACCOUNT, "b.py": "TAX = 1\n"})
+    await _baselined(table, c0, "a.py", "Account", kind="class", def_kind="container")
+    renamed = ACCOUNT.replace("class Account:", "class Ledger:")
+    c1 = repo.commit({"a.py": renamed if shown == "renamed" else None})
+    flagged, _ = await _followed(table, c0, c1)
+    assert flagged["shown_state"] == shown
+    # hashed under older fingerprint rules, its baseline commit since gone
+    older: dict[str, Any] = {
+        "fingerprint_version": "older",
+        "body_hash": "old",
+        "checked_hash": "old",
+    }
+    table.put(ref_row(_unprintable(flagged, "commit"), **older))
+    # a line added below the renamed class, or the removed code back as it was: the
+    # follow parks the file until the row is hashed again, and the retry rechecks it
+    c2 = repo.commit({"a.py": renamed + "\nX = 1\n" if shown == "renamed" else ACCOUNT})
+    result = RefsResult()
+    files = _files()
+    subject = OntologyRefs(ORG, CNS, c2, files, result)
+    assert await anchor_follow.follow_to(subject, ORG, CNS, c1, c2, files, result)
+    assert await settle_owed(subject, until=math.inf)
+    await anchor_follow.retry_unparsed(subject, ORG, CNS, c2, files, result)
+    (now,) = table.live()
+    expected = {"renamed": ("renamed", "", c1), "missing": ("current", "", "")}[shown]
+    assert (now["shown_state"], now["change_kind"], now["last_change_commit"]) == expected
+    # rechecked, and baselined at the text it was found at
+    version = fingerprint_version()
+    assert (now["checked_commit"], now["baseline_commit"], now["fingerprint_version"]) == (
+        c2,
+        c2,
+        version,
+    )
+    assert result.flagged == 0
 
 
 async def test_a_ref_removed_while_changed_reads_changed_when_that_code_comes_back(

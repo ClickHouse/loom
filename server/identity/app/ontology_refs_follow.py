@@ -608,8 +608,9 @@ async def _flag_kept(subject: OntologyRefs, r: RefRow) -> dict[str, Any]:
     """The prints of a flagged row whose baseline cannot be printed again: no baseline
     prints, and what it was last checked against printed again at its checked commit
     (none when that cannot be read either). Its state, place, change commit and members
-    are kept. The follow judges its next change against that check when the check found
-    the baseline's text, and else reads no change as quiet (`OntologyRefs._judged_base`)."""
+    are kept. A check that found the baseline's text also gives the baseline's
+    fingerprint under this build's rules. The follow judges its next change against that
+    check, and else reads no change as quiet (`OntologyRefs._judged_base`)."""
     no_baseline = {"sig_hash": "", "doc_blind_hash": "", "own_hash": "", "members_sig_hash": ""}
     read_path = r["checked_path"] or r["path"]
     found = await subject._at(r["checked_commit"], read_path, r["qualified_name"])
@@ -623,13 +624,19 @@ async def _flag_kept(subject: OntologyRefs, r: RefRow) -> dict[str, Any]:
         return no_baseline | no_checked
     file, checked = found
     p = prints_of(file, checked, r["def_kind"])
-    return no_baseline | {
+    fields = no_baseline | {
         "checked_hash": checked.body_hash,
         "checked_sig_hash": p.sig,
         "checked_doc_blind_hash": p.doc_blind,
         "checked_own_hash": p.own,
         "checked_members_sig_hash": p.members_sig,
     }
+    if r["checked_hash"] == r["body_hash"]:
+        # the checked text is the baseline's: after a fingerprint rule change the engine
+        # compares the code with this fingerprint, and `_judged_base` reads the two as
+        # equal, so neither sees a change that is only the rules'
+        fields["body_hash"] = checked.body_hash
+    return fields
 
 
 async def _rehashed(subject: OntologyRefs, r: RefRow, at: str) -> dict[str, Any] | None:
