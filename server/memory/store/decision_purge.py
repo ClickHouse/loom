@@ -18,10 +18,10 @@ another writer, and the derived purge none outside the rows it was given and the
 `loom.memory_versions`, `entity_edge_rows` and `entity_triple_rows` carry projections, so
 they take a mutation (`ALTER TABLE ... DELETE`, `send_mutations`): sent only for what the
 table still holds of the rows and while it has no unfinished mutation, one statement a
-table for a group's rows or for a derived call's rows of every writer, never waited for;
-`residue` says when they are done. Every other table takes a lightweight delete waited
-for on every replica. Every read decides what goes or whether it is gone: sequential,
-with the condition cache off.
+table for a group's rows or for a derived call's rows of every writer (what one form field
+holds; a later call sends the rest), never waited for; `residue` says when they are done.
+Every other table takes a lightweight delete waited for on every replica. Every read
+decides what goes or whether it is gone: sequential, with the condition cache off.
 """
 
 from __future__ import annotations
@@ -182,7 +182,7 @@ NOT_PURGED: Final = {
 # decision purge's statements bound to the row's identity, records of any schema, and the
 # tables `NOT_PURGED` leaves only because they hold no extractor decision.
 DERIVED_PURGE_TABLES: Final = {
-    **DECISION_PURGE_TABLES,
+    **{t: why for t, why in DECISION_PURGE_TABLES.items() if t != "loom.decision_sources"},
     "pg:loom.records": "the identity's record heads of the keys, any schema, under each key's lock",
     "pg:loom.jobs": (
         "a transfer payload's copy of an id, a record.publish payload's rows of the record ids"
@@ -219,10 +219,6 @@ DERIVED_PURGE_TABLES: Final = {
         " them, and every run at a key taken whole"
     ),
     "loom.learnings_queue": "the learning candidates at a key taken whole",
-    "loom.decision_sources": (
-        "a derived extractor decision's own edges, written deleted with no text and no"
-        " address once its residue check is clean (set_edge_state)"
-    ),
 }
 # Tables naming a memory by key or id that the derived purge leaves, and why, for a row of
 # any writer.
@@ -241,6 +237,10 @@ DERIVED_NOT_PURGED: Final = {
     "loom.memory_usage_events": "usage events by id, no content",
     "loom.memory_usage_totals": "usage totals by id, no content",
     "loom.memory_webhook_outbox": "delivery queue with a TTL",
+    "loom.decision_sources": (
+        "a derived extractor decision's edges quote its own document; the cascade drops them"
+        " once that document goes"
+    ),
 }
 # The tables a purge deletes from by mutation: each carries a projection.
 MUTATION_TABLES: Final = ("memory_versions", "entity_edge_rows", "entity_triple_rows")
@@ -562,18 +562,26 @@ async def mutations_due(
     namespace: str,
     rows: Mapping[KeyInNamespace, Collection[str]],
     *,
+    running: Collection[str] = (),
     ch: _CHClient | None = None,
 ) -> Due:
     """What the mutations of these rows, each with every id it held, take (`Due`): one
-    sequential read a table, each list bound a slice at a time."""
+    sequential read a table, each list bound a slice at a time. A table of `running`
+    takes no mutation now, so it is read only while the history is due, which an entity
+    table's ids hold back, and the history not at all."""
     client = ch or _default_client()
     scope = {"org": org, "ns": namespace}
     every = _all_ids(rows)
+    history_due = "memory_versions" not in running
     ids: dict[str, list[str]] = {}
     with sequential_reads(), decision_reads():
         for table, sql in _HELD_IDS.items():
+            if table in running and not history_due:
+                continue
             held = await query_all_sliced(client, sql, {**scope, "ids": every}, "ids")
             ids[table] = sorted({str(r["id"]) for r in held})
+        if not history_due:
+            return Due(ids, [])
         entity = {i for table_ids in ids.values() for i in table_ids}
         ready = sorted(row for row, its in rows.items() if entity.isdisjoint(its))
         history = await query_all_sliced(client, _HISTORY_HELD, {**scope, "rows": ready}, "rows")
@@ -589,10 +597,11 @@ async def send_mutations(
 ) -> list[str]:
     """The mutations of these rows, each with every id it held, of any writers
     (`mutations_due`), never waited for: each only on a table running none, one statement
-    a part of its list that fits one form field. Answers the tables sent."""
+    a table binding the part of its list that fits one form field. The rest waits for a
+    later call, which finds it still held. Answers the tables sent."""
     client = ch or _default_client()
     running = await unfinished_mutations(ch=client)
-    due = await mutations_due(org, namespace, rows, ch=client)
+    due = await mutations_due(org, namespace, rows, running=running, ch=client)
     lists: list[tuple[str, str, Sequence[Any]]] = [
         *((table, "ids", ids) for table, ids in due.ids.items()),
         ("memory_versions", "rows", due.history),
@@ -601,8 +610,8 @@ async def send_mutations(
     for table, name, values in lists:
         if not values or table in running:
             continue
-        for part in ch_params.chunks(values):
-            await client.execute(_MUTATE[table], {"org": org, "ns": namespace, name: part})
+        part = ch_params.fitting(values)
+        await client.execute(_MUTATE[table], {"org": org, "ns": namespace, name: part})
         sent.append(table)
     return sent
 

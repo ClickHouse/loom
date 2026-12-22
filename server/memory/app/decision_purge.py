@@ -21,9 +21,9 @@ records of any schema and the tables only a derived row fills (`DERIVED_PURGE_TA
 after one statement per table that names no writer for the keys it takes whole; a row its
 caller keeps at one of the keys keeps what serves it there. The mutations of every group's
 rows go once, after the groups, so one writer's never keeps the next waiting. Its residue
-check alone confirms a row, and only a derived extractor decision's own edges are written
-`deleted`. A group that fails is the next pass's, and a stopped pass starts no further
-group.
+check alone confirms a row, and it writes no lineage edge: a derived extractor decision's
+are its own cascade's. A group that fails is the next pass's, and a stopped pass starts no
+further group.
 """
 
 from __future__ import annotations
@@ -31,9 +31,9 @@ from __future__ import annotations
 import logging
 import time
 from collections import defaultdict
-from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
 from datetime import datetime
-from typing import Final, Literal
+from typing import Final, Literal, NamedTuple
 
 from server.core import (
     ch_params,
@@ -73,6 +73,16 @@ MUTATIONS_AHEAD_PER_TABLE: Final = 2
 # not a setting: the share of the fence block's time left the wait for content sends may
 # take; the rest is the ClickHouse deletes'
 SENDS_SHARE: Final = 0.5
+# The fence block's mark of ClickHouse sends whose outcome is unknown if the block fails.
+Uncertain = Callable[[bool], None]
+
+
+class DerivedPurge(NamedTuple):
+    """What a derived purge call did (`purge_derived`): the rows whose every delete ran,
+    the head's last, and of those the rows with nothing left."""
+
+    deleted: set[IdentityKey]
+    confirmed: set[IdentityKey]
 
 
 async def mutations_behind() -> bool:
@@ -175,7 +185,7 @@ async def purge_derived(
     cause: str,
     pass_id: str,
     due_by: datetime,
-) -> set[IdentityKey]:
+) -> DerivedPurge:
     """Remove these rows of `namespace`, any writer's, with every version, under every
     `memory_id` each ever held, and every copy. `kept`: the other rows at their keys,
     which stay. First, once, the tables that name no writer at the keys no row of `kept`
@@ -185,16 +195,15 @@ async def purge_derived(
     Postgres authority's rows, the wait for the namespace's content sends, then every
     lightweight delete of `DERIVED_PURGE_TABLES`, a statement that binds part of a
     writer's identity leaving a key where a kept row shares it; then the residue check.
-    Then, once for every group's rows left, the mutations (`_send_mutations`), and the
-    edges of the extractor decisions confirmed (`_close_edges`). Vectors join the memory
-    index's purge window, closed no later than `due_by`. A group that fails is logged and
-    noted and left for the next pass; once the pass is asked to stop, neither the first
-    statements nor a further group start. Answers the rows with nothing left. No content
-    refusal is recorded. Under Postgres no edge reads `deleted` before a rewrite of the
-    key partition dropped the content keys the rows took: `_close_edges` rewrites before
-    a derived decision's, the decision purge that follows before its own."""
+    Then, once for every group's rows left, the mutations (`_send_mutations`). Vectors
+    join the memory index's purge window, closed no later than `due_by`. A group that
+    fails is logged and noted and left for the next pass; once the pass is asked to stop,
+    neither the first statements nor a further group start. Answers the rows whose deletes
+    ran and those with nothing left (`DerivedPurge`). No content refusal is recorded, and
+    no edge is written: the decision purge that follows rewrites the key partition under
+    Postgres before any edge reads `deleted`."""
     if not identities or pass_context.stop_requested():
-        return set()
+        return DerivedPurge(set(), set())
     whole = {store.key_of(i) for i in identities} - {store.key_of(i) for i in kept}
     others = [store.writer_key_of(i) for i in kept]
     partial = [store.writer_key_of(i) for i in identities if store.key_of(i) not in whole]
@@ -225,9 +234,6 @@ async def purge_derived(
         confirmed.update((org, namespace, *identity, k) for k in ready)
     left = {row: ids for row, ids in mutations.items() if (org, namespace, *row) not in confirmed}
     await _send_mutations(org, namespace, left)
-    decisions = sorted(store.key_of(i) for i in confirmed if store.writer_of(i) == store.EXTRACTOR)
-    if decisions:
-        await _close_edges(org, namespace, decisions, cause=cause, pass_id=pass_id)
     log.info(
         "decision purge: %d of %d derived rows purged for %s (pass %s)",
         len(confirmed),
@@ -235,7 +241,7 @@ async def purge_derived(
         cause,
         pass_id,
     )
-    return confirmed
+    return DerivedPurge({(org, namespace, *row) for row in mutations}, confirmed)
 
 
 async def derived_identities(
@@ -318,52 +324,44 @@ async def _purge_group(
     # The group's keys in parts whose keys, ids and record ids each fit one form field;
     # the deletes and the residue check bind one part at a time.
     parts = list(ch_params.chunks_multi(group, widths=_widths(ids, records)))
-    fence = refusals.forget_fence(rows)
     sends: list[content_deliveries.InFlight] = []
-    try:
-        async with lease_writes.fenced_many(
-            sorted(fence.names), gates=fence.gates, slots=fence.slots, wait_s=write_limit_s()
-        ) as uncertain:
-            if pg.enabled():  # 3: the authority first; nothing is sent to ClickHouse yet
-                pairs = [(namespace, i) for k in group for i in ids.get(k, ())]
-                await pg_memory.delete_pg_memory_keys(org, pairs, rows=rows)
-                every = {r for held in records.values() for r in held}
-                gone = await pg_records.purge_writer_heads(
-                    org, namespace, group, every, writer=identity, schemas=schemas
-                )
-                # A head a write committed since the reads names a record they missed.
-                for key, held in gone.items():
-                    records.setdefault(key, set()).update(held)
-                parts = list(ch_params.chunks_multi(group, widths=_widths(ids, records)))
-                sends = await _content_sends_left(org, namespace)
-            uncertain(True)
-            await _delete(
-                org,
-                namespace,
-                identity,
-                parts,
-                ids,
-                records,
-                shared,
-                vectors=vectors,
-                due_by=due_by,
-                derived=derived,
-                kept=kept,
+
+    async def deletes(uncertain: Uncertain) -> None:
+        nonlocal parts, sends
+        if pg.enabled():  # 3: the authority first; nothing is sent to ClickHouse yet
+            pairs = [(namespace, i) for k in group for i in ids.get(k, ())]
+            await pg_memory.delete_pg_memory_keys(org, pairs, rows=rows)
+            every = {r for held in records.values() for r in held}
+            gone = await pg_records.purge_writer_heads(
+                org, namespace, group, every, writer=identity, schemas=schemas
             )
-            deleted = {(*identity, k): ids.get(k, set()) for k in group}
-            if mutations is None:
-                await store.send_mutations(org, namespace, deleted)
-            else:
-                mutations.update(deleted)
-            uncertain(False)
-    except lease_writes.FenceUnavailableError as e:
-        log.warning(
-            "decision purge fence unavailable",
-            extra={"org": org, "namespace": namespace, "cause": lease_writes.cause_summary(e)},
+            # A head a write committed since the reads names a record they missed.
+            for key, held in gone.items():
+                records.setdefault(key, set()).update(held)
+            parts = list(ch_params.chunks_multi(group, widths=_widths(ids, records)))
+            sends = await _content_sends_left(org, namespace)
+        uncertain(True)
+        await _delete(
+            org,
+            namespace,
+            identity,
+            parts,
+            ids,
+            records,
+            shared,
+            vectors=vectors,
+            due_by=due_by,
+            derived=derived,
+            kept=kept,
         )
-        return []
-    except refusals.RefusalLocked:
-        log.info("decision purge: an erasure holds %s; the group waits for the next call", org)
+        deleted = {(*identity, k): ids.get(k, set()) for k in group}
+        if mutations is None:
+            await store.send_mutations(org, namespace, deleted)
+        else:
+            mutations.update(deleted)
+        uncertain(False)
+
+    if not await _fenced(org, namespace, rows, deletes, waiting="the group"):
         return []
     live = [row for ident, row in heads.items() if row.tombstoned_at is None]
     for key in group:
@@ -422,6 +420,36 @@ def _rows(org: str, namespace: str, rows: Iterable[KeyInNamespace]) -> list[dict
     return [dict(zip(IDENTITY_COLUMNS, (org, namespace, *row), strict=True)) for row in rows]
 
 
+async def _fenced(
+    org: str,
+    namespace: str,
+    rows: list[dict[str, str]],
+    step: Callable[[Uncertain], Awaitable[None]],
+    *,
+    waiting: str,
+) -> bool:
+    """Run `step` inside the rule-256 fence a forget takes over `rows`
+    (`refusals.forget_fence`), passing it the block's mark of uncertain sends. False when
+    the fence was busy or an erasure holds the org, logged: `waiting` waits for the next
+    call."""
+    fence = refusals.forget_fence(rows)
+    try:
+        async with lease_writes.fenced_many(
+            sorted(fence.names), gates=fence.gates, slots=fence.slots, wait_s=write_limit_s()
+        ) as uncertain:
+            await step(uncertain)
+    except lease_writes.FenceUnavailableError as e:
+        log.warning(
+            "decision purge fence unavailable",
+            extra={"org": org, "namespace": namespace, "cause": lease_writes.cause_summary(e)},
+        )
+        return False
+    except refusals.RefusalLocked:
+        log.info("decision purge: an erasure holds %s; %s waits for the next call", org, waiting)
+        return False
+    return True
+
+
 async def _send_mutations(
     org: str, namespace: str, rows: Mapping[KeyInNamespace, Collection[str]]
 ) -> None:
@@ -433,45 +461,17 @@ async def _send_mutations(
     to the next pass, which finds the rows again by their history."""
     if not rows:
         return
-    fence = refusals.forget_fence(_rows(org, namespace, rows))
+
+    async def send(uncertain: Uncertain) -> None:
+        uncertain(True)
+        with governance_journal.not_journalled("decision.purge"):
+            await store.send_mutations(org, namespace, rows)
+        uncertain(False)
+
     try:
-        async with lease_writes.fenced_many(
-            sorted(fence.names), gates=fence.gates, slots=fence.slots, wait_s=write_limit_s()
-        ) as uncertain:
-            uncertain(True)
-            with governance_journal.not_journalled("decision.purge"):
-                await store.send_mutations(org, namespace, rows)
-            uncertain(False)
-    except lease_writes.FenceUnavailableError as e:
-        log.warning(
-            "decision purge fence unavailable",
-            extra={"org": org, "namespace": namespace, "cause": lease_writes.cause_summary(e)},
-        )
-    except refusals.RefusalLocked:
-        log.info("decision purge: an erasure holds %s; the mutations wait for the next call", org)
+        await _fenced(org, namespace, _rows(org, namespace, rows), send, waiting="the mutations")
     except Exception as e:  # noqa: BLE001 — the rows confirmed must still be answered
         log.warning("decision purge: derived rows' mutations not sent: %s", type(e).__name__)
-        pass_context.note_failure(e, "purge_derived")
-
-
-async def _close_edges(
-    org: str, namespace: str, keys: list[str], *, cause: str, pass_id: str
-) -> None:
-    """The edges of the extractor decisions a derived call confirmed gone, written
-    `deleted` as `purge_decisions` writes a decision's (`_confirm`), under Postgres after
-    the key partition's rewrite, then the pages resting on them focused. The decisions are
-    gone and stay answered: an edge rewritten since its read, or a step that fails, leaves
-    the edges to the decision's own cascade, which deletes them once their documents go."""
-    try:
-        if pg.enabled():
-            await key_rewrite.rewrite(org)
-        with governance_journal.not_journalled("decision.purge"):
-            clean = [(namespace, *store.EXTRACTOR, k) for k in keys]
-            done = await _confirm(org, clean, cause=cause, pass_id=pass_id)
-            if done:
-                await _focus_resting(org, namespace, done)
-    except Exception as e:  # noqa: BLE001 — the rows confirmed must still be answered
-        log.warning("decision purge: a derived decision's edges kept: %s", type(e).__name__)
         pass_context.note_failure(e, "purge_derived")
 
 

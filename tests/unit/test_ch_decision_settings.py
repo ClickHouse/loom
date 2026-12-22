@@ -493,7 +493,7 @@ async def _derived_purge_reads(client: _SettingsRecorder) -> None:
     assert await acts._terms_marked(batch, ["decision:e"]) == set()
     assert await acts._waiting_on(batch, {"decision:e"}, ["decision:k"]) == set()
     row = ("acme", "team", "agent-x", "-", "-", "note:x")
-    assert await acts._leave_reads(batch, [row], {}, "rolling_expired") == [row]
+    assert await acts._leave_reads(batch, [row], {}, "rolling_expired") == ([row], set())
 
 
 # Each decision funnel, driven against the recording client.

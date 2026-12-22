@@ -462,22 +462,24 @@ async def purge_derived_of(
     due_by: datetime,
     purging: Collection[str],
 ) -> set[str]:
-    """The keys of `memory_keys` whose derived rows are all confirmed gone. A derived row
-    is a row, of any identity, at the `from_key` of a counted `derived_from` edge into one
-    of them declared no earlier than its head was created, written since that head was
-    (the namespace's promoted row included): it is taken out of every read, then purged,
-    and the other rows at its key stay with what serves them. One hop: an edge into a
-    derived row is not followed, nor a `depends_on` edge or a run reflection's. The
-    extractor's row at a key of `purging` is its own decision's, and one whose own edges
-    carry a provider's terms mark is left to its own cascade, which purges what was
-    derived from it first: the decisions it derives from wait for it, unless it would wait
-    on them in turn (`_waiting_on`). A key with no derived row is answered at once, and
-    so, with no read, is one whose head the batch did not read: its derived rows went
-    before its own purge started (a retry), or another removal took the head, which leaves
-    what was derived from it. A row that did not leave reads (none does once the pass is
-    asked to stop), failed, or is past the pass's budget of groups keeps its decisions for
-    the next pass. The reads that decide what goes are sequential, with the condition
-    cache off."""
+    """The keys of `memory_keys` whose derived rows are all gone. A derived row is a row,
+    of any identity, at the `from_key` of a counted `derived_from` edge into one of them
+    declared no earlier than its head was created, written since that head was (the
+    namespace's promoted row included): it is taken out of every read, then purged, and
+    the other rows at its key stay with what serves them. It is audited on the pass whose
+    purge deleted its head; a later pass that finds it again by its history while that
+    history's mutation runs purges it again, unaudited. One hop: an edge into a derived
+    row is not followed, nor a `depends_on` edge or a run reflection's. The extractor's
+    row at a key of `purging` is its own decision's, and one whose own edges carry a
+    provider's terms mark is left to its own cascade, which purges what was derived from
+    it first: the decisions it derives from wait for it, unless it would wait on them in
+    turn (`_waiting_on`). A key is answered once no derived row is found at its edges or
+    every one found reads clean after the purge, and at once, with no read, when the
+    batch did not read its head: its derived rows went before its own purge started (a
+    retry), or another removal took the head, which leaves what was derived from it. A
+    row that did not leave reads (none does once the pass is asked to stop), failed, is
+    past the pass's budget of groups, or has rows left keeps its decisions for the next
+    pass. The reads that decide what goes are sequential, with the condition cache off."""
     headed = [k for k in memory_keys if k in batch.heads]
     if not headed:
         return set(memory_keys)
@@ -503,10 +505,10 @@ async def purge_derived_of(
     )
     # Read before the purge, which may take a promoted row's source too.
     sources = await _promotion_sources(batch, promoted)
-    ready = await _leave_reads(batch, taken, promoted, cause)
+    ready, with_head = await _leave_reads(batch, taken, promoted, cause)
     gone: set[IdentityKey] = set()
     if ready:
-        gone = await decision_purge.purge_derived(
+        purged = await decision_purge.purge_derived(
             batch.org,
             batch.namespace,
             ready,
@@ -515,7 +517,8 @@ async def purge_derived_of(
             pass_id=batch.pass_id,
             due_by=due_by,
         )
-        _audit_derived(batch, gone, into, held, sources, cause)
+        gone = purged.confirmed
+        _audit_derived(batch, purged.deleted & with_head, into, held, sources, cause)
     left = {key_of(i) for i in derived if i not in gone} | waiting
     return {k for k in memory_keys if not into.get(k, set()) & left}
 
@@ -609,33 +612,41 @@ async def _leave_reads(
     identities: Sequence[IdentityKey],
     promoted: Mapping[str, Mapping[str, Any]],
     cause: str,
-) -> list[IdentityKey]:
+) -> tuple[list[IdentityKey], set[IdentityKey]]:
     """Take each row out of every read before its purge: a live memory head by the
     cascade's tombstone, a live promoted row (`promoted`, by key) by a demote under the
     cascade's actor, which writes the tombstone versions of the shared row and its vector.
     The tombstone leaves the key's procedure runs to the purge, which takes the
     procedure's own and keeps those of a row kept at the key. The head read decides the
     tombstone: sequential, with the condition cache off. Answers the rows out of every
-    read; the others, and every row after the pass is asked to stop, wait for the next
-    pass."""
+    read, and those of them that still have a head or a promoted row, a tombstone
+    included, for the purge to delete; the others, and every row after the pass is asked
+    to stop, wait for the next pass."""
     own = [i for i in identities if writer_of(i) != SHARED]
     with decision_reads():
         heads = await memory_rows_by_identity_keys(own, sequential=True, include_tombstoned=True)
     out: list[IdentityKey] = []
+    headed: set[IdentityKey] = set()
     for ident in identities:
         if pass_context.stop_requested():
             break
         if writer_of(ident) == SHARED:
             row = promoted.get(key_of(ident))
+            has_head = row is not None
             if row is not None and row.get("tombstoned_at") is None:
                 if not await _quietly(_demote(batch, key_of(ident), cause), "derived_demote"):
                     continue
-        elif (head := heads.get(ident)) is not None and head.tombstoned_at is None:
-            step = _tombstone(head, cascade_privacy_trace(cause), keep_runs=True)
-            if not await _quietly(step, "derived_tombstone"):
-                continue
+        else:
+            head = heads.get(ident)
+            has_head = head is not None
+            if head is not None and head.tombstoned_at is None:
+                step = _tombstone(head, cascade_privacy_trace(cause), keep_runs=True)
+                if not await _quietly(step, "derived_tombstone"):
+                    continue
         out.append(ident)
-    return out
+        if has_head:
+            headed.add(ident)
+    return out, headed
 
 
 def _audit_derived(
@@ -646,10 +657,10 @@ def _audit_derived(
     sources: Mapping[str, str],
     cause: str,
 ) -> None:
-    """One audit subject per purged row, naming the first decision, in key order, it was
-    derived from: its `memory_id`, or for a promoted row that of the row it was promoted
-    from (by key in `sources`; its own id is no memory row's), left out when none was
-    read."""
+    """One audit subject per row whose head the pass's purge deleted, naming the first
+    decision, in key order, it was derived from: its `memory_id`, or for a promoted row
+    that of the row it was promoted from (by key in `sources`; its own id is no memory
+    row's), left out when none was read."""
     of_key: dict[str, str] = {}
     for memory_key, from_keys in sorted(into.items()):
         for from_key in from_keys:

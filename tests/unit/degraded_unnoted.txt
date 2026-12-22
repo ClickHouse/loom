@@ -490,7 +490,6 @@ server/memory/app/decision_extract.py::_put_back::1                             
 server/memory/app/decision_extract.py::_readable_names::1                              logged_only_nonanswer
 server/memory/app/decision_extract.py::_record_edges::1                                write
 server/memory/app/decision_extract.py::symbol_definitions::1                           logged_only_nonanswer
-server/memory/app/decision_purge.py::_close_edges::1                                   logged_only_nonanswer  # the lineage worker's derived purge: a derived decision's edges were not written deleted; it is noted on the pass, the decision is gone, and its own cascade deletes the edges once its documents go
 server/memory/app/decision_purge.py::_focus_resting::1                                 write  # queuing the settle of the pages resting on a confirmed purge's keys: the purge stands, and the daily decision-link sweep plans the pages whose live edges name them
 server/memory/app/decision_purge.py::_purge_group::1                                   write  # a purged key's summaries' downgrade, best effort: the purge goes on to its residue check
 server/memory/app/decision_purge.py::_send_mutations::1                                logged_only_nonanswer  # the lineage worker's derived purge: the rows' mutations were not sent; it is noted on the pass and the rows, found again by their history, wait for the next

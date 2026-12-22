@@ -26,6 +26,7 @@ from server.knowledge.domain.removals import Removal
 from server.memory.api.models_crud import MemoryRestoreOutput
 from server.memory.app import decision_cascade as dc
 from server.memory.app import decision_cascade_acts as acts
+from server.memory.app.decision_purge import DerivedPurge
 from server.memory.domain.lineage import CASCADE_ACTOR, EXTRACTOR_AGENT, LineageEdge, Verdict
 from server.memory.domain.provenance import pipeline_actor_var
 from server.memory.domain.search_types import SHARED_AGENT
@@ -717,16 +718,19 @@ def _into(from_key: str, *, at: datetime = T0, **over: Any) -> Edge:
 class _Terms:
     """The edges into the batch's keys and the derived purge, over `_Store`. The rows at
     the derived keys are two tables, as `decision_purge.derived_identities` reads them:
-    `rows` the heads and `history` the versions, each row's write time in `written`; the
-    purge deletes a row's head and, unless `held_back`, its history, and confirms a row
-    neither holds. `left` holds rows the purge leaves whole. `shared_id` is the id the
-    promoted row is found with."""
+    `rows` the heads and `history` the versions, each row's write time in `written`. The
+    purge deletes a row's head and confirms a row with no history left; it sends the
+    history's mutation after its residue check, so that history is gone only by the next
+    pass's read, and not while `held_back` (the mutation still runs). `left` holds rows
+    the purge leaves whole. `shared_id` is the id the promoted row is found with."""
 
     def __init__(self, fake: _Store, monkeypatch: pytest.MonkeyPatch) -> None:
         self.fake = fake
         self.edges: list[Edge] = [_into(i[5]) for i in DERIVED]
         self.rows: set[Any] = set(DERIVED)
-        self.history: set[Any] = set(DERIVED)
+        # A promoted row's history is lightweight-deleted with its group.
+        self.history: set[Any] = set(DERIVED) - {PROMOTED_ROW}
+        self.sent: set[Any] = set()
         self.written: dict[Any, datetime] = {}
         self.left: set[Any] = set()
         self.held_back = False
@@ -749,6 +753,9 @@ class _Terms:
 
         async def identities_at(org: str, ns: str, keys: Any) -> dict[Any, Held]:
             calls.append(("derived_identities", list(keys)))
+            if not self.held_back:  # the mutations sent before have finished
+                self.history -= self.sent
+                self.sent.clear()
             return {
                 i: Held(
                     self.written.get(i, T0), self.shared_id if i[2] == SHARED_AGENT else f"m-{i[5]}"
@@ -762,18 +769,24 @@ class _Terms:
 
         async def promotion_heads(org: str, ns: str, keys: Any) -> dict[str, Any]:
             calls.append(("promotion_heads", list(keys)))
-            return {k: {"tombstoned_at": None, "promoted_from": [self.promoted_from]} for k in keys}
+            return {
+                k: {"tombstoned_at": None, "promoted_from": [self.promoted_from]}
+                for k in keys
+                if ("acme", NS, SHARED_AGENT, "-", "-", k) in self.rows
+            }
 
         async def demote(input: Any) -> None:
             calls.append(("demote", (input.memory_key, input.rationale, pipeline_actor_var.get())))
 
-        async def purge_derived(org: str, ns: str, idents: Any, **kw: Any) -> set[Any]:
+        async def purge_derived(org: str, ns: str, idents: Any, **kw: Any) -> DerivedPurge:
             calls.append(("purge_derived", (list(idents), kw)))
             purged = {i for i in idents if i not in self.left}
             self.rows -= purged
-            if not self.held_back:
-                self.history -= purged
-            return purged - self.history
+            for ident in purged:
+                self.heads.pop(ident, None)
+            confirmed = purged - self.history
+            self.sent |= purged & self.history
+            return DerivedPurge(purged, confirmed)
 
         monkeypatch.setattr(acts.operator_edges, "edges_into", edges_into)
         monkeypatch.setattr(acts.operator_edges, "counted_edges", counted_edges)
@@ -808,16 +821,18 @@ def _deleted(batch: acts.Batch) -> Counter[str]:
 async def test_a_terms_delete_purges_every_row_derived_from_it_first(terms: _Terms) -> None:
     """Four rows derived from the decision, of four identities: the live heads are
     tombstoned and the promoted row demoted before the purge, which names each row's
-    full identity and keeps no other row; each gets its own audit subject, then the
-    decision is purged."""
+    full identity and keeps no other row, and each gets its own audit subject on that
+    pass. Their history's mutation goes after the purge's residue check, so the decision
+    waits; the next pass finds none of the rows, audits none again and purges the
+    decision alone, writing no edge of the derived decision, which is its own cascade's."""
     batch = terms.batch()
-    assert await acts.act_deletes(batch, [(KEY, Verdict("delete", TERMS))], NOW) == []
+    assert await acts.act_deletes(batch, [(KEY, Verdict("delete", TERMS))], NOW) == [KEY]
     order = terms.order()
     assert order.count("tombstone") == 2  # the person's row was out of every read
     assert max(i for i, n in enumerate(order) if n in ("tombstone", "demote")) < order.index(
         "purge_derived"
     )
-    assert order.index("purge_derived") < order.index("purge_decisions")
+    assert terms.fake.named("purge_decisions") == []
     ((_, (key, why, actor)),) = [c for c in terms.fake.calls if c[0] == "demote"]
     assert (key, why, actor) == ("note:s", f"derived_from:{TERMS}", CASCADE_ACTOR)
     ((idents, kw),) = terms.fake.named("purge_derived")
@@ -834,8 +849,17 @@ async def test_a_terms_delete_purges_every_row_derived_from_it_first(terms: _Ter
         ["m-note:x", "m-note:p", "m-decision:e", "m-note:s"]
     )
     assert all(s["cause"] == TERMS and s["doc_namespace"] == "docs" for s in derived)
-    assert batch.counts == Counter(derived_deleted=4, deleted=1, derived_groups=4)
-    assert batch.subjects[-1]["reason"] == f"source_removed:{TERMS}"
+    assert len(batch.subjects) == 4
+    assert batch.counts == Counter(derived_deleted=4, derived_groups=4)
+
+    terms.fake.calls.clear()
+    batch = terms.batch()
+    assert await acts.act_deletes(batch, [(KEY, Verdict("delete", TERMS))], NOW) == []
+    assert terms.fake.named("purge_derived") == []
+    assert [keys for keys, _ in terms.fake.named("purge_decisions")] == [[batch.key(KEY)]]
+    assert terms.fake.named("set_edge_state") == []
+    assert [s["reason"] for s in batch.subjects] == [f"source_removed:{TERMS}"]
+    assert batch.counts == Counter(deleted=1)
 
 
 @pytest.mark.asyncio
@@ -855,11 +879,11 @@ async def test_only_a_counted_derived_from_edge_since_the_decision_is_followed(
     ]
     terms.rows.add(("acme", NS, EXTRACTOR_AGENT, "-", "-", KEY))
     batch = terms.batch(_head(created_at=CREATED + timedelta(microseconds=900_000)))
-    assert await acts.act_deletes(batch, [(KEY, Verdict("delete", TERMS))], NOW) == []
+    assert await acts.act_deletes(batch, [(KEY, Verdict("delete", TERMS))], NOW) == [KEY]
     assert terms.fake.named("derived_identities") == [["decision:e", KEY]]
     ((idents, _),) = terms.fake.named("purge_derived")
     assert idents == [DECISION_ROW]
-    assert _deleted(batch) == Counter(derived_deleted=1, deleted=1)
+    assert _deleted(batch) == Counter(derived_deleted=1)
 
 
 @pytest.mark.asyncio
@@ -870,7 +894,7 @@ async def test_a_row_written_only_before_the_decision_is_left(terms: _Terms) -> 
     terms.rows.add(late)
     terms.written = {AGENT_ROW: CREATED - timedelta(seconds=1), late: CREATED}
     batch = terms.batch(_head(created_at=CREATED + timedelta(microseconds=900_000)))
-    assert await acts.act_deletes(batch, [(KEY, Verdict("delete", TERMS))], NOW) == []
+    assert await acts.act_deletes(batch, [(KEY, Verdict("delete", TERMS))], NOW) == [KEY]
     ((idents, kw),) = terms.fake.named("purge_derived")
     assert AGENT_ROW not in idents and late in idents
     assert kw["kept"] == {AGENT_ROW}
@@ -878,25 +902,34 @@ async def test_a_row_written_only_before_the_decision_is_left(terms: _Terms) -> 
 
 
 @pytest.mark.asyncio
-async def test_a_row_whose_head_went_is_found_again_through_its_history(terms: _Terms) -> None:
-    """Pass 1 deletes the derived rows' heads while their history's mutation is held back:
-    no row is confirmed and the decision waits. Pass 2 finds them again through the history
-    alone, purges them, then the decision."""
+async def test_a_row_found_again_through_its_history_is_audited_once(terms: _Terms) -> None:
+    """Pass 1 deletes the derived rows' heads and audits each; their history's mutation
+    still runs at pass 2, which finds the rows again through the history alone and purges
+    them again, unaudited, while the decision waits. Pass 3 finds none, and the decision
+    goes."""
+    with_history = set(DERIVED) - {PROMOTED_ROW}
     terms.held_back = True
     batch = terms.batch()
     assert await acts.act_deletes(batch, [(KEY, Verdict("delete", TERMS))], NOW) == [KEY]
-    assert terms.rows == set() and terms.history == set(DERIVED)
+    assert terms.rows == set() and terms.history == with_history
+    assert _deleted(batch) == Counter(derived_deleted=4)
     assert terms.fake.named("purge_decisions") == []
 
     terms.fake.calls.clear()
+    batch = terms.batch()
+    assert await acts.act_deletes(batch, [(KEY, Verdict("delete", TERMS))], NOW) == [KEY]
+    ((idents, _),) = terms.fake.named("purge_derived")
+    assert set(idents) == with_history
+    assert _deleted(batch) == Counter() and batch.subjects == []
+    assert terms.order().count("tombstone") == 0
+
+    terms.fake.calls.clear()
     terms.held_back = False
-    terms.heads.clear()
     batch = terms.batch()
     assert await acts.act_deletes(batch, [(KEY, Verdict("delete", TERMS))], NOW) == []
-    ((idents, _),) = terms.fake.named("purge_derived")
-    assert sorted(idents) == sorted(DERIVED)
+    assert terms.fake.named("purge_derived") == []
     assert len(terms.fake.named("purge_decisions")) == 1
-    assert _deleted(batch) == Counter(derived_deleted=4, deleted=1)
+    assert _deleted(batch) == Counter(deleted=1)
 
 
 @pytest.mark.asyncio
@@ -928,7 +961,7 @@ async def test_a_batch_key_another_verdict_decides_is_followed(terms: _Terms) ->
     derived from the decision like any other: it goes with it."""
     batch = terms.batch()
     batch.edges = {**batch.edges, "decision:e": [_edge("c.md")]}
-    assert await acts.act_deletes(batch, [(KEY, Verdict("delete", TERMS))], NOW) == []
+    assert await acts.act_deletes(batch, [(KEY, Verdict("delete", TERMS))], NOW) == [KEY]
     ((idents, _),) = terms.fake.named("purge_derived")
     assert DECISION_ROW in idents
 
@@ -1008,7 +1041,7 @@ async def test_a_derived_rows_tombstone_leaves_the_run_ledger_to_the_purge(
     terms.rows.add(kept)
     terms.written = {kept: CREATED - timedelta(days=1)}
     batch = terms.batch()
-    assert await acts.act_deletes(batch, [(KEY, Verdict("delete", TERMS))], NOW) == []
+    assert await acts.act_deletes(batch, [(KEY, Verdict("delete", TERMS))], NOW) == [KEY]
     retired = {"version": 5, "op": "decision.cascade", "keep_runs": True}
     assert terms.fake.named("retire_derived") == [retired, retired]
     ((_, kw),) = terms.fake.named("purge_derived")
@@ -1050,7 +1083,7 @@ async def test_a_promoted_row_whose_source_is_gone_names_no_id(terms: _Terms) ->
     terms.promoted_from = "not an entry"
     terms.shared_id = "s-head"
     batch = terms.batch()
-    assert await acts.act_deletes(batch, [(KEY, Verdict("delete", TERMS))], NOW) == []
+    assert await acts.act_deletes(batch, [(KEY, Verdict("delete", TERMS))], NOW) == [KEY]
     derived = [s for s in batch.subjects if s["reason"] == f"derived_from:{TERMS}"]
     assert len(derived) == 4 and all(s.get("memory_id") not in ("", "s-head") for s in derived)
     assert sum("memory_id" not in s for s in derived) == 1
@@ -1067,6 +1100,8 @@ async def test_a_cause_that_is_no_providers_terms_reads_no_derived_edge(terms: _
 
 @pytest.mark.asyncio
 async def test_a_derived_row_left_keeps_the_decision_for_the_next_pass(terms: _Terms) -> None:
+    """A row the purge left whole keeps its head, so the pass that deletes it audits it;
+    the decision goes once the pass after finds no row."""
     terms.left = {PERSON_ROW}
     batch = terms.batch()
     assert await acts.act_deletes(batch, [(KEY, Verdict("delete", TERMS))], NOW) == [KEY]
@@ -1076,25 +1111,33 @@ async def test_a_derived_row_left_keeps_the_decision_for_the_next_pass(terms: _T
     terms.fake.calls.clear()
     terms.left = set()
     batch = terms.batch()
-    assert await acts.act_deletes(batch, [(KEY, Verdict("delete", TERMS))], NOW) == []
+    assert await acts.act_deletes(batch, [(KEY, Verdict("delete", TERMS))], NOW) == [KEY]
     ((idents, _),) = terms.fake.named("purge_derived")
     assert idents == [PERSON_ROW]
+    assert _deleted(batch) == Counter(derived_deleted=1)
+
+    terms.fake.calls.clear()
+    batch = terms.batch()
+    assert await acts.act_deletes(batch, [(KEY, Verdict("delete", TERMS))], NOW) == []
     assert len(terms.fake.named("purge_decisions")) == 1
-    assert _deleted(batch) == Counter(derived_deleted=1, deleted=1)
+    assert _deleted(batch) == Counter(deleted=1)
 
 
 @pytest.mark.asyncio
 async def test_a_retry_with_no_head_left_follows_no_derived_edge(terms: _Terms) -> None:
-    """Pass 1 purges the derived row, then the decision's purge answers 0, which leaves
-    the key. Pass 2 reads no head at the key: it gives `delete` and purges the decision
-    without reading an edge, so a memory derived from an earlier decision at the same
-    key, declared before this one was created, is never reached."""
+    """Pass 1 purges the derived row; pass 2 finds it gone, then the decision's purge
+    answers 0, which leaves the key. Pass 3 reads no head at the key: it gives `delete`
+    and purges the decision without reading an edge, so a memory derived from an earlier
+    decision at the same key, declared before this one was created, is never reached."""
     terms.edges = [_into("note:x")]
     terms.fake.confirmed = 0
     terms.fake.stored[(NS, EXTRACTOR_AGENT, "-", "-", KEY)] = [_edge("a.md", cause=TERMS)]
     batch = terms.batch()
     assert await acts.act_deletes(batch, [(KEY, Verdict("delete", TERMS))], NOW) == [KEY]
     assert _deleted(batch) == Counter(derived_deleted=1)
+    batch = terms.batch()
+    assert await acts.act_deletes(batch, [(KEY, Verdict("delete", TERMS))], NOW) == [KEY]
+    assert len(terms.fake.named("purge_decisions")) == 1
 
     terms.fake.calls.clear()
     terms.fake.confirmed = None
@@ -1150,7 +1193,7 @@ async def test_a_row_of_the_same_writer_in_another_session_is_kept(terms: _Terms
     terms.rows.add(other)
     terms.written = {other: CREATED - timedelta(days=1)}
     batch = terms.batch()
-    assert await acts.act_deletes(batch, [(KEY, Verdict("delete", TERMS))], NOW) == []
+    assert await acts.act_deletes(batch, [(KEY, Verdict("delete", TERMS))], NOW) == [KEY]
     ((idents, kw),) = terms.fake.named("purge_derived")
     assert PERSON_ROW in idents and other not in idents
     assert kw["kept"] == {other}
@@ -1179,9 +1222,14 @@ async def test_decisions_derived_from_each_other_wait_on_none(
     d_row = ("acme", NS, EXTRACTOR_AGENT, "-", "-", hops[-2])
     terms.rows.add(d_row)
     batch = terms.batch()
-    assert await acts.act_deletes(batch, [(KEY, Verdict("delete", TERMS))], NOW) == []
+    assert await acts.act_deletes(batch, [(KEY, Verdict("delete", TERMS))], NOW) == [KEY]
     ((idents, _),) = terms.fake.named("purge_derived")
     assert DECISION_ROW not in idents and DECISION_ROW in terms.rows
+    # The other rows' history is gone by the next pass, and e holds d back no more.
+    terms.fake.calls.clear()
+    batch = terms.batch()
+    assert await acts.act_deletes(batch, [(KEY, Verdict("delete", TERMS))], NOW) == []
+    assert DECISION_ROW in terms.rows
     assert [keys for keys, _ in terms.fake.named("purge_decisions")] == [[batch.key(KEY)]]
 
     terms.fake.calls.clear()

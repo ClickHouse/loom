@@ -612,7 +612,7 @@ async def _purge_derived_rows(org: str) -> str:
     kept = [(org, ns, "agent-y", "-", "-", "note:p")]
     left = set(found)
     for _ in range(60):
-        left -= await decision_purge.purge_derived(
+        purged = await decision_purge.purge_derived(
             org,
             ns,
             sorted(left),
@@ -621,6 +621,7 @@ async def _purge_derived_rows(org: str) -> str:
             pass_id="p_dd",
             due_by=datetime.now(UTC),
         )
+        left -= purged.confirmed
         if not left:
             break
         await asyncio.sleep(0.5)
@@ -692,10 +693,11 @@ async def _readable(org: str, ns: str, identities: Sequence[Any]) -> list[Any]:
 async def _terms_removal(org: str, monkeypatch: pytest.MonkeyPatch) -> str:
     """A document removed for a provider's terms: a person's row, an agent's row and its
     promoted copy, each declared derived from one of its decisions, leave every read
-    before their purge. While the history's mutation is held back the first pass leaves
-    them unconfirmed, the decision waits, and the next passes find them again through
-    their history alone; the decision is purged once they are gone. The namespace's other
-    row and a conversation's chunk naming a derived key stay. Answers the namespace."""
+    before their purge, and the pass that deletes them audits each. While the history's
+    mutation is held back the decision waits, and the next passes find the rows again
+    through their history alone and audit none again; the decision is purged once they
+    are gone. The namespace's other row and a conversation's chunk naming a derived key
+    stay. Answers the namespace."""
     from server.memory.app import decision_cascade
     from server.memory.store import decision_purge as store
     from server.settings import settings
@@ -737,7 +739,7 @@ async def _terms_removal(org: str, monkeypatch: pytest.MonkeyPatch) -> str:
         return counts
 
     first = await cascade()
-    assert first["derived_deleted"] < 3
+    assert first["derived_deleted"] == 3
     assert {e["state"] for e in await lineage.edges(org, memory_key=decision)} != {"deleted"}
     heads = await _count(
         "loom.memory",

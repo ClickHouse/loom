@@ -885,13 +885,13 @@ def _noting(noted: list[str]) -> Iterator[None]:
         yield
 
 
-async def test_a_derived_purge_binds_each_identity(world: _World) -> None:
+async def test_a_derived_purge_binds_each_identity_and_writes_no_edge(world: _World) -> None:
     """Each group is one identity's keys: every step binds it, records of any schema, the
-    tables only a derived row fills, and vectors in the purge window. The tables that name
-    no writer go once, before the groups, at the keys no kept row holds, which are taken
-    whole, and the suggestions of the rows at the other keys; every group's statements
-    know the kept rows. Only the extractor decision's edges are written, after the
-    rewrite, and its resting pages focused."""
+    tables only a derived row fills, vectors in the purge window, and no edge, focus or
+    rewrite, an extractor decision's included: its own cascade and the decision purge that
+    follows own them. The tables that name no writer go once, before the groups, at the
+    keys no kept row holds, which are taken whole, and the suggestions of the rows at the
+    other keys; every group's statements know the kept rows."""
     rows = [
         (ORG, "team", "agent-x", "-", "-", "note:a"),
         (ORG, "team", *PERSON, "note:b"),
@@ -903,7 +903,7 @@ async def test_a_derived_purge_binds_each_identity(world: _World) -> None:
         (ORG, "team", "agent-y", "-", "-", "note:c"),
     ]
     done = await app.purge_derived(ORG, "team", rows, kept=kept, **DERIVED_ARGS)
-    assert done == set(rows)
+    assert done == app.DerivedPurge(set(rows), set(rows))
     assert world.kept == [[i[2:] for i in kept]] * 3
     assert len(world.fences) == 3
     groups = [("agent-x", "-", "-"), PERSON, store.EXTRACTOR]
@@ -916,11 +916,8 @@ async def test_a_derived_purge_binds_each_identity(world: _World) -> None:
     ]
     assert world.log.index("key_derived") < world.log.index("incarnations")
     assert "embeddings:window@fence" in world.log and "embeddings:now@fence" not in world.log
-    assert world.log.index("key_rewrite") < world.log.index("set_edge_state")
-    (written, kw) = world.edge_writes[0]
-    assert [e.key for e in written] == [("team", *store.EXTRACTOR, "decision:e")]
-    assert kw == {"state": "deleted", "cause": "rolling_expired", "pass_id": "p"}
-    assert world.focused == [(ORG, "team", ["decision:e"])]
+    assert not {"edges", "set_edge_state", "focus_resting", "key_rewrite"} & set(world.log)
+    assert world.edge_writes == [] and world.focused == []
 
 
 async def test_a_derived_call_sends_every_writers_mutations_once(world: _World) -> None:
@@ -937,7 +934,8 @@ async def test_a_derived_call_sends_every_writers_mutations_once(world: _World) 
     world.versions_left = {"note:a", "note:b", "note:c", "note:d"}
     world.incarnations = {"note:d": {"m-d"}}
     world.entity_rows = {"m-d"}
-    assert await app.purge_derived(ORG, "team", rows, kept=(), **DERIVED_ARGS) == set()
+    done = await app.purge_derived(ORG, "team", rows, kept=(), **DERIVED_ARGS)
+    assert done == app.DerivedPurge(set(rows), set())
     assert world.log.count("mutations@fence") == 1
     last_residue = max(i for i, step in enumerate(world.log) if step == "residue")
     assert world.log.index("mutations@fence") > last_residue
@@ -952,7 +950,8 @@ async def test_a_derived_call_sends_every_writers_mutations_once(world: _World) 
     world.versions_left, world.entity_rows = set(), set()
     world.log.clear()
     world.sent.clear()
-    assert await app.purge_derived(ORG, "team", rows, kept=(), **DERIVED_ARGS) == set(rows)
+    done = await app.purge_derived(ORG, "team", rows, kept=(), **DERIVED_ARGS)
+    assert done == app.DerivedPurge(set(rows), set(rows))
     assert len(world.fences) == 9 and world.sent == []
 
 
@@ -963,30 +962,22 @@ async def test_a_failed_send_of_the_mutations_leaves_the_rows_confirmed(world: _
     rows = [(ORG, "team", *PERSON, "note:a"), (ORG, "team", "agent-x", "-", "-", "note:b")]
     with _noting(noted):
         done = await app.purge_derived(ORG, "team", rows, kept=(), **DERIVED_ARGS)
-    assert done == {rows[0]} and noted == ["purge_derived"]
+    assert done == app.DerivedPurge(set(rows), {rows[0]}) and noted == ["purge_derived"]
 
 
-async def test_a_derived_decisions_edges_that_fail_leave_it_answered(
-    world: _World, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The decision's rows are gone and audited by the caller; its edges wait for its own
-    cascade."""
+async def test_a_busy_fence_deletes_none_of_its_writers_rows(world: _World) -> None:
+    """A group whose fence is busy deletes nothing: its rows are answered neither deleted
+    nor confirmed and take no mutation, while the other writer's group goes on."""
+    from server.memory.store import refusals
 
-    async def refused(edges: list, **kw: Any) -> int:
-        raise RuntimeError("lineage store down")
-
-    monkeypatch.setattr(app.decision_sources, "set_edge_state", refused)
-    noted: list[str] = []
-    rows = [(ORG, "team", *store.EXTRACTOR, "decision:e")]
-    with _noting(noted):
-        done = await app.purge_derived(ORG, "team", rows, kept=(), **DERIVED_ARGS)
-    assert done == set(rows) and noted == ["purge_derived"] and world.focused == []
-
-
-async def test_a_derived_row_of_another_writer_writes_no_edge(world: _World) -> None:
-    rows = [(ORG, "team", *PERSON, "note:a")]
-    assert await app.purge_derived(ORG, "team", rows, kept=(), **DERIVED_ARGS) == set(rows)
-    assert not {"key_rewrite", "edges", "set_edge_state", "focus_resting"} & set(world.log)
+    person = (ORG, "team", *PERSON, "note:a")
+    agent = (ORG, "team", "agent-x", "-", "-", "note:b")
+    world.versions_left = {"note:a", "note:b"}
+    columns = ("org", "namespace", "agent", "user_id", "session_id", "memory_key")
+    world.fence_fails = set(refusals.forget_fence([dict(zip(columns, person, strict=True))]).gates)
+    done = await app.purge_derived(ORG, "team", [person, agent], kept=(), **DERIVED_ARGS)
+    assert done == app.DerivedPurge({agent}, set())
+    assert world.sent == [("memory_versions", [agent[2:]])]
 
 
 async def test_a_failing_group_leaves_only_its_own_rows(world: _World) -> None:
@@ -997,7 +988,7 @@ async def test_a_failing_group_leaves_only_its_own_rows(world: _World) -> None:
     rows = [(ORG, "team", *PERSON, "note:b"), (ORG, "team", "agent-x", "-", "-", "note:a")]
     with _noting(noted):
         done = await app.purge_derived(ORG, "team", rows, kept=(), **DERIVED_ARGS)
-    assert done == {rows[1]} and noted == ["purge_derived"]
+    assert done == app.DerivedPurge({rows[1]}, {rows[1]}) and noted == ["purge_derived"]
 
 
 async def test_a_stopped_pass_starts_no_further_group(
@@ -1007,7 +998,7 @@ async def test_a_stopped_pass_starts_no_further_group(
     monkeypatch.setattr(app.pass_context, "stop_requested", lambda: next(asked))
     rows = [(ORG, "team", "agent-x", "-", "-", "note:a"), (ORG, "team", *PERSON, "note:b")]
     done = await app.purge_derived(ORG, "team", rows, kept=(), **DERIVED_ARGS)
-    assert done == {rows[0]} and len(world.fences) == 1
+    assert done == app.DerivedPurge({rows[0]}, {rows[0]}) and len(world.fences) == 1
 
 
 async def test_a_pass_stopped_before_the_call_sends_nothing(
@@ -1017,20 +1008,22 @@ async def test_a_pass_stopped_before_the_call_sends_nothing(
     the call deletes nothing at the keys."""
     monkeypatch.setattr(app.pass_context, "stop_requested", lambda: True)
     rows = [(ORG, "team", "agent-x", "-", "-", "note:a")]
-    assert await app.purge_derived(ORG, "team", rows, kept=(), **DERIVED_ARGS) == set()
+    done = await app.purge_derived(ORG, "team", rows, kept=(), **DERIVED_ARGS)
+    assert done == app.DerivedPurge(set(), set())
     assert world.log == [] and world.key_calls == []
 
 
 async def test_no_row_sends_no_statement(world: _World) -> None:
-    assert await app.purge_derived(ORG, "team", [], kept=(), **DERIVED_ARGS) == set()
+    done = await app.purge_derived(ORG, "team", [], kept=(), **DERIVED_ARGS)
+    assert done == app.DerivedPurge(set(), set())
     assert world.log == []
 
 
-async def test_a_derived_row_with_history_left_stays_unconfirmed(world: _World) -> None:
+async def test_a_derived_row_with_history_left_is_deleted_but_unconfirmed(world: _World) -> None:
     world.versions_left = {"note:b"}
     rows = [(ORG, "team", *PERSON, "note:a"), (ORG, "team", *PERSON, "note:b")]
     done = await app.purge_derived(ORG, "team", rows, kept=(), **DERIVED_ARGS)
-    assert done == {rows[0]}
+    assert done == app.DerivedPurge(set(rows), {rows[0]})
 
 
 async def test_a_promoted_rows_head_goes_by_its_own_id(
@@ -1049,7 +1042,7 @@ async def test_a_promoted_rows_head_goes_by_its_own_id(
     monkeypatch.setattr(app.pg_memory, "delete_pg_memory_keys", delete_pg)
     done = await app.purge_derived(ORG, "team", rows, kept=(), **DERIVED_ARGS)
     assert sorted(world.pg_pairs[0]) == [("team", "s-1"), ("team", "s-2")]
-    assert done == {rows[0]}
+    assert done == app.DerivedPurge(set(rows), {rows[0]})
 
 
 async def test_the_authoritys_heads_join_the_identities_found(
@@ -1343,17 +1336,36 @@ async def test_one_mutation_a_table_takes_what_it_holds_of_every_writers_rows() 
     assert history.params["rows"] == sorted([c, d])
 
 
-async def test_the_mutations_of_rows_wider_than_one_field_go_a_part_at_a_time() -> None:
+async def test_rows_wider_than_one_field_take_one_mutation_a_call() -> None:
+    """A table takes one statement a call, binding the part of its list one form field
+    holds: the rest is still held, and a later call sends it."""
     rows = {("agent-x", "u1", f"s{i:05d}", f"note:{i:05d}-{'x' * 40}"): set() for i in range(2000)}
+    held = set(rows)
+    ch = RecordingCH().on("system.mutations", []).on("FROM loom.memory_versions", _history_of(held))
+    assert await store.send_mutations(ORG, "team", rows, ch=ch) == ["memory_versions"]
+    (first,) = ch.statements(kind="execute")
+    part = first.params["rows"]
+    assert part == ch_params.fitting(sorted(rows)) and len(part) < len(rows)
+    held.difference_update(part)  # that mutation finished
+    assert await store.send_mutations(ORG, "team", rows, ch=ch) == ["memory_versions"]
+    later = ch.statements(kind="execute")[1]
+    assert later.params["rows"] == ch_params.fitting(sorted(held))
+
+
+async def test_a_running_history_mutation_skips_the_reads_that_would_send_it() -> None:
+    """While the history runs a mutation it takes none, so it is not read, and an entity
+    table running one is not read either: no history waits on what it holds."""
+    rows = {(*PERSON, "note:a"): {"m-a"}}
+    running = [{"table": "memory_versions", "n": 1}, {"table": "entity_triple_rows", "n": 1}]
     ch = (
         RecordingCH()
-        .on("system.mutations", [])
-        .on("FROM loom.memory_versions", _history_of(set(rows)))
+        .on("system.mutations", running)
+        .on("FROM loom.entity_edge_rows", [{"id": "m-a"}])
     )
-    assert await store.send_mutations(ORG, "team", rows, ch=ch) == ["memory_versions"]
-    parts = [s.params["rows"] for s in ch.statements(kind="execute")]
-    assert len(parts) > 1 and all(ch_params.fits(part) for part in parts)
-    assert [r for part in parts for r in part] == sorted(rows)
+    assert await store.send_mutations(ORG, "team", rows, ch=ch) == ["entity_edge_rows"]
+    reads = [s.sql for s in ch.statements(kind="query_all")]
+    assert not [sql for sql in reads if "loom.memory_versions" in sql]
+    assert not [sql for sql in reads if "loom.entity_triple_rows" in sql]
 
 
 async def test_rows_with_nothing_left_take_no_mutation() -> None:

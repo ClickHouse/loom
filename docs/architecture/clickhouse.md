@@ -2659,7 +2659,8 @@ versions.
   listed in `tests/unit/test_clickhouse_mutation_inventory.py`, and never waits for them.
   It sends a table's mutation only while none of that table runs, one statement for a
   group's rows or for those of every writer of a derived purge call (the history's bound
-  by identity and key), and `decision_purge.mutations_behind` tells its caller to defer
+  by identity and key), binding what one form field holds and leaving the rest to a later
+  call, and `decision_purge.mutations_behind` tells its caller to defer
   while a table holds `MUTATIONS_AHEAD_PER_TABLE` (2) unfinished mutations, any writer's.
   A row's history mutation is sent only once no entity table holds a row of its ids:
   until it finishes, the history is what names every id the key held. The decision purge runs its
