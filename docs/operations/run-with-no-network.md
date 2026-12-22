@@ -136,15 +136,15 @@ What each install starts with:
   `local-embedder` extra for them; with no embedding model set at all it embeds with a
   fake one
   ([what works without provider keys](../getting-started/models-and-keys.md#what-works-without-provider-keys)).
-  An existing `.env` keeps the embedder it names. To set `local` there, leave
-  `LOOM_EMBEDDING_DIM` unset or set it to 384: a width that is set is kept, and Health
-  lists `embedding_dim_mismatch` for a width that is not the model's. The width is fixed
-  when the tables are created, so set it before the first start; after a change of
-  embedder a namespace with rows needs `loom reembed` ([providers](deployment.md#providers)).
+  An existing `.env` keeps the embedder it names, and its tables keep their width. To
+  move it to `local`, choose that model in Settings → Models & keys, which rebuilds the
+  vector tables at its width, or set both lines and recreate the local database
+  (`make down-all`): editing `LOOM_EMBEDDING_DIM` alone leaves the tables at the old
+  width ([a model of another width](maintenance.md#re-embed-and-re-extract)).
 - The Helm chart sets `LOOM_EMBEDDING_MODEL` and `LOOM_EMBEDDING_DIM` from
   `embedding.model` and `embedding.dim`, by default a hosted model
   (`text-embedding-3-large`, 3072). Under the four lines that embedder's calls are
-  refused when its key is set, and without the key it is the fake embedder. To embed
+  refused when its key is set, and without the key the server refuses to start. To embed
   locally, leave `embedding.provider` empty and set `embedding.model: local` and
   `embedding.dim: 384`, the width of `bge-small`: the chart always sets the dimension,
   which has to be the model's. The image holds that model's files in `/app/models`, so

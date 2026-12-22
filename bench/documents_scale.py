@@ -3,7 +3,8 @@ measure every `knowledge.search` leg through a running server against fixed bars
 
 Without `--corpus` the run is offline and free: no provider and no model is called. The
 server under test runs the fake 3,072-dimension embedder
-(`LOOM_EMBEDDING_MODEL=fake-ngram-3072`); the stored vectors are random. Rows are
+(`LOOM_EMBEDDING_MODEL=fake-ngram-3072`, `LOOM_EMBEDDING_DIM=3072`); the stored vectors
+are random. Rows are
 generated inside ClickHouse (`INSERT … SELECT FROM numbers()`) under the org
 `scale-docs`, and the run refuses a ClickHouse that holds any other organization's rows:
 it loads, merges and, in some legs, alters `loom.chunks`.

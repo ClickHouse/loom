@@ -2024,9 +2024,9 @@ reads:
 
 Reproduce, on a private ClickHouse and Postgres, with a server from source with background
 workers off (for `fleet`, one more process with them on, so the delivery worker drains what
-a flush leaves), auth off and `LOOM_EMBEDDING_MODEL=fake-ngram-3072` (in `.env` for the
-ClickHouse authority, and in `.env.pg`, a copy of `.env` that adds
-`LOOM_STORAGE_AUTHORITY=postgres` and `LOOM_PG_DSN`).
+a flush leaves), auth off and `LOOM_EMBEDDING_MODEL=fake-ngram-3072` with
+`LOOM_EMBEDDING_DIM=3072` (in `.env` for the ClickHouse authority, and in `.env.pg`, a
+copy of `.env` that adds `LOOM_STORAGE_AUTHORITY=postgres` and `LOOM_PG_DSN`).
 The artifact records each run's setup (shape, size, caps, setting values); the commands
 follow this pattern:
 
@@ -2419,9 +2419,9 @@ source is no faster than the search of the namespace: its statement reads the sa
 `backfill`) are not part of this result.
 
 Reproduce, on a private ClickHouse the run may load and merge, with a server from source
-with background workers off, auth off and `LOOM_EMBEDDING_MODEL=fake-ngram-3072`. The
-first call loads and merges the corpus; `--size full` needs about 60 GB of free disk and
-32 GB of memory:
+with background workers off, auth off and `LOOM_EMBEDDING_MODEL=fake-ngram-3072` with
+`LOOM_EMBEDDING_DIM=3072`. The first call loads and merges the corpus; `--size full`
+needs about 60 GB of free disk and 32 GB of memory:
 
 ```bash
 PYTHONPATH=$PWD .venv/bin/python -m bench.documents_scale --size fifth \
