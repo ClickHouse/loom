@@ -22,7 +22,7 @@ from server.identity.domain.credentials import (
     UseKind,
 )
 
-_CURSOR_MAX = 1024
+_CURSOR_MAX = 1024  # not a setting: the wire bound on a cursor of a scope, org, row source and key
 
 
 class CredentialUse(BaseModel):
