@@ -91,7 +91,19 @@ HELP_ONLY_ARGS: dict[str, tuple[str, ...]] = {
     "memory.get": ("version",),
     "memory.history": ("since", "until", "cursor"),
     "memory.list": ("known_as_of", "cursor"),
-    "search.query": ("min_similarity",),
+    "search.query": (
+        "min_similarity",
+        "namespaces",
+        "search_mode",
+        "lexical_weight",
+        "narrow_spans",
+        "collapse_sections",
+        "session_ids",
+        "source_classes",
+        "formats",
+        "block_types",
+        "brute_force",
+    ),
 }
 
 

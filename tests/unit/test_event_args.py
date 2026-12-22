@@ -144,6 +144,14 @@ def test_a_source_filter_is_stored_as_its_count_and_the_order_verbatim():
     assert "sources" not in project_args({"sources": "team-wiki"})
 
 
+def test_the_namespaces_a_search_names_are_stored_as_their_count():
+    """Fails when a namespace a search named reaches the ledger: the caller may not read
+    it, and a row that named it would tell that it was asked for."""
+    out = project_args({"query": "deploy", "namespaces": ["team", "acme-private"]})
+    assert out["namespaces"] == "2"
+    assert "acme-private" not in json.dumps(out)
+
+
 def test_refs_to_exclude_are_stored_as_their_count_and_the_fold_switches_verbatim():
     """Fails when a memory key a search leaves out reaches the ledger, or whether copies
     fold is not recorded."""

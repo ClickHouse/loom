@@ -9,10 +9,17 @@ transport authorized the addressed namespace, and a fan-out only widens a
 search, so that namespace is read first and no earlier tier can end the search
 before it. Code and QA indexes are readable namespaces too, but they are
 reached by name or by their own tools, never swept for a personal fact.
+
+A request that names its namespaces (`search.query`'s `namespaces`) reads those
+instead: inside `named_scope` every fan-out of its org is the named set, already
+checked readable, in its own order, and each search cuts it at its own cap.
 """
 
 from __future__ import annotations
 
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import NamedTuple
 
@@ -29,6 +36,35 @@ class Split(NamedTuple):
     skipped: list[str]
 
 
+# The org and the readable namespaces a request named, while `named_scope` holds them.
+_NAMED: ContextVar[tuple[str, tuple[str, ...]] | None] = ContextVar(
+    "loom_named_namespaces", default=None
+)
+
+
+@contextmanager
+def named_scope(org: str, names: Sequence[str] | None) -> Iterator[None]:
+    """Within the block every fan-out of `org` (`resolve_fanout`, `namespaces_to_search`)
+    is `names`, already checked readable, whatever scope a search asks for: no directory
+    read, and each search cuts the set at its own cap. A task created inside the block
+    keeps the set; one created after it does not. None, for a request that names no
+    namespaces, leaves every fan-out as it is."""
+    if names is None:
+        yield
+        return
+    token = _NAMED.set((org, tuple(names)))
+    try:
+        yield
+    finally:
+        _NAMED.reset(token)
+
+
+def _named(org: str) -> tuple[str, ...] | None:
+    """The namespaces `named_scope` holds for `org`; None outside it or for another org."""
+    held = _NAMED.get()
+    return held[1] if held is not None and held[0] == org else None
+
+
 @dataclass(frozen=True)
 class Fanout:
     """The caller's namespaces an all_mine search may read in `org`, before the cap."""
@@ -43,11 +79,19 @@ class Fanout:
     public: frozenset[str] = frozenset()
     # The namespace kinds it spans when a search named them (knowledge.search).
     kinds: str | None = None
+    # The set a request named (`named_scope`): no addressed namespace is put first.
+    named: bool = False
 
     def split(self, namespace: str) -> Split:
         """A search addressed to `namespace` reads it first, then up to `cap`
         of the others in their own order. When the cap cuts, it drops public
-        namespaces before private ones."""
+        namespaces before private ones. A named set is read in its own order, the
+        addressed namespace only when it is listed, and the cap counts the names
+        besides the first."""
+        if self.named:
+            return Split(
+                list(self.namespaces[: self.cap + 1]), list(self.namespaces[self.cap + 1 :])
+            )
         others = [ns for ns in self.namespaces if ns != namespace]
         ranked = others
         if not self.ordered:
@@ -68,8 +112,9 @@ async def namespaces_to_search(
 ) -> Split:
     """What one search leg reads: the addressed `namespace`, and under
     `all_mine` the caller's fan-out besides: up to `cap` of them, of `kinds`
-    (the memory fan-out's settings by default)."""
-    if namespace_scope != "all_mine":
+    (the memory fan-out's settings by default). Inside `named_scope` it is the named
+    set, cut at `cap`, whatever `namespace_scope` says."""
+    if namespace_scope != "all_mine" and _named(org) is None:
         return Split([namespace], [])
     return (await resolve_fanout(org, cap, kinds)).split(namespace)
 
@@ -80,8 +125,11 @@ async def resolve_fanout(org: str, cap: int | None = None, kinds: str | None = N
     will read (the fan-out setting by default), so the public ones are fetched
     only when it would cut. `kinds`: the namespace kinds it spans (the memory
     fan-out's by default). Memoised per org, cap and kinds for the request:
-    binding a principal clears the memo."""
+    binding a principal clears the memo. Inside `named_scope` it is the named set,
+    with no directory read and no memo: the set is the request's."""
     cap = settings.memory_search_fanout_max_namespaces if cap is None else cap
+    if (named := _named(org)) is not None:
+        return Fanout(org=org, namespaces=named, cap=cap, ordered=True, kinds=kinds, named=True)
     key = (org, cap, kinds)
     memo = context.fanout_memo.get() or {}
     if (cached := memo.get(key)) is not None:

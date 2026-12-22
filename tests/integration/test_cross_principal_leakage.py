@@ -1499,6 +1499,42 @@ def _report_shows_its_canary(s: _Seed, op: str, response: httpx.Response) -> boo
     return bool(canary) and canary in json.dumps(part)
 
 
+@pytest.mark.parametrize("who", ["b_writer", "b_viewer", "b_scoped"])
+def test_a_named_set_that_lists_namespace_a_counts_it_and_reads_nothing_of_it(
+    control_plane_url, seed, tokens, who
+) -> None:
+    """Fails when `search.query` with `namespaces` reads, names or tells apart a
+    namespace the caller cannot read: A's is left out and counted in
+    `namespaces_unread_count` exactly as a name that does not exist is, so the two
+    answers serve the same hits in the same order with the same coverage, but for the
+    time each leg took."""
+
+    def answer(other: str) -> dict[str, Any]:
+        body = {
+            "org": seed.org,
+            "namespace": seed.ns_b,
+            "query": seed.value_text,
+            "namespaces": [seed.ns_b, other],
+            "coverage": "full",
+            "min_similarity": 0,
+        }
+        r = _post(control_plane_url, tokens[who], "search.query", body)
+        assert r.status_code == 200, f"{who} {r.status_code}: {r.text[:200]}"
+        assert not seed.leaked(r.text), f"{who}: {seed.leaked(r.text)}"
+        assert other not in r.text, who
+        out = dict(r.json())
+        assert out["namespaces_unread_count"] == 1, who
+        hits = {
+            name: [(h.get("namespace"), h.get("ref") or h.get("memory_key")) for h in section]
+            for name in ("memory", "knowledge", "profile", "conversations")
+            if (section := (out.get(name) or {}).get("results"))
+        }
+        legs = [{k: v for k, v in leg.items() if k != "ms"} for leg in out["coverage"]["legs"]]
+        return {"hits": hits, "legs": legs, "complete": out["coverage"].get("complete")}
+
+    assert answer(seed.ns_a) == answer(f"no-such-{uuid.uuid4().hex[:8]}")
+
+
 @pytest.fixture
 def tokens(seed: _Seed, mint_test_token) -> dict[str, str]:
     return {

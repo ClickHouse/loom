@@ -2427,9 +2427,10 @@ leaves it as it is.
   fan-out itself left namespaces unread, the leg is `partial` (`fanout_limit`), as the
   knowledge leg is, and names those too.
 - The section runs on the first page of a search that names no `sections`, or names
-  `catalog` among them, and not on a later page or at another time (`known_as_of`,
-  `as_of`). It runs beside the other sections, so it adds time to an answer only when it
-  is the last to finish. `reviewed_only`, a literal filter (`contains`, `match: "all"`,
+  `catalog` among them, and not on a later page. At another time (`known_as_of`,
+  `as_of`) it is listed skipped (`not_at_record_time`): a card is read as it is now. It
+  runs beside the other sections, so it adds time to an answer only when it is the last
+  to finish. `reviewed_only`, a literal filter (`contains`, `match: "all"`,
   `uri_prefix`), `tags`, `exclude_tags`, `since`, `until`, `sources` and `kinds` skip it
   (`filtered_out`), then a question with no words (`no_query`), then `order: "recent"`
   (`order_recent`): a card holds no source's documents, and cards are ranked by

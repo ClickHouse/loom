@@ -561,8 +561,9 @@ TEXT_KEYS: frozenset[str] = frozenset(
 )
 
 # Stored as their count: the names a search filters by may name a customer or a team,
-# and the refs it excludes name memory keys.
-COUNTED_KEYS: frozenset[str] = frozenset({"sources", "kinds", "exclude"})
+# the refs it excludes name memory keys, and the namespaces a search names may be ones the
+# caller cannot read, which no row names.
+COUNTED_KEYS: frozenset[str] = frozenset({"sources", "kinds", "exclude", "namespaces"})
 
 _MAX_IDENT_CHARS = 200
 _MAX_LIST_ITEMS = 20
