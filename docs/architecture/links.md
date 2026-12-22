@@ -568,25 +568,25 @@ on one write a large source's retraction outlasts. A removal refused or failed a
 for a busy lease among others, marks the source's `current` records `pending` again
 (`mark_source_pending`). A wave that read its rows before the retraction and wrote its
 record after it holds a `current` record over tombstoned rows, and the mark leaves it to
-the source's next syncs with the other items. Only a wave whose record lands after that
-mark leaves such an item `current` without its links, until it changes upstream or the
-removal is retried. A second pass, the last step under the lease, tombstones what a write
-racing the removal stored, and a wave that derives after the removal reads the source
-retired and retracts the source's rows itself, as its last step, once its other
-documents are written and its deleted ones retracted. Both read every derivation record
-of the namespace, so each is cut within its lease or claim: the second pass at nine
-tenths of what is left of the lease's block, a wave's at half of what is left of its
-claim's. A cut pass ends as a failed one does and leaves the rest of the block its time:
-the removal's is logged, and a wave's fails the wave as any of its failed steps does.
-For a day after a removal, the governance pass retracts what the removed source still
-holds (`source_governance._retired_links`). Only a removal retracts a source's links, so
-the pass takes a retired source only while its sync state carries the mark
-`knowledge.source.remove` writes once the source's row is retired: the source's id and
-the removal's time. Every other retirement writes no mark and is left alone whatever its
-namespace reads now: a source retired with its namespace (deleted, erased, or its
-repository removed), a namespace registered again within the day included; one retired
-because its owner's authority is gone, whose links stay with its copies until each is
-deleted; and one whose connected account was disconnected. A marked source whose
+the next sync turns the server runs for the source, with the other items. Only a wave
+whose record lands after that mark leaves such an item `current` without its links,
+until it changes upstream or the removal is retried. A second pass, the last step under
+the lease, tombstones what a write racing the removal stored, and a wave that derives
+after the removal reads the source retired and retracts the source's rows itself, as its
+last step, once its other documents are written and its deleted ones retracted. Both
+read every derivation record of the namespace, so each is cut within its lease or claim:
+the second pass at nine tenths of what is left of the lease's block, a wave's at half of
+what is left of its claim's. A cut pass ends as a failed one does and leaves the rest of
+the block its time: the removal's is logged, and a wave's fails the wave as any of its
+failed steps does. For a day after a removal, the governance pass retracts what the
+removed source still holds (`source_governance._retired_links`). Only a removal retracts
+a source's links, so the pass takes a retired source only while its sync state carries
+the mark `knowledge.source.remove` writes once the source's row is retired: the source's
+id and the removal's time. Every other retirement writes no mark and is left alone
+whatever its namespace reads now: a source retired with its namespace (deleted, erased,
+or its repository removed), a namespace registered again within the day included; one
+retired because its owner's authority is gone, whose links stay with its copies until
+each is deleted; and one whose connected account was disconnected. A marked source whose
 namespace reads inactive, or that an open erasure may cover, is left to the namespace's
 collector or the erasure. The pass runs first in its sources leg, within a tenth of the
 leg's time. It reads the marks with one keyed read of the sync states for each org that

@@ -1820,7 +1820,7 @@ async def test_a_retired_sources_pass_is_bounded_and_leaves_the_rest_behind(
     wiki = doc("kb://wiki/w.md", tags=("source:wiki",), refs=["kb://docs/x.md"])
     await on_wave([stored(docs), stored(wiki)])
     await _retired(monkeypatch, states, _source(), WIKI)
-    # the namespace's marks, then docs, then wiki
+    # the org's marks, then docs, then wiki
     spent = await _governance_pass(_budget(False, False, True))
     assert links.live(docs.source_uri) == {} and links.live(wiki.source_uri) != {}
     assert (spent.retired_links, spent.behind) == (1, True)
