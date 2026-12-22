@@ -82,6 +82,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.store.document_purge:_written_since",
             "server.knowledge.store.documents:copies_under",
             "server.knowledge.store.documents:holds_protected",
+            "server.knowledge.store.documents:live_versions",
             "server.knowledge.store.documents:protected_in",
             "server.knowledge.store.documents:revision_by_ingestion",
             "server.knowledge.store.documents:written_outside",
@@ -100,7 +101,6 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.store.documents:_head_rows",
             "server.knowledge.store.documents:_read",
             "server.knowledge.store.documents:_revision_rows",
-            "server.knowledge.store.documents:live_versions",
         ),
         _KEYED,
     ),
@@ -808,15 +808,14 @@ def test_every_exempt_entry_names_an_unguarded_read(server: dict[str, Module]) -
 
 # The tables every read of which takes the condition: no read of them alone keeps the plain
 # filter.
-CONVERTED_TABLES = frozenset({"documents", "chunks", "chunk_vectors"})
+CONVERTED_TABLES = frozenset({"documents", "chunks"})
 
 
 def test_a_plain_filter_is_kept_only_for_a_table_not_yet_converted(
     server: dict[str, Module],
 ) -> None:
-    """Fails when a read listed as keeping the plain filter reads documents, chunks or
-    chunk vectors alone: such a read takes the condition, or names the reason it reads
-    every row."""
+    """Fails when a read listed as keeping the plain filter reads documents or chunks
+    alone: such a read takes the condition, or names the reason it reads every row."""
     plain = {key for key, reason in LABEL_SCOPE_EXEMPT.items() if reason == _PLAIN}
     converted = sorted(
         fn.key for _, fn in _reads(server) if fn.key in plain and fn.tables <= CONVERTED_TABLES

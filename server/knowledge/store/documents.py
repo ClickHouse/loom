@@ -356,8 +356,10 @@ async def get_many_by_uris(
     ]
 
 
-# What a read that only asks whether a source has a document selects.
+# What a read that only asks whether a source has a document selects; and with the label
+# columns, for a namespace the label condition narrows.
 _SOURCE_VERSION = ("source_uri", "version")
+_SOURCE_LABELS = (*_SOURCE_VERSION, *label_scope.DEPENDENT_COLUMNS)
 
 
 async def known_uris(
@@ -365,9 +367,15 @@ async def known_uris(
 ) -> set[str]:
     """The sources among `source_uris` that have a document, deleted ones included, as
     `get_many_by_uris` finds them but without reading any text: the version of each row
-    and head is all it reads. A head it finds erased is left in place, as in
-    `revision_heads`: the text read drops it."""
-    return set(await _newest(org, namespace, source_uris, True, ch, _SOURCE_VERSION))
+    and head is all it reads, and the label columns too while the label condition leaves
+    rows of the namespace out, so a head it leaves out is unknown. A head it finds erased
+    is left in place, as in `revision_heads`: the text read drops it."""
+    if not source_uris:
+        return set()
+    scope = await label_scope.scope(org, [namespace])
+    columns = _SOURCE_LABELS if scope.leaves_out(namespace) else _SOURCE_VERSION
+    newest = await _newest(org, namespace, source_uris, True, ch, columns)
+    return set(_admitted(newest, namespace, scope))
 
 
 # What a reader that compares a stored reference with a document's head selects: no
@@ -477,6 +485,29 @@ def held_addresses_sql(
         " OR (namespace IN {wh_unread_native:Array(String)}"
         " AND arrayExists(t -> startsWith(t, {wh_source:String}), tags))))"
     )
+
+
+async def admitted_heads(
+    org: str, namespace: str, source_uris: list[str]
+) -> dict[str, dict[str, Any]]:
+    """`head_labels` less the heads the label condition leaves out: what a read that
+    serves a head's existence, revision or labels without its text answers from."""
+    if not source_uris:
+        return {}
+    heads = await head_labels(org, namespace, source_uris)
+    return _admitted(heads, namespace, await label_scope.scope(org, [namespace]))
+
+
+def _admitted(
+    rows: dict[str, dict[str, Any]], namespace: str, scope: label_scope.LabelScope
+) -> dict[str, dict[str, Any]]:
+    """Those of `rows`, read in `namespace` by source, that `scope` keeps; a row without
+    the label columns reads as one that carries no removal."""
+    return {
+        uri: row
+        for uri, row in rows.items()
+        if label_scope.admits({**row, "namespace": namespace}, scope)
+    }
 
 
 _SOURCE_METADATA = (

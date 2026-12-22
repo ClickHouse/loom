@@ -16,6 +16,7 @@ not reach.
 from __future__ import annotations
 
 import os
+import re
 import uuid
 from typing import Any
 
@@ -157,8 +158,19 @@ def _unconditioned(s: Statement) -> bool:
     return keyed or "avgdl" in s.query or "rankable_chunks" in s.query
 
 
+# The label condition's terms: the removals a request leaves out, and the form of an
+# unread summary. A projection that selects the column, as the keyed head read's does, is
+# neither.
+_REMOVALS_TERM = re.compile(r"hasAny\((?:\w+\.)?reach_removed\b")
+_UNREAD_TERM = re.compile(r"empty\((?:\w+\.)?reach_removed\)")
+
+
 def _removals_tested(s: Statement) -> bool:
-    return "reach_removed" in s.query and "hasAny(" in s.query
+    return _REMOVALS_TERM.search(s.query) is not None
+
+
+def _label_conditioned(s: Statement) -> bool:
+    return _removals_tested(s) or _UNREAD_TERM.search(s.query) is not None
 
 
 @pytest.mark.slow
@@ -211,7 +223,7 @@ def test_a_lapsed_removal_hides_the_document_from_a_reader_who_does_not_hold_it(
     after = _served(calls)
     assert all(v for name, v in after.items() if name != "knowledge.search"), after
     for name, stmts in _labelled(ch_client, calls).items():
-        assert not any("reach_removed" in s.query for s in stmts), name
+        assert not any(_label_conditioned(s) for s in stmts), name
 
     # Another org, with the same names and no removal entry, reads the plain filter.
     other = unique_org("label-plain")
@@ -219,7 +231,7 @@ def test_a_lapsed_removal_hides_the_document_from_a_reader_who_does_not_hold_it(
     _add(control_plane_url, other_writer, other, target, _URI)
     calls = _calls(control_plane_url, other_writer, other, target)
     for name, stmts in _labelled(ch_client, calls).items():
-        assert not any("reach_removed" in s.query for s in stmts), name
+        assert not any(_label_conditioned(s) for s in stmts), name
 
 
 @pytest.mark.slow
@@ -255,4 +267,4 @@ def test_an_org_whose_removals_cannot_all_be_read_hides_every_row_that_carries_o
     hits = calls["knowledge.search"].json().get("results", [])
     assert all(h.get("source_uri") != _URI for h in hits)
     for name, stmts in _labelled(ch_client, calls).items():
-        assert any("empty(reach_removed)" in s.query for s in stmts), name
+        assert any(_UNREAD_TERM.search(s.query) for s in stmts), name

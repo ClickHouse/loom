@@ -85,16 +85,11 @@ async def item_facts(org: str, namespace: str, uris: Sequence[str]) -> dict[str,
     wanted = await copy_freshness.served(org, namespace, sorted(set(uris)))
     if not wanted:
         return {}
-    turns, heads, scope = await asyncio.gather(
+    turns, heads = await asyncio.gather(
         discussion_turns.item_rows(org, namespace, wanted),
-        documents_repo.head_labels(org, namespace, wanted),
-        label_scope.scope(org, [namespace]),
+        documents_repo.admitted_heads(org, namespace, wanted),
     )
-    facts = {
-        uri: _facts(uri, head, turns.get(uri))
-        for uri, head in heads.items()
-        if label_scope.admits({**head, "namespace": namespace}, scope)
-    }
+    facts = {uri: _facts(uri, head, turns.get(uri)) for uri, head in heads.items()}
     gated = {
         uri: source
         for uri, f in facts.items()

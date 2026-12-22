@@ -160,7 +160,8 @@ def set_current_auth(auth: AuthInfo | None) -> None:
     current_auth_var.set(auth)
     fanout_memo.set(None)
     creator_grant_memo.set({} if getattr(auth, "creator", "") else None)
-    namespace_labels.scope_memo.set(None)
+    # Bound here, not on first use, so every task the request spawns shares one memo.
+    namespace_labels.scope_memo.set(None if auth is None else (auth, {}))
     # every ClickHouse query of this request draws the caller's own quota bucket
     set_quota_key(quota_key_for(auth))
 

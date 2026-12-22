@@ -3,14 +3,17 @@ caller holds, the fail-closed summary, and the per-request memo."""
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Iterator
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
-from server.auth import authz, namespace_labels
+from server.auth import authz, namespace_labels, sharing
 from server.auth.context import current_auth_var, set_current_auth
 from server.auth.jwt import AuthInfo
+from server.auth.namespace_labels import grant_facts  # `_fresh` replaces the module's
 from server.core import grant_cache, label_scope
 from server.core.label_scope import GrantFacts, LabelScope, Removal
 from server.operations.base import Role
@@ -157,6 +160,50 @@ async def test_one_request_reads_one_scope_per_set_of_targets(
     assert again is not first
     current_auth_var.set(_caller())
     assert await namespace_labels.request_scope(ORG, ("t",)) is not again
+
+
+async def test_grant_facts_name_org_readable_code_apart_from_a_grant_to_everyone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when org-readable code is not among the names granted to everyone, or is not
+    told apart from a collection the tree grants to everyone: an `org_readable` removal
+    and an `everyone` one are recorded under different rules."""
+
+    async def label_facts(org: str, names: Any) -> dict[str, Any]:
+        return {n: SimpleNamespace(default_label=(), incarnation=0) for n in names}
+
+    async def everyone(org: str, principals: Any) -> set[str]:
+        return {"col-handbook"}
+
+    async def code(org: str, namespace: str) -> bool:
+        return namespace == "code-open"
+
+    monkeypatch.setattr(namespace_labels, "facts", label_facts)
+    monkeypatch.setattr(sharing, "audience_collections", everyone)
+    monkeypatch.setattr(authz, "is_org_readable_code_namespace", code)
+    got = await grant_facts(ORG, "t", ["col-handbook", "code-open", "col-team", "notes"])
+    assert got.granted_everyone == {"col-handbook", "code-open"}
+    assert got.org_readable == {"code-open"}
+
+
+async def test_a_scope_a_spawned_task_computed_serves_the_whole_request(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a scope first computed inside a task the request spawned stays in that
+    task's context: the request and the tasks beside it would read the removals' grants
+    again."""
+    _removals(monkeypatch, LAPSED)
+    calls: list[str] = []
+
+    async def row_reach(org: str, namespace: str) -> bool:
+        calls.append(namespace)
+        return False
+
+    monkeypatch.setattr(authz, "row_reach", row_reach)
+    (first,) = await asyncio.gather(namespace_labels.request_scope(ORG, ("t",)))
+    assert await namespace_labels.request_scope(ORG, ("t",)) is first
+    (beside,) = await asyncio.gather(namespace_labels.request_scope(ORG, ("t",)))
+    assert beside is first and calls == ["s"]
 
 
 async def test_a_request_with_no_caller_reads_the_plain_filter(

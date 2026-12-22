@@ -279,8 +279,9 @@ def _state_of(settings_rows: Sequence[Mapping[str, Any]]) -> _OrgState:
 # --- The read condition of a labelled table ---------------------------------------------
 
 # The scopes the current request built, by (org, targets), beside the principal they were
-# built for: its reads of one set of targets share one. Binding a principal clears it
-# (`context.set_current_auth`), and a principal bound another way starts a new one.
+# built for: its reads of one set of targets share one. Binding a principal binds a new,
+# empty one (`context.set_current_auth`), which every task the request spawns shares; a
+# principal bound another way starts its own on first use.
 scope_memo: ContextVar[
     tuple[object, dict[tuple[str, tuple[str, ...] | None], LabelScope]] | None
 ] = ContextVar("loom_label_scopes", default=None)
@@ -371,31 +372,41 @@ async def _scope(
 
 async def grant_facts(org: str, target: str, names: Iterable[str]) -> GrantFacts:
     """What holds now for `target`'s removals of `names`: its default label, the names'
-    incarnations and those of them granted to everyone in the org. Nothing reaches a
-    target as the public, and no name is granted to the public: Loom serves no public
-    reader of a labelled table. Raises `LabelStateUnavailable` when the label state cannot
-    be read, and the grant cache's error when a grant cannot."""
+    incarnations, those of them granted to everyone in the org, and those of these that
+    are org-readable code. Nothing reaches a target as the public, and no name is granted
+    to the public: Loom serves no public reader of a labelled table. Raises
+    `LabelStateUnavailable` when the label state cannot be read, and the grant cache's
+    error when a grant cannot."""
     wanted = sorted(set(names))
     known = await facts(org, [target, *wanted])
+    everyone, org_readable = await _everyone_granted(org, wanted)
     return GrantFacts(
         target=target,
         default_label=frozenset(known[target].default_label),
         incarnations=MappingProxyType({n: known[n].incarnation for n in wanted}),
-        granted_everyone=await _everyone_granted(org, wanted),
+        granted_everyone=everyone,
+        org_readable=org_readable,
     )
 
 
-async def _everyone_granted(org: str, names: Sequence[str]) -> frozenset[str]:
-    """Those of `names` every member of the org reads: a collection the tree grants to
-    everyone, or org-readable code."""
+async def _everyone_granted(
+    org: str, names: Sequence[str]
+) -> tuple[frozenset[str], frozenset[str]]:
+    """Those of `names` every member of the org reads (a collection the tree grants to
+    everyone, or org-readable code), and those of them that are org-readable code."""
     from server.auth import authz, sharing
 
     collections: set[str] = set()
     if any(sharing.is_collection(n) for n in names):
         collections = await sharing.audience_collections(org, [EVERYONE])
-    return frozenset(
-        [n for n in names if n in collections or await authz.is_org_readable_code_namespace(org, n)]
+    code = frozenset(
+        [
+            n
+            for n in names
+            if n not in collections and await authz.is_org_readable_code_namespace(org, n)
+        ]
     )
+    return frozenset(collections.intersection(names)) | code, code
 
 
 _REMOVALS_SQL: Final = """

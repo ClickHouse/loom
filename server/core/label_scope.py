@@ -151,9 +151,9 @@ class Removal:
 @dataclass(frozen=True, slots=True)
 class GrantFacts:
     """What holds now for one target's removals: its default label, whether the public
-    reaches it, each removed namespace's incarnation (absent: 0) and the removed
-    namespaces granted to the public and to everyone in the org (org-readable code
-    included)."""
+    reaches it, each removed namespace's incarnation (absent: 0), the removed namespaces
+    granted to the public and to everyone in the org (org-readable code included), and
+    those of the latter that are org-readable code, the rule a write records for them."""
 
     target: str
     default_label: frozenset[str] = frozenset()
@@ -161,6 +161,7 @@ class GrantFacts:
     incarnations: Mapping[str, int] = field(default_factory=dict)
     granted_public: frozenset[str] = frozenset()
     granted_everyone: frozenset[str] = frozenset()
+    org_readable: frozenset[str] = frozenset()
 
 
 def lapsed(entries: Iterable[Removal], facts: GrantFacts) -> frozenset[str]:

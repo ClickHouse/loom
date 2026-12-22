@@ -126,11 +126,11 @@ async def revisions_now(
         return {f"memory:{ident}": version for ident, version in found.items()}
 
     async def documents(addresses: list[str]) -> dict[str, int]:
-        # A withheld document is not read: its reference answers as one that finds
-        # nothing.
+        # A withheld document is not read, nor a head the label condition leaves out: its
+        # reference answers as one that finds nothing.
         addresses = await copy_freshness.served(org, namespace, addresses)
-        heads = await documents_store.revision_heads(org, namespace, addresses)
-        return {f"document:{address}": head.revision for address, head in heads.items()}
+        heads = await documents_store.admitted_heads(org, namespace, addresses)
+        return {f"document:{address}": int(head["revision"]) for address, head in heads.items()}
 
     async def single(ref: str) -> dict[str, int]:
         read = await _read(scope, ref, admin=admin, person=person)

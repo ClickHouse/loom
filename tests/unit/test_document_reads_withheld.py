@@ -64,7 +64,13 @@ class Store:
         self.asked: list[str] = []
         self.rows: dict[str, DocumentRow] = {}
         monkeypatch.setattr(source_access_store, "active_sources", AsyncMock(return_value=[]))
-        for name in ("get_one", "known_uris", "document_heads", "ordinary_live_source_uris"):
+        for name in (
+            "get_one",
+            "known_uris",
+            "document_heads",
+            "ordinary_live_source_uris",
+            "admitted_heads",
+        ):
             monkeypatch.setattr(documents_store, name, getattr(self, name))
         monkeypatch.setattr(documents_store, "revision_heads", self.revision_heads)
         monkeypatch.setattr(documents_store, "page_documents", self.page_documents)
@@ -100,6 +106,12 @@ class Store:
         self, org: str, namespace: str, uris: list[str], **_: Any
     ) -> dict[str, RevisionHead]:
         return {uri: RevisionHead(3, 30, 10) for uri in self._held("revision_heads", uris)}
+
+    async def admitted_heads(
+        self, org: str, namespace: str, uris: list[str]
+    ) -> dict[str, dict[str, Any]]:
+        held = self._held("admitted_heads", uris)
+        return {uri: {"source_uri": uri, "version": 30, "revision": 3} for uri in held}
 
     async def page_documents(
         self, org: str, addresses: list[tuple[str, str]], **_: Any
