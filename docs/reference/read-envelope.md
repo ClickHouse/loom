@@ -608,8 +608,9 @@ what it left out in its own fields, and a connection that cannot call the op get
 stored is cut with no `next` too, and its `degraded` says so
 (`<op>: cut_next_dropped (<error kind>)`): no page reads the hits it left out, so run the
 search again. A `search.query` listed by date then keeps `knowledge.cut`, whose `next`
-still lists the documents after the page. The cut of an op that is never replayed names
-no `next` either: narrow the call instead.
+still lists the documents after the page. A cut whose live handle cannot be stored names
+no `next_live`, and its `degraded` says so (`<op>: live_handle_unstored`). The cut of an
+op that is never replayed names no `next` either: narrow the call instead.
 
 | Never replayed                                                                                                                                                                                                                                      | Why                                                                                                                                                                                                               |
 | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

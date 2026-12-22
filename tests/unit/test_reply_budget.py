@@ -31,6 +31,7 @@ from server.transport.reply_budget import (
     CUT_NEXT_DROPPED,
     DEFAULT_SHAPE,
     HTTP_MEASURE,
+    LIVE_HANDLE_UNSTORED,
     MIN_MARGIN_CHARS,
     InvalidConnectionParam,
     Measure,
@@ -1242,19 +1243,52 @@ async def test_the_live_handle_is_stored_once_for_the_cut_the_fit_settles_on():
 
 async def test_a_live_store_that_names_no_handle_leaves_the_counts():
     """A live parker that stores nothing (the store refused or failed) leaves no
-    `next_live`: the cut still counts the live items it left out."""
+    `next_live`, which the reply's `degraded` names after the notes the answer carried:
+    the cut still counts the live items it left out."""
     parkers = _Parkers(None)
-    payload = {"results": _hits(1, 100), "live": {"results": _live(3, 400)}}
+    payload = {
+        "results": _hits(1, 100),
+        "live": {"results": _live(3, 400)},
+        "degraded": ["rerank: input_order_kept"],
+    }
     budget = HTTP_MEASURE.whole(payload) - 300
-    fitted = await _fit(payload, budget, LIVE, park=parkers.park, park_live=parkers.park_live)
+    fitted = await _fit(
+        payload, budget, LIVE, op="search.query", park=parkers.park, park_live=parkers.park_live
+    )
     cut = fitted.payload["cut"]
     assert "next_live" not in cut and "next" not in cut
+    assert fitted.payload["degraded"] == [
+        "rerank: input_order_kept",
+        f"search.query: {LIVE_HANDLE_UNSTORED}",
+    ]
     assert cut["dropped"] == fitted.live_dropped > 0
     assert fitted.live_handle is False
     assert (
         ledger_cut(fitted.cut, live=fitted.live_dropped)
         == f"reply_budget:{fitted.live_dropped}:0:{fitted.live_dropped}:false"
     )
+
+
+@pytest.mark.parametrize("measure", [HTTP_MEASURE, MCP_MEASURE], ids=["http", "mcp"])
+async def test_the_note_of_an_unstored_live_handle_fits_where_its_placeholder_did(
+    measure: Measure,
+):
+    """The note takes less room than the `next_live` placeholder the cut was measured
+    with, so the reply that names it stays within every budget the cut fits."""
+    payload = {"results": _hits(2, 60), "live": {"results": _live(4, 120)}}
+    parkers = _Parkers(None)
+    kw: dict[str, Any] = {
+        "op": "knowledge.search",
+        "measure": measure,
+        "park": parkers.park,
+        "park_live": parkers.park_live,
+    }
+    with pytest.raises(ReplyBudgetTooSmallError) as refused:
+        await _fit(payload, 1, LIVE, **kw)
+    for budget in range(refused.value.extra["min_reply_chars"], measure.whole(payload)):
+        fitted = await _fit(payload, budget, LIVE, **kw)
+        assert fitted.payload["degraded"] == [f"knowledge.search: {LIVE_HANDLE_UNSTORED}"]
+        assert measure.whole(fitted.payload) <= budget, budget
 
 
 async def test_a_cut_of_live_items_alone_keeps_the_room_of_the_stored_page():
@@ -1376,7 +1410,7 @@ async def test_a_connection_that_cannot_page_a_live_handle_stores_none():
         payload, budget, LIVE, park=parkers.park, park_live=parkers.park_live, render=render
     )
     assert parkers.live == []
-    assert "next_live" not in fitted.payload["cut"]
+    assert "next_live" not in fitted.payload["cut"] and "degraded" not in fitted.payload
     assert fitted.live_dropped > 0 and fitted.live_handle is False
 
 

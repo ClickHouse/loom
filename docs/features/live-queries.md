@@ -388,8 +388,9 @@ namespace of each hit's source, so a page lists one namespace's rows before the 
 `rank` gives the answer's order. The handle lives `live_handle_ttl_s` seconds, under the
 caller's identity and principal set, and a namespace or user erasure deletes its rows as
 any handle's. Past `live_handle_max_bytes_per_org`, while the fleet is still upgrading, or
-on an MCP connection whose tools reach no `live.query`, the cut keeps its counts with no
-`cut.next_live`.
+when the handle's write fails, the cut keeps its counts with no `cut.next_live`, and its
+`degraded` says so (`<op>: live_handle_unstored`). On an MCP connection whose tools reach
+no `live.query`, the cut keeps its counts with no `cut.next_live` and stores no handle.
 
 ## Reduce a result
 

@@ -609,6 +609,9 @@ def live_parker(op: str) -> Callable[[Any, AuthInfo | None, BaseModel], Any]:
     as one live handle (`park_live`), read by position in the answer's live list."""
 
     def factory(result: Any, auth: AuthInfo | None, input: BaseModel) -> Any:
+        # `LIVE_PARKERS` names a live parker for the relevance searches alone.
+        assert isinstance(input, SearchInput | KnowledgeSearchInput)
+
         async def park_dropped(dropped: list[Any], kept: int) -> NextCall | None:
             hits = _live_hits(op, result)
             if not dropped or len(hits) != kept + len(dropped):
@@ -629,21 +632,26 @@ def _live_hits(op: str, result: Any) -> list[Any]:
 
 
 async def park_live(
-    hits: Sequence[Any], *, start: int, auth: AuthInfo | None, input: BaseModel
+    hits: Sequence[Any],
+    *,
+    start: int,
+    auth: AuthInfo | None,
+    input: SearchInput | KnowledgeSearchInput,
 ) -> NextCall | None:
     """Store `hits`, the live hits of the answer to `input` from its `start`-th on, as one
     live handle that only the caller's principal set pages (`handles.read`), until
     `live_handle_ttl_s`; the `live.query` call that pages it. Each row is filed under the
     namespace its source is registered in, so that namespace's erasure removes it, and
     under the call's identity and the caller's actor, so the caller's does; a hit that
-    names no source is not stored. None, with the cut's counts left whole, when no hit
-    names a namespace (`@me` of a caller who is no end user), the caller's reach cannot
-    be read, or the handle is refused (`handles.store` counts the refusal) or fails to
-    store (logged). No live hit, text or locator, enters a parked list."""
+    names no source is not stored. None, with the cut's counts left whole and its
+    `degraded` naming the missing handle (`reply_budget.LIVE_HANDLE_UNSTORED`), when no
+    hit names a namespace (`@me` of a caller who is no end user), the caller's reach
+    cannot be read, or the handle is refused (`handles.store` counts the refusal) or fails
+    to store (logged). No live hit, text or locator, enters a parked list."""
     reach = broker.request_reach(auth)
     if reach.unreadable:
         return None
-    org = str(getattr(input, "org", "") or "")
+    org = input.org
     rows: dict[str, list[dict[str, Any]]] = {}
     for rank, hit in enumerate(hits, start):
         source = hit.source
@@ -662,6 +670,7 @@ async def park_live(
             )
     if not rows:
         return None
+    # `knowledge.search` takes no agent, and neither search takes a user or a session.
     owner = handles.owner_of(
         reach,
         agent=str(getattr(input, "agent", "") or "-"),

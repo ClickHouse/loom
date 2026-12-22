@@ -205,6 +205,46 @@ def test_a_cut_line_names_the_live_handle_read_beside_the_rest() -> None:
     )
 
 
+def test_a_live_handle_left_unstored_is_named_in_both_blocks(
+    search: tuple[Any, dict[str, Any], list[Any]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A cut whose live handle is not stored names no `next_live`, and both blocks say so
+    in their `degraded`, within the budget the placeholder was measured in."""
+    call, held, _ = search
+    held["payload"] = _answer(1, 200)
+    held["payload"]["live"] = {
+        "results": [
+            {
+                "id": f"doc-{i}",
+                "title": f"Doc {i}",
+                "url": f"https://docs.example.com/{i}",
+                "provider": "notion",
+                "content": "tide " * 39,
+                "source": {"namespace": "alice", "name": "wiki"},
+            }
+            for i in range(4)
+        ]
+    }
+
+    def unstored(result: Any, auth: Any, input: Any) -> Any:
+        async def park(dropped: list[Any], kept: int) -> NextCall | None:
+            return None
+
+        return park
+
+    monkeypatch.setitem(reply_budget.LIVE_PARKERS, "search.query", unstored)
+    whole = call("l0", {"query": "q", "live": True}, "full")
+    text = whole["content"][0]["text"]
+    budget = len(text) - 400
+    result = call("l1", {"query": "q", "live": True, "reply_chars": budget}, "full")
+    text, structured = result["content"][0]["text"], result["structuredContent"]
+    note = f"search.query: {reply_budget.LIVE_HANDLE_UNSTORED}"
+    assert structured["cut"]["dropped"] > 0 and "next_live" not in structured["cut"]
+    assert note in structured["degraded"] and f"Degraded: {note}." in text
+    assert "loom_query" not in text
+    assert len(text) <= budget and reply_chars(structured) <= budget
+
+
 def test_an_answer_that_is_not_cut_names_no_cut(
     search: tuple[Any, dict[str, Any], list[Any]],
 ) -> None:

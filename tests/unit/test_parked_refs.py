@@ -649,9 +649,9 @@ async def test_live_hits_with_no_handle_name_no_live_call(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     """No caller, a personal source of a caller who is no end user, a hit that names no
-    source, or a store that refuses or fails names no live call. None is noted as a
-    degradation of the search, whose reply is built before its fit; the failure is
-    logged."""
+    source, or a store that refuses or fails names no live call. The parker notes none of
+    them in the request: the search's reply is built before its fit, which names the
+    missing handle in that reply's `degraded`. The failure is logged."""
     from server.live.app import handles
     from server.observability import degradations
 
