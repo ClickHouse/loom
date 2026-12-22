@@ -47,7 +47,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Any
 
@@ -1002,13 +1002,15 @@ async def _bisect_page(
     each read again by its PR number where the bisect read it, under the caller's access
     now (`code.app.parked_reads`), in parked order, with no scan, rerank or model call. A
     candidate that fails is left out under the cause `changed_since_page`; a tracker that
-    cannot answer is `tracker_unavailable`. A handle that is unknown, expired or parked for
-    another principal answers `unknown` with the cause `page_expired`."""
+    cannot answer is `tracker_unavailable`. A page that serves no candidate answers
+    `unknown`: what it left out is not known to be clear of the bug. A handle that is
+    unknown, expired or parked for another principal answers `unknown` with the cause
+    `page_expired`."""
     from server.memory.app.loom_search import parked
 
     found = await parked.read_page(_OP, org, ns, input.page)
     answer = await parked.serve_page(op=_OP, found=found)
-    if answer is None:
+    if found is None or answer is None:
         return CodeBisectCandidatesOutput(verdict=bi.UNKNOWN, causes=["page_expired"])
     candidates = answer.hits("code")
     causes = ["changed_since_page"] if answer.failed else []
@@ -1016,19 +1018,19 @@ async def _bisect_page(
     if unread:
         causes.append("tracker_unavailable")
     out = CodeBisectCandidatesOutput(
-        verdict=bi.CANDIDATES if candidates else (bi.UNKNOWN if unread else bi.NO_CANDIDATES),
+        verdict=bi.CANDIDATES if candidates else bi.UNKNOWN,
         causes=causes,
         candidates=candidates,
-        candidates_from=_served_from(found, answer),
+        candidates_from=_served_from(found[2], answer),
         tracker_unavailable=unread,
     )
     out._parked_page = answer.parked_page()
     return out
 
 
-def _served_from(found: Any, answer: Any) -> str:
+def _served_from(blob: Mapping[str, Any], answer: Any) -> str:
     """Where a page's served candidates were read from, as `candidates_from` names it."""
-    refs = found[2].get("refs") or [] if found is not None else []
+    refs = blob.get("refs") or []
     places = {str(refs[i].get("tracker") or "") for i, _ in answer.served.get("code", [])}
     if not places:
         return "none"

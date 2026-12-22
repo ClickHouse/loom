@@ -403,12 +403,15 @@ async def park_op_hits(
 
 class OpPage(NamedTuple):
     """The hits of a page an op's cut parked (`park_op_hits`) that the caller reads now,
-    in parked order and shaped as a `memory.search` page shapes its rows, how many of its
-    rows it does not serve, and the page as stored (the op's extra keys among it)."""
+    in parked order and shaped as a `memory.search` page shapes its rows, and the page as
+    stored (the op's extra keys among it)."""
 
     hits: list[_MemorySearchHit]
-    withheld: int
     page: dict[str, Any]
+
+
+# What an op's page notes in `degraded` for the parked hits it does not serve.
+CHANGED_SINCE_PAGE = "changed_since_page"
 
 
 async def read_op_page(
@@ -418,8 +421,10 @@ async def read_op_page(
     memory search the op ran, its query and filters) serves a parked page's rows: no
     retrieval runs, and each row passes the checks a `memory.search` page makes now
     (`output.serve_parked_rows`): a row of a namespace the caller no longer reads, outside
-    the caller's read scope, or written again since it was parked is not served. None
-    when the handle is unknown, not yet flushed or expired, or names no page of `op`'s."""
+    the caller's read scope, or written again since it was parked is not served, and
+    `degraded` counts them (`<op>: changed_since_page`). None when the handle is unknown,
+    not yet flushed or expired, or names no page of `op`'s: the op answers no items and
+    says so (`note_page_expired`)."""
     from server.memory.app.search.output import serve_parked_rows
 
     found = await read_page(get_client(), org, namespace, handle, version=PAGE_VERSION, op=op)
@@ -432,7 +437,19 @@ async def read_op_page(
     degradations.restore(payload.get("degraded"))
     rows = list(payload.get("hits") or [])[offset:]
     served, withheld = await serve_parked_rows(search, rows, read_scope=payload.get(READ_SCOPE_KEY))
-    return OpPage([hit for _, hit in served], withheld, payload)
+    if withheld:
+        said = f"{withheld} parked item{'s' if withheld > 1 else ''} not served"
+        degradations.partial(
+            op, CHANGED_SINCE_PAGE, f"{said}: written again since the cut, or no longer readable"
+        )
+    return OpPage([hit for _, hit in served], payload)
+
+
+def note_page_expired(op: str) -> None:
+    """Say in `degraded` that `op`'s page answers no items because the page is unknown,
+    not yet stored or expired (`<op>: page_expired`), so the caller runs the call again
+    without it rather than reading an empty page as the end of the list."""
+    degradations.partial(op, "page_expired", PAGE_EXPIRED_REASON)
 
 
 def page_blob_key(content: str) -> str:

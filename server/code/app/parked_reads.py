@@ -7,9 +7,12 @@ read in that tracker, which the caller must still reach through the code namespa
 binding (`authorized_tracker_namespaces`); one drawn from the repository's own PR ledger
 is read in `loom.code_pr_history` of the code namespace, which the transport authorized
 for the page's call. A candidate is served as the bisect ranked and marked it, with its
-title as read now; one parked in another code namespace, whose tracker the caller no
-longer reaches, or whose PR is not found, fails. No scan, rerank or model call runs. A
-tracker that cannot answer raises (`tracker_records`), which fails the page's code leg.
+title as read now; one whose tracker the caller no longer reaches, or whose PR is not
+found, fails. The later PRs that name a candidate as the cause (`named_cause_by`, with
+their titles) were read in the tracker bound to the code namespace, and are left out of
+a candidate while the caller does not reach that tracker. No scan, rerank or model call
+runs. A tracker that cannot answer raises (`tracker_records`), which fails the page's code
+leg.
 """
 
 from __future__ import annotations
@@ -36,21 +39,23 @@ async def serve_parked_candidates(
     ledger in one statement."""
     from server.tracker.app.binding import authorized_tracker_namespaces
 
-    places = {_place(ref) for _, ref in refs if _in(org, namespace, ref)}
-    trackers = {t for t in places if t}
+    trackers = {t for _, ref in refs for t in (_place(ref), _causes_in(ref)) if t}
     reached = set(await authorized_tracker_namespaces(org, namespace)) if trackers else set()
     wanted: dict[str, list[int]] = {}
     for _, ref in refs:
         place, number = _place(ref), str(ref.get("item") or "")
-        if _in(org, namespace, ref) and number.isdigit() and (not place or place in reached):
+        if number.isdigit() and (not place or place in reached):
             wanted.setdefault(place, []).append(int(number))
     titles = await _titles(org, namespace, wanted)
     served: list[tuple[int, Any]] = []
     for i, ref in refs:
         title = titles.get((_place(ref), str(ref.get("item") or "")))
-        if title is None or not _in(org, namespace, ref):
+        if title is None:
             continue
-        served.append((i, {**(ref.get("reading") or {}), "title": title[:_TITLE_CHARS]}))
+        reading = {**(ref.get("reading") or {}), "title": title[:_TITLE_CHARS]}
+        if _causes_in(ref) and _causes_in(ref) not in reached:
+            reading.pop("named_cause_by", None)
+        served.append((i, reading))
     return served, len(refs) - len(served)
 
 
@@ -90,14 +95,15 @@ async def _none() -> dict[int, dict[str, Any]]:
     return {}
 
 
-def _in(org: str, namespace: str, ref: Mapping[str, Any]) -> bool:
-    """Whether `ref` was parked by a bisect of the code namespace the page's call reads."""
-    return ref.get("org") == org and ref.get("ns") == namespace
-
-
 def _place(ref: Mapping[str, Any]) -> str:
     """The tracker namespace a parked candidate was read from, "" for the PR ledger."""
     return str(ref.get("tracker") or "")
+
+
+def _causes_in(ref: Mapping[str, Any]) -> str:
+    """The tracker a parked candidate's `named_cause_by` was read from; "" for one that
+    names no cause, or of a bisect that read no tracker."""
+    return str(ref.get("causes_in") or "")
 
 
 __all__ = ["serve_parked_candidates"]

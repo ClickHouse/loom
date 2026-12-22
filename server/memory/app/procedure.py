@@ -301,7 +301,7 @@ async def _procedures_page(input: ProcedureMatchInput) -> ProcedureMatchOutput:
     """The procedures of the page `input.page` names, which a reply budget's cut parked:
     each parked hit the caller reads now (`search_pages.read_op_page`) matched again from
     its procedure's row read by key, with the goal similarity the cut parked beside it,
-    and no search. An unknown or expired page answers none."""
+    and no search. An unknown or expired page answers none, and says so in `degraded`."""
     from server.memory.app import search_pages
 
     page = await search_pages.read_op_page(
@@ -312,6 +312,7 @@ async def _procedures_page(input: ProcedureMatchInput) -> ProcedureMatchOutput:
         _procedure_search(input, input.top_k),
     )
     if page is None:
+        search_pages.note_page_expired("procedure.match")
         return ProcedureMatchOutput(matches=[])
     goal_sims = {
         (str(ns), str(key)): float(sim) for ns, key, sim in page.page.get(GOAL_SIMILARITY) or []

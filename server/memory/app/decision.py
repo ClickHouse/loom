@@ -30,7 +30,7 @@ from server.core.errors import (
 from server.core.naming import SENTINEL, named
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import row_in_read_scope
-from server.knowledge.app.readable import readable_namespaces
+from server.knowledge.app.readable import readable_namespaces, readable_subset
 from server.knowledge.app.resting_documents import (
     NONE_RESTING,
     RestingDocuments,
@@ -836,18 +836,26 @@ async def _precedent_rows(
 async def _precedents_page(input: DecisionPrecedentsInput) -> DecisionPrecedentsOutput:
     """The precedents of the page `input.page` names, which a reply budget's cut parked:
     each parked hit the caller reads now (`search_pages.read_op_page`) read again as a
-    precedent of the namespace it names, in parked order, with no search. An unknown or
-    expired page answers none."""
+    precedent of the namespace it names, in parked order, with no search. A hit of a named
+    namespace is read while the caller still reads that namespace, as the first call read
+    it (`readable_subset`), not only one of the memory fan-out. An unknown or expired page
+    answers none, and says so in `degraded`."""
+    from server.auth.fanout import named_scope
     from server.memory.app import search_pages
 
-    page = await search_pages.read_op_page(
-        "decision.precedents",
-        input.org,
-        input.namespace,
-        input.page,
-        _precedent_search(input, input.namespace, input.top_k),
-    )
+    names = None
+    if input.namespaces:
+        names = await readable_subset(input.org, input.namespace, input.namespaces)
+    with named_scope(input.org, names):
+        page = await search_pages.read_op_page(
+            "decision.precedents",
+            input.org,
+            input.namespace,
+            input.page,
+            _precedent_search(input, input.namespace, input.top_k),
+        )
     if page is None:
+        search_pages.note_page_expired("decision.precedents")
         return DecisionPrecedentsOutput(precedents=[])
     by_namespace: dict[str, list[Any]] = {}
     for hit in page.hits:

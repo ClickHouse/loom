@@ -370,7 +370,10 @@ def test_a_continuation_a_next_replaces_is_one_its_parker_reads_past():
         for op in ALL_OPERATIONS
         if op.reply_shape and op.reply_shape.replaced_by_next
     }
-    assert replaced == {"search.query": ("knowledge.cut",), "code.search": ("next_cursor",)}
+    assert replaced == {
+        "search.query": ("knowledge.cut",),
+        "code.search": ("next_cursor", "has_more"),
+    }
     assert set(replaced) <= set(PARKERS)
 
 

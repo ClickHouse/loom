@@ -20,6 +20,7 @@ from server.memory.app import search_pages as sp
 from server.memory.app.search import guidance
 from server.memory.domain.procedural_contract import PROCEDURAL_TYPE
 from server.memory.store.rows import IdentityKey
+from server.observability import degradations
 from server.transport.reply_budget import PARKERS
 from tests.unit._search_pages_fakes import PageStore, callers_namespaces, search_hit
 from tests.unit.ch_fake import RecordingCH
@@ -196,8 +197,74 @@ async def test_a_parked_precedent_rewritten_or_out_of_reach_is_not_served(
     first._hits[2].namespace = "team"  # a namespace the caller does not read now
     call = await _cut("decision.precedents", first, DecisionPrecedentsInput(**_sent()), 1)
     _REWRITTEN.add("decision:b")
+    degradations.begin()
     page = await _precedents(**call.arguments)
     assert [p.memory_key for p in page.precedents] == ["decision:d"]
+    assert _noted("decision.precedents", sp.CHANGED_SINCE_PAGE) == [
+        "decision.precedents: changed_since_page (2 parked items not served: written again"
+        " since the cut, or no longer readable)"
+    ]
+
+
+def _noted(op: str, effect: str) -> list[str]:
+    """The notes of the request's `degraded` that `op` made with `effect`."""
+    return [note for note in degradations.current() if note.startswith(f"{op}: {effect}")]
+
+
+@pytest.mark.asyncio
+async def test_a_precedent_of_a_named_namespace_is_read_while_the_caller_reads_it(
+    monkeypatch: pytest.MonkeyPatch, store: PageStore, decisions: list[Any]
+) -> None:
+    """A page reads the precedents of each namespace the first call named while the caller
+    may still read it, as that call read it, whether or not the namespace is of a kind the
+    memory fan-out sweeps; one the caller no longer reads is left out."""
+    import server.auth.fanout as fanout
+    import server.memory.app.search as msearch
+    from server.auth import authz
+
+    async def by_namespace(inp: Any) -> MemorySearchOutput:
+        keys = {"n": ["decision:a", "decision:b"], "docs": ["decision:c", "decision:d"]}
+        hits = [
+            _hit(key, 0.9 - i / 10 - (0.05 if inp.namespace == "docs" else 0), kind="decision")
+            for i, key in enumerate(keys[inp.namespace])
+        ]
+        for hit in hits:
+            hit.namespace = inp.namespace
+        return MemorySearchOutput(
+            results=hits,
+            candidates_total=2,
+            namespaces_searched=[inp.namespace],
+            embedding_model="m",
+        )
+
+    async def memory_kinds(org: str, *_: Any) -> fanout.Fanout:
+        # The memory fan-out holds no document collection; a named set is the request's.
+        named = fanout._named(org)
+        return fanout.Fanout(org=org, namespaces=named or ("n",), cap=32, named=named is not None)
+
+    monkeypatch.setattr(msearch, "handle_memory_search", by_namespace)
+    monkeypatch.setattr(fanout, "resolve_fanout", memory_kinds)
+    first = await _precedents(namespaces=["docs"])
+    order = [(p.namespace, p.memory_key) for p in first.precedents]
+    assert order == [
+        ("n", "decision:a"),
+        ("docs", "decision:c"),
+        ("n", "decision:b"),
+        ("docs", "decision:d"),
+    ]
+    sent = DecisionPrecedentsInput(**_sent(), namespaces=["docs"])
+    call = await _cut("decision.precedents", first, sent, 1)
+    assert call.arguments["namespaces"] == ["docs"]
+    page = await _precedents(**call.arguments)
+    assert [(p.namespace, p.memory_key) for p in page.precedents] == order[1:]
+
+    async def check(auth: Any, role: Any, *, org: str, namespace: str) -> None:
+        if namespace == "docs":
+            raise PermissionError("no grant on docs")
+
+    monkeypatch.setattr(authz, "check_authorized", check)
+    page = await _precedents(**call.arguments)
+    assert [(p.namespace, p.memory_key) for p in page.precedents] == [("n", "decision:b")]
 
 
 @pytest.mark.asyncio
@@ -220,7 +287,12 @@ async def test_a_page_of_another_op_or_none_at_all_answers_no_precedents(
     )
     searched = len(decisions)
     for handle in (sp.make_handle(key, 0), "page/0123456789abcdef0123@0"):
+        degradations.begin()
         assert (await _precedents(page=handle)).precedents == []
+        # An empty page is not the end of the list: the note says to search again.
+        assert _noted("decision.precedents", "page_expired") == [
+            f"decision.precedents: page_expired ({sp.PAGE_EXPIRED_REASON})"
+        ]
     assert len(decisions) == searched
 
 
@@ -293,7 +365,19 @@ async def test_a_demonstrations_page_serves_the_examples_and_their_block_without
     assert [(d.memory_key, d.label) for d in page.demonstrations] == [("e2", "ham"), ("e4", "ham")]
     assert "about e2" in page.few_shot_block and "about e3" not in page.few_shot_block
     assert page.votes == {} and page.predicted_label == "" and page.labelled == 2
+    assert not page.abstain
     assert len(calls) == 1, "a page runs no search"
+
+
+@pytest.mark.asyncio
+async def test_an_expired_demonstrations_page_abstains_with_page_expired(
+    monkeypatch: pytest.MonkeyPatch, store: PageStore
+) -> None:
+    calls = _searched(monkeypatch, [_example("e1", 0.9, "spam")])
+    page = await _demonstrate(page="page/0123456789abcdef0123@0")
+    assert page.demonstrations == [] and page.few_shot_block == ""
+    assert (page.abstain, page.abstain_reason) == (True, "page_expired")
+    assert calls == [], "a page runs no search"
 
 
 # --------------------------------------------------------------------------- procedure.match
@@ -358,6 +442,18 @@ async def test_a_procedures_page_keeps_the_goal_similarity_and_embeds_no_goal(
     assert [m.memory_key for m in page.matches] == [keys[1]]
     assert page.matches[0].goal_similarity == 0.5
     assert "embedded" not in procedures, "a page embeds no goal"
+
+
+@pytest.mark.asyncio
+async def test_an_expired_procedures_page_says_so(
+    store: PageStore, procedures: dict[str, dict[str, Any]]
+) -> None:
+    degradations.begin()
+    page = await _match(page="page/0123456789abcdef0123@0")
+    assert page.matches == [] and page.matched == 0
+    assert _noted("procedure.match", "page_expired") == [
+        f"procedure.match: page_expired ({sp.PAGE_EXPIRED_REASON})"
+    ]
 
 
 @pytest.mark.asyncio

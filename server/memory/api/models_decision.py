@@ -235,7 +235,8 @@ class DecisionPrecedentsInput(ReplyChars, PerItemInput):
     namespaces: Annotated[NamedNamespaces, Field(max_length=10)] = Field(default_factory=list)
     # A page an earlier answer's `cut.next` names: the precedents a reply budget left out
     # of it, each read again by key under the caller's access now, with no search. Empty
-    # searches. An unknown or expired page answers no precedents.
+    # searches. An unknown or expired page answers no precedents, with `decision.precedents:
+    # page_expired` in `degraded`.
     page: str = Field(default="", max_length=120, json_schema_extra=MCP_HIDDEN)
 
 

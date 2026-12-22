@@ -126,9 +126,13 @@ MIN_MARGIN_CHARS: Final = 64
 # Ends a clipped text. A `next` that replays the call reads on inside the clipped item
 # (`reply_item_offset`); a parked page or an op's own continuation reads on after it.
 CLIP_MARKER: Final = "…[clipped: read the item by its address]"
-# A continuation argument as long as the handles a parker writes, so a reply measured with
-# it seldom overflows once the real continuation is filled in.
-_PLACEHOLDER_ARG: Final = "0" * 64
+# The argument a parker's continuation sets on the call, and a value as long as the longest
+# it writes there, so a reply measured with it seldom overflows once the real continuation
+# is filled in: a page handle, or the cursor into a code search's pool.
+_PLACEHOLDER_ARG: Final = ("page", "0" * 64)
+_PLACEHOLDER_ARGS: Final[Mapping[str, tuple[str, str]]] = {
+    "code.search": ("cursor", "0" * search_cursor.CUT_CURSOR_CHARS),
+}
 # The tries a range cut makes while the continuation a cut names outgrows the one its
 # least reply names, each shorter by what the last went over.
 _RANGE_TRIES: Final = 4
@@ -549,7 +553,8 @@ class _Fit:
             return None
         if self.park is None and self.offset is not None:
             return self.replay_from(REPLY_OFFSET_MAX, REPLY_OFFSET_MAX)
-        return NextCall(op=self.op, arguments={**self.args, "page": _PLACEHOLDER_ARG})
+        name, value = _PLACEHOLDER_ARGS.get(self.op, _PLACEHOLDER_ARG)
+        return NextCall(op=self.op, arguments={**self.args, name: value})
 
 
 async def fit_reply(

@@ -11,6 +11,9 @@ from server.memory.api.models_demonstrate import (
 )
 from server.memory.api.models_search import MemorySearchInput
 
+# Why a page answers no examples: the page is unknown, not yet stored or expired.
+PAGE_EXPIRED = "page_expired"
+
 
 async def handle_memory_demonstrate(input: MemoryDemonstrateInput) -> MemoryDemonstrateOutput:
     """Nearest memories tagged as examples → labels from their tags → a
@@ -117,7 +120,7 @@ async def _demonstrations_page(input: MemoryDemonstrateInput) -> MemoryDemonstra
     each parked hit the caller reads now (`search_pages.read_op_page`) that still carries
     a label, in parked order, with no search, and their few-shot block. The vote is the
     first answer's, so a page names none. An unknown or expired page answers no
-    examples."""
+    examples, abstaining with `page_expired`."""
     from server.memory.app import search_pages
     from server.memory.domain import demonstrations as svc
 
@@ -129,7 +132,9 @@ async def _demonstrations_page(input: MemoryDemonstrateInput) -> MemoryDemonstra
         _example_search(input, input.k),
     )
     if page is None:
-        return MemoryDemonstrateOutput(query=input.query, demonstrations=[])
+        return MemoryDemonstrateOutput(
+            query=input.query, demonstrations=[], abstain=True, abstain_reason=PAGE_EXPIRED
+        )
     demos, used = _labelled(input, page.hits, len(page.hits))
     out = MemoryDemonstrateOutput(
         query=input.query,

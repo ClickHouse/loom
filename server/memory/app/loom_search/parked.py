@@ -16,12 +16,11 @@ document chunk at its parked version (`knowledge.app.parked_reads`), a memory ro
 ref, a tracker record by its number (`tracker.app.parked_reads`) and a catalogue card by
 its key, as the caller is shown it now (`catalog_section.serve_parked`), and a bisect's
 candidate by its PR number where the bisect read it (`code.app.parked_reads`). A ref that
-fails is
-counted `withheld.changed_since_page`; the others are served in parked order. A section
-whose read raises is listed `unavailable`, or `refused` when the caller may not read it,
-and its refs are not counted. Under a reply budget a page reads its refs in two bounded
-windows (`serve_page`), and names the refs after them as the rest of its list. A handle
-that is unknown, expired, of another version or another op, or parked for another
+fails is counted `withheld.changed_since_page`; the others are served in parked order. A
+section whose read raises is listed `unavailable`, or `refused` when the caller may not
+read it, and its refs are not counted. Under a reply budget a page reads its refs in two
+bounded windows (`serve_page`), and names the refs after them as the rest of its list. A
+handle that is unknown, expired, of another version or another op, or parked for another
 principal gets one expired answer, so none tells whether a page exists.
 
 A dumped knowledge hit has lost a mirrored copy's stored address, and a tracker record
@@ -173,15 +172,18 @@ class ParkedRef(TypedDict, total=False):
     glossary_name: str  # knowledge: the definition's name that brought the hit in
     alternates: list[ParkedRef]  # knowledge: the refs of the copies folded into the hit
     why: str  # knowledge: why an alternate folded into its hit
-    item: str  # conversations: the turn's ref; tracker: the record's number; code: the PR's
+    item: str  # conversations: the turn's ref; tracker: the record's number; code: the PR number
     msg: str  # conversations: the turn's msg_id ('' for evidence)
     kind: str  # tracker: issue or pr; code: pr
-    org: str  # tracker: the org the record was read in; code: the bisect's
+    org: str  # tracker: the org the record was read in
     verdict: str  # tracker: the verdict of the duplicate check that served the record
     # tracker: that check's reading of the record (`_READING`); code: the candidate as the
     # bisect served it
     reading: dict[str, Any]
     tracker: str  # code: the tracker namespace the candidate was read from, '' for the ledger
+    # code: the tracker the bisect read the candidate's `named_cause_by` from, the one bound
+    # to the code namespace
+    causes_in: str
     matched_by: list[str]
 
 
@@ -356,7 +358,7 @@ def _ref_of(
     if hit is None:
         return None
     if section == "code":
-        return _candidate_ref(hit, input, result)
+        return _candidate_ref(hit, result)
     if section == "memory":
         return ParkedRef(section="memory", row=search_pages.parked_row(hit))
     if section == "conversations":
@@ -386,24 +388,21 @@ def _ref_of(
     return ref
 
 
-def _candidate_ref(hit: Any, input: BaseModel, result: Any) -> ParkedRef | None:
-    """The ref of a bisect's candidate: its PR number, in the code namespace the bisect
-    addressed and the place it was read from (`_read_in`), with the candidate as served,
-    whose ranking and marks a page cannot compute again. None for one with no number, or
-    of an answer that names no place for it."""
+def _candidate_ref(hit: Any, result: Any) -> ParkedRef | None:
+    """The ref of a bisect's candidate: its PR number and the place it was read from
+    (`_read_in`), with the candidate as served, whose ranking and marks a page cannot
+    compute again, and for one a later PR names as the cause, the tracker that named it.
+    None for one with no number, or of an answer that names no place for it."""
     number = int(_field(hit, "pr_number") or 0)
     read_in: Mapping[int, str] = getattr(result, "_read_in", None) or {}
     if not number or number not in read_in:
         return None
-    return ParkedRef(
-        section="code",
-        org=str(getattr(input, "org", "")),
-        ns=str(getattr(input, "namespace", "")),
-        item=str(number),
-        kind="pr",
-        tracker=read_in[number],
-        reading=dict(hit),
+    ref = ParkedRef(
+        section="code", item=str(number), kind="pr", tracker=read_in[number], reading=dict(hit)
     )
+    if _field(hit, "named_cause_by"):
+        ref["causes_in"] = str(getattr(result, "tracker_namespace", "") or "")
+    return ref
 
 
 def _parked_alternates(hit: Any, book: RefBook | None) -> list[ParkedRef]:

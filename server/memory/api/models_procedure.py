@@ -103,7 +103,8 @@ class ProcedureMatchInput(ReplyChars, PerItemInput):
     goal: str | None = Field(default=None, max_length=2048)
     # A page an earlier answer's `cut.next` names: the procedures a reply budget left out
     # of it, each matched again from its row read by key under the caller's access now,
-    # with no search. Empty searches. An unknown or expired page answers no procedures.
+    # with no search. Empty searches. An unknown or expired page answers no procedures,
+    # with `procedure.match: page_expired` in `degraded`.
     page: str = Field(default="", max_length=120, json_schema_extra=MCP_HIDDEN)
     # Not on the wire: the line of work context.pack or memory.stack serves
     # (`serve_line.current_serve_line`); a procedure kept for one session, branch or person

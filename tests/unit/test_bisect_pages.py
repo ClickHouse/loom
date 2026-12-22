@@ -166,7 +166,7 @@ async def test_a_cut_parks_each_left_out_candidate_by_its_number_and_place(
         ("code", "103", LINKED),
         ("code", "104", ""),
     ]
-    assert all((r["org"], r["ns"], r["kind"]) == (ORG, NS, "pr") for r in blob["refs"])
+    assert all(r["kind"] == "pr" and "causes_in" not in r for r in blob["refs"])
     assert [r["reading"] for r in blob["refs"]] == out.candidates[1:]
 
 
@@ -241,17 +241,46 @@ async def test_a_tracker_that_cannot_answer_leaves_the_page_unknown(
 
 
 @pytest.mark.asyncio
-async def test_a_candidate_parked_in_another_code_namespace_is_not_read(
-    monkeypatch: pytest.MonkeyPatch,
+async def test_a_page_whose_candidates_all_changed_answers_unknown(
+    monkeypatch: pytest.MonkeyPatch, store: PageStore, no_bisect: None
 ) -> None:
+    """A page that serves none of its candidates does not say the window holds none: what
+    it left out is not known to be clear of the bug."""
+    call = await _cut(_answer(), _input(), 1)
+    _reachable(monkeypatch, [])
+    _held(monkeypatch, {})  # the ledger's PR is gone too
+    page = await bisect.handle_code_bisect_candidates(CodeBisectCandidatesInput(**call.arguments))
+    assert (page.verdict, page.candidates) == (bi.UNKNOWN, [])
+    assert page.causes == ["changed_since_page"] and page.candidates_from == "none"
+
+
+def _named(answer: CodeBisectCandidatesOutput) -> CodeBisectCandidatesOutput:
+    """`answer` with its ledger candidate named as the cause by a later PR of the bound
+    tracker, whose title the bisect read there, and by the fix the caller named."""
+    causes = [{"pr_number": 120, "title": "Revert the stale part read"}]
+    answer.candidates[3]["named_cause_by"] = [*causes, {"pr_number": 130, "role": "fix"}]
+    return answer
+
+
+@pytest.mark.asyncio
+async def test_a_candidate_names_its_causes_only_while_their_tracker_is_reached(
+    monkeypatch: pytest.MonkeyPatch, store: PageStore, no_bisect: None
+) -> None:
+    """The later PRs that name a candidate as the cause, with their titles, were read in
+    the tracker bound to the code namespace: a page serves them only to a caller who still
+    reaches it, even for a candidate read from the repository's own ledger."""
+    out = _named(_answer())
+    call = await _cut(out, _input(), 3)
+    blob = json.loads(store.inserts[0][1][0]["content"])
+    assert [r.get("causes_in") for r in blob["refs"]] == [PRIMARY]
+    _held(monkeypatch, {"": {104: "fourth"}})
     _reachable(monkeypatch, [PRIMARY])
-    reads = _held(monkeypatch, {"": {7: "seven"}})
-    ref = {"section": "code", "org": ORG, "kind": "pr", "item": "7", "tracker": "", "reading": {}}
-    served, failed = await code_reads.serve_parked_candidates(
-        ORG, NS, [(0, {**ref, "ns": "other-code"}), (1, {**ref, "ns": NS})]
-    )
-    assert served == [(1, {"title": "seven"})] and failed == 1
-    assert reads == [("", [7])]
+    page = await bisect.handle_code_bisect_candidates(CodeBisectCandidatesInput(**call.arguments))
+    assert page.candidates == [out.candidates[3]]
+    _reachable(monkeypatch, [])
+    page = await bisect.handle_code_bisect_candidates(CodeBisectCandidatesInput(**call.arguments))
+    unnamed = {k: v for k, v in out.candidates[3].items() if k != "named_cause_by"}
+    assert page.candidates == [unnamed] and page.causes == []
 
 
 def test_each_candidate_is_read_where_its_scan_found_it() -> None:

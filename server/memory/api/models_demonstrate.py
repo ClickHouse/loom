@@ -37,7 +37,8 @@ class MemoryDemonstrateInput(ReplyChars, PerItemInput):
     # A page an earlier answer's `cut.next` names: the examples a reply budget left out of
     # it, each read again by key under the caller's access now, with no search. A page
     # serves its examples and their block alone: the vote is the first answer's. Empty
-    # searches. An unknown or expired page answers no examples.
+    # searches. An unknown or expired page answers no examples, abstaining with
+    # `page_expired`.
     page: str = Field(default="", max_length=120, json_schema_extra=MCP_HIDDEN)
 
 
@@ -60,10 +61,12 @@ class MemoryDemonstrateOutput(BaseModel):
     predicted_label: Annotated[str, CONTENT] = ""
     # The top vote minus the runner-up (votes sum to 1); 1.0 when only one label voted.
     margin: float = 0.0
-    # True when no labelled example was found or `margin` is below `min_margin`; the
-    # prediction is still returned.
+    # True when no labelled example was found, `margin` is below `min_margin` (the
+    # prediction is still returned), or a `page` is no longer available.
     abstain: bool = False
-    # `no_examples`, `no_labelled_examples` or `low_margin`; "" when not abstaining.
+    # `no_examples`, `no_labelled_examples` or `low_margin`; on a page, `page_expired`
+    # when the page is unknown, not yet stored or expired: call again without `page`. ""
+    # when not abstaining.
     abstain_reason: str = ""
     # The examples as `Input:` / `Label:` pairs for a prompt, nearest first, within
     # `max_block_chars`; absent from a reply a reply budget cut, since it would show the

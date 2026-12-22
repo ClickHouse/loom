@@ -532,6 +532,22 @@ async def _replay_memo_hit(
     return out
 
 
+# What a search said of its confidence, which its pool keeps for the pages served from it.
+_POOL_CALIBRATION = (
+    "retrieval_risk",
+    "retrieval_confidence",
+    "route_agreement",
+    "calibration_explanation",
+    "top_similarity",
+    "score_explanation",
+)
+
+
+def _pool_calibration(answer: Any) -> dict[str, Any]:
+    """The calibration of `answer` (a search's result or a served answer) its pool keeps."""
+    return {name: getattr(answer, name) for name in _POOL_CALIBRATION}
+
+
 def _memo_pool(
     input: CodeSearchInput,
     out: CodeSearchOutput,
@@ -576,14 +592,7 @@ def _memo_pool(
         params=ph,
         served=len(out.results),
         pool=list(out.results),
-        calibration={
-            "retrieval_risk": out.retrieval_risk,
-            "retrieval_confidence": out.retrieval_confidence,
-            "route_agreement": out.route_agreement,
-            "calibration_explanation": out.calibration_explanation,
-            "top_similarity": out.top_similarity,
-            "score_explanation": out.score_explanation,
-        },
+        calibration=_pool_calibration(out),
         degraded=[],
         shipment=across.applied,
     )
@@ -670,14 +679,7 @@ def _issue_search_cursor(
         params=ph,
         served=served,
         pool=pool,
-        calibration={
-            "retrieval_risk": res.retrieval_risk,
-            "retrieval_confidence": res.retrieval_confidence,
-            "route_agreement": res.route_agreement,
-            "calibration_explanation": res.calibration_explanation,
-            "top_similarity": res.top_similarity,
-            "score_explanation": res.score_explanation,
-        },
+        calibration=_pool_calibration(res),
         degraded=list(degraded),
         shipment=shipment,
     )

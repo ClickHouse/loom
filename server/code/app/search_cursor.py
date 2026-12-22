@@ -43,7 +43,7 @@ import hmac
 import json
 import logging
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
@@ -62,6 +62,8 @@ if TYPE_CHECKING:
 logger = logging.getLogger("loom.code_search_cursor")
 
 CURSOR_VERSION = 1
+# The most units a pool keeps, whatever `code_search_cursor_pool` says.
+_POOL_CAP_MAX = 200
 # Keep this request hash stable across replicas. Search filters are signed in
 # the pool id. Page size, body fill, annotations and the seen-set can vary by page.
 _RANKING_FIELDS = (
@@ -143,8 +145,31 @@ def encode(
         "c": (indexed_commit or "")[:12],
     }
     fields["s"] = _sign(fields)
+    return _packed(fields)
+
+
+def _packed(fields: Mapping[str, Any]) -> str:
     raw = json.dumps(fields, sort_keys=True, separators=(",", ":")).encode()
     return base64.urlsafe_b64encode(raw).decode().rstrip("=")
+
+
+# The length of the longest cursor a reply budget's cut names: a pool id of a run id and
+# a scope digest (`<32 hex>.<64 hex>`), the widest offset a pool holds and a time of ten
+# digits. A reply is measured with a cursor this long before the cut issues its own.
+CUT_CURSOR_CHARS = len(
+    _packed(
+        {
+            "v": CURSOR_VERSION,
+            "k": "s",
+            "r": "0" * 97,
+            "t": 10**10 - 1,
+            "o": _POOL_CAP_MAX,
+            "p": "0" * 16,
+            "c": "0" * 12,
+            "s": "0" * 16,
+        }
+    )
+)
 
 
 def decode(cursor: str, *, kind: str, params: str) -> dict[str, Any]:
@@ -192,7 +217,7 @@ def enabled() -> bool:
 def pool_cap() -> int:
     from server.settings import settings
 
-    return max(1, min(200, int(settings.code_search_cursor_pool)))
+    return max(1, min(_POOL_CAP_MAX, int(settings.code_search_cursor_pool)))
 
 
 # --------------------------------------------------------------------------

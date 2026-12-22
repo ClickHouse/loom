@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+import uuid
 from types import SimpleNamespace
 from typing import Any
 
@@ -730,6 +731,62 @@ def test_a_cut_of_a_page_continues_at_the_pool_positions_it_served(
     fields = paging.decode(call.arguments["cursor"], kind="s", params=_ph(inp))
     assert fields["o"] == 4 and fields["r"] == _fixture_pool_id(inp, "run1")
     assert call.arguments["exclude_unit_ids"] == ["c3"]
+
+
+def test_a_cut_of_a_fallback_page_continues_in_the_pool_searched_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A page whose pool was gone searched again and served the slice past its offset: the
+    slice stands at those positions of the pool searched again, so its cut continues at
+    the position of the first unit it left out there."""
+    from server.code.api.models_search import CodeSearchOutput
+
+    monkeypatch.setattr(paging, "put_pool", lambda *args, **kw: None)
+    inp = _inp(top_k=3)
+    cursor = _fixture_search_cursor(inp, offset=2, run_id="gone")
+    units = [CodeUnit(unit_id=f"c{i}", path=f"p{i}", score=1.0, body="b") for i in range(6)]
+
+    async def _fresh(fresh_inp: CodeSearchInput) -> CodeSearchOutput:
+        out = CodeSearchOutput(results=list(units[: fresh_inp.top_k]), route="hybrid")
+        out._pool = paging.ServedPool(
+            org="o",
+            ns="n",
+            pool_id=_fixture_pool_id(inp, "again"),
+            params=_ph(inp),
+            indexed_commit="",
+            at=list(range(fresh_inp.top_k)),
+        )
+        return out
+
+    monkeypatch.setattr(h, "handle_code_search", _fresh)
+    paged = inp.model_copy(update={"cursor": cursor})
+    page = asyncio.run(h._page_by_research(paged, offset=2, reason="pool_not_found"))
+    assert [u.unit_id for u in page.results] == ["c2", "c3", "c4"]
+    assert page._pool.at == [2, 3, 4]
+    call = _cut(page, paged, 1)
+    fields = paging.decode(call.arguments["cursor"], kind="s", params=_ph(inp))
+    assert fields["o"] == 3 and fields["r"] == _fixture_pool_id(inp, "again")
+
+
+def test_a_cut_is_measured_with_a_cursor_as_long_as_any_it_names(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A reply is measured before its cut issues the cursor it names: with one as long as
+    the longest a pool's id, offset and time make, so the reply holds the real one."""
+    from server.transport.reply_budget import _PLACEHOLDER_ARGS
+
+    monkeypatch.setattr(paging, "put_pool", lambda *args, **kw: None)
+    inp = _inp(top_k=3)
+    pool = paging.ServedPool(
+        org="o",
+        ns="n",
+        pool_id=_fixture_pool_id(inp, uuid.uuid4().hex),
+        params=_ph(inp),
+        indexed_commit="f" * 40,
+        at=[paging._POOL_CAP_MAX],  # the widest offset a pool holds
+    )
+    assert _PLACEHOLDER_ARGS["code.search"] == ("cursor", "0" * paging.CUT_CURSOR_CHARS)
+    assert len(pool.cursor_at(0)) <= paging.CUT_CURSOR_CHARS
 
 
 def test_a_cut_names_no_next_for_an_answer_served_from_no_pool(

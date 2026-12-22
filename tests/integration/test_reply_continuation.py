@@ -965,6 +965,12 @@ def test_a_cut_conversation_search_continues_from_its_parked_turns(
 # ---------------------------------------------------- the reads that may ask a model and park
 
 
+def _noted_expired(op: str) -> Callable[[dict[str, Any]], bool]:
+    """Whether a page of `op` says in `degraded` that it is not readable (yet)."""
+    note = f"{op}: page_expired"
+    return lambda out: any(str(n).startswith(note) for n in out.get("degraded") or [])
+
+
 def test_a_cut_decision_precedents_continues_from_its_parked_decisions(
     tenant: Tenant, ch_client: Any
 ) -> None:
@@ -985,11 +991,7 @@ def test_a_cut_decision_precedents_continues_from_its_parked_decisions(
     full = _settled(tenant, "decision.precedents", body, keys, 12)
     _, budget = _budget(tenant, "decision.precedents", body, full)
     pages = _walk(
-        tenant,
-        "decision.precedents",
-        body,
-        budget,
-        expired=lambda out: not out.get("precedents"),
+        tenant, "decision.precedents", body, budget, expired=_noted_expired("decision.precedents")
     )
     assert len(pages) >= 3
     for page in pages[:-1]:
@@ -1023,7 +1025,7 @@ def test_a_cut_demonstration_continues_from_its_parked_examples(
         "memory.demonstrate",
         body,
         budget,
-        expired=lambda out: not out.get("demonstrations"),
+        expired=lambda out: out.get("abstain_reason") == "page_expired",
     )
     assert len(pages) >= 3
     for page in pages[:-1]:
@@ -1055,7 +1057,7 @@ def test_a_cut_procedure_match_continues_from_its_parked_procedures(
     full = _settled(tenant, "procedure.match", body, keys, 12)
     _, budget = _budget(tenant, "procedure.match", body, full)
     pages = _walk(
-        tenant, "procedure.match", body, budget, expired=lambda out: not out.get("matches")
+        tenant, "procedure.match", body, budget, expired=_noted_expired("procedure.match")
     )
     assert len(pages) >= 3
     for page in pages[:-1]:
@@ -1174,7 +1176,7 @@ def test_a_cut_code_search_continues_in_its_ranked_pool(tenant: Tenant) -> None:
     for page in pages[:-1]:
         assert page["cut"]["next"]["arguments"]["cursor"], page["cut"]["next"]
         # The cut's continuation stands for the answer's own cursor.
-        assert not page.get("next_cursor"), page["next_cursor"]
+        assert not page.get("next_cursor") and not page.get("has_more"), page.get("next_cursor")
     for page in pages[1:]:
         assert page["route"].endswith("+page"), page["route"]
         assert page["retrieval_work"]["embedding_calls"] == 0, page["retrieval_work"]

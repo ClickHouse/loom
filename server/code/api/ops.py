@@ -237,12 +237,12 @@ OPERATIONS: list[Operation] = [
         # A call may expand its query and pick among its hits with a model, so a cut never
         # replays it: it continues with a cursor at the pool position of the first unit it
         # leaves out (`search_cursor.code_search_parker`), which reads past the answer's
-        # own `next_cursor` too.
+        # own `next_cursor` too, and `has_more`, which mirrors it.
         reply_shape=ReplyShape(
             kind="items",
             paths=("results",),
             narrow=("top_k", "token_budget", "bodies"),
-            replaced_by_next=("next_cursor",),
+            replaced_by_next=("next_cursor", "has_more"),
         ),
     ),
     Operation(
