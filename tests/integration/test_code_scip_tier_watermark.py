@@ -281,7 +281,8 @@ async def test_a_retry_that_ends_a_mark_with_no_delta_and_whose_move_fails_leave
     Go change, so the next pass builds nothing and moves to `4`, where the file's rows are
     still `1`'s. The pass named its end of the mark under the tier's `applying_key`, so the
     file reads stale until a pass recovers it, and that pass's claim marks it stale again
-    before its move."""
+    before its move. So may `b/y.go`, whose rows `2`'s build wrote within the servers'
+    clock margin before the key (`named_since`)."""
     from server.code.app.index.entry_lock import tier_rows
 
     org, ns = unique_org("scip-go-unmoved-end"), "code-go-unmoved-end"
@@ -303,13 +304,13 @@ async def test_a_retry_that_ends_a_mark_with_no_delta_and_whose_move_fails_leave
     assert await repo.get_state(org, ns, key) == C2
     assert await repo.get_state(org, ns, f"{key}_retry") == ""
     assert await repo.get_state(org, ns, f"{key}_applying") == f"pass:{C3}"
-    assert await repo.scip_stale_paths(org, ns, [GO_A, GO_B]) == {GO_A}
+    assert GO_A in await repo.scip_stale_paths(org, ns, [GO_A, GO_B])
     _fast_tier_writes(ch_client, org, ns, [GO_A], _ago(20))  # `4` writes `2`'s bytes again
     assert await native_pass(c4)
     assert await repo.get_state(org, ns, key) == c4
     assert await repo.get_state(org, ns, f"{key}_applying") == ""
-    assert await repo.scip_stale_marks(org, ns, "go", value=C3) == {GO_A}
-    assert await repo.scip_stale_paths(org, ns, [GO_A, GO_B]) == {GO_A}
+    assert GO_A in await repo.scip_stale_marks(org, ns, "go", value=C3)
+    assert GO_A in await repo.scip_stale_paths(org, ns, [GO_A, GO_B])
 
 
 @pytest.mark.asyncio
