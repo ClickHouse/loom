@@ -37,7 +37,7 @@ from server.memory.domain.webhook_events import memory_change
 from server.memory.store import pg_conflict_allowlist, pg_memory
 from server.memory.store.lifecycle import superseded_behind
 from server.memory.store.rows import CAPTURE_ORIGIN_SQL, version_over
-from server.memory.store.sql import NEWEST_LABEL
+from server.memory.store.sql import with_label
 
 if TYPE_CHECKING:
     from server.memory.store.rows import MemoryRow
@@ -144,14 +144,18 @@ async def ids_in_scope(
         return set()
     params: dict[str, Any] = {"org": org, "ids": sorted(set(memory_ids))}
     label = await label_scope.scope(org, [namespace])
-    sql = f"""
-        SELECT toString(memory_id) AS mid, {NEWEST_LABEL}
+    sql = with_label(
+        f"""
+        SELECT toString(memory_id) AS mid/*newest_label*/
         FROM loom.memory
-        PREWHERE org = {{org:String}} AND {label_scope.key_sql(label, params)}
+        PREWHERE org = {{org:String}} AND /*key*/
         WHERE memory_id IN {{ids:Array(UUID)}}{scope_and(scope, params)}
         GROUP BY namespace, memory_id
-        HAVING {label_scope.namespaces_sql(label, params)}
-        """
+        HAVING /*label*/
+        """,
+        label,
+        params,
+    )
     return {str(r["mid"]) for r in await query_all_sliced(ch, sql, params, "ids")}
 
 

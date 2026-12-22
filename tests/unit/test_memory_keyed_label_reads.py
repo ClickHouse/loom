@@ -5,7 +5,8 @@ the reader does not hold it), a read of one key or one id tests `reach_removed` 
 versions are resolved (a FINAL WHERE, an `argMax` HAVING), and names the namespaces
 alone where it runs before them (a PREWHERE, a locate without FINAL, a fetch of located
 versions). A read that loads heads and filters them in Python applies `admits`; a
-Postgres head read binds the condition beside its other terms.
+Postgres head read binds the condition beside its other terms. A write that refuses or
+scrubs by a key's head reads it whatever its caller may read.
 """
 
 from __future__ import annotations
@@ -177,16 +178,18 @@ async def test_both_authorities_resolve_an_id_in_the_same_namespaces(
     ch = RecordingCH(strict=False)
     await memory_reads.live_heads(ORG, [MID], [NS], strong=False, ch=ch)
     (statement,) = ch.calls
-    asked: list[Any] = []
+    assert statement.params[label_scope.names_param()] == [NS, shadow]
+    calls: list[tuple[str, tuple[Any, ...]]] = []
 
-    async def pg_heads(org: str, ids: list[str], namespaces: list[str] | None) -> list[Any]:
-        asked.append(namespaces)
+    async def fetch(sql: str, *args: Any) -> list[Any]:
+        calls.append((sql, args))
         return []
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
-    monkeypatch.setattr(pg_memory, "live_heads", pg_heads)
+    monkeypatch.setattr(pg, "fetch", fetch)
     await memory_reads.live_heads(ORG, [MID], [NS], strong=False)
-    assert asked == [statement.params["lk_n"]] == [[NS, shadow]]
+    ((_sql, args),) = calls
+    assert [NS] in args and shadow in args and [5] in args
 
 
 async def test_a_pooled_row_is_scoped_by_its_target(
@@ -194,11 +197,54 @@ async def test_a_pooled_row_is_scoped_by_its_target(
 ) -> None:
     """Fails when a dedupe read of the rows a search pooled scopes a shadow's row by the
     shadow's name, where a read by id scopes it by its target."""
-    row = RowKey(naming.shadow_of(NS), "bot", "-", "-", "k")
+    shadow = naming.shadow_of(NS)
+    row = RowKey(shadow, "bot", "-", "-", "k")
     ch = RecordingCH(strict=False)
     await dedup.status_by_rows(ORG, [row], scope=WHOLE_NAMESPACE, ch=ch)
     await dedup.superseded_successors(ORG, [row], scope=WHOLE_NAMESPACE, ch=ch)
+    await dedup.canonical_rows_by_ids(ORG, [shadow], [MID], scope=WHOLE_NAMESPACE, ch=ch)
+    await dedup.live_ids_in_scope(ORG, [shadow], [MID], scope=WHOLE_NAMESPACE, ch=ch)
+    assert hiding == [(ORG, (NS,))] * 4
+
+
+async def test_a_postgres_read_of_pooled_ids_is_scoped_by_their_target(
+    hiding: list[tuple[str, tuple[str, ...]]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def fetch(sql: str, *args: Any) -> list[Any]:
+        return []
+
+    monkeypatch.setattr(pg, "fetch", fetch)
+    shadow = naming.shadow_of(NS)
+    await pg_memory.keys_by_ids(ORG, [shadow], [MID], scope=WHOLE_NAMESPACE)
+    await pg_memory.active_heads_by_ids(ORG, [shadow], [MID], scope=WHOLE_NAMESPACE)
     assert hiding == [(ORG, (NS,))] * 2
+
+
+async def test_the_postgres_search_reads_of_the_heads_bind_the_condition(
+    hiding: list[tuple[str, tuple[str, ...]]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a Postgres read that decides what a search serves (a document's head, a
+    chunk's heads and parent, a pooled row's status, the usage rows) reads a head the
+    request's scope leaves out; a redaction's read of the chunk heads keeps every head."""
+    calls: list[tuple[str, tuple[Any, ...]]] = []
+
+    async def fetch(sql: str, *args: Any) -> list[Any]:
+        calls.append((sql, args))
+        return []
+
+    monkeypatch.setattr(pg, "fetch", fetch)
+    await pg_memory.duplicate_status(ORG, [RowKey(NS, "bot", "-", "-", "k")], scope=WHOLE_NAMESPACE)
+    await pg_memory.live_versions(ORG, [(NS, "bot", "-", "-", "k", "", 1, "")])
+    await pg_memory.chunk_heads(ORG, [(NS, "bot", "-", "k")])
+    await pg_memory.parent_heads(ORG, NS, [("bot", "-", "-", "k")], ["k"])
+    await pg_memory.usage_rows(ORG, [NS], ["k"])
+    assert len(calls) == 5
+    for sql, args in calls:
+        assert "?|" in sql and [ENTRY] in args and [NS] in args, sql
+    calls.clear()
+    await pg_memory.chunk_heads(ORG, [(NS, "bot", "-", "k")], servable=False)
+    ((sql, args),) = calls
+    assert "?|" not in sql and [ENTRY] not in args
 
 
 async def test_a_history_reads_each_version_under_the_condition(
@@ -244,6 +290,27 @@ def test_every_peer_statement_carries_the_condition_where_versions_are_resolved(
     assert pinned.count("NOT hasAny(m.reach_removed, {ls_u0:Array(String)})") == 2
     assert TESTS in pinned  # the pinned rows' vectors
     assert params["ls_u0"] == [ENTRY] and params["lk_n"] == [NS]
+
+
+async def test_a_shared_copy_check_prunes_by_names_and_tests_the_vectors(
+    hiding: list[tuple[str, tuple[str, ...]]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a promotion's check against the shared copies drops the namespace prune
+    on `loom.shared`, which holds no label column, or reads a vector row the scope hides."""
+    ch = RecordingCH(strict=False)
+
+    async def threshold(*_a: Any, **_k: Any) -> float:
+        return 0.9
+
+    monkeypatch.setattr(conflicts, "get_client", lambda: ch)
+    monkeypatch.setattr(conflicts, "_resolve_threshold", threshold)
+    await conflicts.check_against_shared(
+        org=ORG, namespace=NS, target_key="k", memory_type="semantic", embedding=[0.1, 0.2]
+    )
+    (statement,) = ch.calls
+    assert "s.namespace IN {lk_n:Array(String)}" in statement.sql
+    assert "NOT hasAny(e.reach_removed, {ls_u0:Array(String)})" in statement.sql
+    assert statement.params["lk_n"] == [NS] and hiding == [(ORG, (NS,))]
 
 
 async def test_the_peer_heads_leave_out_what_the_scope_hides(
@@ -299,6 +366,69 @@ async def test_a_postgres_key_read_binds_the_condition_beside_its_terms(
     for sql, args in calls:
         assert "?|" in sql and "namespace = $" not in sql.replace("namespace = ANY", "")
         assert [ENTRY] in args and [NS] in args
+
+
+async def test_a_write_reads_the_head_whatever_its_caller_may_read(
+    hiding: list[tuple[str, tuple[str, ...]]],
+) -> None:
+    """Fails when the head read of a write that refuses or scrubs by it consults the
+    caller's label scope: a hidden head would read as absent to it."""
+    ch = RecordingCH(strict=False)
+    await memory_reads.get_by_key_for_write(_identity(), "k", ch=ch)
+    (statement,) = ch.calls
+    assert "hasAny(reach_removed" not in statement.sql
+    assert "(namespace = {ls_t0:String})" in statement.sql
+    assert hiding == []
+
+
+@pytest.mark.parametrize("version, refusal", [(7, None), (6, "LOCKED")])
+async def test_a_redaction_is_refused_by_a_head_its_caller_cannot_read(
+    hiding: list[tuple[str, tuple[str, ...]]],
+    monkeypatch: pytest.MonkeyPatch,
+    version: int,
+    refusal: str | None,
+) -> None:
+    """Fails when `memory.redact` reads the key's head through the caller's label scope: a
+    head the scope leaves out would read as absent, so its live version would be scrubbed
+    and its lock would not refuse the scrub of an older one."""
+    from server.memory.app import curation
+    from server.memory.store.history import HistoryTarget
+
+    head = projection_row(
+        org=ORG, namespace=NS, agent="bot", memory_key="k", memory_id=MID, version=7
+    )
+    head |= {"reach_removed": [ENTRY], "lock_mode": "no_delete"}
+    ch = RecordingCH().on("FROM loom.memory FINAL", [head])
+    monkeypatch.setattr(memory_reads, "_default_client", lambda: ch)
+    target = HistoryTarget.from_row({**head, "version": version})
+    if refusal is None:
+        out = await curation.redact_version(
+            ORG, target, version, memory_id=MID, reason="r", redacted_by="t"
+        )
+        assert out.refused_head is True and out.redacted is False
+    else:
+        with pytest.raises(Exception, match=refusal):
+            await curation.redact_version(
+                ORG, target, version, memory_id=MID, reason="r", redacted_by="t"
+            )
+    assert hiding == []
+
+
+async def test_a_plain_scope_selects_no_label_column() -> None:
+    """Fails when a read that resolves versions with argMax selects the label columns for a
+    scope that tests none of them, or leaves them out for one that does."""
+    for label, selected in ((LabelScope(targets=(NS,)), False), (HIDING, True)):
+        for sql in (
+            memory_reads._STATUSES_SQL,
+            memory_reads._LIVE_VERSIONS_SQL,
+        ):
+            rendered = with_label(sql, label, {})
+            assert ("argMax(reach_removed" in rendered) is selected
+            assert "/*newest_label*/" not in rendered and "/*key*/" not in rendered
+        rendered = memory_reads._live_heads_sql(label, {})
+        assert ("argMax(reach_removed" in rendered) is selected
+    # Every namespace's heads, each judged by its own namespace's scope, carry them.
+    assert "argMax(reach_removed, version)" in memory_reads._live_heads_sql(None, {})
 
 
 async def test_with_nothing_left_out_a_key_read_is_the_plain_filter() -> None:

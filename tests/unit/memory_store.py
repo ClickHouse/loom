@@ -203,6 +203,13 @@ class MemoryStore:
             return None
         return self._hydrate(max(rows, key=_wildcard_order))
 
+    async def get_by_key_for_write(
+        self, identity: mr.Identity, memory_key: str, *, include_tombstoned: bool = False, **_: Any
+    ) -> mr.MemoryRow | None:
+        return await self.get_by_key(
+            identity, memory_key, scope=WHOLE_NAMESPACE, include_tombstoned=include_tombstoned
+        )
+
     async def get_many_by_keys(
         self,
         identity: mr.Identity,
@@ -389,6 +396,7 @@ def wire_memory_store(monkeypatch: pytest.MonkeyPatch, store: MemoryStore) -> Re
     ):
         monkeypatch.setattr(target, lambda: FixedEmbedder(), raising=False)
     monkeypatch.setattr(mr, "get_by_key", store.get_by_key)
+    monkeypatch.setattr(mr, "get_by_key_for_write", store.get_by_key_for_write)
     monkeypatch.setattr(mr, "get_many_by_keys", store.get_many_by_keys)
     monkeypatch.setattr(mr, "get_by_id", store.get_by_id)
     monkeypatch.setattr(mr, "namespaces_of_id", store.namespaces_of_id)

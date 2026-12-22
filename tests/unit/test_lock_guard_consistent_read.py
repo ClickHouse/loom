@@ -160,7 +160,9 @@ def test_every_write_feeding_head_read_is_strong() -> None:
 
     def calls(fn: Any) -> list[str]:
         src = inspect.getsource(fn)
-        return re.findall(r"get_by_(?:key|id)\((?:[^()]|\([^()]*\))*\)", src, flags=re.S)
+        return re.findall(
+            r"get_by_(?:key|id)(?:_for_write)?\((?:[^()]|\([^()]*\))*\)", src, flags=re.S
+        )
 
     guarded = [
         _mw._set_fetch_existing,

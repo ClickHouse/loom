@@ -1,13 +1,13 @@
 """Every read of a labelled table takes its namespace condition from `label_scope`.
 
 A function of `server/` whose statement reads a table of `LABELLED_TABLES` or
-`DEPENDENT_TABLES` calls a `label_scope` condition (or a labelled org scope, or a
-condition builder that does), or is listed in `LABEL_SCOPE_EXEMPT` with its reason. A
-function that calls a statement builder (listed under `_BUILDER`) reads the builder's
-tables, so it takes the condition or is listed too. A converted function keeps no
-namespace term of its own beside the condition: AND-ing the two would leave out the rows
-the condition admits under another name. An exempt entry that no longer names an
-unguarded read fails, so the list only shrinks.
+`DEPENDENT_TABLES` (or `loom.memory_current`, the Postgres heads of `loom.memory`) calls a
+`label_scope` condition (or a labelled org scope, or a condition builder that does), or is
+listed in `LABEL_SCOPE_EXEMPT` with its reason. A function that calls a statement builder
+(listed under `_BUILDER`) reads the builder's tables, so it takes the condition or is
+listed too. A converted function keeps no namespace term of its own beside the condition:
+AND-ing the two would leave out the rows the condition admits under another name. An
+exempt entry that no longer names an unguarded read fails, so the list only shrinks.
 """
 
 from __future__ import annotations
@@ -128,6 +128,23 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.dedup:find_orphan_duplicates",
             "server.memory.store.history:rollback_change_rows",
             "server.memory.store.learnings:rule_promoted",
+            "server.memory.store.pg_delete_checks:carry",
+            "server.memory.store.pg_memory:_judge",
+            "server.memory.store.pg_memory:_refuse_moved_sources",
+            "server.memory.store.pg_memory:delete_pg_memory_keys",
+            "server.memory.store.pg_memory:head_versions",
+            "server.memory.store.pg_memory:heads_on_connection",
+            "server.memory.store.pg_memory:identities_at_keys",
+            "server.memory.store.pg_memory:key_heads_across_sessions",
+            "server.memory.store.pg_memory:live_heads_of",
+            "server.memory.store.pg_memory:live_sibling_heads",
+            "server.memory.store.pg_memory:pair_still_held",
+            "server.memory.store.pg_memory:redact",
+            "server.memory.store.pg_memory:settled_head_versions",
+            "server.memory.store.pg_memory:update_key_candidates",
+            "server.memory.store.pg_records:_delete_orphan_heads_sql",
+            "server.memory.store.pg_shared:copy",
+            "server.memory.store.pg_shared:summary_entries",
             "server.memory.store.reads:clickhouse_head_versions",
             "server.memory.store.reads:experiment_keys_of_user",
             "server.memory.store.reads:fact_ids_by_keys",
@@ -143,6 +160,8 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.store.documents:_read",
             "server.knowledge.store.documents:_revision_rows",
             "server.knowledge.store.documents:live_versions",
+            "server.memory.store.pg_memory:heads_by_ids",
+            "server.memory.store.pg_memory:live_key_heads",
             "server.memory.store.reads:_clickhouse_heads_by_ids",
         ),
         _KEYED,
@@ -151,7 +170,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         (
             "server.memory.store.inspect:view_newest",
             "server.memory.store.proposals:fetch_previews",
-            "server.memory.store.reads:whole_rows",
+            "server.memory.store.reads:get_many_by_keys",
         ),
         _LOCATED,
     ),
@@ -225,6 +244,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.lexical_pool:rows_at",
             "server.memory.store.lookups:_fact_identifier_one_trip_sql",
             "server.memory.store.reads:_content_where",
+            "server.memory.store.reads:_live_heads_sql",
             "server.memory.store.reads:_locate_then_preview",
             "server.memory.store.review_queue:queue_keys_sql",
         ),
@@ -254,6 +274,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
     ),
     **dict.fromkeys(
         (
+            "server.core.usage_counts:recount",
             "server.knowledge.app.restore_reconcile:hold_documents_behind",
             "server.knowledge.store.blobs:_held_by_clickhouse",
             "server.knowledge.store.blobs:unreferenced",
@@ -281,6 +302,16 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.decision_sources:candidates",
             "server.memory.store.decision_sources:document_fingerprints",
             "server.memory.store.decision_sources:orphans",
+            "server.memory.store.pg_memory:_dropped_through",
+            "server.memory.store.pg_memory:_gap_journal",
+            "server.memory.store.pg_memory:_parked_exists",
+            "server.memory.store.pg_memory:fold_usage",
+            "server.memory.store.pg_memory:head_seqs",
+            "server.memory.store.pg_memory:heads_owing",
+            "server.memory.store.pg_memory:key_rows_left",
+            "server.memory.store.pg_memory:keys_owed_document",
+            "server.memory.store.pg_memory:sweep_erasure_evidence",
+            "server.memory.store.restore_backlog:republish",
             "server.memory.store.term_freq:rebuild",
         ),
         _UPKEEP,
@@ -373,6 +404,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
     ),
     **dict.fromkeys(
         (
+            "server.core.pg_profile:_require_authority",
             "server.core.schema.prechecks:no_ordinary_access_lists",
             "server.knowledge.domain.chunk_terms:view_select_sql",
             "server.observability.integrity_census:graph_sql",
@@ -380,7 +412,10 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         _SCHEMA,
     ),
     **dict.fromkeys(
-        ("server.knowledge.store.documents:live_addresses",),
+        (
+            "server.knowledge.store.documents:live_addresses",
+            "server.memory.store.pg_memory:held_in",
+        ),
         _OPERATOR,
     ),
     **dict.fromkeys(
@@ -588,6 +623,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.app.trajectory_notes:supersede_session_procedures",
             "server.memory.app.working_memory:_render_rows",
             "server.memory.app.working_memory:_top_row",
+            "server.memory.store.capacity:_pg_live_heads",
             "server.memory.store.capacity:live_heads",
             "server.memory.store.capacity:vector_rows",
             "server.memory.store.code_links:_drop_unlinkable",
@@ -667,7 +703,24 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.lifecycle:reject_by_identity",
             "server.memory.store.past_time:bounds_and_heads",
             "server.memory.store.past_time:heads_behind",
+            "server.memory.store.pg_memory:consolidated_heads",
+            "server.memory.store.pg_memory:guidance_heads",
+            "server.memory.store.pg_memory:head_sensitivities",
+            "server.memory.store.pg_memory:head_versions_at_keys",
+            "server.memory.store.pg_memory:heads_at_values",
+            "server.memory.store.pg_memory:heads_by_keys",
+            "server.memory.store.pg_memory:heads_holding_ids",
+            "server.memory.store.pg_memory:heads_holding_ids_in",
+            "server.memory.store.pg_memory:high_entities_by_ids",
+            "server.memory.store.pg_memory:link_page",
+            "server.memory.store.pg_memory:linkable_ids",
+            "server.memory.store.pg_memory:live_heads_in",
+            "server.memory.store.pg_memory:live_keys",
+            "server.memory.store.pg_memory:newest_live_ids",
+            "server.memory.store.pg_memory:parked_heads",
             "server.memory.store.pg_publish:held_document_keys",
+            "server.memory.store.pg_records:kind_heads",
+            "server.memory.store.pg_records:live_writer_head",
             "server.memory.store.pg_shared:live_vectors",
             "server.memory.store.pg_shared:newest_vectors",
             "server.memory.store.pg_working_memory:_newest",

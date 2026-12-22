@@ -97,7 +97,7 @@ _PEER_ROWS_SQL = (
     + """ AS scope_tags
         FROM loom.memory FINAL
         PREWHERE org = {org:String}
-          AND /*names*/
+          AND /*key*/
           AND (agent, user_id, session_id, memory_key)
               IN {ids:Array(Tuple(String, String, String, String))}
         WHERE /*label*/

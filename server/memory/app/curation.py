@@ -36,7 +36,6 @@ from server.core.past_time import bound_time, record_bound_ns
 from server.identity.app.policy_gate import gate_row
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import (
-    WHOLE_NAMESPACE,
     ReadFilters,
     scope_and,
     scope_where,
@@ -896,12 +895,13 @@ async def redact_version(
     # A hashed search row stamped after this is a newer write's, unless it carries the
     # redacted text.
     through = memory_repo.next_version()
-    head = await memory_repo.get_by_key(
+    # The target is found over every version, so the head is too, whatever the caller may
+    # read: a head left out here would let a redact hit live data.
+    head = await memory_repo.get_by_key_for_write(
         identity,
         target.memory_key,
-        fresh=True,  # the head must be seen: a miss here could let a redact hit live data
+        fresh=True,  # the head must be seen
         strong=True,  # ... and so must its latest version
-        scope=WHOLE_NAMESPACE,
     )
     if head is not None and head.version == version:
         return MemoryRedactOutput(redacted=False, refused_head=True)
@@ -976,8 +976,8 @@ async def _scrub_version(
     # The key's embedding and chunk rows are per key, not per version: scrub every one
     # whose text is not the live head's, the head read again now (every older one once
     # the key is deleted or its head was scrubbed).
-    head_now = await memory_repo.get_by_key(
-        identity, target.memory_key, fresh=True, strong=True, scope=WHOLE_NAMESPACE
+    head_now = await memory_repo.get_by_key_for_write(
+        identity, target.memory_key, fresh=True, strong=True
     )
     if head_now is not None and head_now.redacted_at is not None:
         head_now = None
@@ -1148,7 +1148,7 @@ async def _profiles_built_from(
         for r in rows
     ]
     for p in profiles:
-        p.head = await memory_repo.get_by_key(
+        p.head = await memory_repo.get_by_key_for_write(
             memory_repo.Identity(
                 org=org,
                 namespace=target.namespace,
@@ -1159,7 +1159,6 @@ async def _profiles_built_from(
             p.memory_key,
             fresh=True,
             strong=True,
-            scope=WHOLE_NAMESPACE,
         )
         if gated:
             _lock.assert_unlocked(p.head, "delete", op="memory.redact")
@@ -1177,7 +1176,7 @@ async def _scrub_profile_derivatives(
     for p in profiles:
         # The head read again now: one folded since without the memory keeps its rows. A
         # scrubbed head keeps no text, so none of the key's derived rows is live then.
-        head = await memory_repo.get_by_key(
+        head = await memory_repo.get_by_key_for_write(
             memory_repo.Identity(
                 org=org,
                 namespace=target.namespace,
@@ -1188,7 +1187,6 @@ async def _scrub_profile_derivatives(
             p.memory_key,
             fresh=True,
             strong=True,
-            scope=WHOLE_NAMESPACE,
         )
         if head is not None and (head.version <= p.newest or head.redacted_at is not None):
             head = None

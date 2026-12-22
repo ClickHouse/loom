@@ -15,6 +15,7 @@ from typing import Any
 import pytest
 
 from server.core import pg
+from server.core.label_scope import LabelScope
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.memory.domain.head_row import TYPED_HEAD_FIELDS
 from server.memory.domain.search_types import RowKey
@@ -190,8 +191,8 @@ _DUP_ROWS = [
     "scope, narrowed",
     [
         (WHOLE_NAMESPACE, ""),
-        (OWN_USER, " AND user_id = $7"),
-        (OWN_SESSION, " AND user_id = $7 AND session_id = $8"),
+        (OWN_USER, " AND user_id = $8"),
+        (OWN_SESSION, " AND user_id = $8 AND session_id = $9"),
     ],
 )
 async def test_duplicate_status_reads_each_row_once_on_its_exact_key(
@@ -206,7 +207,11 @@ async def test_duplicate_status_reads_each_row_once_on_its_exact_key(
     sql, args = fake.only()
     assert list(zip(*args[:6], strict=True)) == [("o", *r) for r in sorted(set(_DUP_ROWS))]
     assert pg_memory._EXACT_KEYS in sql
-    assert sql.endswith("WHERE c.row->>'tombstoned_at' IS NULL" + narrowed)
+    # The rows' namespaces, under the request's label scope of their targets.
+    assert args[6] == ["n"]
+    assert sql.endswith(
+        "WHERE c.row->>'tombstoned_at' IS NULL AND (c.namespace = ANY($7::text[]))" + narrowed
+    )
 
 
 @pytest.mark.asyncio
@@ -512,6 +517,7 @@ async def test_the_namespaces_of_an_id_are_read_only_for_a_real_id(
     sql, args = fake.only()
     assert args == ("o", [mid])
     assert "FROM loom.memory_current WHERE org = $1 AND memory_id = ANY($2::uuid[])" in sql
+    assert pg_memory._LABEL_FIELDS in sql  # each head judged by its own namespace's scope
 
 
 def _id_head(namespace: str, memory_id: uuid.UUID, **over: Any) -> dict[str, Any]:
@@ -536,37 +542,40 @@ async def test_live_heads_reads_only_real_ids_and_storable_names(fake: _PG) -> N
     from server.memory.store import LIVE_HEADS_IDS_MAX, IdHead
 
     a, b = sorted([uuid.uuid4(), uuid.uuid4()])
-    assert await pg_memory.live_heads("o", []) == []
-    assert await pg_memory.live_heads("o", ["not-a-uuid"]) == []
-    assert await pg_memory.live_heads(NUL, [str(a)]) == []
-    assert await pg_memory.live_heads("o", [str(a)], [NUL]) == []
-    assert await pg_memory.live_heads("o", [str(a)], []) == []  # no namespace, not every one
+    assert await pg_memory.live_heads("o", [], None) == []
+    assert await pg_memory.live_heads("o", ["not-a-uuid"], None) == []
+    assert await pg_memory.live_heads(NUL, [str(a)], None) == []
+    assert await pg_memory.live_heads("o", [str(a)], LabelScope(targets=(NUL,))) == []
+    # no namespace, not every one
+    assert await pg_memory.live_heads("o", [str(a)], LabelScope(targets=())) == []
     with pytest.raises(ValueError, match="at most 1000 ids"):
-        await pg_memory.live_heads("o", [str(a)] * (LIVE_HEADS_IDS_MAX + 1))
+        await pg_memory.live_heads("o", [str(a)] * (LIVE_HEADS_IDS_MAX + 1), None)
     assert fake.calls == []
 
     fake.rows = [
         _id_head("n", a, deleted_at="2026-02-03T04:05:06"),
         _id_head("n", b, head_status="rejected", redacted=True),
     ]
-    heads = await pg_memory.live_heads("o", [str(b), "not-a-uuid", str(a).upper(), str(a)])
+    heads = await pg_memory.live_heads("o", [str(b), "not-a-uuid", str(a).upper(), str(a)], None)
     assert heads == [
         IdHead("n", str(a), datetime(2026, 2, 3, 4, 5, 6), "active", False),
         IdHead("n", str(b), None, "rejected", True),
     ]
     sql, args = fake.only()
     assert args == ("o", [a, b])
-    assert "namespace = ANY" not in sql
+    assert "namespace = ANY" not in sql and pg_memory._LABEL_FIELDS in sql
     assert sql.endswith("ORDER BY namespace, memory_id")
     assert "row->>'tombstoned_at' AS deleted_at" in sql
     assert "coalesce(row->>'status', 'active') AS head_status" in sql
     assert "row->>'redacted_at' IS NOT NULL AS redacted" in sql
 
     fake.calls.clear()
-    await pg_memory.live_heads("o", [str(a)], ["n2", NUL, "n1", "n1"])
+    await pg_memory.live_heads("o", [str(a)], LabelScope(targets=("n1", NUL, "n2")))
     sql, args = fake.only()
     assert args == ("o", [a], ["n1", "n2"])
-    assert "AND namespace = ANY($3::text[]) ORDER BY namespace, memory_id" in sql
+    # The scope filters the heads itself, so none carries its label columns.
+    assert "WHERE org = $1 AND (namespace = ANY($3::text[])) AND memory_id" in sql
+    assert pg_memory._LABEL_FIELDS not in sql
 
 
 @pytest.mark.asyncio
@@ -933,7 +942,10 @@ async def test_live_versions_judge_a_document_by_the_content_hash_it_carries(
         ["semantic", "", ""],
         [7, 9, 3],
         [sha, "", ""],
+        ["n"],
     )
+    # A head the request's label scope leaves out shows no document.
+    assert "AND (c.namespace = ANY($10::text[])) AND" in heads
     assert "AND (h.content_sha256 = '' OR c.content_sha256 = h.content_sha256)" in heads
     assert "memory_journal" not in heads
     # One head a document, by index, in a probe the planner cannot flatten into a join.

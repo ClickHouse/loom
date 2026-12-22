@@ -3,8 +3,8 @@ orphans, canonicals and successors — and the in-place duplicate-tag clear.
 Under Postgres the canonicals, successors and live ids a read names come from the heads
 (`loom.memory_current`), each read filtered as its ClickHouse statement is. Every read a
 request makes leaves out the rows its label scope does not admit (`label_scope`): a read of
-the rows a search pooled scopes each by its namespace's target (`naming.target_of`), as a
-read by id does, and the others scope the namespaces they are given.
+the rows a search pooled, or of the ids they name, scopes each namespace by its target
+(`naming.target_of`), as a read by id does, and the others scope the namespace they list.
 """
 
 from __future__ import annotations
@@ -419,9 +419,10 @@ async def canonical_rows_by_ids(
     caller drops the duplicate without a substitute. Malformed ids are
     skipped rather than bound, and the rest go a form field of ids a statement. A
     canonical outside `scope` or the request's label scope is not returned: to this read
-    it is gone."""
+    it is gone. Each namespace is scoped by its target (`naming.target_of`), as a read by
+    id scopes its row."""
     ids = _uuid_strings(memory_ids)
-    nss = sorted({str(n) for n in namespaces if n})
+    nss = sorted({target_of(str(n)) for n in namespaces if n})
     if not ids or not nss:
         return []
     if pg.enabled():
@@ -477,10 +478,10 @@ async def live_ids_in_scope(
 ) -> set[str]:
     """The ids among `memory_ids` whose row is live (not tombstoned) inside `scope` and the
     request's label scope, whatever its status: a successor that was itself superseded or
-    conflicted still names a row this read may see. Malformed ids are skipped rather than
-    bound."""
+    conflicted still names a row this read may see. Each namespace is scoped by its target
+    (`naming.target_of`). Malformed ids are skipped rather than bound."""
     ids = _uuid_strings(memory_ids)
-    nss = sorted({str(n) for n in namespaces if n})
+    nss = sorted({target_of(str(n)) for n in namespaces if n})
     if not ids or not nss:
         return set()
     if pg.enabled():
@@ -565,8 +566,9 @@ async def _successors_from_heads(
     org: str, rows: list[RowKey], scope: ReadFilters
 ) -> list[SupersededSuccessor]:
     """`superseded_successors` from the heads: the pooled rows' heads by key, then the
-    successors' keys by id, both inside `scope`. `superseded_at` becomes the string
-    ClickHouse's toString writes, as the ClickHouse read returns it."""
+    successors' keys by id, both inside `scope` and scoped by their namespaces' targets.
+    `superseded_at` becomes the string ClickHouse's toString writes, as the ClickHouse read
+    returns it."""
     old = await pg_memory.superseded_heads(org, rows, scope=scope)
     successors = await pg_memory.keys_by_ids(
         org,

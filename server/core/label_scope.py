@@ -234,7 +234,9 @@ class LabelScope:
     def reads_labels(self) -> bool:
         """Whether the condition reads a label column of the row (a removal, or the label
         set of a readable shadow), so it holds of one version of a key and not another: a
-        read that applies it merges versions first (`FINAL`)."""
+        read that applies it merges versions first (`FINAL`). A read that selects those
+        columns to test them selects them only then, so a scope with nothing to leave out
+        renders the statement the plain filter had."""
         return self.narrows or bool(_readable_shadows(self, self.targets or ()))
 
     @property
@@ -359,17 +361,15 @@ def key_sql(
     if scope.targets is None:
         params[f"{prefix}_r"] = naming.RESERVED_NAME_PATTERN
         return f"NOT match({col}, {{{prefix}_r:String}})"
-    params[f"{prefix}_n"] = names(scope)
-    return f"{col} IN {{{prefix}_n:Array(String)}}"
+    shadows = [shadow for shadow, _ in _readable_shadows(scope, scope.targets)]
+    params[names_param(prefix)] = [*scope.targets, *shadows]
+    return f"{col} IN {{{names_param(prefix)}:Array(String)}}"
 
 
-def names(scope: LabelScope) -> list[str]:
-    """The namespaces `key_sql` names for a scope of targets, the targets and their
-    readable shadows, for a read that binds the list itself. A scope of every namespace
-    names no list: a ValueError."""
-    if scope.targets is None:
-        raise ValueError("a scope of every namespace names no list of namespaces")
-    return [*scope.targets, *(shadow for shadow, _ in _readable_shadows(scope, scope.targets))]
+def names_param(prefix: str = "lk") -> str:
+    """The parameter `key_sql` binds a scope's list of namespaces under, for a read that
+    cuts a long list across statements."""
+    return f"{prefix}_n"
 
 
 def pieces(targets: Iterable[str]) -> Iterator[list[str]]:

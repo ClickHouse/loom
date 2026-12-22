@@ -1115,8 +1115,10 @@ async def check_against_shared(
         "emb": embedding,
         "max_dist": max_distance,
     }
-    # `loom.shared` holds no label column: the condition goes on the joined vector rows.
-    names = await label_scope.where(params, org=org, targets=[namespace], alias="e")
+    # `loom.shared` holds no label column: its rows are pruned by the namespace names, and
+    # the whole condition goes on the joined vector rows.
+    label = await label_scope.scope(org, [namespace])
+    in_label = label_scope.namespaces_sql(label, params, alias="e")
     rows = await ch.query_all(
         """
         SELECT
@@ -1132,7 +1134,10 @@ async def check_against_shared(
           AND e.scope = 'shared'
         WHERE s.org = {org:String}
           AND """
-        + names
+        + label_scope.key_sql(label, params, alias="s")
+        + """
+          AND """
+        + in_label
         + """
           AND s.memory_type = {mt:String}
           AND s.memory_key != {self_key:String}

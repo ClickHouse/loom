@@ -152,21 +152,26 @@ ROW_KEY = "agent, user_id, session_id, memory_key"
 # resolves versions with argMax tests the label condition (`label_scope.namespaces_sql`) in
 # its HAVING, where these names stand for the aggregates.
 NEWEST_LABEL = (
-    "argMax(reach_removed, version) AS reach_removed, argMax(label_set_id, version) AS label_set_id"
+    ", argMax(reach_removed, version) AS reach_removed"
+    ", argMax(label_set_id, version) AS label_set_id"
 )
 
 
 def with_label(sql: str, label: LabelScope, params: dict[str, Any]) -> str:
     """`sql` with `label`'s namespace condition in its marked places, each value bound in
     `params`: the whole condition where versions are resolved (`/*label*/` after FINAL or
-    in a HAVING, `/*label:m*/` over the alias `m`), and the names alone where they are not
-    yet (`/*names*/`: a PREWHERE, a read without FINAL, a fetch of located versions)."""
+    in a HAVING, `/*label:m*/` over the alias `m`), the names alone where they are not yet
+    (`/*key*/`: a PREWHERE, a read without FINAL, a fetch of located versions), and after
+    a select list that resolves versions with argMax, the newest version's label columns
+    while the condition reads them (`/*newest_label*/`)."""
     if "/*label*/" in sql:
         sql = sql.replace("/*label*/", label_scope.namespaces_sql(label, params))
     if "/*label:m*/" in sql:
         sql = sql.replace("/*label:m*/", label_scope.namespaces_sql(label, params, alias="m"))
-    if "/*names*/" in sql:
-        sql = sql.replace("/*names*/", label_scope.key_sql(label, params))
+    if "/*key*/" in sql:
+        sql = sql.replace("/*key*/", label_scope.key_sql(label, params))
+    if "/*newest_label*/" in sql:
+        sql = sql.replace("/*newest_label*/", NEWEST_LABEL if label.reads_labels else "")
     return sql
 
 

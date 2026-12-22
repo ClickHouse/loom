@@ -24,9 +24,11 @@ from pathlib import Path
 
 from server.core import label_scope
 
+# `loom.memory_current` holds the Postgres heads of `loom.memory` when Postgres holds live
+# memory, so a read of it serves the same rows.
 TABLES = frozenset(
     t.removeprefix("loom.") for t in label_scope.LABELLED_TABLES | label_scope.DEPENDENT_TABLES
-)
+) | {"memory_current"}
 _FROM = re.compile(r"\b(?:FROM|JOIN)\s+loom\.(\w+)\b", re.IGNORECASE)
 _FROM_NAME = re.compile(r"\b(?:FROM|JOIN)\s+\{(\w+)\}", re.IGNORECASE)
 _NAMED = re.compile(r"^loom\.(\w+)$")
