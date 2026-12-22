@@ -1972,7 +1972,8 @@ A key holds each name with `%` written `%25` and `/` written `%2F`
 (`server/core/state_keys.py`), so it names one scope whichever characters an org or a
 namespace name holds, and a name with neither character is written as it is. The worker
 takes a `seq/` or `rescan/` key only when it is the key it writes for the scope the key
-names (`code_link_keys.scope_of`): a key of another spelling is neither read nor deleted
+names (`code_link_keys.scope_of`): a key of another spelling is not read, and is deleted
+only with a deleted org's keys, when the part before its first `/` names no live org
 ([rolling upgrades](rolling-upgrades.md), rule 608).
 
 A pass reads its generations once, inside `pg.durable_transaction()`, leaving out policy

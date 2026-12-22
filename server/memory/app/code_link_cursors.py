@@ -13,7 +13,7 @@ The worker's state namespace (`memory_links.MEMORY_CURSOR_NS`, org '') holds:
   as a later boot or migrate run does (`server.core.schema.link_queue_view`).
 Each name of a key is written as `state_keys.key_part` writes it, so a key names one
 scope. A `seq/` or `rescan/` key of another spelling names none (`scope_of`): the worker
-neither reads it nor deletes it.
+reads none, and deletes one only with a deleted org's keys (`drop_deleted_orgs`).
 Only the worker writes them, under its `code_links/queue` lease, which the erasure steps
 of the link tables also take.
 """
@@ -161,10 +161,15 @@ class _State:
         self.cursors.update(cursors)
 
     async def delete(
-        self, *, cursors: Collection[Scope] = (), entries: Collection[Scope] = ()
+        self,
+        *,
+        cursors: Collection[Scope] = (),
+        entries: Collection[Scope] = (),
+        unscoped: Collection[str] = (),
     ) -> None:
+        """Delete these scopes' cursors and entries, and the keys of `unscoped`."""
         keys = [seq_key(*s) for s in cursors] + [rescan_key(*s) for s in entries]
-        await code.delete_worker_cursors(sorted(keys), namespace=NS)
+        await code.delete_worker_cursors(sorted([*keys, *unscoped]), namespace=NS)
         for s in cursors:
             self.cursors.pop(s, None)
         for s in entries:
@@ -175,6 +180,17 @@ def _scoped(keys: Mapping[str, str], prefix: str) -> dict[Scope, str]:
     """scope -> value of the keys under `prefix` that name one (`scope_of`)."""
     scoped = ((scope_of(k, prefix), v) for k, v in keys.items() if k.startswith(prefix))
     return {scope: v for scope, v in scoped if scope is not None}
+
+
+def _unscoped(keys: Collection[str]) -> dict[str, str]:
+    """key -> the part before its first `/`, as written, of the `seq/` and `rescan/` keys
+    that name no scope (`scope_of`)."""
+    return {
+        k: k[len(prefix) :].partition("/")[0]
+        for prefix in (SEQ_PREFIX, RESCAN_PREFIX)
+        for k in keys
+        if k.startswith(prefix) and scope_of(k, prefix) is None
+    }
 
 
 async def link_revisions(
@@ -344,12 +360,15 @@ class _RevisionPass:
         """Delete the cursors and entries of every org the generation read returned no
         namespace of: a deleted org's, whose scope rows stay and whose name is never used
         again, so none is written again. Judged by org: a live org's entry for a namespace
-        with no scope row stays."""
+        with no scope row stays. A key that names no scope goes too when the part before
+        its first `/` names no org of the read: nothing else deletes a deleted org's, and
+        the worker reads none of them."""
         live = {org for org, _ in self.generations}
         cursors = [s for s in self.state.cursors if s[0] not in live]
         entries = [s for s in self.state.entries if s[0] not in live]
-        if cursors or entries:
-            await self.state.delete(cursors=cursors, entries=entries)
+        unscoped = [k for k, org in _unscoped(self.state.keys).items() if org not in live]
+        if cursors or entries or unscoped:
+            await self.state.delete(cursors=cursors, entries=entries, unscoped=unscoped)
 
     async def new_repositories(
         self, configured: Sequence[Sequence[str]], seen: Sequence[Sequence[str]]

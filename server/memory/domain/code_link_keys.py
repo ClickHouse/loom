@@ -38,8 +38,8 @@ def rescan_key(org: str, namespace: str = "") -> str:
 
 def scope_of(key: str, prefix: str) -> tuple[str, str] | None:
     """The (org, namespace) a `seq/` or `rescan/` key names, namespace '' for an org; None
-    for a key these builders do not write for it. That is the key a build that joins the
-    names as they are wrote for a name that holds `/` or `%`: its scope cannot be told."""
+    for a key these builders do not write (docs/architecture/rolling-upgrades.md, "A
+    worker state key names one scope")."""
     org, _, namespace = key[len(prefix) :].partition("/")
     scope = unquote(org), unquote(namespace)
     return scope if _key(prefix, *scope) == key else None

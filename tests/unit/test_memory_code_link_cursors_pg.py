@@ -722,15 +722,12 @@ def test_a_key_that_joins_its_names_as_they_are_names_no_scope(key: str, prefix:
 @pytest.mark.asyncio
 async def test_a_key_that_names_no_scope_is_neither_read_nor_deleted(world: World) -> None:
     """Fails when a pass takes a key that names no scope as a cursor or an entry, or
-    deletes it: each namespace is read under its own key, from its start."""
+    deletes one whose first part names a live org: each namespace is read under its own
+    key, from its start."""
     world.commit("a/b", "c", n=2)
     world.commit("a", "b/c", n=3)
     world.keys[cursors.MARKER] = "1"
-    kept = {
-        "seq/a/b/c": cursors.SeqCursor(9, NOW).to_json(),
-        "rescan/a/b/c": "{}",
-        "rescan/gone/x/y": "{}",  # no org `gone` is live
-    }
+    kept = {"seq/a/b/c": cursors.SeqCursor(9, NOW).to_json(), "rescan/a/b/c": "{}"}
     world.keys.update(kept)
     await _pass(world)
     assert {k: world.keys[k] for k in kept} == kept
@@ -743,6 +740,52 @@ async def test_a_key_that_names_no_scope_is_neither_read_nor_deleted(world: Worl
         "seq/a%2Fb/c",
         "seq/a/b%2Fc",
         "seq/a/b/c",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_deleted_org_s_keys_that_name_no_scope_are_deleted(world: World) -> None:
+    """Fails when a pass leaves a key that names no scope and whose first part names no
+    live org: nothing else deletes a deleted org's keys, and an entry among them holds
+    the identity its rescan was read to."""
+    world.commit("o0", "n0")
+    _handed_over(world)
+    reached = cursors.rescan_value(("gone", "x/y", "ag", "u1", "s1", "k1"))
+    world.keys.update(
+        {
+            "seq/gone/x/y": cursors.SeqCursor(4, NOW).to_json(),
+            "rescan/gone/x/y": reached,
+            "seq/50%/n": cursors.SeqCursor(2, NOW).to_json(),
+            "rescan/50%/": reached,
+            "rescan/o0/x/y": reached,  # a live org's: kept, and not read
+        }
+    )
+    await _pass(world)
+    assert world.log.count("ch:delete") == 1
+    assert not any(s.startswith("ch:rescan") for s in world.log)
+    left = sorted(k for k in world.keys if k.startswith((SEQ_PREFIX, RESCAN_PREFIX)))
+    assert left == ["rescan/o0/x/y", "seq/o0/n0"]
+    assert world.keys["rescan/o0/x/y"] == reached
+    await _pass(world)
+    assert "ch:delete" not in world.log
+
+
+@pytest.mark.asyncio
+async def test_a_key_is_the_cursor_of_the_scope_the_builders_write_it_for(world: World) -> None:
+    """Fails when a key is read as the cursor of another scope than the one the builders
+    write it for: the scope whose names are the key's parts as written has a key of its
+    own, and is read under it from its start."""
+    world.commit("a/b", "c", n=5)
+    world.commit("a%2Fb", "c", n=3)
+    world.keys[cursors.MARKER] = "1"
+    world.keys["seq/a%2Fb/c"] = cursors.SeqCursor(3, NOW).to_json()
+    await _pass(world)
+    linked = sorted((str(h["org"]), str(h["namespace"])) for h in world.linked)
+    assert linked == [("a%2Fb", "c")] * 3 + [("a/b", "c")] * 2
+    assert world.cursor("a/b", "c").seq == 5 and world.cursor("a%2Fb", "c").seq == 3
+    assert sorted(k for k in world.keys if k.startswith(SEQ_PREFIX)) == [
+        "seq/a%252Fb/c",
+        "seq/a%2Fb/c",
     ]
 
 
