@@ -323,7 +323,7 @@ _FRESH = {
     ("app.connected_sources", "_add"),
     ("app.crawl_sources", "_commit"),
     ("app.mcp_worker_setup_register", "_write"),
-    ("app.sources", "_add_shared"),
+    ("app.sources", "_land_add"),
     ("app.sources", "retire_owner_inactive"),
 }
 # Writers that write the state their caller read: each of their callers must read it.
@@ -332,12 +332,17 @@ _HANDED = {
     ("app.sources", "_update_state"),
     # A slack source's own state, which each caller reads through `state_of`.
     ("app.slack_sources", "write_own"),
+    # A revision turn's commit, on the state `_commit` read through `current`.
+    ("app.source_worker_turns", "_revision_commit"),
 }
 _READ_MODIFY_WRITE = {
+    ("app.assigned_sources", "_approve"),
+    ("app.rolling_sweep", "_write_state"),
     ("app.source_sync", "_write_state"),
     ("app.source_sync", "_write_mined"),
     ("app.sources", "request_full_turn"),
     ("app.source_worker_turns", "_commit"),
+    ("app.source_worker_turns", "_qualify_noted"),
     ("app.source_worker_turns", "_record"),
     *_HANDED,
 }

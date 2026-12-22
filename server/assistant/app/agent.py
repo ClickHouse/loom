@@ -5,16 +5,19 @@ from __future__ import annotations
 import contextlib
 import json
 import math
+import re
 import time
 import uuid
 from collections.abc import AsyncGenerator, AsyncIterator
 from dataclasses import dataclass, field
 from typing import Any, Final, Literal
 
+from server.assistant.api.models import NO_OPTIONS, AskOptions
 from server.assistant.app import prompt_cache, service
 from server.assistant.app.search_results import documents
 from server.assistant.app.tools import Receipt, Tools
 from server.assistant.domain import context
+from server.assistant.domain.steps import Step, step_of
 from server.code.app.history import holds_tracker_records
 from server.core import cut_deadline
 from server.core.ch import set_query_tag
@@ -26,18 +29,48 @@ from server.memory.domain.ask_record_keys import record_kind
 from server.observability import cost_accumulator, genai, provider_budget
 from server.settings import settings
 
+# An answer id as `new_run_id` mints it.
+RUN_ID = re.compile(r"assistant-[0-9a-f]{32}")
+
+
+def new_run_id() -> str:
+    """A fresh answer id, `assistant-` and 32 hex digits (`RUN_ID`): its tool calls'
+    `run_id`."""
+    return "assistant-" + uuid.uuid4().hex
+
 
 @dataclass
 class State:
-    run_id: str = field(default_factory=lambda: "assistant-" + uuid.uuid4().hex)
+    run_id: str = field(default_factory=new_run_id)
     receipts: list[Receipt] = field(default_factory=list)
+    # What the answer has done so far, as a person follows it: a step per tool call, and
+    # the host's own (`runtime._stream`).
+    steps: list[Step] = field(default_factory=list)
     input_tokens: int = 0
     output_tokens: int = 0
     # Input tokens the provider read from its prompt cache, and wrote to it (both
     # lifetimes), over the answer's model turns.
     cache_read_tokens: int = 0
     cache_write_tokens: int = 0
+    # The ceiling's figure: every tool send at the larger of its reservation and its
+    # reported cost, which overstates what a reported send cost.
     spent: float = 0.0
+    # What the answer cost, in parts: its reported model turns as priced, and the
+    # reservations of the tool sends that reported no usage, which are estimates (a model
+    # turn that reports none fails its answer). The tool calls' reported costs are on
+    # their receipts.
+    model_cost_usd: float = 0.0
+    estimated_usd: float = 0.0
+    # The reported turns' uncached input tokens, and their reasoning tokens while every
+    # reported turn gave a count (`reasoning_known`).
+    uncached_input_tokens: int = 0
+    reasoning_tokens: int = 0
+    reasoning_known: bool = True
+    # The `perf_counter()` the answer started at, once its slot was taken.
+    started: float = 0.0
+    # The model the answer runs on, fixed when its loop starts: a live change of the model
+    # applies from the next answer.
+    model: str = ""
     turns: int = 0
     # The (org, namespace) pairs beyond the answer's own whose text its receipts hold:
     # each model turn is judged by them too (`endpoint_posture.carrying`).
@@ -119,7 +152,12 @@ def _account(
     state.output_tokens += usage.output
     state.cache_read_tokens += usage.cache_read
     state.cache_write_tokens += usage.cache_write_5m + usage.cache_write_1h
-    state.spent += cost_accumulator.turn_cost_usd(
+    state.uncached_input_tokens += usage.input
+    if usage.reasoning is None:
+        state.reasoning_known = False
+    else:
+        state.reasoning_tokens += usage.reasoning
+    cost = cost_accumulator.turn_cost_usd(
         model,
         input_tokens=usage.input,
         output_tokens=usage.output,
@@ -127,6 +165,8 @@ def _account(
         cache_creation_5m_tokens=usage.cache_write_5m,
         cache_creation_1h_tokens=usage.cache_write_1h,
     )
+    state.spent += cost
+    state.model_cost_usd += cost
     cost_accumulator.report_llm(
         model,
         usage.input,
@@ -270,6 +310,17 @@ async def _call(
             receipt = await tools.call(op, args, origin=origin)
         finally:
             state.spent += budget.cost_usd
+            state.estimated_usd += budget.estimated_usd
+    state.steps.append(
+        step_of(
+            receipt.op,
+            receipt.arguments,
+            receipt.result,
+            ok=not receipt.refused,
+            origin=receipt.origin,
+            duration_ms=receipt.duration_ms,
+        )
+    )
     if receipt.op.startswith("code."):
         state.carried.add(tools.code_scope())
     # What the result holds of other namespaces' stored text, noted where the call put it
@@ -305,10 +356,13 @@ _ADDRESS_ARGS: Final = frozenset({"operation", "spec", "endpoint", "url"})
 def _arguments(call: models.ToolCall, offered: set[str], seen: set[str]) -> dict[str, Any]:
     """The arguments of a model's tool call: refused for a tool outside the answer's
     offered set, fixed before any tool result existed, a reused call id, arguments that
-    are no object, and an address argument (`_ADDRESS_ARGS`)."""
+    are no object, and an address argument (`_ADDRESS_ARGS`). A call outside the plan, a
+    tool or an address, is what text a tool returned may have chosen: it ends the answer
+    with `tool_outside_plan`, and nothing is sent for it, as `Tools.call` ends one naming
+    an org or namespace other than the answer's own."""
     if call.name not in offered:
         raise AssistantUpstreamError(
-            "the model requested a tool outside its context", reason="model_failed"
+            "the model requested a tool outside its context", reason="tool_outside_plan"
         )
     if call.id in seen:
         raise AssistantUpstreamError("the model reused a tool call id", reason="model_failed")
@@ -322,10 +376,30 @@ def _arguments(call: models.ToolCall, offered: set[str], seen: set[str]) -> dict
         ) from e
     if _ADDRESS_ARGS.intersection(arguments):
         raise AssistantUpstreamError(
-            "the model sent an address argument no offered tool takes", reason="model_failed"
+            "the model sent an address argument no offered tool takes", reason="tool_outside_plan"
         )
     seen.add(call.id)
     return arguments
+
+
+def _messages(
+    instructions: str, history: list[dict[str, str]], asker: str, options: AskOptions
+) -> list[dict[str, Any]]:
+    """The answer's opening messages: the instructions alone as the system block (with the
+    tools, the prefix the provider caches), the history, then the question, which opens
+    with the asker line and ends with any length hint, so neither moves the cached
+    prefix."""
+    asked = history[-1]
+    content = f"Caller context: {asker}\n\n{asked['content']}"
+    if options.answer_chars is not None:
+        # Clamped to the output bound, so a large hint never steers the answer past it.
+        hint = min(options.answer_chars, settings.assistant_max_output_chars)
+        content += f"\n\nWrite about {hint} characters."
+    return [
+        {"role": "system", "content": instructions},
+        *history[:-1],
+        {**asked, "content": content},
+    ]
 
 
 async def run(
@@ -337,11 +411,13 @@ async def run(
     state: State,
     *,
     reads_mirrors: bool = False,
+    options: AskOptions = NO_OPTIONS,
 ) -> AsyncGenerator[dict[str, Any]]:
     """The answer's host context, then its model turns and the tools they ask for. The
     tools of an answer whose token `reads_mirrors` serve the namespace's mirrored
     documents under it, from whichever mirror holds them when they read, so its turns
-    carry text no namespace names (`endpoint_posture.UNNAMED`)."""
+    carry text no namespace names (`endpoint_posture.UNNAMED`). `options` are the
+    request's: a length hint ends the question, after the cached prefix."""
     # Imported here: the registry imports this module through the assistant's ops.
     from server.operations.registry import OPERATIONS_BY_NAME
 
@@ -353,16 +429,9 @@ async def run(
     # One definition for the whole answer: its tool messages are shaped for its route,
     # so a live change of provider or model applies from the next answer.
     definition = service.current_definition()
+    state.model = definition.model
     sends_search_results = definition.provider in models.SEARCH_RESULT_PROVIDERS
-    # The prefix every answer shares, which the provider caches: the tools, then the system
-    # block of instructions alone. What differs per caller or question follows it, so the
-    # asker line opens the question.
-    asked = history[-1]
-    messages: list[dict[str, Any]] = [
-        {"role": "system", "content": definition.instructions},
-        *history[:-1],
-        {**asked, "content": f"Caller context: {asker}\n\n{asked['content']}"},
-    ]
+    messages = _messages(definition.instructions, history, asker, options)
     plan = context.initial([m["content"] for m in history if m["role"] == "user"])
     # Built once and sent unchanged on every turn: the same tools in the same order.
     # Fixed here, before any tool result exists: nothing a result says adds a tool.

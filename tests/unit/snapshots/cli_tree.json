@@ -20864,7 +20864,7 @@
         "catalog": {
          "prog": "loom sources catalog",
          "usage": null,
-         "description": "Each source's catalogue card in the namespaces you read (knowledge.catalog): its name, kind\nand type, the mode it is read at, how current it is, the documents you may read and the\nfirst sentence of its description, a line when its examples found nothing or its fields\nare no longer provided, and for a namespace admin its spend over 30 days and its upstream\nbudget; then the repository document sets and each namespace's largest pushed sets.\n--lint adds, for a namespace admin, the findings on each card's texts: `refuse` keeps a\ntext from being saved or served, `advise` does not. --source and --kind keep the sources\nnamed. --json prints the operation's answers as one JSON array, one answer per page read,\neach card with only the parts this command prints, or a refusal's code and detail. A card\nlists no items, except with --json and one --source: that card then lists the items you\nmay see, each followed channel included, and an item's `key` is the KEY that\n`loom knowledge source update --item-description` and `--item-tag` take.\n\n  loom sources catalog --namespace eng\n  loom sources catalog --namespace eng --kind slack --lint\n\nExit 0 when the cards printed; 1 when the server refused, did not answer, or with --lint a\ncard holds a refusing finding or the findings were not returned (they are shown to\nnamespace admins only); 2 for flags that do not go together.\n",
+         "description": "Each source's catalogue card in the namespaces you read (knowledge.catalog): its name, kind\nand type, the mode it is read at, how current it is, the documents you may read and the\nfirst sentence of its description, a line when its examples failed or its fields are no\nlonger provided, and for a namespace admin its spend over 30 days and its upstream\nbudget; then the repository document sets and each namespace's largest pushed sets.\n--lint adds, for a namespace admin, the findings on each card's texts: `refuse` keeps a\ntext from being saved or served, `advise` does not. --source and --kind keep the sources\nnamed. --json prints the operation's answers as one JSON array, one answer per page read,\neach card with only the parts this command prints, or a refusal's code and detail. A card\nlists no items, except with --json and one --source: that card then lists the items you\nmay see, each followed channel included, and an item's `key` is the KEY that\n`loom knowledge source update --item-description` and `--item-tag` take.\n\n  loom sources catalog --namespace eng\n  loom sources catalog --namespace eng --kind slack --lint\n\nExit 0 when the cards printed; 1 when the server refused, did not answer, or with --lint a\ncard holds a refusing finding or the findings were not returned (they are shown to\nnamespace admins only); 2 for flags that do not go together.\n",
          "epilog": null,
          "formatter_class": "argparse:RawDescriptionHelpFormatter",
          "add_help": true,
@@ -28354,7 +28354,7 @@
         "search": {
          "prog": "loom docs search",
          "usage": null,
-         "description": "`loom docs search`: the passages of the stored documents that answer a query, best\nfirst, with the stored session.\n\n  loom docs search QUERY [--top-k N] [--tag T ... | --all-tags T ...] [--since DATE]\n      [--until DATE] [--folder PREFIX ...] [--exact TEXT] [--order relevance|recent]\n      [--machine-authored demote|include|exclude] [--cursor C] [--reply-chars N]\n      [--page HANDLE] [--explain] [--namespace NS] [--org O] [--server URL] [--profile P]\n      [--json] [name=value ...]\n\n  loom docs search 'token validation'\n  loom docs search 'token validation' --all-tags adr --all-tags security --since 2026-12-01\n  loom docs search 'rollback' --folder runbooks/ --exact ERR_42\n  loom docs search 'release notes' --order recent\n  loom docs search 'release notes' --order recent --cursor <the cursor the page before printed>\n  loom docs search 'token validation' --top-k 20 --reply-chars 4000\n  loom docs search 'token validation' --reply-chars 4000 --page <the page the answer printed>\n  loom docs search 'refund policy' --machine-authored exclude\n  loom docs search 'token validation' brute_force=true --explain\n\nA hit is a block of lines. The first is the document's address, its date (the source's\ndate, else the time Loom wrote it) and its title, joined by tabs. The second, when the\nhit has any of them, is the section, the revision and the lines, pages, rows or key the\npassage sits at, the source the copy came from and the source's link. A passage of a\nmeeting or chat adds a line of who speaks in it, where its first cited turn starts in the\nrecording and when, in UTC. Then, indented, the first lines of the passage. `--explain`\nadds a line of the hit's scores. An address of another namespace is\n`knowledge:<namespace>/<source_uri>`, which `loom docs cat` reads.\n\nAfter the hits, `ranked by:` names what ranked them: a namespace's vector index or the\nexact scan (brute force) with why an indexed namespace was scanned, what ranked the\nwords, and the reranker. `brute_force=true` ranks by the exact scan where a namespace has\nan index. A page ordered by date ends with `more: --cursor <cursor>` when another follows.\nAn answer cut to `--reply-chars` ends with `more: --page <handle>`: the same search with\nthat `--page` prints the passages it left out, in their order, each read again under your\naccess now.\n`--machine-authored` places the passages bots and agents wrote: `demote` (the server's\ndefault) after the rest, `include` where they rank, `exclude` not at all.\n\nEvery other field of the operation is a `name=value` token after the query, such as\n`match=all`, `search_mode=lexical`, `rerank=none`, `formats=sql formats=toml` or\n`known_as_of=<time>`; `loom call knowledge.search --help` lists them. A field a flag\nsets is given once, by the flag. A day (`YYYY-MM-DD`) is read in UTC: `--since` from its\nfirst second, `--until` to its last. By default the search also reads your other\nnamespaces: `namespace_scope=this` keeps to `--namespace` and, for a collection, the\ncollections inside it, and `namespaces=<ns>` names the others to read. `loom docs grep`\nmatches a pattern line by line and ranks nothing.\n\nExit 0 when a passage was printed, 1 when none matched, 2 when the search could not run:\na usage error, a field given twice, a refusal of the server, a server out of reach, or a\nfield the server does not support, in which case nothing is printed.\n",
+         "description": "`loom docs search`: the passages of the stored documents that answer a query, best\nfirst, with the stored session.\n\n  loom docs search QUERY [--top-k N] [--tag T ... | --all-tags T ...] [--since DATE]\n      [--until DATE] [--date modified|created] [--folder PREFIX ...] [--source NAME ...]\n      [--exact TEXT [--whole]] [--order relevance|recent]\n      [--machine-authored demote|include|exclude] [--cursor C] [--rerank NAME]\n      [--reply-chars N] [--page HANDLE] [--explain] [--namespace NS] [--org O]\n      [--server URL] [--profile P] [--json] [name=value ...]\n\n  loom docs search 'token validation'\n  loom docs search 'token validation' --all-tags adr --all-tags security --since 2026-12-01\n  loom docs search 'rollback' --folder runbooks/ --exact ERR_42\n  loom docs search '' --exact x-ab-12 --whole --order recent\n  loom docs search 'release notes' --source wiki --source drive --date created --since 2026-12-01\n  loom docs search 'release notes' --order recent\n  loom docs search 'release notes' --order recent --cursor <the cursor the page before printed>\n  loom docs search 'token validation' --rerank none\n  loom docs search 'token validation' --top-k 20 --reply-chars 4000\n  loom docs search 'token validation' --reply-chars 4000 --page <the page the answer printed>\n  loom docs search 'refund policy' --machine-authored exclude\n  loom docs search 'token validation' brute_force=true --explain\n\nA hit is a block of lines. The first is the document's address, its date (the source's\ndate, else the time Loom wrote it) and its title, joined by tabs. The second, when the\nhit has any of them, is the section, the revision and the lines, pages, rows or key the\npassage sits at, when the item was created at its source, the source the copy was synced\nfrom with its kind and when it was last confirmed current, the source's grade when an\nadmin graded it, and the source's link. A passage of a meeting or chat adds a line of who\nspeaks in it, where its first cited turn starts in the recording and when, in UTC. Then,\nindented, the first lines of the passage. `--explain` adds a line of the hit's scores. An\naddress of another namespace is `knowledge:<namespace>/<source_uri>`, which `loom docs\ncat` reads.\n\nAfter the hits, `ranked by:` names what ranked them: a namespace's vector index or the\nexact scan (brute force) with why an indexed namespace was scanned, what ranked the\nwords, and the reranker, or the server's sentence for a reranker it skipped (`Rerank\nskipped: timed out.`), when the fused order was served instead. `--rerank` names the\nreranker (a builtin or an endpoint an admin configured; `none` turns the default off).\n`brute_force=true` ranks by the exact scan where a namespace has an index. A page\nordered by date ends with `more: --cursor <cursor>` when another follows.\nAn answer cut to `--reply-chars` ends with `more: --page <handle>`: the same search with\nthat `--page` prints the passages it left out, in their order, each read again under your\naccess now. When the answer is not complete (a source behind, a part of the search that\ncould not run), or the search asked for a record time, what it did not cover and its\nsummary are printed on standard error, also with `--json`.\n`--machine-authored` places the passages bots and agents wrote: `demote` (the server's\ndefault) after the rest, `include` where they rank, `exclude` not at all.\n\nEvery other field of the operation is a `name=value` token after the query, such as\n`match=all`, `search_mode=lexical`, `formats=sql formats=toml` or\n`known_as_of=<time>`; `loom call knowledge.search --help` lists them. A field a flag\nsets is given once, by the flag. A day (`YYYY-MM-DD`) is read in UTC: `--since` from its\nfirst second, `--until` to its last; `--date created` compares them with when each item\nwas created at its source, leaving out a document whose source does not say. `--order\nrecent` lists by words alone in any mode, and the server names that in its answer. By\ndefault the search also reads your other namespaces: `namespace_scope=this` keeps to\n`--namespace` and, for a collection, the collections inside it, and `namespaces=<ns>`\nnames the others to read. `loom docs grep` matches a pattern line by line and ranks\nnothing.\n\nExit 0 when a passage was printed, 1 when none matched, 2 when the search could not run:\na usage error, a field given twice, a refusal of the server, a server out of reach, or a\nfield the server does not support, in which case nothing is printed.\n",
          "epilog": null,
          "formatter_class": "argparse:RawDescriptionHelpFormatter",
          "add_help": true,
@@ -28385,11 +28385,15 @@
             "all_tags",
             "since",
             "until",
+            "date",
             "folder",
+            "source",
             "exact",
+            "whole",
             "order",
             "machine_authored",
             "cursor",
+            "rerank",
             "reply_chars",
             "page",
             "explain"
@@ -28507,7 +28511,7 @@
            "nargs": null,
            "type": null,
            "required": true,
-           "help": "the words or the question ('' with --exact and --order recent)",
+           "help": "the words or the question ('' with --order recent and --exact or a filter)",
            "metavar": "QUERY"
           },
           {
@@ -28522,7 +28526,7 @@
            "nargs": null,
            "type": "builtins:int",
            "required": false,
-           "help": "return at most N passages (1-100, default 5)",
+           "help": "return at most N passages (default 5; the server refuses more than its search_top_k_max, 100 unless an admin raised it)",
            "metavar": "N"
           },
           {
@@ -28587,6 +28591,24 @@
           },
           {
            "option_strings": [
+            "--date"
+           ],
+           "dest": "date",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": [
+            "modified",
+            "created"
+           ],
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "the date --since and --until compare: modified or created; unset compares each document's own kind of date (a meeting's start, else its last change)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
             "--folder"
            ],
            "dest": "folder",
@@ -28599,6 +28621,21 @@
            "required": false,
            "help": "only documents whose address starts with PREFIX (repeatable, up to 8)",
            "metavar": "PREFIX"
+          },
+          {
+           "option_strings": [
+            "--source"
+           ],
+           "dest": "source",
+           "action": "_AppendAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "only documents of this source; repeat for more",
+           "metavar": "NAME"
           },
           {
            "option_strings": [
@@ -28617,6 +28654,21 @@
           },
           {
            "option_strings": [
+            "--whole"
+           ],
+           "dest": "whole",
+           "action": "_StoreTrueAction",
+           "default": false,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "with --exact, match it only as a whole identifier (x-ab-12, not x-ab-123)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
             "--order"
            ],
            "dest": "order",
@@ -28630,7 +28682,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "recent: the documents that hold a word of the query, newest first, one passage a document",
+           "help": "relevance (default): best first; recent: newest first by the document's date, one passage a document, matched by words",
            "metavar": null
           },
           {
@@ -28666,6 +28718,21 @@
            "required": false,
            "help": "the next page of a search ordered by date: the cursor the page before printed",
            "metavar": "C"
+          },
+          {
+           "option_strings": [
+            "--rerank"
+           ],
+           "dest": "rerank",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "the reranker of the fused head: a builtin or an endpoint an admin configured; none turns the deployment's default off",
+           "metavar": "NAME"
           },
           {
            "option_strings": [
@@ -44686,7 +44753,7 @@
     "parity": {
      "prog": "loom parity",
      "usage": null,
-     "description": "`loom parity run`: replay a baseline search system's recorded queries, and the documents\nit ranked for each, against a loaded Loom deployment under read-only tokens, and report\ncoverage (phase 1) and recall@k, overlap@k and identifier parity (phase 2) per class and\nprincipal, judged against fixed thresholds.\n\n  loom parity run --recording queries.jsonl --map idmap.csv --server https://loom.example.com\n  loom parity run --recording queries.jsonl --map idmap.csv \\\n      --principal-token bot=env:BOT_TOKEN --principal-token reference=env:REF_TOKEN\n\nWith only the SDK installed, `python -m loom parity run` runs the same. It sends GET\n/v1/whoami for each token, then knowledge.get and knowledge.search, and nothing else: it\nwrites nothing to the server and calls no model. The server is --server, else\nLOOM_BASE_URL, never the one a sign-in stored. Unlabelled queries replay under the token\n`--principal-token default=env:VAR` names, else LOOM_API_KEY, else the file\nLOOM_API_KEY_FILE names, else `token` in ~/.loom/config.json, else, with\nLOOM_API_KEY_FILE unset, ~/.loom/token. A stored sign-in is never read: it is a person's\nsession, not a viewer token (make one with `loom token create --namespace-role\n<namespace>=viewer`).\n\nProgress goes to standard error. The report is written to --out as parity-report.json\nand parity-report.md, each readable by its owner alone; --json prints the JSON report\non standard output in place of the summary. Exit 0 when every threshold passes and 1\nwhen one fails; 1 too when the run was refused, not answered, or answered without\napplying known_as_of or another field every search sends, which writes no report; 2 on\nbad flags or input; 130 when interrupted, with the report so far written and marked\nincomplete.\n",
+     "description": "`loom parity run`: replay a baseline search system's recorded queries, and the documents\nit ranked for each, against a loaded Loom deployment under read-only tokens, and report\ncoverage (phase 1) and recall@k, overlap@k and identifier parity (phase 2) per class and\nprincipal, judged against fixed thresholds.\n\n  loom parity run --recording queries.jsonl --map idmap.csv --server https://loom.example.com\n  loom parity run --recording queries.jsonl --map idmap.csv \\\n      --principal-token bot=env:BOT_TOKEN --principal-token reference=env:REF_TOKEN\n\nWith only the SDK installed, `python -m loom parity run` runs the same. It sends GET\n/v1/whoami for each token, then knowledge.get and knowledge.search, and nothing else: it\nwrites nothing to the server and calls no model. With --op search.query it sends\nsearch.query in place of knowledge.search, which reranks with the server's default\nreranker, a model call for each query and namespace when that reranker is a model, and\nboth phases read at the present time, with no known_as_of. The server is --server, else\nLOOM_BASE_URL, never the one a sign-in stored. Unlabelled queries replay under the token\n`--principal-token default=env:VAR` names, else LOOM_API_KEY, else the file\nLOOM_API_KEY_FILE names, else `token` in ~/.loom/config.json, else, with\nLOOM_API_KEY_FILE unset, ~/.loom/token. A stored sign-in is never read: it is a person's\nsession, not a viewer token (make one with `loom token create --namespace-role\n<namespace>=viewer`).\n\nProgress goes to standard error. The report is written to --out as parity-report.json\nand parity-report.md, each readable by its owner alone; --json prints the JSON report\non standard output in place of the summary. Exit 0 when every threshold passes and 1\nwhen one fails; 1 too when the run was refused, not answered, or answered without\napplying a field every search sends (known_as_of, which --op search.query does not\nsend), which writes no report; 2 on bad flags or input; 130 when interrupted, with the\nreport so far written and marked incomplete.\n",
      "epilog": null,
      "formatter_class": "argparse:RawDescriptionHelpFormatter",
      "add_help": true,
@@ -44742,7 +44809,7 @@
         "run": {
          "prog": "loom parity run",
          "usage": null,
-         "description": "`loom parity run`: replay a baseline search system's recorded queries, and the documents\nit ranked for each, against a loaded Loom deployment under read-only tokens, and report\ncoverage (phase 1) and recall@k, overlap@k and identifier parity (phase 2) per class and\nprincipal, judged against fixed thresholds.\n\n  loom parity run --recording queries.jsonl --map idmap.csv --server https://loom.example.com\n  loom parity run --recording queries.jsonl --map idmap.csv \\\n      --principal-token bot=env:BOT_TOKEN --principal-token reference=env:REF_TOKEN\n\nWith only the SDK installed, `python -m loom parity run` runs the same. It sends GET\n/v1/whoami for each token, then knowledge.get and knowledge.search, and nothing else: it\nwrites nothing to the server and calls no model. The server is --server, else\nLOOM_BASE_URL, never the one a sign-in stored. Unlabelled queries replay under the token\n`--principal-token default=env:VAR` names, else LOOM_API_KEY, else the file\nLOOM_API_KEY_FILE names, else `token` in ~/.loom/config.json, else, with\nLOOM_API_KEY_FILE unset, ~/.loom/token. A stored sign-in is never read: it is a person's\nsession, not a viewer token (make one with `loom token create --namespace-role\n<namespace>=viewer`).\n\nProgress goes to standard error. The report is written to --out as parity-report.json\nand parity-report.md, each readable by its owner alone; --json prints the JSON report\non standard output in place of the summary. Exit 0 when every threshold passes and 1\nwhen one fails; 1 too when the run was refused, not answered, or answered without\napplying known_as_of or another field every search sends, which writes no report; 2 on\nbad flags or input; 130 when interrupted, with the report so far written and marked\nincomplete.\n",
+         "description": "`loom parity run`: replay a baseline search system's recorded queries, and the documents\nit ranked for each, against a loaded Loom deployment under read-only tokens, and report\ncoverage (phase 1) and recall@k, overlap@k and identifier parity (phase 2) per class and\nprincipal, judged against fixed thresholds.\n\n  loom parity run --recording queries.jsonl --map idmap.csv --server https://loom.example.com\n  loom parity run --recording queries.jsonl --map idmap.csv \\\n      --principal-token bot=env:BOT_TOKEN --principal-token reference=env:REF_TOKEN\n\nWith only the SDK installed, `python -m loom parity run` runs the same. It sends GET\n/v1/whoami for each token, then knowledge.get and knowledge.search, and nothing else: it\nwrites nothing to the server and calls no model. With --op search.query it sends\nsearch.query in place of knowledge.search, which reranks with the server's default\nreranker, a model call for each query and namespace when that reranker is a model, and\nboth phases read at the present time, with no known_as_of. The server is --server, else\nLOOM_BASE_URL, never the one a sign-in stored. Unlabelled queries replay under the token\n`--principal-token default=env:VAR` names, else LOOM_API_KEY, else the file\nLOOM_API_KEY_FILE names, else `token` in ~/.loom/config.json, else, with\nLOOM_API_KEY_FILE unset, ~/.loom/token. A stored sign-in is never read: it is a person's\nsession, not a viewer token (make one with `loom token create --namespace-role\n<namespace>=viewer`).\n\nProgress goes to standard error. The report is written to --out as parity-report.json\nand parity-report.md, each readable by its owner alone; --json prints the JSON report\non standard output in place of the summary. Exit 0 when every threshold passes and 1\nwhen one fails; 1 too when the run was refused, not answered, or answered without\napplying a field every search sends (known_as_of, which --op search.query does not\nsend), which writes no report; 2 on bad flags or input; 130 when interrupted, with the\nreport so far written and marked incomplete.\n",
          "epilog": null,
          "formatter_class": "argparse:RawDescriptionHelpFormatter",
          "add_help": true,
@@ -44765,6 +44832,7 @@
             "k",
             "classes",
             "as_of",
+            "op",
             "sample",
             "seed",
             "identifier_gate",
@@ -44881,6 +44949,24 @@
            "type": "loom.parity.replay:_aware",
            "required": false,
            "help": "replay every query at this time (default: when each was recorded)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--op"
+           ],
+           "dest": "op",
+           "action": "_StoreAction",
+           "default": "knowledge.search",
+           "const": null,
+           "choices": [
+            "knowledge.search",
+            "search.query"
+           ],
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "the op phase 2 searches through: knowledge.search at each query's time (default), or search.query's knowledge section at the present time",
            "metavar": null
           },
           {
@@ -49610,6 +49696,7 @@
                 "item_json",
                 "include",
                 "meeting_id",
+                "config",
                 "recording_links",
                 "recording_links",
                 "credential_file",
@@ -49621,6 +49708,7 @@
                 "no_mining",
                 "backfill_days",
                 "members_notified",
+                "participants_notified",
                 "private_channels",
                 "audience_attested",
                 "kind_option",
@@ -49758,8 +49846,8 @@
                "choices": null,
                "nargs": null,
                "type": null,
-               "required": true,
-               "help": "The source kind: gdrive, linear, notion, recording or slack",
+               "required": false,
+               "help": "The source kind: gdrive, linear, notion, recording or slack; recording when --config is given and --kind is not",
                "metavar": null
               },
               {
@@ -49836,6 +49924,21 @@
                "required": false,
                "help": "A numeric Zoom meeting id (9 to 12 digits); repeat for several, up to 20; recording only",
                "metavar": null
+              },
+              {
+               "option_strings": [
+                "--config"
+               ],
+               "dest": "config",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "recording: the source's config as a JSON object file (- reads standard input), such as {\"provider\": \"zoom\", \"scope\": \"users\", \"users\": [\"ada@example.com\"]}; not with --meeting-id",
+               "metavar": "FILE"
               },
               {
                "option_strings": [
@@ -50007,6 +50110,21 @@
               },
               {
                "option_strings": [
+                "--participants-notified"
+               ],
+               "dest": "participants_notified",
+               "action": "_StoreTrueAction",
+               "default": null,
+               "const": true,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "recording: say you told the people whose meetings the source reads that Loom copies them; without it a config that reads named people prints the notice and writes nothing, and a dry run prints it either way",
+               "metavar": null
+              },
+              {
+               "option_strings": [
                 "--private-channels"
                ],
                "dest": "private_channels",
@@ -50139,11 +50257,13 @@
                 "backfill_days",
                 "confirm_channel",
                 "notice_sha256",
+                "config",
                 "mining",
                 "mining",
                 "paused",
                 "paused",
                 "members_notified",
+                "participants_notified",
                 "description",
                 "tag",
                 "add_tag",
@@ -50456,6 +50576,21 @@
               },
               {
                "option_strings": [
+                "--config"
+               ],
+               "dest": "config",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "A recording source's whole config as a JSON file (- reads standard input); it replaces the stored one",
+               "metavar": "FILE"
+              },
+              {
+               "option_strings": [
                 "--mining"
                ],
                "dest": "mining",
@@ -50527,6 +50662,21 @@
                "type": null,
                "required": false,
                "help": "slack: say you posted the notice in each channel the call adds, reads again or confirms, or whose window it widens; without it such a call prints the notice and writes nothing, and a dry run of such a call prints it either way",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--participants-notified"
+               ],
+               "dest": "participants_notified",
+               "action": "_StoreTrueAction",
+               "default": null,
+               "const": true,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "recording: say you told the people whose meetings the source reads that Loom copies them; without it a config that reads named people prints the notice and writes nothing, and a dry run prints it either way",
                "metavar": null
               },
               {
@@ -55535,7 +55685,7 @@
             },
             {
              "dest": "add",
-             "help": "Register a source from links or items (a recording source: Zoom meeting ids), probed with the credential before anything is stored; a source added with a credential file is read by every reader of the namespace; a namespace admin may declare its upstream rate (knowledge.source.add).",
+             "help": "Register a source from links or items (a recording source: meeting ids with --meeting-id, or a --config file that names people to read), probed with the credential before anything is stored; a source added with a credential file is read by every reader of the namespace; a namespace admin may declare its upstream rate (knowledge.source.add).",
              "metavar": "add"
             },
             {
@@ -66081,6 +66231,8 @@
             "read_only",
             "grants_only",
             "acting_for",
+            "delegation",
+            "redirect_uri",
             "replace",
             "clear_flags"
            ]
@@ -66375,6 +66527,38 @@
           },
           {
            "option_strings": [
+            "--delegation"
+           ],
+           "dest": "delegation",
+           "action": "_StoreAction",
+           "default": "",
+           "const": null,
+           "choices": [
+            "consented"
+           ],
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "It may ask people for consent to read as them, through a link it sends each; it needs a key and at least one --redirect-uri",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--redirect-uri"
+           ],
+           "dest": "redirect_uri",
+           "action": "_AppendAction",
+           "default": [],
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "With --delegation: where a person who answers is sent back, an https URL (repeatable, at most 10); a consent link names one of them exactly",
+           "metavar": "URL"
+          },
+          {
+           "option_strings": [
             "--replace"
            ],
            "dest": "replace",
@@ -66530,7 +66714,7 @@
         },
         {
          "dest": "disable",
-         "help": "Refuse its proofs and revoke the tokens it holds.",
+         "help": "Refuse its proofs, and revoke the tokens it holds and the consents people gave it.",
          "metavar": "disable"
         }
        ]

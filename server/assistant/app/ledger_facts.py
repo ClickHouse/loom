@@ -13,6 +13,7 @@ import logging
 from collections.abc import Sequence
 from typing import TYPE_CHECKING, TypedDict, Unpack
 
+from server.assistant.api.models import AssistantCompletion
 from server.core.read_envelope import Coverage
 from server.core.request_work import RequestWork
 from server.observability.event_args import RESULT_PREFIX, coverage_columns
@@ -24,10 +25,15 @@ log = logging.getLogger(__name__)
 
 
 class AnswerFacts(TypedDict, total=False):
-    """What an answer reports that its facts count: what its searches covered."""
+    """What an answer reports that its facts count: what its searches covered, and how
+    it ran once it ended."""
 
     searched: Sequence[str]
     coverage: Coverage | None
+    completion: AssistantCompletion | None
+    # Its turn key's claim: whether it was checked (None for no key), and its state.
+    turn_key_checked: bool | None
+    turn_key_state: str
 
 
 def facts(state: State | None, **answer: Unpack[AnswerFacts]) -> dict[str, str]:
@@ -35,9 +41,11 @@ def facts(state: State | None, **answer: Unpack[AnswerFacts]) -> dict[str, str]:
     that ran none) and which reported `answer`: with the state, `cache_read_tokens` and
     `cache_write_tokens`, the prompt tokens its model turns read from and wrote to the
     provider's cache; with `searched`, `searched_count`, how many distinct sets of search
-    filters it used; and with a coverage block, `coverage_complete` and `coverage_legs` as
+    filters it used; with a coverage block, `coverage_complete` and `coverage_legs` as
     a search's own row has them (`event_args.coverage_columns`): leg states and reasons,
-    never a source's name."""
+    never a source's name; with a completion, its `cost_status` and `outcome`; and with a
+    turn key, `turn_key_checked` (`true` or `false`) and `turn_key_state` (`claimed`, or
+    `unchecked` when the claim store could not answer), never the key."""
     out: dict[str, str] = {}
     if state is not None:
         out["cache_read_tokens"] = str(state.cache_read_tokens)
@@ -47,6 +55,12 @@ def facts(state: State | None, **answer: Unpack[AnswerFacts]) -> dict[str, str]:
     if (coverage := answer.get("coverage")) is not None:
         columns = coverage_columns({"coverage": coverage.model_dump(mode="json")})
         out |= {key.removeprefix(RESULT_PREFIX): value for key, value in columns.items()}
+    if (completion := answer.get("completion")) is not None:
+        out["cost_status"] = completion.cost_status
+        out["outcome"] = completion.outcome
+    if (checked := answer.get("turn_key_checked")) is not None:
+        out["turn_key_checked"] = "true" if checked else "false"
+        out["turn_key_state"] = answer.get("turn_key_state", "")
     return out
 
 

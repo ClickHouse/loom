@@ -213,7 +213,7 @@ def mode(
 
 def check_choice(
     choice: Rung,
-    ceiling: Rung,
+    ceiling: Rung | None,
     caps: Capabilities,
     data_set: DataSet,
     *,
@@ -224,7 +224,8 @@ def check_choice(
     unproven words; RungAboveCeiling when the choice is above `ceiling` (the lower of the
     capability and terms ceilings) in the order `mode_for` uses: on the ceiling's rung, a
     longer rolling window or cache TTL than the ceiling's, or none, is above it. A kept
-    choice is therefore always provable and computes as itself."""
+    choice is therefore always provable and computes as itself. With no `ceiling` the
+    words alone are checked."""
     if choice.name not in _RANK:  # a reserved rung on no step of the ladder
         raise ModeNotBuilt(f"{choice.name} is not built")
     missing = _missing(
@@ -235,7 +236,7 @@ def check_choice(
     )
     if missing:
         raise RungUnproven(choice.name, missing)
-    if rung_key(choice) > rung_key(ceiling):
+    if ceiling is not None and rung_key(choice) > rung_key(ceiling):
         raise RungAboveCeiling(choice, ceiling)
 
 

@@ -701,6 +701,26 @@ async def retired_since(after: datetime, *, ch: _CHClient | None = None) -> list
     return [_source(r) for r in rows]
 
 
+async def removed_sources(
+    kinds: Sequence[str], *, ch: _CHClient | None = None
+) -> list[KnowledgeSource]:
+    """The removed sources of a kind in `kinds`: each name whose latest row is inactive,
+    by its kind as `_source` merges it from the two kind columns, in (org, namespace, name)
+    order. One statement over the registry."""
+    if not kinds:
+        return []
+    if pg.enabled():
+        found = await pg_sources.removed_of_kinds(kinds)
+    else:
+        found = await (ch or _default_client()).query_all(
+            f"SELECT {_COLUMNS} FROM {TABLE} FINAL "
+            f"WHERE NOT active AND {_KIND_SQL} IN {{kinds:Array(String)}} "
+            "ORDER BY org, namespace, name",
+            params={"kinds": list(kinds)},
+        )
+    return [src for r in found if (src := _source(r)).kind in kinds]
+
+
 async def inactive_namespaces(
     pairs: list[tuple[str, str]], *, ch: _CHClient | None = None
 ) -> set[tuple[str, str]]:

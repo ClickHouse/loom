@@ -20,10 +20,12 @@ declared:
 - Under a reply budget the transport may cut the reply after the handler returns, so the
   wrapper holds the answer (`deferring`) and the transport commits it once the reply is
   fitted (`flush_deferred`): an item the cut left out has no row, and a refused reply
-  records nothing. The answer's items are read from it with each list cut as the reply
-  cut it (`_kept_view`), and an item only a dropped entry names is left out too. A
-  direct answer and a held one commit through the same synchronous step (`_record`), a
-  held one under the private work it was made in.
+  records nothing. So does a call that continues a cut answer (it names a position
+  earlier pages served, `read_envelope.continues`), whose reply leaves out the items
+  those pages served and recorded. The answer's items are
+  read from it with each list cut as the reply cut it (`_kept_view`), and an item only a
+  dropped entry names is left out too. A direct answer and a held one commit through the
+  same synchronous step (`_record`), a held one under the private work it was made in.
 
 The write is gated: `read_receipts_enabled`, and every live replica on the migration that
 added the private table and the reader columns or later (an older one's erasure knows
@@ -52,10 +54,11 @@ from server.core.diagnostics import codes_only, private_work, public_diagnostics
 from server.core.hashing import as_valid_unicode, hash_text
 from server.core.naming import is_reserved_name, named
 from server.core.past_time import record_bound_ns
-from server.core.read_envelope import Coverage, current_budget
+from server.core.read_envelope import Coverage, continues, current_budget
 from server.memory.app import read_batch, recall_credit
 from server.memory.app.served_reads import reader, stack_keys
 from server.memory.domain.read_receipts import (
+    CATALOG_CARD,
     CODE_CATCH_UP,
     DOCUMENT,
     LIST_ENTRY,
@@ -67,6 +70,7 @@ from server.memory.domain.read_receipts import (
     Notes,
     ReceiptedDocument,
     add_note,
+    card_receipt_key,
     every_noted,
     live_receipt_items,
     receipts,
@@ -146,8 +150,8 @@ class _Answer:
     out: Any
     items_of: ItemsOf | None
     bag: _Bag
-    # Made under private work: committed under it too, so its reader names no one from the
-    # transport's identity, as a receipt committed as the answer is made (`_request_reader`).
+    # Made under private work: committed under it too, so it goes to the private store as
+    # a receipt committed as the answer is made does.
     private: bool
 
 
@@ -180,15 +184,15 @@ def flush_deferred(
     kept_payload: Mapping[str, Any] | None,
     *,
     dropped: Sequence[Any] = (),
-    kept: Mapping[str, tuple[int, int]] | None = None,
+    kept: Mapping[str, tuple[int, int, int]] | None = None,
 ) -> None:
     """Commit the receipts of the request's held answers, less the items a cut left out.
-    `kept` names each list the cut shortened by its path in the reply, with the items it
-    kept of those it held: an answer's items are read with its own list at each path cut
-    as the reply's was (`_kept_view`), so a receipt follows the reply's items by position,
-    whatever fields a row carries. `dropped` (the items the fitter dropped, as sent)
-    covers items an answer reads from elsewhere: one a dropped entry names and
-    `kept_payload`, the reply as sent, does not has no receipt."""
+    `kept` names each list the reply holds less of by its path in the reply, with the
+    items it holds, as (first, end), of those the answer held: an answer's items are read
+    with its own list at each path cut as the reply's was (`_kept_view`), so a receipt
+    follows the reply's items by position, whatever fields a row carries. `dropped` (the
+    items the reply left out, as sent) covers items an answer reads from elsewhere: one a
+    dropped entry names and `kept_payload`, the reply as sent, does not has no receipt."""
     scope = _deferred.get()
     if scope is None:
         return
@@ -207,25 +211,25 @@ def flush_deferred(
             )
 
 
-def _kept_view(out: Any, kept: Mapping[str, tuple[int, int]]) -> Any:
+def _kept_view(out: Any, kept: Mapping[str, tuple[int, int, int]]) -> Any:
     """`out` with the list at each path of `kept` cut to the items the reply kept, where
-    `out` holds a list there as long as the reply's was: HTTP's reply is `out`'s dump, and
+    `out` holds a list there as long as the answer's was: HTTP's reply is `out`'s dump, and
     MCP's lean shape keeps a list's items one for one. A list of another length, one the
     reply reshaped, is left whole. Copies are shallow, so private attributes stay."""
-    for path, (k, held) in kept.items():
-        out = _cut_at(out, path.split("."), k, held)
+    for path, (first, end, held) in kept.items():
+        out = _cut_at(out, path.split("."), slice(first, end), held)
     return out
 
 
-def _cut_at(node: Any, keys: Sequence[str], k: int, held: int) -> Any:
-    """`node` with the list under `keys` cut to its first `k` items, copying the nodes on
-    the way; `node` itself when there is no list of `held` items there."""
+def _cut_at(node: Any, keys: Sequence[str], kept: slice, held: int) -> Any:
+    """`node` with the list under `keys` cut to its `kept` items, copying the nodes on the
+    way; `node` itself when there is no list of `held` items there."""
     key = keys[0]
     child = node.get(key) if isinstance(node, Mapping) else getattr(node, key, None)
     if len(keys) > 1:
-        new = _cut_at(child, keys[1:], k, held)
+        new = _cut_at(child, keys[1:], kept, held)
     elif isinstance(child, list | tuple) and len(child) == held:
-        new = list(child[:k])
+        new = list(child[kept])
     else:
         return node
     if new is child:
@@ -383,6 +387,17 @@ def note_skill(namespace: str, name: str, *, revision: int, sha256: str) -> None
         add_note(notes, SKILL, namespace, name, noted)
 
 
+@_never_fails
+def note_card(namespace: str, card_type: str, name: str) -> None:
+    """Note a catalogue card the running op reads from its start, at its `catalog://`
+    address, for a request that reads as its token's subject alone (`_as_subject_alone`):
+    the usage prior counts the receipt as that subject's own read, so a read another party
+    makes under the subject leaves none."""
+    notes = _open_notes()
+    if notes is not None and namespace and name and _as_subject_alone():
+        add_note(notes, CATALOG_CARD, namespace, card_receipt_key(card_type, name), Noted())
+
+
 # ------------------------------------------------------------------------ the wrapper
 
 
@@ -418,7 +433,9 @@ def records_receipts(items_of: ItemsOf | None = None) -> _KeepsSignature:
             # No await from here to the scheduled write or the copy of the notes: a note a
             # background task of the request makes later is not this answer's.
             scope = _deferred.get()
-            if scope is not None and current_budget().chars is not None:
+            # A continued call's reply leaves out what earlier pages served, so it waits
+            # for the fitted reply as a call under a budget does.
+            if scope is not None and (current_budget().chars is not None or continues(input)):
                 held = _Answer(
                     handler.__name__, input, out, items_of, bag.copy(), private=codes_only()
                 )
@@ -483,7 +500,7 @@ def _record(
     bag: _Bag,
     *,
     keep: Callable[[Item], bool] | None = None,
-    kept: Mapping[str, tuple[int, int]] | None = None,
+    kept: Mapping[str, tuple[int, int, int]] | None = None,
 ) -> None:
     """The one step after a receipted answer, held or not: queue its receipts, those of
     the items `keep` accepts, read from `out` cut as `kept` names (`_kept_view`). Never
@@ -556,6 +573,48 @@ async def recorded(
     return await store.request_items(org, namespace, request_id, _caller_subject(), items)
 
 
+def _as_subject_alone() -> bool:
+    """Whether the request reads as its token's subject alone: no party acts for another
+    (a delegated token's creator, a bearer acting on the subject's behalf, an end user's
+    agent), and it reads as no end user (none its token pins and none other than the
+    subject it names to the transport, which `_read_as` files a receipt under), under no
+    read scope and for no person a trusted caller named."""
+    from server.auth import unmapped_person
+    from server.auth.context import current_auth
+    from server.observability.genai import admitted_identity
+
+    auth = current_auth()
+    acting = auth is not None and (
+        auth.creator
+        or auth.impersonated_by
+        or auth.agent_principal
+        or auth.read_user_id
+        or auth.read_scope
+    )
+    # The transports record a request that names no user as the token's subject.
+    named_user = named(admitted_identity().get("user_id"))
+    return not acting and named_user in (None, _caller_subject()) and not unmapped_person.person()
+
+
+def card_reads_readable() -> bool:
+    """Whether this request may read the caller's card reads (`card_reads`): read receipts
+    are on and it reads as its token's subject alone, as each counted read was made."""
+    return settings.read_receipts_enabled and _as_subject_alone()
+
+
+async def card_reads(
+    org: str, cards: Sequence[tuple[str, str]], *, days: int
+) -> dict[tuple[str, str], int]:
+    """How often the caller read each of `cards`, `(namespace, receipt key)`, from its
+    start in `org` in the last `days` days: its receipts of kind `catalog_card` under its
+    own token subject, filed for no end user, person, audience or bot. When
+    `card_reads_readable` is false nothing is read and every count is 0 ({}). A failed
+    read raises."""
+    if not cards or not card_reads_readable():
+        return {}
+    return await store.card_reads(org, cards, kind=CATALOG_CARD, actor=_caller_subject(), days=days)
+
+
 # ------------------------------------------------------------- catch-up positions
 
 
@@ -616,8 +675,9 @@ def _request_reader(input: Any) -> store.Reader:
     from server.observability.run_context import ledger_run_for
 
     auth = current_auth()
-    # A receipt under private work names no one from the transport's identity.
-    named_to_transport = {} if codes_only() else admitted_identity()
+    # The request's own reader, under private work too: private work keeps a read out of
+    # logs, spans and metrics, not out of its receipt, which goes to the private store.
+    named_to_transport = admitted_identity()
     subject = _caller_subject()
     user_id, session_id = _read_as(input, subject, named_to_transport)
     # A token's claim can hold a lone surrogate (a request that names its run, agent,

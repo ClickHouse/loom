@@ -347,6 +347,39 @@ class QualificationView(BaseModel):
     requalify: bool = False
 
 
+class LinkPatternView(BaseModel):
+    # The link template the spec declares, with one {id}: a link it matches names the
+    # document whose upstream id stands where {id} is.
+    pattern: str
+    # Whether the harness's check of it on the spec's recorded fixtures passed under the
+    # spec's digest; only then does a link resolve through it.
+    proven: bool
+    # When the report that holds the passed check ran; null while unproven.
+    proven_at: datetime | None = None
+    # Why the check failed, the rule and the fixture file, as
+    # `link_pattern:no_match (fixture e0/page-2.json)`; '' when it passed or has not run.
+    reason: str = ""
+
+
+class RevisionView(BaseModel):
+    # The SHA-256 of the revision of the spec a namespace admin asked to qualify, mounted
+    # beside the assigned spec.
+    spec_digest: str
+    # When the qualification was asked for.
+    requested_at: datetime
+    # Each capability word as the revision's report holds it; nothing proven before it.
+    words: dict[str, WordView] = Field(default_factory=dict)
+    # The revision's link pattern and its check; null when it declares none.
+    link_pattern: LinkPatternView | None = None
+    # The revision's qualification report; null before one is stored.
+    qualification: QualificationView | None = None
+    # Whether knowledge.source.worker_assign with this digest would pass now.
+    approvable: bool = False
+    # Why it would not: revision_unqualified, link_pattern_failed or rung_unproven; ''
+    # when approvable.
+    refusal: str = ""
+
+
 class ContractView(BaseModel):
     # The contract's format.
     version: Literal[2] = 2
@@ -375,6 +408,12 @@ class ContractView(BaseModel):
     # reported on: it runs at the worker's next turn. Null when none waits, and for anyone
     # but a namespace admin.
     qualify_requested_at: datetime | None = None
+    # The link pattern the assigned spec declares and its fixture check; null when it
+    # declares none.
+    link_pattern: LinkPatternView | None = None
+    # The revision of the spec a namespace admin asked to qualify, to a namespace admin;
+    # null for anyone else and when none waits for approval.
+    revision: RevisionView | None = None
 
 
 class CatalogItem(BaseModel):
@@ -433,21 +472,32 @@ class PendingItem(BaseModel):
 class ExampleResult(BaseModel):
     # The example's place in the list the card shows, from 0.
     example: int
-    # ok (it found a copy), no_hit (it found none, which flags the card) or unknown (the
-    # probe could not run it, which flags nothing).
+    # ok (its answer shows the expected property), no_hit (it does not, which flags the
+    # card) or unknown (the probe could not run it, which flags nothing).
     outcome: ProbeOutcome
-    # Why it is unknown: an error's kind, or `partial` for a search that found nothing while
-    # it noted a part it could not read; '' otherwise.
+    # Why it is no_hit: `min_hits` (fewer hits than the property asks), `from_source` (too
+    # few from this source), `contains` (no counted hit holds the text) or
+    # `call_refused:<CODE>` (the read was refused with that error code); '' on a no_hit an
+    # earlier build recorded. Why it is unknown: an error's kind, or `partial` for a read
+    # that missed while it noted a part it could not read. '' for ok.
     reason: str = ""
+    # The card's place, from 1, among the catalogue hits a search for the question as a
+    # plain reader answers; 0 when it is not in the first 10; null when that search did not
+    # rank every card (it failed, or served only the cards the question names), or for a
+    # probe that ran before the place was recorded.
+    card_rank: int | None = None
 
 
 class ProbeView(BaseModel):
     # When the probe ran.
     ran_at: datetime
-    # Whether it flags the card: an example found nothing, or `missing_fields` names one.
+    # Whether it flags the card: an example failed, or `missing_fields` names one.
     failing: bool
     # Each example's outcome, in the card's order.
     examples: list[ExampleResult] = Field(default_factory=list)
+    # The share of examples with a `card_rank` whose card ranked first, to three places;
+    # null when none has one.
+    hit_at_1: float | None = None
 
 
 class KnowledgeSourceRate(BaseModel):

@@ -18,10 +18,76 @@ does: 1 to 64 letters, digits, `.`, `_` or `-`, else a fresh UUID. The answer's 
 row, its log lines and the route's ClickHouse statements carry it, and every response
 echoes it: a stream, a whole answer, a refusal and a 401 alike.
 
+The answer's options are one model, `AskOptions` (`server/assistant/api/models.py`):
+`assistant.ask` takes them as its own fields, and the chat route as the body's `loom`
+object. `answer_chars` asks for about that many characters: the question ends with
+"Write about N characters.", after the cached prefix, with N at most
+`assistant_max_output_chars`. It is a hint the model is told, never a cut. A `loom` value
+that is not an object, an option value the model refuses, or `loom` keys this build does
+not read that cannot all be listed (one is not valid UTF-8, or together they pass the
+bound on listed names, as the op transport refuses such argument names) is refused before
+anything is spent (`option_invalid`, below). Any other `loom` key this build does not read
+is named as `loom.<key>` in the answer's `ignored_args`, on `loom.done` and on the whole
+response.
+
+### Turn keys
+
+A client that may send the same question twice, such as a bot that receives an event more
+than once, names the question with `turn_key` (`loom.turn_key` on the chat route): 1 to
+128 letters, digits, `.`, `_`, `:` or `-`, else a 422 `VALIDATION_FAILED` with reason
+`turn_key_invalid`, before the claim reads or writes anything. A key that is not a string
+is refused as any option of the wrong type is: `option_invalid` on the chat route, and
+the op's input validation on `assistant.ask`. While an answer with the key runs, and for
+`assistant_turn_key_window_s` (default 1 hour, at most 24 hours) after it completes, a
+request with the same key is refused with a 409 `ANSWER_ALREADY_STARTED`, reason
+`running` or `completed`, and the first answer's `run_id`, before any header, event or
+spend. The client uses that answer instead of a second one. On every replica the claim is
+the same, so a repeat that reaches another replica is refused too
+(`server/assistant/app/turn_keys.py`):
+
+1. The key is scoped by the org, the token's subject, the acting party (the bot of a
+   delegation token, or the operator of an impersonation) and the user the token pins,
+   so another caller's same key runs its own answer. The scoped key is a hash: no row
+   holds the key as sent.
+2. A running answer holds the lease `assistant-turn:<scoped key>` in the deployment's
+   lease store, renewed while it runs and freed at its 60 s TTL when its replica stops.
+   Only the run id part of the holder reaches a client.
+3. A completed answer leaves a marker in `loom.idempotency`, under the same scoped key,
+   that holds its run id and expires after the window. A streamed answer's is written,
+   acknowledged, before `loom.citations`. A whole answer reaches its client only once its
+   response passed the request's required steps, so its marker is written once the
+   response was delivered, and the answer keeps its answer slot until then: a process
+   holds no more renewed turn-key leases than it runs answers. A repeat sent as soon as
+   that response arrives can still be refused `running`, with the same run id, until the
+   marker lands. The marker is written past the request's write deadline too, since an
+   answer's own deadline counts from its start
+   ([the write deadline](failure-and-recovery.md#the-write-deadline)). It is read with
+   sequential consistency, so a repeat on another replica sees it inside the replication
+   lag. Under the Postgres memory authority the marker is a sealed row of the same table.
+4. The marker is read as the lease is taken, and read again once it is held: a marker
+   written between the two refuses `completed` and frees the lease. A take that finds
+   the lease held reads the marker again too, as the holder may have completed since; a
+   holder that released before the lease store could name it left the key free, and the
+   take is tried once more.
+
+An answer that fails, is refused after its claim, whose client leaves, or whose whole
+response is withheld frees the key and writes no marker, so a retry runs. An MCP batch
+that answers the call with an error in its result's place, inside a 200, withholds it
+too. A claim store that cannot answer does not block the answer: it runs unchecked, its
+completion's `turn_key_checked` is false, its ledger row's facts say `turn_key_state:
+unchecked`, and `loom.assistant.turn_key_unchecked` counts it. A client that reads
+`turn_key_checked` as anything but true keeps its own dedupe. A build that does not read
+`turn_key` names it in `ignored_args` on the op, and `loom.turn_key` there on the chat
+route (a build before chat-route options ignores `loom`), and answers without
+`turn_key_checked`. No migration adds the marker: it uses the existing idempotency layout
+in both stores, and the org, namespace and user erasure steps delete it with every
+idempotency row of the org; an erased marker lets a retry run.
+
 A stream may open with `{"mirrored": true}`, then interleaves `loom.step` (live answers
 only), `loom.context`, `loom.tool`, `loom.model` and the text's chunks, then sends
-`loom.text_done`, `loom.citations` and `[DONE]`; an `error` event can end it at any
-point. The Python, TypeScript, Rust and Go SDKs skip a `loom.*` event they do not know.
+`loom.text_done`, `loom.citations`, `loom.done` ([how an answer ran](#how-an-answer-ran))
+and `[DONE]`; an `error` event can end it at any point. The Python, TypeScript, Rust and
+Go SDKs skip a `loom.*` event they do not know.
 `tests/unit/test_assistant_contract.py` pins the wire shape of the op and the chat
 route in [`tests/unit/snapshots/assistant_contract.json`](../../tests/unit/snapshots/assistant_contract.json):
 the op's input and output schemas, the request fields and headers the route reads, the
@@ -78,7 +144,13 @@ model one fixed roster of read operations, whatever its question (`ROSTER` in
 statement runs as its own database user). Each comes with a bounded schema, without
 provider overrides, and with one sentence on what the tool does that names no other
 tool, since a deployment may not offer that other tool.
-Tool results and history are untrusted data and confer no authority.
+Tool results and history are untrusted data and confer no authority. The roster is
+fixed before any tool result exists, and no tool on it takes an address argument
+(`operation`, `spec`, `endpoint`, `url`). A model call to a tool outside it, one with an
+address argument, one naming an org or namespace other than the answer's own, or one
+with an input the tool's schema does not offer, ends the answer with
+`tool_outside_plan`, and nothing is sent for it
+([injected instructions](security.md#injected-instructions-and-the-red-team-gate)).
 
 ### Support
 
@@ -88,7 +160,8 @@ version; a code citation needs a returned path and line span; a document citatio
 a returned source and section; a help citation requires text from `help.get` for the
 page or section. An outline from a truncated or continuation read supplies no evidence
 for unread sections.
-A SQL block must match a successful `insights.query` statement. A citation no receipt
+A SQL block must match a successful `insights.query` statement
+([citing a document-set statement](#citing-a-document-set-statement)). A citation no receipt
 verifies does not withhold the answer: it ends with that citation marked `verified: false`
 and the reason, as the whole answer and `assistant.ask` return it and as the stream's last
 event sends it, and the answer's support is `unsupported` unless another citation verified.
@@ -161,6 +234,16 @@ same fields.
 | `tags`                      | Its tags, at most 20.                                         |
 | `snippet`                   | The cited passage, else its start, at most 200 characters.    |
 | `sql_digest`                | For `sql`: the digest of the statement the read ran.          |
+| `doc_sets`                  | For `sql`: each document set the statement read (below).      |
+
+A `sql` citation's `doc_sets` pairs each set its call sent with the set the answer
+reported, by name, in name order. Each entry has the set's `name` and every filter as the
+op applied it, as the set's comment line in the statement names it (blank tags dropped,
+each prefix stripped and named once), each empty or false when not sent: `predicate` (its
+`contains`), `contains_whole`, `query`, `match`, `tags`, `tags_every`, `prefix` (its
+`uri_prefix`), `sources`, `kinds` and `window` (its `since`, `until` and `date`, or null
+when it sent neither bound). From the answer it has `documents`, `truncated` and `cut`
+(the cut's reason).
 
 A document citation whose read carried no title, link or date, such as a
 `knowledge.grep` line, takes them from the document's live row, in one read per answer.
@@ -168,6 +251,40 @@ That read runs only at addresses a verified receipt named and only in the answer
 namespace, which is never a mirror's, so no mirror row is read. A failed read leaves the
 fields the receipt gave and notes the degradation; the citation stays verified. Nothing
 is stored: the snippet and tags leave only in the response, never on the ledger.
+
+### Citing a document-set statement
+
+An answer cites a SQL result as a fenced `sql` block. A statement that reads document sets
+([document sets](../reference/sql-surface.md#document-sets)) runs as the SQL headed by one
+comment line per set, which `insights.query` returns as `statement`, with `sql_digest`, its
+digest. The same SQL run with different sets returns different statements and digests, so
+the instruction and the tool's description tell the model to cite the returned statement,
+comment lines included, or the SQL it sent when the result returns none (a call with no
+set). A `sql` citation binds to one call that ran (`_sql_match` in
+`server/assistant/app/evidence.py`). A call the tool refused, such as for a reply past
+its budget, read nothing and binds no citation: the SQL it sent binds to a retry of it
+that ran, such as one with a lower `limit`, and is unread when none did. Among the calls
+that ran:
+
+1. A block whose text is a statement a call returned binds to that call, so each of two
+   runs of one SQL with different sets verifies against its own receipt, with its own
+   `sql_digest` and `doc_sets`.
+2. Otherwise a block whose text is the SQL a call sent binds only when every call that
+   sent it ran the same statement: one run, or runs with the same sets. When the runs'
+   sets differ, the citation is unverified, never bound to the first or the last run,
+   and its reason says the SQL ran more than once with different document sets and to
+   cite the statement the result returned.
+
+Texts compare exactly once their outer whitespace is stripped: a statement with a comment
+line reordered or rewritten, or with only some of its comment lines dropped, matches no
+call, since two runs with different sets differ only there. One with every comment line
+dropped is the SQL the call sent, under rule 2. A text no call returned or sent is
+unverified as unread. The check reads only the answer's own receipts, in process, and runs
+no statement. The assistant reads `statement`, `sql_digest`, `columns`, `rows` and
+`truncated` from an `insights.query` result, and the op keeps those fields' names and
+meaning (`tests/unit/test_insights_query_fields.py`). Ask AI shows each statement under
+its step ([steps](#steps)) and has no control that runs `insights.query`: the op stays out
+of the dashboard (`server/operations/dashboard.py`).
 
 ### What an answer searched
 
@@ -214,8 +331,9 @@ as a search's own row does. They are counts and states: no source name or filter
 reaches the ledger. A failed answer's row counts the searches it made before it failed.
 The same row carries `out_cache_read_tokens` and `out_cache_write_tokens`, the prompt
 tokens its model turns read from the provider's cache and wrote to it, both lifetimes
-summed ([Prompt caching](#prompt-caching)). A mirrored answer's row is marked and keeps
-none of them (`event_args.marked_request_args`).
+summed ([Prompt caching](#prompt-caching)). The row of an answer that ended carries its
+completion's `out_cost_status` and `out_outcome` too. A mirrored answer's row is marked
+and keeps none of them (`event_args.marked_request_args`).
 
 ### What an abstention lists
 
@@ -232,8 +350,8 @@ its coverage it did not search, in every client that shows it:
   reason `label`, which the server gives only a withheld count, is left out the same way,
   so a leg that carries it is never named either.
 - The phrase is the one the coverage summary sentence names a leg with,
-  `<leg words> (<state words>[: <reason words>])`: `live:<name>` reads "live source
-  <name>", a leg with no words reads as its own name, a state or reason with no words adds
+  `<leg words> (<state words>[: <reason words>])`. `live:<name>` reads as `live source <name>`.
+  A leg with no words reads as its own name. A state or reason with no words adds
   none, and with neither the parenthesis is left out.
 
 The words are the coverage vocabulary's
@@ -245,9 +363,95 @@ no client declares one.
 the cases, a scope in and its exact lines out, that every client's test reads, so a change
 to the rule or a word changes that file first.
 
+### How an answer ran
+
+An answer whose checks passed sends `loom.done` after `loom.citations` and before
+`[DONE]`, and `assistant.ask` and the whole chat response carry the same object as
+`completion` (`server/assistant/app/completion.py`):
+
+| Field                           | Meaning                                                                                                                                                                               |
+| ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `cost_usd`, `cost_status`       | what the answer cost, and how sure that is: `reported`, `estimated` or `unknown`; `cost_usd` is null when unknown                                                                     |
+| `duration_ms`                   | from the answer's start, once its slot was taken, to its end                                                                                                                          |
+| `queue_ms`                      | from the request's arrival to the answer's start                                                                                                                                      |
+| `usage`                         | over its model turns: `input` read uncached, `output`, `cache_read`, `cache_write`, and `reasoning`, null unless every turn reported a count                                          |
+| `steps`, `tool_calls`           | its model turns, and its tool calls, host context included                                                                                                                            |
+| `run_id`, `model`, `request_id` | the answer's run, the model it answered with, and the request's id                                                                                                                    |
+| `turn_key_checked`              | with a [turn key](#turn-keys), whether its claim ran: false when the claim store could not answer and the answer ran unchecked; null without a key                                    |
+| `outcome`                       | `ok`, `ok_unsupported` when what it read does not back it, or `no_answer` when it claims nothing; the type also names `ok_partial` and `needs_choice`, which this build does not send |
+
+The cost is the answer's model turns priced from their reported usage, plus its tool
+calls' costs as their receipts observed them, plus every estimate: the reservation of a
+tool send that reported no usage. A model turn that reports no usage fails its answer, so
+no completion holds one. Its status is `estimated` when an estimate is in it and
+`reported` when none is. It is `unknown`, with `cost_usd` null, when the sum is not
+finite: an unknown cost is never 0. A route with no verified price completes no answer:
+each model turn checks the price first, so its first turn fails with `model_failed`. The
+route and its model are fixed when the answer starts, so a live change of
+`assistant_model` applies from the next answer and the completion names the model that
+answered. The price reference is read at each model turn: a live change that leaves the
+running route without a verified price refuses that answer's next model turn. The cost is
+not the ceiling's figure, which counts a reported send at its reservation when that is
+larger.
+`usage.cache_read` and `usage.cache_write` are the figures of the answer's ledger row's
+`out_cache_read_tokens` and `out_cache_write_tokens`. `cost.summary` by `run_id` with
+`operation: assistant.ask` reads that row alone, so its `cache_read_tokens` and
+`cache_write_tokens` are the completion's figures. Without the filter, the run's row also
+counts the model calls of the answer's tool ops, whose rows carry its run id, as its
+`cost_usd` counts their spend. The Usage page's run table reads both, so an answer's run
+shows the answer's own cache reads, which its completion reports, beside the run's cost.
+
+The fields sit under `completion`, so an older SDK that folds an unknown event as a chunk
+reads no `usage` from it and keeps its token counts. Unlike the events before it,
+`loom.done` carries no `choices`: a client that refuses an event with `choices` after
+`loom.citations`, as text arriving after the final event, reads the stream to its end. An
+answer refused in its checks ends with its error event and sends no `loom.done`.
+`loom.assistant.cost_status` counts each completed answer by its status, except a
+mirrored answer, whose work is private
+([telemetry](../features/observability/telemetry.md)).
+
 ### Steps
 
-Host context and model-selected tools have separate `origin` values in progress events.
+A streamed answer says what it is doing as steps: one per tool call, in call order, and
+one the host takes itself when the text starts. Each step carries `op` (`""` for a host
+step), `ok`, `origin` (`host_context` for a read the host planned, `model_tool` for a call
+the model chose, `host` for the host's own step), `duration_ms`, `phase` and `label`
+(`server/assistant/domain/steps.py`). `loom.step` sends every step so far just before each
+`loom.context` and `loom.tool` event, listing that call's step, and once more just before
+the first text chunk that is not blank, with the `answering` step ("Writing the answer")
+last: a model turn that goes on to call tools may stream blank text first. `loom.citations`
+carries the same list as the last `loom.step`. A whole answer carries no steps. An
+`insights.query` step also carries `statement`, the statement the call ran as its result
+returned it (the SQL itself for a call with no document set, and none for a failed call,
+such as one the tool refused), so a person can read what a count counted; it never carries
+the result's rows, and no other step carries the field. A statement is at most the SQL's
+20,000 characters and one comment line per set, and like the rest of a step it is neither
+logged nor stored by the server.
+
+The phase is `searching`, `reading`, `counting`, `querying`, `charting`, `answering` or
+`wrapping_up`, and each op of the assistant's toolset has one, with fixed words for its
+label. The label is one line of at most 80 characters, built only from:
+
+- the `sources` a document search ran with ("Searching Issues, Wiki"): catalogue source
+  names, since the search refuses any name that is not an active source the answer's token
+  reads. A page of a search's hits resolves no source, so it names none;
+- the title of the document a read returned ("Reading Release checklist"), with control
+  and format characters dropped and whitespace collapsed, never otherwise rewritten;
+- the op's fixed words ("Searching memories") for any other call, and the phase's for a
+  failed one ("A read failed"), such as a call the tool refused and answered with what to
+  do instead (a reply past its budget, an expired page).
+
+Names past the line end with " and N more", and a first name too long to fit alone is cut
+with "…". A label never holds the question, the model's text, a call's other arguments
+(`query`, `tags`, `uri_prefix`) or a result's body. The server makes labels per request,
+and neither logs nor stores them; Ask AI keeps them in the browser's conversation history,
+with the answer and its citations. Ask AI shows the latest label as its working line, and
+the labels of the answer's calls under **What it read**, each statement under its step's
+label as written, in a box of capped height that scrolls and takes keyboard focus, with a
+button that copies it whole; the chat keeps it with the step in the browser.
+`loom.assistant.first_step_ms` times a streamed answer's first step from its opening
+([telemetry](../features/observability/telemetry.md)).
+
 Each tool has a run id and an existing request-ledger row. Model progress records the
 logical turn, physical attempts, duration and usage status. Generations use existing
 trace spans and customer attribution. Streaming text is provisional until `[DONE]`.
@@ -279,7 +483,9 @@ What each of the three may change:
 ### Asking again
 
 A retry is the caller's choice. Model requests are sent once per logical turn; an
-uncertain stream is never replayed automatically. There is no fallback provider.
+uncertain stream is never replayed automatically. There is no fallback provider. A retry
+that carries the first request's turn key is refused while that answer runs and for the
+window after it completes ([turn keys](#turn-keys)); a new key asks again.
 
 ### Failures and next steps
 
@@ -296,26 +502,31 @@ text, statement or path reaches a client.
 
 | Code                                                                                                       | `detail.reason`                                                                                                                   | `outcome`       | `next_step`                                                                                            | Retryable       |
 | ---------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- | --------------- | ------------------------------------------------------------------------------------------------------ | --------------- |
+| `ANSWER_ALREADY_STARTED`                                                                                   | `running`, `completed`                                                                                                            | `duplicate`     | This question is already being answered; use that answer.                                              | no              |
 | `RATE_LIMITED`                                                                                             | `daily_cap`                                                                                                                       | `rate_limited`  | Today's answer budget is spent; try again later.                                                       | yes             |
 | `RATE_LIMITED`                                                                                             | any other                                                                                                                         | `rate_limited`  | Too many questions right now; try again in N s.                                                        | yes             |
 | `OVERLOADED`                                                                                               | any, `answer_slots` for the assistant's own                                                                                       | `rate_limited`  | The assistant is busy; try again in N s.                                                               | yes             |
 | `ASSISTANT_UPSTREAM_FAILED`                                                                                | `step_budget`, `tool_budget`, `cost_ceiling`, `token_budget`, `context_bound`, `output_bound`, `output_token_cap`, `result_bound` | `too_broad`     | This question needs more reading than one answer allows; narrow it to a source, channel or date range. | no              |
 | `ASSISTANT_UPSTREAM_FAILED`                                                                                | `deadline`                                                                                                                        | `timeout`       | This answer took too long; narrow the question or try again.                                           | yes             |
 | `ASSISTANT_UPSTREAM_FAILED`                                                                                | `provider_refused`                                                                                                                | `misconfigured` | The assistant is misconfigured; the team has been told.                                                | no              |
-| `ASSISTANT_UPSTREAM_FAILED`                                                                                | `tool_failed`, `model_failed` or any other                                                                                        | `error`         | A search or the model failed; try again in a minute.                                                   | yes             |
+| `ASSISTANT_UPSTREAM_FAILED`                                                                                | `tool_failed`, `model_failed`, `tool_outside_plan` or any other                                                                   | `error`         | A search or the model failed; try again in a minute.                                                   | yes             |
 | `ASSISTANT_UNAVAILABLE`, `BACKEND_UNAVAILABLE`, `SCHEMA_PENDING`                                           | any, such as `not_configured` or `spend_unread`                                                                                   | `error`         | The assistant is unavailable right now; try again in a minute.                                         | the error's own |
 | `AUTH_INSUFFICIENT`                                                                                        | `subject_refused`                                                                                                                 | `refused`       | You don't have access to these sources.                                                                | no              |
 | `MODEL_CALLS_DISABLED`                                                                                     | any                                                                                                                               | `disabled`      | Answers are switched off right now.                                                                    | no              |
 | `AUTH_INSUFFICIENT`, over MCP `NAMESPACE_NOT_ACCESSIBLE`                                                   | `token_expires_soon`, `narrowed`, `org_wide`, `no_read` or any other                                                              | `misconfigured` | The assistant is misconfigured; the team has been told.                                                | no              |
 | `VALIDATION_FAILED`                                                                                        | `question_too_long`                                                                                                               | `too_long`      | Your message is over 20,000 characters; send the relevant part.                                        | no              |
+| `VALIDATION_FAILED`                                                                                        | `turn_key_invalid`                                                                                                                | `misconfigured` | The request's turn key is invalid.                                                                     | no              |
+| `VALIDATION_FAILED`                                                                                        | `option_invalid`                                                                                                                  | `misconfigured` | The request carries an option Loom does not accept. Fix the named option and ask again.                | no              |
 | `ASSISTANT_SELF_CALL`, `AUTH_INVALID`, `VALIDATION_FAILED`, over MCP `ORG_MISMATCH` and `UNKNOWN_ARGUMENT` | any other                                                                                                                         | `misconfigured` | The assistant is misconfigured; the team has been told.                                                | no              |
 | any other                                                                                                  | any                                                                                                                               | `error`         | The assistant is unavailable right now; try again in a minute.                                         | the error's own |
 
 N is the error's `retry_after_s`, at least 1; an `ASSISTANT_UPSTREAM_FAILED` names a wait
 only where it is retryable. An access refusal whose check ran and that names no reason
-reads as `no_read`, and a question over its length refused by the op's input model as
-`question_too_long`. An access check that could not run is the server's fault, not a
-missing grant: it names no reason, keeps `retryable: true` and reads as unavailable. A
+reads as `no_read`, a question over its length refused by the op's input model as
+`question_too_long`, a refused field of `AskOptions` as `option_invalid`, and a turn key
+out of shape as `turn_key_invalid`. An access
+check that could not run is the server's fault, not a missing grant: it names no reason,
+keeps `retryable: true` and reads as unavailable. A
 spend that could not be read (`spend_unread`) is refused before anything runs, so it is
 retryable on the op as on the chat route. The misconfigured sentence fits a client whose
 configured token cannot read; Ask AI shows a person missing their own read "You can't
@@ -878,8 +1089,9 @@ Each call writes one `agent_events` row with its row count and latency (identifi
 in `server/observability/event_args.py`) and the statement's digest and length. The
 `sql` argument joins the ledger's text keys, which record a digest, never the text; a
 restricted namespace drops text keys from the ledger, so the op also records the digest
-as `sql_digest`, an identifier key. Citation verification matches SQL against the
-arguments of a successful request-owned `insights.query` receipt. The analyst profile
+as `sql_digest`, an identifier key. A `sql` citation binds to the statement a
+request-owned call that ran returned, else the SQL it sent
+([citing a document-set statement](#citing-a-document-set-statement)). The analyst profile
 holds `log_queries_cut_to_length = 1` and `log_formatted_queries = 0` as `CONST`, so
 `system.query_log`, the span log and the server log record each statement the analyst
 runs without its text: its user, timing, rows read and settings, the scope and its
@@ -1069,12 +1281,25 @@ read them as empty and null; a ledger row such a build writes lacks the answer's
 citation without the display fields reads as its address, linked to the Library, with no
 month and year.
 
+A step carries `phase` and `label` where a build before them sent `text`. A dashboard or
+SDK reading such a build's steps finds no label and shows no step, so Ask AI's working
+line stays "Answering…"; a dashboard or SDK from before labels reading a newer build's
+steps finds no `text` and shows none. The answer itself is unaffected, and the server
+stores no label.
+
 Prompt caching changes no stored or wire shape. A replica of the build before it sends
 its own prefix, with the caller context line in the system block, a roster planned from
 the question and no marker, so each build's answers read only that build's prefix from
 the provider's cache. That build ignores an override of `assistant_prompt_cache`,
 `assistant_prompt_cache_ttl` or `assistant_prompt_cache_wait_s`, and its ledger rows
 carry no cache counts. The gate between answers is per process.
+
+A build before turn keys names `turn_key` in `ignored_args` on `assistant.ask`, and
+`loom.turn_key` there on the chat route (a build before chat-route options ignores
+`loom`), and answers without `turn_key_checked`, so its answers run unchecked and a client
+keeps its own dedupe. It neither reads nor writes a marker, and no schema changes: the
+marker is a row of the existing idempotency table, and the running answer's lease a key of
+the existing lease store. During the roll a repeat that reaches that build runs.
 
 The analyst's main profile is at version 11, whose statements start with the operator's
 profile. A build at version 10 never writes over it, so during the roll the inherited

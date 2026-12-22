@@ -2001,8 +2001,17 @@ index, so the switches act as follows:
     other host. An entry the operator configured is named freely, so on such a server it
     is not searched under `auto` (a server before 1.4.0); `prompt_pack` `on`
     searches it. The host is the one the remote's URL spells, so a remote written with an
-    alias of the SSH configuration (`git@work:owner/name`) is not recognised;
-    `/clickhouse-loom:loom-status` shows the host it read.
+    alias of the SSH configuration (`git@work:owner/name`) is not recognised, and a host
+    written in brackets is that host, in a URL as in `git@[2001:db8::1]:owner/name.git`,
+    with its address compared as written, lower-cased: an origin that spells the
+    address another way than the entry's remote (`[2001:0db8::1]` for
+    `[2001:db8::1]`) names another host. A remote that holds a square bracket
+    anywhere but around its host, written or percent-encoded, names no host and is no
+    candidate for the lookup; the user info of a URL under `http://` or `https://`,
+    written in lower case, is cut first, so a bracket there changes nothing. A remote
+    with a square bracket, in its user info too, and a character that renders as
+    nothing is no candidate either. `/clickhouse-loom:loom-status` shows the host it
+    read.
   - **Loom matched another repository's index to the checkout:** the prompt is not sent
     to it. That covers the `upstream` remote's index or another remote's, the index of
     the repository the origin is a fork of, the one `code_repo` names, and one whose

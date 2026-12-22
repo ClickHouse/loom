@@ -181,7 +181,7 @@ def _row_key(r: dict[str, Any]) -> list[Any]:
         str(r["event_type"]),
         round(_epoch(r["ts"]) * 1000),
         str(r["request_id"]),
-        hash_text(r["row_hash"]).rstrip("\x00"),
+        hash_text(r["row_hash"]),
     ]
 
 
@@ -210,7 +210,7 @@ def _check_page(
                 "org": str(r["org"]),
                 "ts": r["ts"].isoformat(),
                 "request_id": r["request_id"],
-                "row_hash": hash_text(r.get("row_hash")).rstrip("\x00"),
+                "row_hash": hash_text(r.get("row_hash")),
                 "reason": "row_hash mismatch",
             }
         )

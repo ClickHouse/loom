@@ -15,6 +15,8 @@ import {
   withheldSourcesWords,
   copiesExpired,
   commentsChoice,
+  addFileType,
+  DEFAULT_FILE_TYPES,
   DEFAULT_INCLUDE,
   detailsHidden,
   credentialLabel,
@@ -33,10 +35,16 @@ import {
   isRolling,
   rollingChoice,
   rollingDaysValid,
+  rollingAgeLine,
   rollingLine,
   ROLLING_DAYS_MAX,
   ROLLING_DEFAULT_LINE,
-  INCLUDE_OPTIONS,
+  FILE_TYPES,
+  FILE_TYPES_SUPPORTED,
+  fileTypePatterns,
+  fileTypesProblem,
+  NO_FILE_TYPE,
+  parseFileTypes,
   kindLabel,
   databaseIds,
   meetingIds,
@@ -46,12 +54,14 @@ import {
   turnTimesLine,
   RECORDING_LINKS_HELP,
   probeCount,
+  probeReach,
   projectIds,
   removedForGoodMessage,
   retiredMessage,
   rpsOf,
   rpsWords,
   sourceAddBody,
+  sourceItemText,
   sourceFormFingerprint,
   sourceFormProblems,
   sourceNameProblem,
@@ -61,7 +71,6 @@ import {
   syncBadge,
   syncCounts,
   syncRequestWords,
-  toggleInclude,
   unconvertedDetail,
   workerModeWords,
   type KnowledgeSourceSync,
@@ -589,7 +598,13 @@ describe("the add form", () => {
     const ok = { ...emptySourceForm(), name: " Design-Docs ", folders: FOLDER, credential: "{}" };
     expect(sourceFormProblems(ok)).toEqual([]);
     expect(sourceFormProblems({ ...ok, folders: "short" })).toEqual(["Not a folder id: short."]);
-    expect(sourceFormProblems({ ...ok, include: [] })).toEqual(["Pick at least one file kind."]);
+    expect(sourceFormProblems({ ...ok, fileTypes: " , " })).toEqual(["Name at least one file type."]);
+    expect(sourceFormProblems({ ...ok, fileTypes: "*.pdf, *.zip" })).toEqual([
+      "Loom can't read .zip files from Drive.",
+    ]);
+    expect(sourceFormProblems({ ...ok, inputMode: "links", links: "https://example.com/f", fileTypes: "*" })).toEqual([
+      "* is not a file type: name each file type, such as *.pdf, not a file name, a path or a wildcard.",
+    ]);
   });
 
   // Fails when a dialog that names a source takes a name the server refuses, or refuses one
@@ -621,6 +636,21 @@ describe("the add form", () => {
   it("counts a probe, a lower bound when there are more", () => {
     expect(probeCount({ documents: 1, more: false, sample: [] })).toBe("1 document");
     expect(probeCount({ documents: 1000, more: true, sample: [] })).toBe("1000+ documents");
+  });
+
+  // Fails when a source read by scope is worded as what one person's month lists, or an
+  // id list loses its count.
+  it("words what a probe reaches: a count, or the people read and one person's month", () => {
+    const probe = { documents: 4, more: false, sample: [] };
+    expect(probeReach(probe, "Reachable: it")).toEqual(["Reachable: it lists 4 documents."]);
+    expect(probeReach({ ...probe, users: null }, "Reachable: it")).toEqual(["Reachable: it lists 4 documents."]);
+    expect(probeReach({ ...probe, users: 3 }, "Reachable: it")).toEqual([
+      "Reachable: it reads the meetings of 3 people.",
+      "In the newest month of the first of them: 4 documents.",
+    ]);
+    expect(probeReach({ ...probe, users: 1 }, "Reachable: it")[0]).toBe(
+      "Reachable: it reads the meetings of 1 person.",
+    );
   });
 });
 
@@ -785,35 +815,134 @@ describe("the add form's other kinds", () => {
   });
 });
 
-describe("toggleInclude", () => {
-  it("keeps the options' order, so unticking and ticking again gives the same list", () => {
-    const defaults = emptySourceForm().include;
-    expect(defaults).not.toContain("docx");
-    const without = toggleInclude(defaults, "docs");
-    expect(without).toEqual(["slides", "pdf", "pptx"]);
-    expect(toggleInclude(without, "docs")).toEqual(defaults);
-    expect(toggleInclude(["pptx"], "pdf")).toEqual(["pdf", "pptx"]);
-    expect(toggleInclude(["docx"], "pdf")).toEqual(["pdf", "docx"]);
-    expect(toggleInclude(["html", "docs"], "sheets")).toEqual(["docs", "sheets", "html"]);
+describe("the file types field", () => {
+  it("reads each pattern as *.ext, .ext or ext, in any case, separated by commas, semicolons or spaces", () => {
+    expect(parseFileTypes("*.gdoc, .GSLIDES pdf\n*.Pptx,,*.pdf")).toEqual({
+      include: ["docs", "slides", "pdf", "pptx"],
+      unknown: [],
+      notTypes: [],
+    });
+    // A file dialog's form.
+    expect(parseFileTypes("*.pdf;*.docx; *.md")).toEqual({ include: ["pdf", "docx", "md"], unknown: [], notTypes: [] });
+    // The include keys the API, the CLI and the docs name Google's types by.
+    expect(parseFileTypes("docs, SLIDES sheets")).toEqual({
+      include: ["docs", "slides", "sheets"],
+      unknown: [],
+      notTypes: [],
+    });
+    expect(parseFileTypes("*.docs").unknown).toEqual([".docs"]);
+    // The other extensions a type takes, and the order the server keeps whatever was typed.
+    expect(parseFileTypes("*.htm *.markdown *.gsheet *.docx").include).toEqual(["docx", "sheets", "md", "html"]);
+    expect(parseFileTypes("*.html *.md *.txt *.csv *.xlsx").include).toEqual(["xlsx", "md", "txt", "csv", "html"]);
+    expect(parseFileTypes("").include).toEqual([]);
   });
 
-  // A kind the form cannot offer is one a folder can never be set to read; one the
+  it("names an extension Loom does not read, and a file name, a wildcard or a path, apart from the types", () => {
+    expect(parseFileTypes("*.pdf *.zip .EXE *.zip")).toEqual({
+      include: ["pdf"],
+      unknown: [".zip", ".exe"],
+      notTypes: [],
+    });
+    // A dot before the extension is a file's name: its type is not ".report.pdf".
+    expect(parseFileTypes("report.pdf *.tar.gz Notes.MD.")).toEqual({
+      include: [],
+      unknown: [],
+      notTypes: ["report.pdf", "*.tar.gz", "Notes.MD."],
+    });
+    expect(parseFileTypes("* **/*.pdf *.* docs/x.pdf *. *pdf *.p?f").notTypes).toEqual([
+      "*",
+      "**/*.pdf",
+      "*.*",
+      "docs/x.pdf",
+      "*.",
+      "*pdf",
+      "*.p?f",
+    ]);
+  });
+
+  it("refuses an unknown type, a file name, a wildcard and an empty field, and takes every type the server reads", () => {
+    expect(fileTypesProblem("*.gdoc, *.zip")).toBe("Loom can't read .zip files from Drive.");
+    expect(fileTypesProblem("*.zip *.exe")).toBe("Loom can't read .zip and .exe files from Drive.");
+    expect(fileTypesProblem("*")).toBe(
+      "* is not a file type: name each file type, such as *.pdf, not a file name, a path or a wildcard.",
+    );
+    expect(fileTypesProblem("report.pdf")).toBe(
+      "report.pdf is not a file type: name each file type, such as *.pdf, not a file name, a path or a wildcard.",
+    );
+    expect(fileTypesProblem("report.pdf *")).toBe(
+      "report.pdf and * are not file types: name each file type, such as *.pdf, not a file name, a path or a wildcard.",
+    );
+    expect(fileTypesProblem("**/*.pdf *.zip")).toBe(
+      "**/*.pdf is not a file type: name each file type, such as *.pdf, not a file name, a path or a wildcard. Loom can't read .zip files from Drive.",
+    );
+    expect(fileTypesProblem("")).toBe(NO_FILE_TYPE);
+    expect(fileTypesProblem(" ,, ")).toBe("Name at least one file type.");
+    expect(fileTypesProblem(FILE_TYPES.map((t) => t.pattern).join(" "))).toBe("");
+    expect(FILE_TYPES_SUPPORTED).toBe(
+      "Use *.gdoc, *.gslides, *.pdf, *.pptx, *.docx, *.gsheet, *.xlsx, *.md, *.txt, *.csv or *.html.",
+    );
+  });
+
+  // Fails when a stored source's types, written back as patterns, read as other types,
+  // or come back in another order than the server keeps them.
+  it("writes include keys as patterns in the server's order, which read back as the same keys", () => {
+    expect(fileTypePatterns(["pdf", "docs"])).toBe("*.gdoc, *.pdf");
+    expect(fileTypePatterns(["html", "sheets", "md"])).toBe("*.gsheet, *.md, *.html");
+    // A key a later server adds is shown as it came, so nothing stored is hidden.
+    expect(fileTypePatterns(["pdf", "epub"])).toBe("*.pdf, epub");
+    const all = FILE_TYPES.map((t) => t.value);
+    for (const value of all) expect(parseFileTypes(fileTypePatterns([value])).include).toEqual([value]);
+    expect(parseFileTypes(fileTypePatterns([...all].reverse())).include).toEqual(all);
+    expect(fileTypePatterns(parseFileTypes(" PDF .gdoc *.htm ").include)).toBe("*.gdoc, *.pdf, *.html");
+  });
+
+  it("adds a type's pattern at the end once, and starts a new source at the server's defaults", () => {
+    expect(addFileType("*.pdf", "docs")).toBe("*.pdf, *.gdoc");
+    expect(addFileType("*.pdf, ", "md")).toBe("*.pdf, *.md");
+    expect(addFileType("*.pdf;", "docs")).toBe("*.pdf, *.gdoc");
+    expect(addFileType("*.pdf; ", "docs")).toBe("*.pdf, *.gdoc");
+    expect(addFileType("*.pdf *.pptx", "csv")).toBe("*.pdf *.pptx, *.csv");
+    expect(addFileType("", "sheets")).toBe("*.gsheet");
+    expect(addFileType(".PDF", "pdf")).toBe(".PDF");
+    expect(addFileType("*.pdf", "epub")).toBe("*.pdf");
+    expect(DEFAULT_FILE_TYPES).toBe("*.gdoc, *.gslides, *.pdf, *.pptx");
+    expect(emptySourceForm().fileTypes).toBe(DEFAULT_FILE_TYPES);
+    expect(parseFileTypes(DEFAULT_FILE_TYPES).include).toEqual([...DEFAULT_INCLUDE]);
+  });
+
+  // A type the form cannot name is one a folder can never be set to read; one the
   // defaults gain would start pulling files an older form's sources leave out.
-  it("offers every file kind the server reads, and the defaults stay the server's", () => {
-    expect(INCLUDE_OPTIONS.map((o) => [o.value, o.label])).toEqual([
-      ["docs", "Documents"],
-      ["slides", "Presentations"],
-      ["pdf", "PDF files"],
-      ["pptx", ".pptx decks"],
-      ["docx", ".docx documents"],
-      ["sheets", "Spreadsheets"],
-      ["xlsx", ".xlsx workbooks"],
-      ["md", "Markdown files"],
-      ["txt", "Text files"],
-      ["csv", "CSV files"],
-      ["html", "HTML files"],
+  it("offers every file type the server reads, and the defaults stay the server's", () => {
+    expect(FILE_TYPES.map((t) => [t.value, t.pattern])).toEqual([
+      ["docs", "*.gdoc"],
+      ["slides", "*.gslides"],
+      ["pdf", "*.pdf"],
+      ["pptx", "*.pptx"],
+      ["docx", "*.docx"],
+      ["sheets", "*.gsheet"],
+      ["xlsx", "*.xlsx"],
+      ["md", "*.md"],
+      ["txt", "*.txt"],
+      ["csv", "*.csv"],
+      ["html", "*.html"],
     ]);
     expect(DEFAULT_INCLUDE).toEqual(["docs", "slides", "pdf", "pptx"]);
+  });
+
+  it("words a Drive filter's kinds as the field's patterns", () => {
+    expect(sourceItemText({ type: "filter", name_contains: "Roadmap", kinds: ["pdf", "docs"] })).toBe(
+      "Files matching name contains: Roadmap file types: *.gdoc, *.pdf",
+    );
+    expect(sourceItemText({ type: "folder", id: "abc", recursive: true })).toBe("Folder abc (with subfolders)");
+  });
+
+  it("sends the keys the field names, so the order typed changes nothing the check read", () => {
+    const f = { ...emptySourceForm(), name: "decks", folders: FOLDER, credential: "{}", fileTypes: "*.pdf *.gdoc" };
+    expect(sourceAddBody("o", "code-x", f, true)).toMatchObject({
+      config: { folder_ids: [FOLDER], include: ["docs", "pdf"] },
+    });
+    expect(sourceFormFingerprint(f)).toBe(sourceFormFingerprint({ ...f, fileTypes: ".GDOC, pdf" }));
+    expect(sourceFormFingerprint(f)).not.toBe(sourceFormFingerprint({ ...f, fileTypes: "*.gdoc" }));
   });
 });
 
@@ -895,6 +1024,28 @@ describe("a rolling Drive source", () => {
     for (const mode of ["connected", "crawl"] as const)
       expect(rollingLine({ kind: "gdrive", credential_mode: mode, kind_options: null })).toBe(ROLLING_DEFAULT_LINE);
     expect(rollingLine({ kind: "notion", credential_mode: "connected", kind_options: null })).toBe("");
+  });
+
+  it("says how old a rolling source's oldest copy is and how many went unrederived", () => {
+    const drive = { kind: "gdrive", kind_options: null };
+    const age = (max_derived_age_s: number) => rollingAgeLine({ ...drive, sync: { max_derived_age_s } });
+    expect(rollingAgeLine({ ...drive, sync: { max_derived_age_s: 25 * 86_400 + 3_600, purged_unrederived: 3 } })).toBe(
+      "Oldest copy derived 25 days ago; 3 removed before they were re-derived",
+    );
+    expect(rollingAgeLine({ ...drive, sync: { max_derived_age_s: 0, purged_unrederived: 1_200 } })).toBe(
+      "1,200 removed before they were re-derived",
+    );
+    // Under a day the age is in hours.
+    expect(age(86_400)).toBe("Oldest copy derived 1 day ago");
+    expect(age(5 * 3_600 + 60)).toBe("Oldest copy derived 5 hours ago");
+    expect(age(3_600)).toBe("Oldest copy derived 1 hour ago");
+    expect(age(59 * 60)).toBe("Oldest copy derived under an hour ago");
+    // A strict source derives none again: its copies reached their window's end.
+    const strict = { kind: "gdrive", kind_options: { rolling_days: 14, rolling_rederive: false } };
+    expect(rollingAgeLine({ ...strict, sync: { purged_unrederived: 2 } })).toBe("2 removed at their window's end");
+    // Before the governance pass read the copies, and from an older server: no line.
+    expect(rollingAgeLine({ ...drive, sync: {} })).toBe("");
+    expect(rollingAgeLine({ ...drive, sync: null })).toBe("");
   });
 });
 

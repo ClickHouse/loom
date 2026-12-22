@@ -137,9 +137,11 @@ async def _in_mirror(
     result: sync.TurnResult,
 ) -> None:
     token, listing, files = opened
-    if result.complete and not listing.walk_cut:
-        listed_ids = {str(f["id"]) for f in files}
-        result.waits = {k: v for k, v in result.waits.items() if k in listed_ids}
+    revisions = {str(f["id"]): str(f.get("modifiedTime") or "") for f in files}
+    trusted = result.complete and not listing.walk_cut
+    sync.prune_expired(result, revisions, trusted=trusted)
+    if trusted:
+        result.waits = {k: v for k, v in result.waits.items() if k in revisions}
     # The listed files by the address their copy is stored at.
     listed = {u: f for f in files if (u := _address(src, f)).startswith("https://")}
     whole = listing.whole and not listing.lost_item

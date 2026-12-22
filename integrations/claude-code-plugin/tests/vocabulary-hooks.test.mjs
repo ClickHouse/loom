@@ -29,6 +29,8 @@ const SILENT = { code: 0, out: "", err: "" };
 const STATUS = Symbol("status");
 /** An answer with an HTTP status other than 200. */
 const reply = (status, body = {}) => ({ [STATUS]: status, body });
+/** The server's 401 to a revoked token, less its `message`; refusedToken reads only its status. */
+const REVOKED = reply(401, { detail: { code: "AUTH_INVALID", reason: "revoked", category: "auth", retryable: false } });
 /** The server's 403 to a token without the op's role, and to one whose grant check could
  *  not read its store (`retryable`: the same request can pass once the store answers). */
 const FORBIDDEN = reply(403, { detail: { code: "AUTH_INSUFFICIENT", category: "auth", retryable: false } });
@@ -367,7 +369,7 @@ test("a complete manifest never asks namespace.try_ontology, a cut one does", as
 for (const [name, answer] of [
   ["an answer of no entries", { matched: [], text: "", entries: 0 }],
   ["a server without the op", reply(404, { error: "not found" })],
-  ["a refused token", reply(401, { error: "AUTH_INVALID" })],
+  ["a revoked token", REVOKED],
   ["a token without the role", FORBIDDEN],
 ]) {
   test(`${name} removes the stub`, async (t) => {
@@ -514,18 +516,24 @@ for (const [who, ask] of [
   });
 }
 
+// Each hook reads its own recall's refusal, so each is tested with both statuses.
 for (const [who, ask] of [
   ["prompt", (box) => box.prompt("why is the customer count off?")],
   ["subagent", subagent],
 ]) {
-  test(`a ${who}'s recall refused for the token removes a complete manifest's files: no term is told from them again`, async (t) => {
-    const box = await fixture(t, () => FORBIDDEN);
-    box.started({ vocabulary_manifest: MANIFEST });
-    assert.deepEqual(await ask(box), SILENT);
-    assert.deepEqual([box.has("vocabulary-match"), box.has("vocabulary-paths")], [false, false]);
-    assert.deepEqual(await box.prompt("and the customer total?"), SILENT);
-    assert.equal("include_vocabulary" in box.requests.at(-1).body, false, "no file, no vocabulary field");
-  });
+  for (const [token, refusal] of [
+    ["a revoked token", REVOKED],
+    ["a token without the role", FORBIDDEN],
+  ]) {
+    test(`a ${who}'s recall refused for ${token} removes a complete manifest's files: no term is told from them again`, async (t) => {
+      const box = await fixture(t, () => refusal);
+      box.started({ vocabulary_manifest: MANIFEST });
+      assert.deepEqual(await ask(box), SILENT);
+      assert.deepEqual([box.has("vocabulary-match"), box.has("vocabulary-paths")], [false, false]);
+      assert.deepEqual(await box.prompt("and the customer total?"), SILENT);
+      assert.equal("include_vocabulary" in box.requests.at(-1).body, false, "no file, no vocabulary field");
+    });
+  }
 }
 
 test("a recall refused because the grant check could not run is no answer: the files stay, and the local block is told", async (t) => {

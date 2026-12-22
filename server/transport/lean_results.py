@@ -384,19 +384,21 @@ def mcp_op_result(
     trim: bool = True,
     reads_by_address: bool = True,
 ) -> Any:
-    """The structured result an MCP `tools/call` returns for a registry op:
-    the lean shape, a knowledge.search hit trimmed by `lean_document_hit`
-    (`reads_by_address` false keeps its default `next`), a
-    context.pack cut to its bundle, a memory.for_file without
-    the rows its `rendered` already prints, and the mentor hint as a key —
-    unless the payload already carries it (a pack renders the same line in its
-    `<mentor>` section). `trim` false keeps the empty values `lean` drops: an answer
-    cut for its depth holds a null where each array or object was."""
+    """The structured result an MCP `tools/call` returns for a registry op: the lean
+    shape, a knowledge.search hit trimmed by `lean_document_hit` (`reads_by_address`
+    false keeps its default `next`), a knowledge.get answer without its default evidence
+    values (`drop_evidence_defaults`), a context.pack cut to its bundle, a
+    memory.for_file without the rows its `rendered` already prints, and the mentor hint
+    as a key — unless the payload already carries it (a pack renders the same line in its
+    `<mentor>` section). `trim` false keeps the empty values `lean` drops: an answer cut
+    for its depth holds a null where each array or object was."""
     out = lean_result(result, arguments) if trim else result
     if op_name == "knowledge.search" and trim and not _explained(arguments):
         for hit in out.get("results") or []:  # the lean copy's, not the answer's
             if isinstance(hit, dict):
                 lean_document_hit(hit, reads_by_address=reads_by_address)
+    if op_name == "knowledge.get" and trim and isinstance(out, dict):
+        drop_evidence_defaults(out)  # the lean copy's, as for a hit
     if op_name == "context.pack":
         out = lean_pack(out)
     if op_name == "memory.for_file" and isinstance(out, dict):
@@ -551,6 +553,14 @@ EVIDENCE_DEFAULTS: Mapping[str, Any] = MappingProxyType(
 )
 
 
+def drop_evidence_defaults(answer: dict[str, Any]) -> None:
+    """Delete in place each EVIDENCE_DEFAULTS value `answer`, a document hit or a
+    `knowledge.get` answer, holds."""
+    for key, value in EVIDENCE_DEFAULTS.items():
+        if answer.get(key) == value:
+            del answer[key]
+
+
 def lean_evidence(hit: dict[str, Any], *, reads_by_address: bool = True) -> None:
     """Trim a document hit's evidence in place: the EVIDENCE_DEFAULTS values, a
     `current` lifecycle status, and a `next` that is the default read of the hit's whole
@@ -560,9 +570,7 @@ def lean_evidence(hit: dict[str, Any], *, reads_by_address: bool = True) -> None
     naming any other call or other arguments stays. The passages' authors are named once
     each, by name; `authors_total` still counts the passages. `ref`, `matched_by` and
     `text_range` stay: a reader passes them back."""
-    for key, value in EVIDENCE_DEFAULTS.items():
-        if hit.get(key) == value:
-            del hit[key]
+    drop_evidence_defaults(hit)
     guidance = hit.get("use_guidance")
     lifecycle = guidance.get("lifecycle") if isinstance(guidance, dict) else None
     if isinstance(lifecycle, dict) and lifecycle.get("status") == "current":
@@ -730,17 +738,21 @@ def lean_conversation_hits(section: Any, bodies: Any, home_ns: str = "") -> None
             h.pop("namespace", None)
 
 
-def lean_catalog_hits(section: Any, home_ns: str) -> None:
+def lean_catalog_hits(section: Any, home_ns: str, *, reads_by_address: bool) -> None:
     """Trim the catalogue hits in place: `evidence`, which every one holds as
-    `discovery`, and `namespace` when it is the caller's home namespace (`next` still
-    names it)."""
+    `discovery`, a `next` that reads the card at the hit's own address and namespace
+    where the reader was told to read a hit by its address (`reads_by_address`), and
+    `namespace` when it is the caller's home namespace and the hit keeps its `next`,
+    which names it."""
     hits = section.get("results") if isinstance(section, dict) else None
     for h in hits if isinstance(hits, list) else ():
         if not isinstance(h, dict):
             continue
         if h.get("evidence") == "discovery":
             h.pop("evidence")
-        if home_ns and h.get("namespace") == home_ns:
+        if reads_by_address and is_default_next(h.get("next"), h):
+            del h["next"]
+        if home_ns and "next" in h and h.get("namespace") == home_ns:
             h.pop("namespace")
 
 
@@ -783,7 +795,7 @@ def lean_search_result(
         reads_by_address=reads_by_address,
     )
     lean_conversation_hits(out.get("conversations"), bodies, home_ns)
-    lean_catalog_hits(out.get("catalog"), home_ns)
+    lean_catalog_hits(out.get("catalog"), home_ns, reads_by_address=reads_by_address)
     # The answer carries its coverage block whole.
     coverage = payload.get("coverage") if isinstance(payload, dict) else None
     if coverage is not None:

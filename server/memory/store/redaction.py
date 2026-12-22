@@ -115,6 +115,7 @@ from uuid import UUID
 
 from server.core import pg
 from server.core.ch import sequential_reads
+from server.core.hashing import hash_text
 from server.core.repo_base import _CHClient, _default_client
 from server.core.vectors.index import state as index_state
 from server.memory.domain.decision_schema import SCHEMA_NAME as DECISION_SCHEMA
@@ -663,7 +664,7 @@ async def _live_texts(
         """,
         params=params,
     )
-    return [str(r["t"]) for r in excerpts], [_hash_text(r["t"]) for r in chunks]
+    return [str(r["t"]) for r in excerpts], [hash_text(r["t"]) for r in chunks]
 
 
 async def set_chunk_count(
@@ -697,12 +698,6 @@ async def set_chunk_count(
         },
     )
     return int((row or {}).get("n") or 0)
-
-
-def _hash_text(value: Any) -> str:
-    if isinstance(value, (bytes, bytearray)):
-        return bytes(value).decode("utf-8", "replace").rstrip("\x00")
-    return str(value)
 
 
 async def key_derivative_scrubs(

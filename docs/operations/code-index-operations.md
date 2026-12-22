@@ -152,6 +152,8 @@ LOOM_CODE_REPOS_JSON='[
 | `forge`                              | `forgejo` for a Forgejo host: its pull requests are read from the host's API; `git` for a server whose `#N` names a pull request, read from the mirror ([self-hosted servers](../features/code-index/history-and-prs.md#self-hosted-servers)) |
 | `git_proxy_identity`                 | the user name its git presents to an operator's [git proxy](#git-through-a-forward-proxy); unset, the deployment's default                                                                                                                    |
 | `indexer`                            | who builds the index: `local` (default) or `external`, [another Loom instance](#an-entry-indexed-by-another-loom-instance)                                                                                                                    |
+| `trunk`                              | `true` makes the entry its repository's trunk, before one on `master` or `main`: its readers read the branches. With two marked, its branches have no trunk (`several_trunks`)                                                                |
+| `inherits_trunk_access`              | whether a branch entry takes its trunk's readers ([branch inheritance](../architecture/branch-inheritance.md)); unset: true, unless the entry is restricted or its join rule is stricter than the trunk's                                     |
 
 Name a `git_remote` host in ASCII, as punycode for an internationalised name: a page
 add refuses any other, so the two spell a host alike.
@@ -262,6 +264,20 @@ own token reads the repository on its host can still add another of its branches
 `code.repo.add`, into a new standard namespace; that person can already read the
 repository. Set up each configured branch of a private repository in the order above.
 
+`code.repo.add` takes an optional `name`, the stem of the namespace it makes:
+`code-<name>` for a `main` or `master` branch and `code-<name>-<branch>` for any other,
+in place of the last segment of the repository's path. Two repositories whose paths end
+alike (`team-a/api` and `team-b/api`) can then both be added. It is lowercase letters,
+digits and single hyphens between them, at most 56 characters, so a branch's namespace
+stays distinct from the stem's own. The stem is kept on the entry's row (`code_repos.name_stem`), so `code.repo.add_branch` and a
+restart read it back; a branch takes it only while it gives the entry's own namespace.
+Without a name the namespace is derived as before. A name that makes
+a namespace already in use is refused as `REPO_EXISTS`. For an external index, give
+either `name` to derive the namespace or `index_namespace` to specify it in full.
+During a rollout, a named add or a branch that inherits a name can return
+`rollout_incomplete`. Retry once all servers support named adds. Check `skipped` for
+extra branches to add separately with `code.repo.add_branch`.
+
 An entry that names no `scip_producer` keeps `scip_checkout_dir` for C/C++ (see
 [Compiler tier](#compiler-tier)), so name the producer when you prepare that tree for
 another language.
@@ -302,6 +318,12 @@ LOOM_CODE_REPOS_JSON='[
    "git_branch": "main", "indexer": "external"}
 ]'
 ```
+
+An org can register such an entry itself, with no change to the configuration:
+`code.repo.add` with `indexer: external`
+([self-service repositories](../features/code-index/repositories.md#an-index-another-loom-instance-builds)).
+The add needs `LOOM_CODE_PATHS_APPLY_ENABLED=true` and no sandbox, and changing an entry's
+`indexer` means removing it and adding it again.
 
 This deployment's workers do not clone, fetch or index such an entry, and no replica keeps a
 mirror of it. Its index is the one another instance ships for it

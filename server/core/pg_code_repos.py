@@ -68,6 +68,9 @@ COLUMNS: tuple[tuple[str, str], ...] = (
     ("include_contrib", "UInt8"),
     ("include_contrib_paths", "Array(String)"),
     ("ignore_file", "Nullable(String)"),
+    ("indexer", "LowCardinality(String)"),
+    ("name_stem", "LowCardinality(String)"),
+    ("inherits_trunk_access", "UInt8"),
 )
 TYPES = dict(COLUMNS)
 NAMES = tuple(TYPES)
@@ -143,8 +146,8 @@ async def _copied() -> None:
 
 # -- reads --------------------------------------------------------------------------------
 
-# A removed row's repository, remote, branch, paths, token, git proxy identity and base
-# namespace read empty, as the ClickHouse statement reads them.
+# A removed row's repository, remote, branch, paths, token, git proxy identity, base
+# namespace and name stem read empty, as the ClickHouse statement reads them.
 _REGISTRY = """
 SELECT org, namespace,
        CASE WHEN active THEN repo ELSE '' END AS repo,
@@ -157,6 +160,7 @@ SELECT org, namespace,
        CASE WHEN active THEN github_token_enc ELSE '' END AS github_token_enc,
        CASE WHEN active THEN git_proxy_identity ELSE '' END AS git_proxy_identity,
        CASE WHEN active THEN base_namespace ELSE '' END AS base_namespace,
+       CASE WHEN active THEN name_stem ELSE '' END AS name_stem,
        exclude_generated, scip_producer,
        CASE WHEN active THEN forge ELSE '' END AS forge,
        CASE WHEN active THEN depends_on ELSE '{}' END AS depends_on,
@@ -164,7 +168,7 @@ SELECT org, namespace,
        CASE WHEN active THEN scip_ts_projects ELSE '{}' END AS scip_ts_projects,
        include_contrib,
        CASE WHEN active THEN include_contrib_paths ELSE '{}' END AS include_contrib_paths,
-       ignore_file, row_kind, active
+       ignore_file, indexer, row_kind, active, inherits_trunk_access, created_at
 FROM loom.code_repos
 WHERE (active OR row_kind = 'page')"""
 
@@ -400,6 +404,34 @@ async def change_access(
             classification,
             join_policy,
             created_by,
+        )
+        if not changed:
+            return False
+        await pg_mirrors.owe(conn, org, TABLE, [namespace])
+        await mark(conn, org)
+    return True
+
+
+# A branch's inheritance before the code-repos refresher decides it
+# (server/code/domain/inheritance.py, which core does not import).
+_UNDECIDED = 2
+
+
+async def decide_inheritance(org: str, namespace: str, value: int) -> bool:
+    """The undecided row's `inherits_trunk_access` set to `value` in place, every other
+    column kept; False when the key holds no undecided row."""
+    await _copied()
+    if pg.unstorable((org, namespace)):
+        return False
+    async with pg.transaction() as conn:
+        changed = await conn.fetchval(
+            "UPDATE loom.code_repos AS c SET inherits_trunk_access = $3, updated_at = now(), "
+            f"version = {_NEXT_VERSION} "
+            "WHERE org = $1 AND namespace = $2 AND inherits_trunk_access = $4 RETURNING true",
+            org,
+            namespace,
+            value,
+            _UNDECIDED,
         )
         if not changed:
             return False

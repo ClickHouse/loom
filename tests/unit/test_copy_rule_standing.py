@@ -48,6 +48,12 @@ class _Directory:
     async def is_repository(self, org: str, namespace: str, **_: bool) -> bool:
         return False
 
+    async def trunk_of(self, org: str, namespace: str) -> str:
+        return ""  # no branch takes a trunk's readers
+
+    def inheriting_branches(self, org: str, trunks: Any) -> dict[str, tuple[str, ...]]:
+        return {}
+
 
 @pytest.fixture
 def world(monkeypatch: pytest.MonkeyPatch) -> Any:

@@ -985,10 +985,11 @@ def _emit_mcp_event(
     connection's resolved defaults (`connection_identity`), never a caller's arguments.
     They are the row's identity and nothing else, so the row is built from no argument."""
 
-    # Shared with the HTTP transport. MCP passes no memory_key /
-    # impersonated_by; they default to "" — preserves the MCP event shape.
+    # Shared with the HTTP transport. MCP passes no memory_key, and acts for no one but
+    # the person a delegation token's bot reads as.
+    from server.auth.context import current_auth
     from server.auth.fail_closed import answered_unverified
-    from server.observability.ledger import emit_agent_event
+    from server.observability.ledger import acting_party, emit_agent_event
     from server.transport._common import (
         connection_identity,
         ledger_arguments,
@@ -1013,6 +1014,7 @@ def _emit_mcp_event(
         error=error,
         keep_error_message=ledger_keeps_error_message(op_name),
         keep_result_names=ledger_keeps_result_names(op_name),
+        impersonated_by=acting_party(current_auth()),
         server_fault=answered_unverified(),
         **sli_columns(op_name, "mcp"),
     )
@@ -1337,13 +1339,11 @@ _COUNTED = (
 
 def _counted(payload: dict[str, Any], counts: tuple[int, ...]) -> list[tuple[str, str, int]]:
     """The section, word and hits (`counts`, in `_COUNTED`'s order) of each section the
-    count line counts: those whose coverage leg served a search, and at another time the
-    memory section alone. A section the request left out, or one skipped, cut off or
-    failed, gets no count, since a zero would read as "searched, nothing found": the
-    coverage summary the text starts with names it."""
+    count line counts: those whose coverage leg served a search, at another time as
+    now. A section the request left out, or one skipped, cut off or failed, gets no
+    count, since a zero would read as "searched, nothing found": the coverage summary
+    the text starts with names it."""
     cov = payload.get("coverage") or {}
-    if cov.get("clock") is not None:
-        return [("memory", "memory", counts[0])]
     served = {leg.get("leg") for leg in cov.get("legs") or () if leg.get("state") in SERVED_STATES}
     return [
         (name, word, n) for (name, word), n in zip(_COUNTED, counts, strict=True) if name in served
@@ -1565,7 +1565,7 @@ def _catalog_hit_line(h: dict[str, Any]) -> str:
     source is read, its description, then the card's address."""
     facts = ", ".join(str(f) for f in (h.get("kind"), h.get("mode"), h.get("state")) if f)
     said = f" {h['description']}" if h.get("description") else ""
-    uri = ((h.get("next") or {}).get("arguments") or {}).get("source_uri") or ""
+    uri = h.get("source_uri") or ""
     head = f"[{h.get('type')}: {h.get('namespace')}/{h.get('name')}]"
     return f"  - {head} ({facts}){said} {uri}".rstrip()
 

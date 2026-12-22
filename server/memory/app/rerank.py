@@ -8,7 +8,10 @@ the same way. Rows an exact identifier match pins keep their place
 and are not sent; with fewer than two rows left, no call is made. Names map to
 URLs only in the operator's LOOM_RERANK_ENDPOINTS_JSON; a caller never supplies
 the URL, and a value that is not a configured name (a URL included) reranks
-nothing. Loom owns the data plane, not the model.
+nothing. An endpoint's bearer token (LOOM_RERANK_ENDPOINT_TOKENS_JSON) rides as
+`Authorization: Bearer <token>`, and its request shape and own timeout come from
+LOOM_RERANK_ENDPOINT_OPTIONS_JSON. The candidates go out shortest first, so a model
+server pads each batch less. Loom owns the data plane, not the model.
 
 Built-in rerankers (no separate service to run): `builtin:openai` (or
 `builtin:openai:gpt-4o-mini`) routes through Loom's LLM client;
@@ -42,11 +45,18 @@ appended after in their original order so a flaky reranker can't
 silently drop hits. A key can name several candidates (one per session): each
 entry naming it takes that key's next candidate in input order.
 
-If the endpoint times out / errors / returns malformed JSON, the
-candidate pool is returned in its original order — fail-open. Rerank
-is a quality knob, not a correctness gate. The built-in rerankers fail open the same
-way. A call held for a plain-HTTP or keyless endpoint (`ModelEndpointInsecure`) also keeps
-the input order: nothing was sent.
+The common shape (`"shape": "common"`) posts {"query", "documents": [excerpt, ...],
+"top_n"} and reads {"results": [{"index", "relevance_score"}, ...]},
+each index a place in the documents sent; an index out of range or named again is
+dropped, and a candidate the reply leaves out follows in input order.
+
+If the endpoint times out / errors / returns malformed JSON or a reply that names no
+candidate, the candidate pool is returned in its original order — fail-open — and the
+outcome says the rerank was skipped and why (`rerank_outcome`). Rerank is a quality knob,
+not a correctness gate. The built-in rerankers fail open the same
+way. A call refused before it was sent (a plain-HTTP or keyless endpoint,
+`ModelEndpointInsecure`; a host the outbound or gateway check refuses) also keeps the
+input order, as `unavailable`: nothing was sent.
 """
 
 from __future__ import annotations
@@ -54,16 +64,18 @@ from __future__ import annotations
 import asyncio
 import logging
 import math
+import time
 from collections.abc import Callable
-from dataclasses import dataclass
-from typing import Any
+from dataclasses import dataclass, replace
+from typing import Any, Literal
 
 import httpx
 
 from server.clients import _http
 from server.core import pg, pg_registry, request_work
-from server.core.errors import EgressRefused, ModelEndpointInsecure
+from server.core.errors import EgressRefused, GatewayRequiredError, ModelEndpointInsecure
 from server.core.llm_free import reads_llm_free
+from server.core.read_envelope import RERANK_CALL_SKIPS, RerankSkip
 from server.llm import customer
 from server.llm.json_text import strip_code_fence
 from server.memory.app.log_once import LogOnce
@@ -73,34 +85,39 @@ from server.memory.domain.rerank_names import (
     is_rerank_choice,
 )
 from server.observability import degradations as _degradations
-from server.observability import provider_health
+from server.observability import metrics, provider_health
 from server.observability.genai import llm_stage
 from server.settings import (
     BUILTIN_COHERE,
+    BUILTIN_LOCAL,
+    RerankEndpoint,
     is_builtin_cohere,
     local_rerank_alias,
     local_rerank_unserved,
+    rerank_endpoints,
     settings,
 )
 
 log = logging.getLogger(__name__)
 
 
-def _timeout() -> httpx.Timeout:
-    # not a setting: the connect, write and pool waits; the read is the setting
-    return httpx.Timeout(
-        connect=2.0, read=settings.memory_search_rerank_timeout_s, write=2.0, pool=2.0
-    )
+def _timeout(read_s: float | None) -> httpx.Timeout:
+    read = settings.memory_search_rerank_timeout_s if read_s is None else read_s
+    # not a setting: the connect, write and pool waits; the read is the call's timeout,
+    # else the setting
+    return httpx.Timeout(connect=2.0, read=read, write=2.0, pool=2.0)
 
 
-async def _post(url: str, body: dict[str, Any], headers: dict[str, str]) -> httpx.Response:
+async def _post(
+    url: str, body: dict[str, Any], headers: dict[str, str], read_s: float | None = None
+) -> httpx.Response:
     """A reranker call on the model client, not followed elsewhere: its hook refuses a
     host off the gateway, sends the identity headers only to the gateway's hosts, and
     reads a gateway's refusal of the call's identity (`server.clients._http`). Its time is
     the request's provider wait."""
     with request_work.provider_wait():
         return await _http.get_model_client().post(
-            url, json=body, headers=headers, timeout=_timeout(), follow_redirects=False
+            url, json=body, headers=headers, timeout=_timeout(read_s), follow_redirects=False
         )
 
 
@@ -154,22 +171,68 @@ def _scored(candidate: RerankCandidate, score: object) -> RerankCandidate:
     return candidate
 
 
-def ordered_count(candidates: list[RerankCandidate], order: list[RerankCandidate]) -> int:
-    """How many of the first candidates of `order`, what `rerank` answered for `candidates`,
-    the reranker ordered. A reply puts the candidates it scored first and the ones it left
-    out after them, unscored and in input order, so it ordered through the last one
-    carrying a score, as builtin:local orders the head its time fits; a reply with no
-    scores (builtin:openai's) that changed the order ordered all of them. 0 when the order
-    is the input's and none carries a score: on a failure, or an order it could not read,
-    the service hands back its input. A scored reply that keeps the input order still
-    ordered it."""
-    through = 1 + max((i for i, c in enumerate(order) if c.rank_score is not None), default=-1)
-    if through:
-        return through
-    # by identity (`RerankCandidate`): two rows can share a key
-    if order == candidates:
-        return 0
-    return len(order)
+@dataclass(frozen=True)
+class RerankOutcome:
+    """What one rerank did. `applied`: `ordered` holds every candidate once in the
+    reranker's order, each carrying the score it gave (`rank_score`), even an order that
+    agrees with the input's. `skipped`: `ordered` is the input list itself, and `reason`
+    says why. `ms` is the call's time, 0 when none was made."""
+
+    ordered: list[RerankCandidate]
+    state: Literal["applied", "skipped"]
+    reason: RerankSkip | None = None
+    ms: int = 0
+
+    @property
+    def called(self) -> bool:
+        """Whether the reranker received a call: an applied order, or a call that timed out
+        or failed."""
+        return self.state == "applied" or self.reason in RERANK_CALL_SKIPS
+
+    @property
+    def ordered_count(self) -> int:
+        """How many of the first candidates of `ordered` the reranker ordered: none for a
+        skip. A reply puts the candidates it scored first and the ones it left out after
+        them, unscored and in input order, so it ordered through the last one carrying a
+        score, as builtin:local orders the head its time fits; a reply with no scores
+        (builtin:openai's) ordered all of them."""
+        if self.state == "skipped":
+            return 0
+        scored = (i for i, c in enumerate(self.ordered) if c.rank_score is not None)
+        return 1 + max(scored, default=len(self.ordered) - 1)
+
+
+def _applied(ordered: list[RerankCandidate]) -> RerankOutcome:
+    return RerankOutcome(ordered, "applied")
+
+
+def _skipped(candidates: list[RerankCandidate], reason: RerankSkip) -> RerankOutcome:
+    return RerankOutcome(candidates, "skipped", reason)
+
+
+def configured_endpoint(name: str) -> RerankEndpoint | None:
+    """The operator's endpoint `name` with its options, as the settings stand now (both
+    are live); None for a name the URL map lacks."""
+    return rerank_endpoints(
+        settings.rerank_endpoints_json, settings.rerank_endpoint_options_json
+    ).get(name)
+
+
+def endpoint_timeout_s(endpoint: str, op_timeout_s: float | None) -> float | None:
+    """The seconds a call to reranker `endpoint` may take: its own `timeout_s`
+    (LOOM_RERANK_ENDPOINT_OPTIONS_JSON), else the calling op's rerank timeout."""
+    configured = configured_endpoint(endpoint)
+    return configured.timeout_s if configured and configured.timeout_s else op_timeout_s
+
+
+def metric_endpoint(endpoint: str) -> str:
+    """The `endpoint` a rerank metric is counted under: a builtin's kind (never its model or
+    alias) or a configured name; `other` for anything else, never a URL, so the series stay
+    as few as the operator's endpoints."""
+    for kind in (BUILTIN_OPENAI, BUILTIN_COHERE, BUILTIN_LOCAL):
+        if endpoint == kind or endpoint.startswith(kind + ":"):
+            return kind
+    return endpoint if configured_endpoint(endpoint) is not None else "other"
 
 
 # Names already logged as not configured, so a namespace holding one logs once per
@@ -212,29 +275,96 @@ async def rerank(
     own_deadline: bool = False,
     budget_cut: Callable[[str], None] | None = None,
 ) -> list[RerankCandidate]:
-    """Call the operator's reranker. Fail-open on every error path.
+    """The order `rerank_outcome` gives, for a caller that needs nothing else of the
+    outcome: the input order when the rerank was skipped."""
+    outcome = await rerank_outcome(
+        endpoint=endpoint,
+        prompt_template=prompt_template,
+        query=query,
+        candidates=candidates,
+        org=org,
+        excerpt_chars=excerpt_chars,
+        timeout_s=timeout_s,
+        left_s=left_s,
+        own_deadline=own_deadline,
+        budget_cut=budget_cut,
+    )
+    return outcome.ordered
 
-    Returns the candidates re-ordered by the reranker's response, each holding the score
-    the response gave it (`rank_score`); entries missing from the response are appended
-    in input order. `timeout_s` bounds the provider call, and builtin:local counts it from
-    its call (`_rerank_with_builtin_local`). Past it, a provider call fails like any other,
-    unless `own_deadline` says it is the caller's own deadline (knowledge.search's):
-    builtin:local, which that caller lets bound itself, then keeps the order with no
-    provider failure, as the caller's own cut of any other reranker does. `left_s` is what
-    a caller that cuts the call itself leaves it (code.search's stage); only builtin:local
-    reads it, as its deadline, for the slot wait and the inference, when that is sooner.
-    `budget_cut` hears what builtin:local scored when `left_s` set its end and left it a
-    shorter head, or none (`_rerank_with_builtin_local`).
 
-    `org` is the org the search addresses: builtin:local takes its turn at the process's
-    one inference as that org's (`_Turns`).
+async def rerank_outcome(
+    *,
+    endpoint: str,
+    prompt_template: str,
+    query: str,
+    candidates: list[RerankCandidate],
+    org: str,
+    excerpt_chars: int = 300,
+    timeout_s: float | None = None,
+    left_s: float | None = None,
+    own_deadline: bool = False,
+    budget_cut: Callable[[str], None] | None = None,
+) -> RerankOutcome:
+    """Call the reranker `endpoint` (a builtin or a configured name) once over
+    `candidates`. Fail-open on every error path: a skip keeps the input order and says
+    why. A held or refused model call raises (`customer.HOLDS`): a refused identity is
+    never a kept order.
+
+    `timeout_s` bounds the call, and builtin:local counts it from its call
+    (`_rerank_with_builtin_local`); past it the rerank is skipped as `timeout`. With
+    `own_deadline` it is the caller's own deadline (knowledge.search's): builtin:local,
+    which that caller lets bound itself, then keeps the order with no provider failure.
+    `left_s` is what a caller that cuts the call itself leaves it (code.search's stage);
+    only builtin:local reads it, as its deadline, for the slot wait and the inference, when
+    that is sooner. `budget_cut` hears what builtin:local scored when `left_s` set its end
+    and left it a shorter head, or none (`_rerank_with_builtin_local`). `org` is the org
+    the search addresses: builtin:local takes its turn at the process's one inference as
+    that org's (`_Turns`). Fewer than two candidates make no call. Each call, its time and
+    each skip are counted by endpoint (`metric_endpoint`).
     """
-    if not endpoint or endpoint == "none" or not candidates:
-        return candidates
+    if not endpoint or endpoint == "none":
+        return _skipped(candidates, "not_configured")
+    if len(candidates) < 2:
+        outcome = _skipped(candidates, "too_few")
+    else:
+        began = time.monotonic()
+        outcome = await _dispatch(
+            endpoint,
+            prompt_template,
+            query,
+            candidates,
+            org=org,
+            excerpt_chars=excerpt_chars,
+            timeout_s=timeout_s,
+            left_s=left_s,
+            own_deadline=own_deadline,
+            budget_cut=budget_cut,
+        )
+        if outcome.called:
+            outcome = replace(outcome, ms=int((time.monotonic() - began) * 1000))
+    metrics.record_rerank(
+        metric_endpoint(endpoint), called=outcome.called, skipped=outcome.reason, ms=outcome.ms
+    )
+    return outcome
 
+
+async def _dispatch(
+    endpoint: str,
+    prompt_template: str,
+    query: str,
+    candidates: list[RerankCandidate],
+    *,
+    org: str,
+    excerpt_chars: int,
+    timeout_s: float | None,
+    left_s: float | None,
+    own_deadline: bool,
+    budget_cut: Callable[[str], None] | None,
+) -> RerankOutcome:
     if endpoint.startswith(BUILTIN_OPENAI):
         if reads_llm_free():
-            return candidates  # an LLM reranker; LLM-free reads keep the fused order
+            # an LLM reranker; LLM-free reads keep the fused order
+            return _skipped(candidates, "not_configured")
         return await _rerank_with_builtin_openai(
             endpoint,
             query,
@@ -260,25 +390,43 @@ async def rerank(
             budget_cut=budget_cut,
         )
 
-    url = settings.rerank_endpoint_map().get(endpoint)
-    if not url:
+    configured = configured_endpoint(endpoint)
+    if configured is None:
         _note_unconfigured(endpoint)
-        return candidates
+        return _skipped(candidates, "not_configured")
+    return await _rerank_with_endpoint(configured, prompt_template, query, candidates, timeout_s)
 
-    body: dict[str, Any] = {
-        "query": query,
-        "prompt_template": prompt_template,
-        "candidates": [
-            {
-                "memory_key": c.memory_key,
-                "namespace": c.namespace,
-                "content_excerpt": c.content_excerpt,
-                "memory_type": c.memory_type,
-                "similarity": c.similarity,
-            }
-            for c in candidates
-        ],
-    }
+
+async def _rerank_with_endpoint(
+    endpoint: RerankEndpoint,
+    prompt_template: str,
+    query: str,
+    candidates: list[RerankCandidate],
+    timeout_s: float | None,
+) -> RerankOutcome:
+    """A configured endpoint, in the shape its options name, with its bearer token."""
+    # Shortest first, so a model server pads each batch less. A `ranked` entry names its
+    # candidate by key, a common reply by its place in this batch.
+    batch = sorted(candidates, key=lambda c: len(c.content_excerpt))
+    common = endpoint.shape == "common"
+    body = (
+        {"query": query, "documents": [c.content_excerpt for c in batch], "top_n": len(batch)}
+        if common
+        else {
+            "query": query,
+            "prompt_template": prompt_template,
+            "candidates": [
+                {
+                    "memory_key": c.memory_key,
+                    "namespace": c.namespace,
+                    "content_excerpt": c.content_excerpt,
+                    "memory_type": c.memory_type,
+                    "similarity": c.similarity,
+                }
+                for c in batch
+            ],
+        }
+    )
     # The operator endpoint is a plain HTTP hop with no LLM client behind it,
     # so nothing else would put it in the waterfall; without this span a slow
     # reranker read as slow retrieval.
@@ -286,31 +434,68 @@ async def rerank(
 
     # Outside the fail-open: a refused call is an error, not a kept order.
     headers = customer.headers(await customer.require())
+    if token := settings.rerank_endpoint_token(endpoint.url):
+        headers["Authorization"] = f"Bearer {token}"
     try:
-        with traced("rerank.http", candidates=len(candidates), endpoint_host=_host_of(url)):
+        with traced("rerank.http", candidates=len(batch), endpoint_host=_host_of(endpoint.url)):
             async with asyncio.timeout(timeout_s):
-                resp = await _post(url, body, headers)
+                resp = await _post(endpoint.url, body, headers, timeout_s)
             resp.raise_for_status()
             payload = resp.json()
     except ModelEndpointInsecure as e:
         _degradations.partial("rerank", "input_order_kept", e)  # held unsent, logged where held
-        return candidates
+        return _skipped(candidates, "unavailable")
     except customer.HOLDS:
         raise  # the gateway refused or held the call's identity: never "kept the input order"
     except Exception as e:  # noqa: BLE001 — a failed reranker keeps the input order
-        log.warning("rerank.call failed (%s); falling back to input order", e)
-        _degradations.note("rerank", "input_order_kept", e)
-        return candidates
+        log.warning(
+            "rerank.call to %s failed (%s); falling back to input order",
+            endpoint.name,
+            _failure_kind(e),
+        )
+        reason = _failure(e)
+        # A call refused before it was sent is no failure of the endpoint's.
+        _degradations.note("rerank", "input_order_kept", e, health=reason != "unavailable")
+        return _skipped(candidates, reason)
 
-    ranked = payload.get("ranked") if isinstance(payload, dict) else None
-    if not isinstance(ranked, list):
+    ordered = (
+        _indexed_order(payload, batch, candidates) if common else _ranked_order(payload, candidates)
+    )
+    if ordered is None:
         log.warning("rerank.call returned malformed payload; falling back")
         _degradations.note("rerank", "input_order_kept", "malformed payload")
-        return candidates
+        return _skipped(candidates, "error")
     provider_health.record_success("rerank")
+    return _applied(ordered)
 
-    # The endpoint names a candidate by (namespace, key), and a key can name several (one per
-    # session): each entry takes the key's next candidate in input order.
+
+def _failure(e: BaseException) -> RerankSkip:
+    """`timeout` for a call its time limit or the read's ended, `unavailable` for one the
+    outbound host or gateway check refused before it was sent, `error` for any other."""
+    if isinstance(e, TimeoutError | httpx.TimeoutException):
+        return "timeout"
+    return "unavailable" if isinstance(e, EgressRefused | GatewayRequiredError) else "error"
+
+
+def _failure_kind(e: BaseException) -> str:
+    """A failed call as its log line names it: the error's kind and an answer's status,
+    never the error's text, which can hold the endpoint's URL."""
+    if isinstance(e, httpx.HTTPStatusError):
+        return f"{type(e).__name__} {e.response.status_code}"
+    return type(e).__name__
+
+
+def _ranked_order(
+    payload: object, candidates: list[RerankCandidate]
+) -> list[RerankCandidate] | None:
+    """The order a `ranked` reply gives, each candidate it names holding its `rank_score`,
+    then the others in input order; None for a reply with no `ranked` list or one that
+    names no candidate. The endpoint names a candidate by (namespace, key), and a key can
+    name several (one per session): each entry takes the key's next candidate in input
+    order."""
+    ranked = payload.get("ranked") if isinstance(payload, dict) else None
+    if not isinstance(ranked, list):
+        return None
     by_key: dict[tuple[str, str], list[RerankCandidate]] = {}
     for c in candidates:
         by_key.setdefault((c.namespace, c.memory_key), []).append(c)
@@ -325,9 +510,32 @@ async def rerank(
         queue = by_key.get((ns, key))
         if queue:
             ordered.append(_scored(queue.pop(0), entry.get("rank_score")))
+    if not ordered:
+        return None
     taken = {id(c) for c in ordered}
     ordered.extend(c for c in candidates if id(c) not in taken)
     return ordered
+
+
+def _indexed_order(
+    payload: object, batch: list[RerankCandidate], candidates: list[RerankCandidate]
+) -> list[RerankCandidate] | None:
+    """The order a `results[{index, relevance_score}]` reply gives: the candidates of
+    `batch` (in the order they were sent) it names, each once and holding its score, then
+    the other candidates in input order; None for a reply with no `results` list or one
+    that names no candidate. An index out of range or named again is dropped."""
+    results = payload.get("results") if isinstance(payload, dict) else None
+    if not isinstance(results, list):
+        return None
+    picked: dict[int, RerankCandidate] = {}
+    for r in results:
+        ix = r.get("index") if isinstance(r, dict) else None
+        if type(ix) is int and 0 <= ix < len(batch) and ix not in picked:
+            picked[ix] = _scored(batch[ix], r.get("relevance_score"))
+    if not picked:
+        return None
+    taken = {id(c) for c in picked.values()}
+    return [*picked.values(), *(c for c in candidates if id(c) not in taken)]
 
 
 async def _rerank_with_builtin_cohere(
@@ -335,11 +543,11 @@ async def _rerank_with_builtin_cohere(
     query: str,
     candidates: list[RerankCandidate],
     timeout_s: float | None = None,
-) -> list[RerankCandidate]:
+) -> RerankOutcome:
     """Cohere rerank via their hosted API, with COHERE_API_KEY: each candidate the reply
     names carries its `relevance_score` as `rank_score`.
 
-    Fail-open: any error returns candidates in input order.
+    Fail-open: any error keeps the input order.
     """
     from server.core.provider_keys import rerank_key
 
@@ -348,7 +556,7 @@ async def _rerank_with_builtin_cohere(
         log.warning(
             "builtin:cohere rerank requested but COHERE_API_KEY unset; falling back to input order",
         )
-        return candidates
+        return _skipped(candidates, "not_configured")
 
     # Optional model override: builtin:cohere:rerank-english-v3.0
     model = endpoint.split(":", 2)[2] if endpoint.count(":") >= 2 else _BUILTIN_COHERE_DEFAULT_MODEL
@@ -371,28 +579,24 @@ async def _rerank_with_builtin_cohere(
     try:
         with traced("rerank.cohere", model=model, candidates=len(candidates)):
             async with asyncio.timeout(timeout_s):
-                resp = await _post(_COHERE_API_URL, body, headers)
+                resp = await _post(_COHERE_API_URL, body, headers, timeout_s)
             resp.raise_for_status()
             payload = resp.json()
     except customer.HOLDS:
         raise  # never "kept the input order"
     except Exception as e:  # noqa: BLE001 — a failed Cohere call keeps the input order
         log.warning("Cohere rerank failed: %s; falling back to input order", e)
-        _degradations.note("rerank:cohere", "input_order_kept", e)
-        return candidates
+        reason = _failure(e)
+        # A call refused before it was sent is no failure of Cohere's.
+        _degradations.note("rerank:cohere", "input_order_kept", e, health=reason != "unavailable")
+        return _skipped(candidates, reason)
 
-    results = payload.get("results") if isinstance(payload, dict) else None
-    if not isinstance(results, list):
+    ordered = _indexed_order(payload, candidates, candidates)
+    if ordered is None:
         _degradations.note("rerank:cohere", "input_order_kept", "malformed payload")
-        return candidates
+        return _skipped(candidates, "error")
     provider_health.record_success("rerank:cohere")
-    picked: list[int] = []
-    for r in results:
-        ix = r.get("index") if isinstance(r, dict) else None
-        if isinstance(ix, int) and 0 <= ix < len(candidates):
-            _scored(candidates[ix], r.get("relevance_score"))
-            picked.append(ix)
-    return _in_index_order(candidates, picked)
+    return _applied(ordered)
 
 
 # (alias, failure) pairs of a local reranker load already logged
@@ -423,7 +627,7 @@ async def _rerank_with_builtin_local(
     left_s: float | None = None,
     own_deadline: bool = False,
     budget_cut: Callable[[str], None] | None = None,
-) -> list[RerankCandidate]:
+) -> RerankOutcome:
     """The pinned cross-encoder `alias` names (`LocalReranker.scores`) over the first
     `LOCAL_RERANK_TOP` candidates, or the head of them its time fits: those by score,
     highest first, ties in input order, each carrying its score as `rank_score`, then the
@@ -463,7 +667,7 @@ async def _rerank_with_builtin_local(
         if _LOCAL_UNSERVED_LOGGED.first(alias):
             log.warning("%s; searches naming it keep their input order", unserved)
         _degradations.partial("rerank:local", "input_order_kept", unserved)
-        return candidates
+        return _skipped(candidates, "not_configured")
     # Checked as a provider is, though nothing is sent: a switched-off org gets no rerank
     # here either. Outside the fail-open: a refusal is an error, not a kept order.
     await customer.require()
@@ -481,7 +685,7 @@ async def _rerank_with_builtin_local(
     if deadline <= loop.time():
         # no provider was waited on: a kept order, not a failed call
         _note_cut(budget, _NONE_SCORED, "input_order_kept", spent)
-        return candidates
+        return _skipped(candidates, "unavailable")
     try:
         with traced("rerank.local", model=alias, candidates=len(head)) as span:
             # not provider_health.recording: it would count a loading model as a failure
@@ -497,23 +701,24 @@ async def _rerank_with_builtin_local(
             # failed span or call
             except local_rerank.Unready as unready:
                 _note_unready(alias, unready.cause)
-                return candidates
+                # loading or failed to load: no inference ran
+                return _skipped(candidates, "unavailable")
             except local_rerank.Busy:
                 _degradations.partial("rerank:local", "input_order_kept", "busy")
-                return candidates
+                return _skipped(candidates, "unavailable")
             except local_rerank.Spent:
                 _note_cut(budget, _NONE_SCORED, "input_order_kept", spent)
-                return candidates
+                return _skipped(candidates, "unavailable")
             except TimeoutError as cut:
                 if not own_deadline:
                     raise
                 _degradations.partial("rerank:local", "input_order_kept", cut)
                 log.info("builtin:local rerank cut at the caller's %ss deadline", timeout)
-                return candidates
+                return _skipped(candidates, "timeout")
     except Exception as e:  # noqa: BLE001 — a failed local rerank keeps the input order
         log.warning("builtin:local rerank failed (%r); falling back to input order", e)
         _degradations.note("rerank:local", "input_order_kept", e)
-        return candidates
+        return _skipped(candidates, _failure(e))
     provider_health.record_success("rerank:local")
     scored = len(scores)
     if scored < len(head):
@@ -521,7 +726,7 @@ async def _rerank_with_builtin_local(
         _note_cut(budget, what, "partly_reranked", what)
     order = sorted(range(scored), key=lambda i: -scores[i])  # stable: ties keep order
     ranked = [_scored(head[i], float(scores[i])) for i in order]
-    return ranked + head[scored:] + tail
+    return _applied(ranked + head[scored:] + tail)
 
 
 def _note_cut(
@@ -567,7 +772,7 @@ async def _rerank_with_builtin_openai(
     *,
     excerpt_chars: int = 300,
     timeout_s: float | None = None,
-) -> list[RerankCandidate]:
+) -> RerankOutcome:
     """Built-in LLM reranker via Loom's existing LLM client.
 
     Falls back to input order on any failure — never silently drops a hit.
@@ -597,7 +802,7 @@ async def _rerank_with_builtin_openai(
         client = get_llm_client()
         # FakeLLMClient can't rerank — fail-open so unit tests don't need an LLM.
         if isinstance(client, FakeLLMClient):
-            return candidates
+            return _skipped(candidates, "not_configured")
         # A per-model client, never a mutated shared one: `client` comes from a
         # process-wide cache, and concurrent requests with different overrides
         # would observe each other's model (cost accumulator and
@@ -617,14 +822,14 @@ async def _rerank_with_builtin_openai(
                 )
     except ModelEndpointInsecure as e:
         _degradations.partial("rerank:openai", "input_order_kept", e)  # held unsent
-        return candidates
+        return _skipped(candidates, "unavailable")
     except customer.HOLDS:
         raise  # a refusal or an unread switch: never "kept the input order"
     except Exception as e:  # noqa: BLE001 — a failed LLM rerank keeps the input order
         log.warning("builtin:openai rerank failed (%s); fallback", e)
         # Health off, since nothing records a success under rerank:openai.
         _degradations.partial("rerank:openai", "input_order_kept", e)
-        return candidates
+        return _skipped(candidates, _failure(e))
 
     try:
         text = strip_code_fence(result.text)
@@ -642,17 +847,23 @@ async def _rerank_with_builtin_openai(
                 indices.append(item)
             elif isinstance(item, str) and _re.fullmatch(r"\d+", item):
                 indices.append(int(item))
+        ordered = _in_index_order(candidates, indices)
+        if ordered is None:
+            raise ValueError("ranked names no candidate")
     except (ValueError, _json.JSONDecodeError) as e:
         log.warning("builtin:openai rerank parse failed (%s); fallback", e)
         _degradations.partial("rerank:openai", "input_order_kept", f"parse: {e}")
-        return candidates
+        return _skipped(candidates, "error")
 
-    return _in_index_order(candidates, indices)
+    return _applied(ordered)
 
 
-def _in_index_order(candidates: list[RerankCandidate], indices: list[int]) -> list[RerankCandidate]:
+def _in_index_order(
+    candidates: list[RerankCandidate], indices: list[int]
+) -> list[RerankCandidate] | None:
     """The candidates `indices` names first, each once and in that order, then the others
-    in input order: a ranking that leaves a hit out never drops it."""
+    in input order: a ranking that leaves a hit out never drops it. None when `indices`
+    names no candidate."""
     n = len(candidates)
     seen: set[int] = set()
     ordered: list[RerankCandidate] = []
@@ -660,6 +871,8 @@ def _in_index_order(candidates: list[RerankCandidate], indices: list[int]) -> li
         if 0 <= ix < n and ix not in seen:
             ordered.append(candidates[ix])
             seen.add(ix)
+    if not ordered:
+        return None
     ordered.extend(c for i, c in enumerate(candidates) if i not in seen)
     return ordered
 
