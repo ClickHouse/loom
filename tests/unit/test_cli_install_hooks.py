@@ -1623,3 +1623,94 @@ def test_remove_nested_key_drops_sections_it_empties_and_keeps_the_rest() -> Non
     assert removed == '{\n  "a": 1, // one\n  "b": 2\n}\n'
     with pytest.raises(JsoncEditError):
         remove_nested_key('{"mcp": 1}', ("mcp", "servers"), "loom")
+
+
+def test_bundle_creation_makes_loom_private_before_writing_files(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write = hooks._write_bundle_files
+    observed = []
+
+    def observe(root, target, updates):
+        observed.append((home / ".loom").stat().st_mode & 0o777)
+        assert observed[-1] == 0o700
+        return write(root, target, updates)
+
+    monkeypatch.setattr(hooks, "_write_bundle_files", observe)
+    bundle, changed = hooks.install_bundle(dry_run=False)
+    assert changed and observed
+    assert (bundle / "code-hook.json").is_file()
+    assert (home / ".loom").stat().st_mode & 0o777 == 0o700
+
+
+def _record_capture_wrapper(wrapper: Path) -> None:
+    from server.cli.install_receipt import (
+        empty_receipt,
+        fingerprint_text,
+        record_install,
+        save_receipt,
+    )
+
+    receipt = empty_receipt()
+    record_install(
+        receipt,
+        "cursor",
+        "loom",
+        [
+            {
+                "kind": "capture_wrapper",
+                "path": str(wrapper),
+                "fingerprint": fingerprint_text(wrapper.read_text()),
+                "file_created": True,
+            }
+        ],
+    )
+    save_receipt(receipt)
+
+
+@pytest.mark.parametrize("owned", [False, True], ids=["legacy-unowned", "receipt-owned"])
+@pytest.mark.parametrize(
+    "failure,mode",
+    [("no_node", ""), ("self_test", ""), ("no_node", "--dry-run"), ("no_node", "--diff")],
+)
+def test_capture_only_disable_respects_wrapper_ownership_when_hook_setup_fails(
+    home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    owned: bool,
+    failure: str,
+    mode: str,
+) -> None:
+    path = hooks.hook_config("cursor")
+    path.parent.mkdir()
+    wrapper = _bundle(home) / hooks._WRAPPER
+    wrapper.parent.mkdir(parents=True)
+    wrapper.write_text("#!/usr/bin/env bash\n")
+    mine = {"command": "echo mine"}
+    capture = {"command": f"'{wrapper}'", "timeout": 150}
+    path.write_text(json.dumps({"version": 1, "hooks": {"sessionEnd": [capture, mine]}}))
+    if owned:
+        _record_capture_wrapper(wrapper)
+    if failure == "no_node":
+        monkeypatch.setattr(hooks.shutil, "which", lambda name: None)
+    else:
+        monkeypatch.setenv("FAKE_ALLOW", '{"permission":"allow"}')
+        monkeypatch.setenv("FAKE_HOOK", "{}")
+    before = {p: p.read_bytes() for p in home.rglob("*") if p.is_file()}
+    capsys.readouterr()
+    assert _install("--client", "cursor", "--no-record-sessions", *([mode] if mode else [])) == 1
+    out = capsys.readouterr().out
+    if mode:
+        assert {p: p.read_bytes() for p in home.rglob("*") if p.is_file()} == before
+        deletion = (
+            f"--- {wrapper}\n+++ /dev/null"
+            if mode == "--diff"
+            else f"would remove transcript capture {hooks.tilde(wrapper)}\n"
+        )
+        assert (deletion in out) == owned
+    else:
+        assert json.loads(path.read_text())["hooks"]["sessionEnd"] == [mine]
+        assert wrapper.exists() is not owned
+        if not owned:
+            assert wrapper.read_bytes() == before[wrapper]
+            assert f"capture wrapper kept: {hooks.tilde(wrapper)} is unowned or modified" in out

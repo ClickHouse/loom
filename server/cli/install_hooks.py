@@ -239,10 +239,12 @@ def _write_bundle_files(
 
 
 def _publish_bundle(target: Path, updates: list[tuple[Path, str | None, str]]) -> None:
+    # mkdir(parents=True) does not apply its mode to intermediate directories.
+    target.parent.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     if target.exists():
         _write_bundle_files(target, target, updates)
         return
-    target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    target.parent.mkdir(mode=0o700, exist_ok=True)
     staging = Path(tempfile.mkdtemp(prefix=f".{target.name}.", dir=target.parent))
     try:
         _write_bundle_files(staging, target, updates)
@@ -427,7 +429,10 @@ def _drop_wrappers(before: str, *, dry_run: bool, preview: InstallPreview | None
         except (OSError, UnicodeError):
             print(f"capture wrapper kept: could not read {tilde(wrapper)}")
             continue
-        if content is None or not owns_resource(wrapper, content, records.get(wrapper, [])):
+        if content is None:
+            continue
+        if not owns_resource(wrapper, content, records.get(wrapper, [])):
+            print(f"capture wrapper kept: {tilde(wrapper)} is unowned or modified")
             continue
         if referenced(wrapper, "capture_wrapper", consumers):
             print(f"capture wrapper kept: {tilde(wrapper)} is still referenced")
