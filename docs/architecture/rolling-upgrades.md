@@ -13995,7 +13995,11 @@ in ClickHouse as before.
      back (`code_link_reads._guidance_coverage`), and N's does not hold the path. While
      both builds serve, each keeps its own cursors of such an org in the families read
      by name, a pass may recheck what the other build's pass rechecked, and each
-     build's guidance holds back the paths its own passes parked.
+     build's guidance holds back the paths its own passes parked. A build clears a
+     `gate/` cursor in its own pass alone, so one it left held keeps its time while the
+     other build's passes run. When its own run again, the first that finds the gate
+     held counts the wait from that time: where the wait has run out by that count, it
+     advances forced, before the fetch's documents are written.
      The code-link worker reads `seq/` and `rescan/` by prefix, and its pass deletes a
      key whose first part names no live org: a deleted org's, which no other step
      removes. Either build's pass so deletes `seq/a/b/c` where `a` is no live org, and
@@ -14028,9 +14032,10 @@ in ClickHouse as before.
      while a link of the reader on a path the row holds reads as not current in its
      guidance.
      Rolled back, N-1 reads its own keys of such an org again: it rechecks what N did
-     since, and does not retry the paths and documents N parked until their file
-     changes. N's keys of the org stay unread, and N-1's code-link pass deletes those
-     under `seq/` and `rescan/`.
+     since, counts the wait of a gate it had left held from that time, as above, and
+     does not retry the paths and documents N parked until their file changes. N's
+     keys of the org stay unread, and N-1's code-link pass deletes those under `seq/`
+     and `rescan/`.
      An erasure reaches the keys of an org whose name holds neither character as
      before, whichever build runs it. For an org whose name holds `/` or `%`, the
      erasure steps read one spelling of its keys in each family, not both: their
