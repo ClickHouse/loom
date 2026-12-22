@@ -345,7 +345,9 @@ jobs:
       # with Python 3.12 and 3.13; the engine job says which run.
       matrix: ${{ fromJSON(needs.engine.outputs.matrix) }}
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 30
+    # Past the bounds of the no-network script (a start, a first index, each 10 minutes
+    # at most), so a wait that ends there says which one in the log.
+    timeout-minutes: 45
     defaults:
       run:
         shell: bash

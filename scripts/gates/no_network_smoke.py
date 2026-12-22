@@ -102,6 +102,8 @@ INDEX_WAIT_S = 600
 # answer given later than this after a send comes from a read made after it.
 HEALTH_READ_S = 65
 POLL_S = 2
+# The most sends of one call while the server answers 5xx and calls it retryable.
+SENDS = 5
 
 # The smoke's own calls go to loopback, never through a proxy the environment names.
 DIRECT = urllib.request.build_opener(urllib.request.ProxyHandler({}))
@@ -120,8 +122,20 @@ def answer(url: str, body: dict[str, Any] | None = None) -> tuple[int, str]:
 
 
 def op(url: str, name: str, /, **body: Any) -> dict[str, Any]:
-    """What the op `name` answers the one user: a call with no token, in this run's org."""
-    status, said = answer(f"{url}/v1/{name}", {"org": ORG, **body})
+    """What the op `name` answers the one user: a call with no token, in this run's org.
+    A 5xx the server calls retryable is sent again after the wait it names: a server
+    that is starting can be too busy for one statement of its store. A second send of a
+    write changes no answer the check reads: a memory and a document are written by a
+    key, and a checkout added twice is refused."""
+    for left in reversed(range(SENDS)):
+        status, said = answer(f"{url}/v1/{name}", {"org": ORG, **body})
+        detail = None
+        with contextlib.suppress(ValueError, AttributeError):
+            detail = json.loads(said).get("detail") if status >= 500 else None
+        if not left or not isinstance(detail, dict) or detail.get("retryable") is not True:
+            break
+        print(f"{name} answered {status} {detail.get('code')}, retryable: sent again", flush=True)
+        time.sleep(float(detail.get("retry_after_s") or POLL_S))
     assert status == 200, f"{name} answered {status}: {said}"
     return dict(json.loads(said))
 
@@ -195,6 +209,7 @@ def served(launch: Launch, work: Path, models: Path) -> Iterator[tuple[str, int]
     """The address and the process id of the server `launch` starts in `work`, once it
     serves. It is stopped on the way out, and a failure prints the end of its logs."""
     log = work / "server.log"
+    found: tuple[str, int] | None = None
     with log.open("wb") as out:
         server = subprocess.Popen(
             launch.command,
@@ -202,7 +217,7 @@ def served(launch: Launch, work: Path, models: Path) -> Iterator[tuple[str, int]
             env=environment(launch, work, models),
             stdout=out,
             stderr=subprocess.STDOUT,
-            start_new_session=True,  # the processes it starts stop with it
+            start_new_session=True,  # the leader of a group, which the stop kills
         )
     try:
         deadline = time.monotonic() + START_WAIT_S
@@ -219,11 +234,17 @@ def served(launch: Launch, work: Path, models: Path) -> Iterator[tuple[str, int]
                 tail(launch.log())
         raise
     finally:
+        # A server from source and what it started are one group. Loom Lite's supervisor
+        # stops its own children, each the leader of a session: asked to stop, it asks
+        # them, and kills them 30 s later. A supervisor that did not end in time is
+        # killed, and its server with it, by the process id the ready file gave; nothing
+        # names its extractor to this script.
         server.terminate()
         with contextlib.suppress(subprocess.TimeoutExpired):
             server.wait(60)
-        with contextlib.suppress(ProcessLookupError):
-            os.killpg(server.pid, signal.SIGKILL)
+        for leader in {server.pid, found[1] if found else server.pid}:
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(leader, signal.SIGKILL)
         server.wait()
 
 
@@ -253,7 +274,8 @@ def in_group(gid: int, pid: int) -> None:
 
 
 def memories_and_documents(url: str) -> None:
-    """Each written text is the first hit of the question that shares no word with it."""
+    """Each written text is the first hit of the question that shares no content word
+    with it."""
     where = {"namespace": NAMESPACE, "agent": "smoke"}
     for key, value in MEMORIES.items():
         op(url, "memory.set", **where, memory_key=key, value=value)
@@ -271,6 +293,7 @@ def added_by_path(url: str, repo: Path) -> str:
     added = op(url, "code.repo.add", repo=str(repo))
     assert re.fullmatch("local/[0-9a-f]{10}/fixture", added["repo"]), added
     assert added["branch"] == "main", added
+    print(f"added {added['repo']} on {added['branch']} as {added['namespace']}", flush=True)
     return str(added["namespace"])
 
 
@@ -289,10 +312,10 @@ def first_index(url: str, namespace: str) -> None:
 
 
 def code_answers(url: str, namespace: str) -> None:
-    """A search finds `greet`, its definition is answered, and `welcome` calls it: what
-    the parser tier gives, with no compiler tier running."""
+    """A search for `greet` answers it first, its definition is answered, and `welcome`
+    calls it: what the parser tier gives, with no compiler tier running."""
     found = op(url, "code.search", namespace=namespace, query="greet")["results"]
-    assert "greeting.py" in [unit["path"] for unit in found], found
+    assert [unit.get("symbol") for unit in found][:1] == ["greeting::greet"], found
     symbol = op(url, "code.symbol", namespace=namespace, name="greet")["definitions"]
     assert [definition["path"] for definition in symbol] == ["greeting.py"], symbol
     edges = op(url, "code.callers", namespace=namespace, name="greet")["edges"]

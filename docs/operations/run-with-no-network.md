@@ -270,45 +270,61 @@ which process made it: with sign-in off every caller is recorded under one subje
 
 ## What CI checks
 
-Three checks run Loom under these settings where it cannot reach the network.
+Three checks run Loom where it cannot reach the network. Each sets its own part of the
+settings above.
 
 **The `no-network` job** of the `ci` workflow runs a server from source on a Linux
-runner, with the local embedder and its ClickHouse on loopback. The server and the
-script that asks it run in one group, and the runner's firewall rejects and counts every
-packet of that group that does not stay on loopback, and every DNS packet, on loopback
-too (`scripts/gates/no_network_fence.sh`). The job asserts, in this order:
+runner. It sets the four lines and leaves the allowlist empty, with the local embedder,
+sign-in off and its ClickHouse on loopback. The server and the script that asks it run
+with one primary group. For a socket a process of that group makes, the runner's
+firewall rejects and counts every packet that does not leave through loopback, and every
+DNS packet, on loopback too (`scripts/gates/no_network_fence.sh`). The job asserts, in
+this order:
 
 1. A name lookup and two connects to a public address, made in that group, fail, and
-   each rule of the fence counts one of them.
-2. With no token, `scripts/gates/no_network_smoke.py` writes three memories and three
-   documents. A question that shares no content word with one memory finds it first, and
-   so does one for a document: the local model's vectors find them, not the words.
-3. A checkout added by its path gets its first index, and `code.search`, `code.symbol`
-   and `code.callers` answer from it.
-4. A webhook to `api.openai.com`, the default host of an endpoint setting, answers 422
+   each IPv4 rule of the fence counts one of them. The two DNS rules of IPv6 count a
+   datagram and a connect to port 53 of `::1`. The third IPv6 rule, for a packet that
+   does not leave through loopback, is installed and not shown to count: a runner with
+   no IPv6 route sends it nothing.
+2. `scripts/gates/no_network_smoke.py` runs in the fenced group before it starts
+   anything, and the server it starts does before the first write.
+3. With no token, the script writes three memories and three documents. A question that
+   shares no content word with one memory finds it first, and so does one for a
+   document: the local model's vectors find them, not the words.
+4. A checkout added by its path gets its first index. `code.search` answers the function
+   asked for first, `code.symbol` its definition and `code.callers` its caller.
+5. A webhook to `api.openai.com`, the default host of an endpoint setting, answers 422
    with the allowlist's refusal. Health then counts one unlisted host, and the rows the
    outbound host check records name that host and no other.
-5. The script and the server run in the fenced group, and after the run no rule of the
-   fence has counted a packet: no process of the group sent a DNS packet or one that
-   leaves loopback.
+6. After the run the jump into the fence's chain is still in place for IPv4 and for
+   IPv6, and no rule has counted a packet: no process of the group sent a DNS packet or
+   one that leaves loopback.
 
 **The offline phase of the standalone stack's smoke**
 (`scripts/gates/docker_quickstart_smoke.py`, in the `docker-smoke` workflow) starts the
-stack again on a container network with no route out, with `extractor` on the allowlist.
-A connect from the server's container to a public address fails, the server embeds with
-the model its image carries, a question finds a memory that shares no content word with
-it, a webhook to the host an endpoint setting names is refused, Health counts a refused
-host, and the server still reaches the extractor service.
+stack again on a container network with no route out. It sets the two outbound lines and
+the telemetry line, with `extractor` on the allowlist; the fake LLM and the local
+embedder are the ones the stack's `.env` names. A connect from the server's container to
+a public address fails, the server embeds with the model its image carries, a question
+finds a memory that shares no content word with it, a webhook to the host an endpoint
+setting names is refused, Health counts a refused host, and the server still reaches the
+extractor service.
 
 **A step of Loom Lite's smoke**, in the `lite` workflow on Linux x86-64, runs the
 `no-network` job's script inside the same fence against the installed
-`clickhouse-loom-lite --ephemeral`, with the model an earlier start fetched. It asserts
-what the job asserts, except the read of the recorded rows.
+`clickhouse-loom-lite --ephemeral`, with the model an earlier start fetched. It sets the
+four lines over Loom Lite's defaults, and asserts what the job asserts, except the read
+of the recorded rows.
 
 What these checks leave unproven:
 
-- **Processes outside the fence.** The fence holds the server, the processes it starts
-  and the script. ClickHouse runs outside it, and every installer ran before it went up.
+- **Processes outside the fence.** The fence matches a socket by the primary group of
+  the process that made it. ClickHouse runs outside it, and every installer ran before
+  it went up. A repository job runs in a network namespace of its own, where it has no
+  network and the fence counts nothing. A child that changed its group, through `sudo`,
+  a setgid program or `newgrp`, would leave the fence; Loom starts no child that way.
+- **A call into another file.** The checkout's caller and the function it calls share a
+  file, so a call into another file of the same first index is not shown.
 - **The reranker.** No check searches with a `builtin:local` reranker.
 - **The compiler tiers.** They are off in the job, as they are on Loom Lite: the index
   the script reads is the parser tier's.

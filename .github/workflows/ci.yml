@@ -491,7 +491,9 @@ jobs:
     needs: [validate-ref, clickhouse]
     name: no network (a fenced server from source writes, indexes a checkout and searches)
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    # Past the script's own bounds (a start, a first index, each 10 minutes at most), so
+    # a wait that ends says which one in the log.
+    timeout-minutes: 45
     # The server and the check run in a group whose packets the runner's firewall rejects
     # and counts unless they stay on loopback (scripts/gates/no_network_fence.sh). The
     # address is a literal one: reaching ClickHouse looks no name up.
@@ -535,10 +537,21 @@ jobs:
         with:
           path: ${{ runner.temp }}/models
           key: local-embedding-model-${{ hashFiles('server/embedding/local_models.py') }}
+      # A fetch never replaces a file: one that fails, on a download or on a restored file
+      # whose sha256 differs, is made once more into an empty directory.
       - name: Fetch the local embedding model
-        run: LOOM_LOCAL_EMBEDDING_MODEL_DIR="$RUNNER_TEMP/models" python -m server.embedding.local_models fetch bge-small
+        env:
+          LOOM_LOCAL_EMBEDDING_MODEL_DIR: ${{ runner.temp }}/models
+        run: |
+          if ! python -m server.embedding.local_models fetch bge-small; then
+            rm -rf "$LOOM_LOCAL_EMBEDDING_MODEL_DIR"
+            python -m server.embedding.local_models fetch bge-small
+          fi
       # Nothing after this step reaches the network from the fenced group, and the probe
-      # shows it: a lookup and two connects fail, and each rule counts one.
+      # shows it: a lookup and two connects fail, and each IPv4 rule and the two DNS rules
+      # of IPv6 count an attempt. The third IPv6 rule, for what does not leave through
+      # `lo`, is installed and not shown to count: a runner with no IPv6 route sends it
+      # nothing.
       - name: Fence a group off the network
         run: |
           bash scripts/gates/no_network_fence.sh up
