@@ -57,23 +57,31 @@ the same, so a repeat that reaches another replica is refused too
    acknowledged, before `loom.citations`. A whole answer reaches its client only once its
    response passed the request's required steps, so its marker is written once the
    response was delivered, and the answer keeps its answer slot until then: a process
-   holds no more renewed turn-key leases than it runs answers. The marker is read with
+   holds no more renewed turn-key leases than it runs answers. A repeat sent as soon as
+   that response arrives can still be refused `running`, with the same run id, until the
+   marker lands. The marker is written past the request's write deadline too, since an
+   answer's own deadline counts from its start
+   ([the write deadline](failure-and-recovery.md#the-write-deadline)). It is read with
    sequential consistency, so a repeat on another replica sees it inside the replication
    lag. Under the Postgres memory authority the marker is a sealed row of the same table.
 4. The marker is read as the lease is taken, and read again once it is held: a marker
-   written between the two refuses `completed` and frees the lease.
+   written between the two refuses `completed` and frees the lease. A take that finds
+   the lease held reads the marker again too, as the holder may have completed since; a
+   holder that released before the lease store could name it left the key free, and the
+   take is tried once more.
 
 An answer that fails, is refused after its claim, whose client leaves, or whose whole
-response is withheld frees the key and writes no marker, so a retry runs. A claim store
-that cannot answer does not block the answer: it runs unchecked, its completion's
-`turn_key_checked` is false, its ledger row's facts say `turn_key_state: unchecked`, and
-`loom.assistant.turn_key_unchecked` counts it. A client that reads `turn_key_checked` as
-anything but true keeps its own dedupe. A build that does not read `turn_key` names it in
-`ignored_args` on the op, and `loom.turn_key` there on the chat route (a build before
-chat-route options ignores `loom`), and answers without `turn_key_checked`. No migration
-adds the marker: it uses the existing idempotency layout in both stores, and the org,
-namespace and user erasure steps delete it with every idempotency row of the org; an
-erased marker lets a retry run.
+response is withheld frees the key and writes no marker, so a retry runs. An MCP batch
+that answers the call with an error in its result's place, inside a 200, withholds it
+too. A claim store that cannot answer does not block the answer: it runs unchecked, its
+completion's `turn_key_checked` is false, its ledger row's facts say `turn_key_state:
+unchecked`, and `loom.assistant.turn_key_unchecked` counts it. A client that reads
+`turn_key_checked` as anything but true keeps its own dedupe. A build that does not read
+`turn_key` names it in `ignored_args` on the op, and `loom.turn_key` there on the chat
+route (a build before chat-route options ignores `loom`), and answers without
+`turn_key_checked`. No migration adds the marker: it uses the existing idempotency layout
+in both stores, and the org, namespace and user erasure steps delete it with every
+idempotency row of the org; an erased marker lets a retry run.
 
 A stream may open with `{"mirrored": true}`, then interleaves `loom.step` (live answers
 only), `loom.context`, `loom.tool`, `loom.model` and the text's chunks, then sends

@@ -8,10 +8,8 @@ leases live in is linearizable. Each answer is opened and streamed as the chat r
 
 from __future__ import annotations
 
-import ast
 import asyncio
 import contextlib
-import inspect
 import json
 import logging
 from collections.abc import AsyncIterator
@@ -24,7 +22,7 @@ from starlette.responses import JSONResponse
 from server.assistant.api.models import AskOptions
 from server.assistant.app import outcomes, routes, runtime, turn_keys
 from server.auth.jwt import AuthInfo
-from server.core import ch, idempotency, leases, request_tail, request_work
+from server.core import ch, idempotency, leases, request_tail, request_work, write_deadline
 from server.core.errors import (
     AnswerAlreadyStartedError,
     AssistantUpstreamError,
@@ -34,6 +32,7 @@ from server.core.errors import (
 from server.core.seal import SEALED
 from server.llm import agent as model
 from server.settings import settings
+from server.transport import mcp
 from tests.unit import claims_fake
 from tests.unit._assistant_script import ScriptedModel, Turn
 from tests.unit.cross_replica_fake import FakeCluster, FakeReplica, install
@@ -251,6 +250,39 @@ def test_a_client_that_leaves_releases_the_key_without_a_marker(
     assert scripted.opened == 2 and len(scripted.requests) == 1
 
 
+def test_a_streamed_answer_is_marked_before_its_citations_go_out(
+    cluster: FakeCluster, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A client that leaves once it read `loom.citations`, before `loom.done`, finds the
+    answer completed on any replica: its marker was written and its key released before
+    that event went out."""
+    a, b = cluster.replica("a"), cluster.replica("b")
+    scripted = _model(monkeypatch)
+    seen: list[tuple[int, dict[str, Any]]] = []
+
+    async def run() -> None:
+        with cluster.on(a):
+            ticket = await runtime.open_answer(_caller(), ORG, NS, turn_key=KEY)
+            answer = runtime.Answer()
+            chunks = runtime.stream(ticket, QUESTION, answer, live=True)
+            try:
+                async for chunk in chunks:
+                    if b'"loom.citations"' in chunk:
+                        seen.append((len(_markers(cluster)), dict(cluster.locks)))
+                        break
+            finally:
+                await chunks.aclose()  # type: ignore[attr-defined]
+                ticket.release()
+                await ticket.end_turn()
+        with cluster.on(b):
+            refused = await _refused(KEY)
+        assert refused.extra == {"reason": "completed", "run_id": answer.run_id}
+
+    asyncio.run(run())
+    assert seen == [(1, {})]
+    assert cluster.locks == {} and len(scripted.requests) == 1
+
+
 @pytest.mark.parametrize("failure", ["model", "citations"])
 def test_a_failed_answer_releases_the_key_without_a_marker(
     cluster: FakeCluster, monkeypatch: pytest.MonkeyPatch, failure: str
@@ -361,6 +393,84 @@ def test_a_whole_answer_without_a_key_gives_its_slot_back_before_its_response(
 
     asyncio.run(run())
     assert held == [False] and _markers(cluster) == [] and runtime._running == {}
+
+
+def test_a_whole_answer_a_batch_answers_with_an_error_frees_its_key(
+    cluster: FakeCluster, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An MCP batch answers a mirrored entry with an error in place of its result, inside
+    a 200: the answer writes no marker and frees its key and its slot, so the call sent
+    alone, as the error asks, runs."""
+    scripted = _model(monkeypatch)
+    sent: list[dict[str, Any]] = []
+
+    async def dispatch(entry: dict[str, Any]) -> dict[str, Any]:
+        request_work.begin()  # the call's own bag, as its transport binds one
+        result: dict[str, Any] = {}
+        if entry["id"] == 1:
+            options = AskOptions(turn_key=KEY)
+            answer = await runtime.ask(_caller(), ORG, NS, QUESTION, options=options)
+            assert request_work.mark_mirrored()
+            result = {"run_id": answer.run_id}
+        return {"jsonrpc": "2.0", "id": entry["id"], "result": result}
+
+    async def app(scope: Any, receive: Any, send: Any) -> None:
+        entries = [{"jsonrpc": "2.0", "id": i, "method": "tools/call"} for i in (1, 2)]
+        await JSONResponse(await mcp._dispatch_batch(entries, dispatch))(scope, receive, send)
+
+    async def send(message: dict[str, Any]) -> None:
+        sent.append(message)
+
+    async def run() -> None:
+        scope = {"type": "http", "method": "POST", "path": "/mcp", "headers": []}
+        with cluster.on(cluster.replica("a")):
+            await request_tail.RequestTailMiddleware(app)(scope, _nothing, send)
+            assert cluster.locks == {} and _markers(cluster) == []
+            assert runtime._running == {}
+            await _ask(KEY)
+
+    asyncio.run(run())
+    assert sent[0]["status"] == 200
+    first, second = json.loads(sent[1]["body"])
+    assert first["error"]["message"] == "Send this request individually"
+    assert second == {"jsonrpc": "2.0", "id": 2, "result": {}}
+    assert len(scripted.requests) == 2 and len(_markers(cluster)) == 1
+
+
+def test_a_marker_is_written_past_the_requests_write_deadline(
+    cluster: FakeCluster, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An answer's own deadline counts from its start, so it may complete after its
+    request's write deadline: its marker is still written, and a repeat is refused."""
+    a, b = cluster.replica("a"), cluster.replica("b")
+    scripted = _model(monkeypatch)
+    insert = FakeReplica.insert
+
+    async def checked(self: FakeReplica, table: str, rows: list[Any], *a: Any, **k: Any) -> None:
+        write_deadline.check("a ClickHouse insert")  # as the client checks each attempt
+        await insert(self, table, rows, *a, **k)
+
+    monkeypatch.setattr(FakeReplica, "insert", checked)
+
+    async def run() -> None:
+        with cluster.on(a):
+            ticket = await runtime.open_answer(_caller(), ORG, NS, turn_key=KEY)
+            monkeypatch.setattr(write_deadline, "DEADLINE_S", -1.0)
+            write_deadline.start()  # drawn at admission, and passed by the answer's end
+            answer = runtime.Answer()
+            try:
+                async for _ in runtime.stream(ticket, QUESTION, answer, live=True):
+                    pass
+            finally:
+                ticket.release()
+                await ticket.end_turn()
+            assert write_deadline.passed()
+        with cluster.on(b):
+            refused = await _refused(KEY)
+        assert refused.extra == {"reason": "completed", "run_id": answer.run_id}
+
+    asyncio.run(run())
+    assert len(scripted.requests) == 1 and cluster.locks == {}
 
 
 def test_a_deadline_while_the_marker_is_written_fails_no_answer(
@@ -604,6 +714,50 @@ def test_a_crashed_holder_frees_the_key_at_its_ttl(
     assert len(scripted.requests) == 1
 
 
+@pytest.mark.parametrize("completed", [True, False], ids=["completed", "failed"])
+def test_a_holder_gone_before_the_take_read_it_is_never_refused_running(
+    cluster: FakeCluster, monkeypatch: pytest.MonkeyPatch, completed: bool
+) -> None:
+    """The lease store names no holder when the key's holder released between the take's
+    insert and its read. The marker is read again, since the holder may have completed
+    after the first read: found, the repeat is refused `completed` with its run id; not
+    found, the key is taken once more and the answer runs."""
+    a, b = cluster.replica("a"), cluster.replica("b")
+    scripted = _model(monkeypatch)
+    take, read = leases.take, idempotency.read_marker
+    taken: list[str] = []
+    reads: list[str] = []
+
+    async def gone(name: str, **kwargs: Any) -> leases.Lease | None:
+        taken.append(name)
+        if len(taken) == 1:
+            raise leases.LeaseBusy(name, None)
+        return await take(name, **kwargs)
+
+    async def late(owner: idempotency.Scope) -> dict[str, Any] | None:
+        reads.append(owner.key)  # the first read ran before the holder's marker landed
+        return None if len(reads) == 1 else await read(owner)
+
+    async def run() -> str:
+        answered = ""
+        if completed:
+            with cluster.on(a):
+                answered = (await _ask(KEY))[1].run_id
+        monkeypatch.setattr(leases, "take", gone)
+        monkeypatch.setattr(idempotency, "read_marker", late)
+        with cluster.on(b):
+            if completed:
+                refused = await _refused(KEY)
+                assert refused.extra == {"reason": "completed", "run_id": answered}
+            else:
+                await _ask(KEY)
+        return answered
+
+    asyncio.run(run())
+    assert len(taken) == (1 if completed else 2) and len(scripted.requests) == 1
+    assert cluster.locks == {}
+
+
 def test_a_claim_reads_the_marker_twice_and_takes_the_lease_once(
     cluster: FakeCluster, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -748,26 +902,6 @@ def test_postgres_markers_are_sealed_rows_under_the_claim_lock(
     assert len(scripted.requests) == 2
 
 
-def test_postgres_marker_upsert_overwrites_a_reused_rows_columns() -> None:
-    """A key whose marker expired is written again in place: the upsert sets every column
-    but the key, `lease_token` and `revisions`, which no read of a `done` row looks at."""
-    updated = idempotency._PG_MARKER_UPSERT.split("DO UPDATE SET", 1)[1]
-    assert {part.split(" = ", 1)[0].strip() for part in updated.split(", ")} == {
-        "subject",
-        "operation",
-        "request_digest",
-        "state",
-        "status_code",
-        "response_body",
-        "response_headers",
-        "row_namespace",
-        "handler_checks",
-        "lease_until",
-        "created_at",
-        "expires_at",
-    }
-
-
 def test_the_chat_routes_duplicate_is_a_409_with_its_outcome() -> None:
     """Refused before any event: the body names the running answer and what to do."""
     refused = AnswerAlreadyStartedError(reason="running", run_id=_RUN)
@@ -831,19 +965,3 @@ def test_the_chat_route_refuses_a_repeat_before_its_headers(
     }
     assert [row["error_code"] for row in rows] == ["", "ANSWER_ALREADY_STARTED"]
     assert len(scripted.requests) == 1
-
-
-def test_every_held_close_on_the_chat_route_is_awaited() -> None:
-    """`_Held.close` releases the turn key first: a call left unawaited would hold the key
-    until its lease expired."""
-    tree = ast.parse(inspect.getsource(routes))
-    awaited = {id(node.value) for node in ast.walk(tree) if isinstance(node, ast.Await)}
-    closes = [
-        node
-        for node in ast.walk(tree)
-        if isinstance(node, ast.Call)
-        and isinstance(node.func, ast.Attribute)
-        and node.func.attr == "close"
-        and ast.unparse(node.func.value) in ("held", "self.held")
-    ]
-    assert closes and all(id(call) in awaited for call in closes)

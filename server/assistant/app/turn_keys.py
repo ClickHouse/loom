@@ -19,14 +19,14 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, Literal, NoReturn
 
+from server.assistant.app.agent import RUN_ID
 from server.assistant.domain import limits
 from server.auth.jwt import AuthInfo
-from server.core import idempotency, leases, request_tail, shielded
+from server.core import idempotency, leases, request_tail, shielded, write_deadline
 from server.core.ch import query_step_tag
 from server.core.error_summary import error_summary
 from server.core.errors import AnswerAlreadyStartedError, ValidationError
@@ -41,9 +41,6 @@ log = logging.getLogger(__name__)
 LEASE_TTL_S = 60
 # The status a marker row records: the answer a request with its key meets.
 _MARKER_STATUS = 409
-# A run id as the runtime mints it (`agent.new_run_id`): the only part of a lease holder
-# or a marker a refusal names; the rest of a holder is a host and a process.
-_RUN_ID = re.compile(r"assistant-[0-9a-f]{32}")
 
 TurnState = Literal["none", "claimed", "unchecked"]
 
@@ -55,7 +52,8 @@ class TurnClaim:
     `checked` is None when the request sent no key, False when the claim store could not
     answer and the answer runs unchecked. `owner` is the key's scoped row (None with no
     key); `lease` the key's lease while the answer runs (None when it could not be
-    taken). `settled` once the claim was released or its marker written."""
+    taken). `settled` once the claim's end is decided: released, marked, or handed to the
+    response (`complete`)."""
 
     checked: bool | None = None
     lease: leases.Lease | None = None
@@ -102,19 +100,9 @@ async def _claimed(owner: idempotency.Scope, run_id: str) -> TurnClaim:
     none: an answer that completed between the two wrote its marker before it released."""
     first = asyncio.ensure_future(_marker(owner))
     try:
-        lease = await leases.take(
-            f"assistant-turn:{owner.key}",
-            ttl_s=LEASE_TTL_S,
-            renew=True,
-            expect_free=True,
-            raise_busy=True,
-            holder=f"{leases.default_holder()}#{run_id}",
-        )
-    except leases.LeaseBusy as busy:
-        marker, _ = await first
-        if marker is not None:
-            _refuse("completed", marker.get("run_id"))
-        _refuse("running", busy.holder)
+        lease = await _taken(owner, run_id, first)
+    except AnswerAlreadyStartedError:
+        raise
     except asyncio.CancelledError:
         first.cancel()
         raise
@@ -125,7 +113,6 @@ async def _claimed(owner: idempotency.Scope, run_id: str) -> TurnClaim:
         log.warning("assistant turn key unchecked: %s", error_summary(e))
         metrics.record_turn_key_unchecked()
         return TurnClaim(checked=False, owner=owner)
-    assert lease is not None  # raise_busy raises LeaseBusy instead
     try:
         marker, read = await first
         if marker is None:
@@ -142,6 +129,39 @@ async def _claimed(owner: idempotency.Scope, run_id: str) -> TurnClaim:
     return TurnClaim(checked=True, lease=lease, owner=owner)
 
 
+async def _taken(
+    owner: idempotency.Scope,
+    run_id: str,
+    first: asyncio.Future[tuple[dict[str, Any] | None, bool]],
+    *,
+    again: bool = True,
+) -> leases.Lease:
+    """The key's lease, or ANSWER_ALREADY_STARTED naming the answer that holds it. A held
+    key's marker is read again when `first` found none, since its holder may have
+    completed after that read. A holder that released between the take's insert and its
+    read is named by none, and the key is taken `again`, once."""
+    try:
+        lease = await leases.take(
+            f"assistant-turn:{owner.key}",
+            ttl_s=LEASE_TTL_S,
+            renew=True,
+            expect_free=True,
+            raise_busy=True,
+            holder=f"{leases.default_holder()}#{run_id}",
+        )
+    except leases.LeaseBusy as busy:
+        marker, _ = await first
+        if marker is None:
+            marker, _ = await _marker(owner)
+        if marker is not None:
+            _refuse("completed", marker.get("run_id"))
+        if busy.holder is None and again:
+            return await _taken(owner, run_id, first, again=False)
+        _refuse("running", busy.holder)
+    assert lease is not None  # raise_busy raises LeaseBusy instead
+    return lease
+
+
 async def _marker(owner: idempotency.Scope) -> tuple[dict[str, Any] | None, bool]:
     """The key's marker, and whether the store answered."""
     try:
@@ -155,7 +175,7 @@ def _run_of(value: object) -> str:
     """The run id a holder or a marker names, '' for anything else: a holder's host and
     process never reach a client."""
     text = str(value or "").rpartition("#")[2]
-    return text if _RUN_ID.fullmatch(text) else ""
+    return text if RUN_ID.fullmatch(text) else ""
 
 
 def _refuse(reason: Literal["running", "completed"], named: object) -> NoReturn:
@@ -176,21 +196,22 @@ async def settle(claim: TurnClaim, *, completed: bool, run_id: str) -> None:
     )
 
 
-async def complete(claim: TurnClaim, *, run_id: str, whole: bool, then: Callable[[], None]) -> bool:
-    """End `claim` for an answer that passed its checks. A streamed answer's marker is
-    written now, before its end goes out. A whole answer reaches its client only once its
-    response passed the request's required steps, so its end is left to the response
-    (`request_tail.after_response`): the marker is written once the response was
-    delivered, and the key released with none when the response was withheld or failed.
-    Outside a response's tail, a whole answer's marker is written now too.
+async def complete(
+    claim: TurnClaim, *, run_id: str, then: Callable[[], None] | None = None
+) -> bool:
+    """End `claim` for an answer that passed its checks. With no `then` (a streamed
+    answer) its marker is written now, before the answer's end goes out. A whole answer
+    reaches its client only once its response passed the request's required steps, so
+    with `then` its end is left to the response (`request_tail.after_response`): the
+    marker is written once the response was delivered, the key released with none when
+    the response was withheld or failed, and `then` called after either.
 
-    True when the response ends the claim: `then` runs once it did, so what the answer
-    holds until its key ends (its slot) is held as long. False when the claim ended now,
-    or held nothing; `then` is not called."""
+    True when the response took the claim over. False when the claim ended now (no
+    `then`, or no response's tail is open) or held nothing; `then` is not called."""
     owner = claim.owner
     if claim.settled or owner is None:
         return False
-    if whole:
+    if then is not None:
 
         async def ended(delivered: bool) -> None:
             try:
@@ -214,13 +235,20 @@ async def _settle(
         try:
             if completed:
                 try:
-                    await idempotency.record_marker(
-                        owner,
-                        {"run_id": run_id, "state": "completed"},
-                        operation=ASSISTANT_OP,
-                        status_code=_MARKER_STATUS,
-                        ttl_s=int(settings.assistant_turn_key_window_s),
-                    )
+                    # Past the request's write deadline too: an answer's own deadline
+                    # counts from its start, so it may complete after the request's, and a
+                    # lost marker lets a repeat run it again. The row holds no content,
+                    # expires with the window, is deleted by the org's and the user's
+                    # erasures, and under Postgres is refused while one holds the org's
+                    # claim lock.
+                    with write_deadline.lifted():
+                        await idempotency.record_marker(
+                            owner,
+                            {"run_id": run_id, "state": "completed"},
+                            operation=ASSISTANT_OP,
+                            status_code=_MARKER_STATUS,
+                            ttl_s=int(settings.assistant_turn_key_window_s),
+                        )
                 except Exception as e:  # noqa: BLE001 — never fails a delivered answer
                     log.warning("assistant turn key marker not written: %s", error_summary(e))
         finally:

@@ -15,7 +15,7 @@ from __future__ import annotations
 import json
 import os
 import uuid
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 import httpx
@@ -143,6 +143,24 @@ def _refused(response: httpx.Response) -> dict[str, Any]:
     return detail
 
 
+async def _completed(repeat: Callable[[], Awaitable[httpx.Response]], run_id: str) -> int:
+    """Send `repeat` until it is refused `completed` with `run_id`, and how many were sent.
+    A whole answer's marker is written once its response ended, which may be after the
+    client read it, so a repeat sent at once can still meet the answer's key held: refused
+    `running`, with the same run id."""
+    sent = 0
+
+    async def refused_completed() -> bool:
+        nonlocal sent
+        sent += 1
+        detail = _refused(await repeat())
+        assert detail["run_id"] == run_id and detail["reason"] in ("running", "completed")
+        return detail["reason"] == "completed"
+
+    await eventually(refused_completed, max_wait=30.0, description="a repeat refused completed")
+    return sent
+
+
 async def test_a_turn_key_runs_one_answer_and_refuses_its_repeats(
     control_plane_url: str, mint_test_token: Callable[..., str]
 ) -> None:
@@ -196,11 +214,10 @@ async def test_a_turn_key_runs_one_answer_and_refuses_its_repeats(
         assert other_id != run_id
         assert other.json()["completion"]["turn_key_checked"] is True
         # A whole answer's marker is written once its response was delivered.
-        again = _refused(await askers.whole(key, subject="viewer-2"))
-        assert (again["reason"], again["run_id"]) == ("completed", other_id)
+        again = await _completed(lambda: askers.whole(key, subject="viewer-2"), other_id)
 
-        # Two answers ran, one per caller; the five refused requests called no model.
-        rows = await askers.answer_rows(ran={run_id, other_id}, refused=5)
+        # Two answers ran, one per caller; the refused requests called no model.
+        rows = await askers.answer_rows(ran={run_id, other_id}, refused=4 + again)
     assert rows.keys() == {run_id, other_id, ""}
     assert rows[run_id]["ops"] == rows[other_id]["ops"] == 1
     refusals = rows[""]
@@ -212,7 +229,8 @@ async def test_a_whole_answer_through_the_op_refuses_its_repeats(
     control_plane_url: str, mint_test_token: Callable[..., str]
 ) -> None:
     """`assistant.ask`'s whole answer writes its marker once its response was delivered:
-    a repeat on the op and on the chat route meets it."""
+    the op's repeats meet the answer running until then, and completed after, as a repeat
+    on the chat route does."""
     _offline_only()
     key = f"turn-{uuid.uuid4().hex}"
 
@@ -223,8 +241,9 @@ async def test_a_whole_answer_through_the_op_refuses_its_repeats(
         assert first.status_code == 200, first.text
         run_id = first.json()["run_id"]
         assert run_id and first.json()["completion"]["turn_key_checked"] is True
-        repeats = [_refused(await askers.op(key)), _refused(await askers.whole(key))]
-    assert [(r["reason"], r["run_id"]) for r in repeats] == [("completed", run_id)] * 2
+        await _completed(lambda: askers.op(key), run_id)
+        repeat = _refused(await askers.whole(key))
+    assert (repeat["reason"], repeat["run_id"]) == ("completed", run_id)
 
 
 async def test_a_turn_key_out_of_shape_is_the_callers_422(

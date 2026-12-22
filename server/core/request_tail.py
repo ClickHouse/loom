@@ -12,7 +12,7 @@ from typing import Any, NamedTuple
 
 import anyio
 
-from server.core import shielded
+from server.core import request_work, shielded
 from server.core.ch import class_timeout_s, current_query_tag, query_tag, statement_timeout
 
 log = logging.getLogger("loom.request_tail")
@@ -138,10 +138,11 @@ def defer_required(step: Callable[[], Awaitable[Any]]) -> bool:
 def after_response(step: ResponseEnd) -> bool:
     """Run `step(delivered)` once the request's response ended, in this context:
     `delivered` when a 2xx status and the last body frame were handed to the server, past
-    every required step and publication check; False when the response was withheld,
-    failed or cut off. A step must not raise. False, with nothing registered, outside the
-    open tail of a request's response (a streamed body's own tail, or none): the caller
-    then decides at once."""
+    every required step and publication check, and the transport did not answer an error
+    in place of this call's result (`request_work.withhold_answer`); False when the
+    response was withheld, failed or cut off. A step must not raise. False, with nothing
+    registered, outside the open tail of a request's response (a streamed body's own
+    tail, or none): the caller then decides at once."""
     tail = _tail.get()
     if tail is None or tail.closed or tail.endings is None:
         return False
@@ -153,12 +154,16 @@ async def _response_ended(tail: _Tail, delivered: bool) -> None:
     """Start each `after_response` step in the context it was registered in (the
     handler's has unwound by now) and wait for them; a cancelled wait leaves them running
     to their end (`shielded.held`)."""
-    ended = [
-        context.run(shielded.held, step(delivered), name="request.response-end")
-        for context, step in tail.endings or ()
-    ]
+    ended = [context.run(_end, step, delivered) for context, step in tail.endings or ()]
     if ended:
         await asyncio.wait(ended)
+
+
+def _end(step: ResponseEnd, delivered: bool) -> asyncio.Task[None]:
+    """`step` started in the current context, told the response was not delivered when
+    the transport withheld its call's result (`request_work.answer_withheld`)."""
+    delivered = delivered and not request_work.answer_withheld()
+    return shielded.held(step(delivered), name="request.response-end")
 
 
 class _PublicationGroup:

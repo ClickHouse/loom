@@ -53,9 +53,9 @@ class AskOptions(BaseModel):
     turn_key: str | None = Field(
         default=None,
         description=(
-            "A client key for this question, 1-128 of A-Z, a-z, 0-9, '.', '_', ':' and '-'. "
-            "A second request with the key while its answer runs, or within the turn-key "
-            "window after it completed, is refused with that answer's run id; none by default."
+            "A client key (1-128 of A-Z, a-z, 0-9, '.', '_', ':', '-') under which a repeat "
+            "while this answer runs, or within the turn-key window after it completes, is "
+            "refused with its run id; none by default."
         ),
         json_schema_extra={
             "pattern": f"^{TURN_KEY_PATTERN}$",

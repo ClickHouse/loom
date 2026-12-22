@@ -18,7 +18,6 @@ import logging
 import time
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable
 from dataclasses import asdict, dataclass, field, replace
-from functools import partial
 from typing import Any
 
 import httpx
@@ -125,16 +124,20 @@ class Ticket:
     run_id: str = field(default_factory=agent.new_run_id)
     # Its request's turn key (`turn_keys.claim`); a claim of no key by default.
     turn: turn_keys.TurnClaim = field(default_factory=turn_keys.TurnClaim, repr=False)
-    # Set once a whole answer's response holds its slot until its turn key ends
-    # (`turn_keys.complete`): the lease renewed through the response's tail stays inside
-    # an answer slot.
+    # Set once a whole answer's response holds its slot until its turn key ends (`_ended`):
+    # the lease renewed through the response's tail stays inside an answer slot.
     slot_held_by_response: bool = False
 
     def release(self) -> None:
-        """Give the answer's slot back; a second call does nothing, and so does any call
-        while its response holds it (`slot_held_by_response`)."""
+        """Give the answer's slot back unless its response holds it
+        (`slot_held_by_response`), which gives it back with `give_back_slot`; a second
+        call does nothing."""
         if not self.slot_held_by_response:
-            _give_back(self.org, self.namespace, self.slot)
+            self.give_back_slot()
+
+    def give_back_slot(self) -> None:
+        """Give the answer's slot back, whoever holds it; a second call does nothing."""
+        _give_back(self.org, self.namespace, self.slot)
 
     async def end_turn(self) -> None:
         """Release the turn key without a marker; after the answer completed, or a
@@ -736,12 +739,13 @@ async def _ended(
     asks again; a whole answer's once its response was delivered."""
     done = completion.build(answer, turn_key_checked=ticket.turn.checked)
     try:
-        ticket.slot_held_by_response = await turn_keys.complete(
-            ticket.turn,
-            run_id=answer.run_id,
-            whole=not live,
-            then=partial(_give_back, ticket.org, ticket.namespace, ticket.slot),
-        )
+        if live:
+            await turn_keys.complete(ticket.turn, run_id=answer.run_id)
+        else:
+            # Its response ends its turn key, and holds its slot as long.
+            ticket.slot_held_by_response = await turn_keys.complete(
+                ticket.turn, run_id=answer.run_id, then=ticket.give_back_slot
+            )
     finally:
         # The slot goes back before the answer's end goes out, so the next question never
         # finds it held; a whole answer's response gives it back with its turn key.

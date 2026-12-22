@@ -113,6 +113,7 @@ class _Loom:
 def test_a_bot_delegates_a_question_and_maps_every_outcome_by_code(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """Every outcome is told apart by typed fields alone: no answer text is read for it."""
     monkeypatch.setattr(rev, "_loaded", True)
     monkeypatch.setattr(settings, "auth_delegation_enabled", True)
     monkeypatch.setattr(authz, "bot_ended", AsyncMock(return_value=False))
@@ -187,4 +188,3 @@ def test_a_bot_delegates_a_question_and_maps_every_outcome_by_code(
         assert hit["created_at"] == "2025-11-20T14:00:00+00:00"
 
     asyncio.run(journey())
-    # Every outcome was told apart by typed fields alone: no answer text was read for it.

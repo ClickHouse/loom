@@ -151,7 +151,7 @@
             }
           ],
           "default": null,
-          "description": "A client key for this question, 1-128 of A-Z, a-z, 0-9, '.', '_', ':' and '-'. A second request with the key while its answer runs, or within the turn-key window after it completed, is refused with that answer's run id; none by default.",
+          "description": "A client key (1-128 of A-Z, a-z, 0-9, '.', '_', ':', '-') under which a repeat while this answer runs, or within the turn-key window after it completes, is refused with its run id; none by default.",
           "maxLength": 128,
           "minLength": 1,
           "pattern": "^[A-Za-z0-9._:-]{1,128}$",

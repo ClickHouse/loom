@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import json
 import math
+import re
 import time
 import uuid
 from collections.abc import AsyncGenerator, AsyncIterator
@@ -28,9 +29,13 @@ from server.memory.domain.ask_record_keys import record_kind
 from server.observability import cost_accumulator, genai, provider_budget
 from server.settings import settings
 
+# An answer id as `new_run_id` mints it.
+RUN_ID = re.compile(r"assistant-[0-9a-f]{32}")
+
 
 def new_run_id() -> str:
-    """A fresh answer id, `assistant-` and 32 hex digits: its tool calls' `run_id`."""
+    """A fresh answer id, `assistant-` and 32 hex digits (`RUN_ID`): its tool calls'
+    `run_id`."""
     return "assistant-" + uuid.uuid4().hex
 
 
