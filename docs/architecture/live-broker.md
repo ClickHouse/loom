@@ -875,7 +875,7 @@ client timeout is 180 s, and its latency budget 170 s.
 card of type `registration` per live registration, read in three statements whatever
 their number (the registrations, then their specs' operations and headers together, kept
 5 s), with the operations each reader's role and subject admit, and an index line of each
-registration and operation once every replica runs migration 339. An operation's line
+registration and operation once every replica runs migration 340. An operation's line
 names it, its title, the first sentence of its description, its parameters and its tags,
 and holds no probe state, so a probe never embeds a line again; its search hit takes the
 probe state from the card.
@@ -946,12 +946,12 @@ runs this build.
 A live source's cards add no table: the schema cards are knowledge documents and the
 catalogue lines are rows of the catalogue index. An earlier build has no live provider,
 and an index refresh it runs turns each line it did not produce into a tombstone, so the
-provider adds no line until every replica runs migration 339
+provider adds no line until every replica runs migration 340
 (`server.live.domain.cards.CATALOG_LINES_MIGRATION`), and a refresh that cannot read the
 replicas keeps the lines it has. An earlier build's remove leaves the source's cards,
 which a remove this build serves retires, and it answers a registration card's address as
 no card
-([rolling upgrades](rolling-upgrades.md#the-rules), rule 632).
+([rolling upgrades](rolling-upgrades.md#the-rules), rule 633).
 
 `loom.live_handles` is written only once every replica runs its migration
 (`machines.fleet_at_cached`), so until then a cut call answers its preview and `cut`

@@ -14168,12 +14168,12 @@ in ClickHouse as before.
      gate checks the refusal while N-1 serves, N-1's copy, N's decision and the read once
      N-1 stops.
 
-632. **Live source cards** (`339_live_catalog_lines_gate.sql`, no statement;
+633. **Live source cards** (`340_live_catalog_lines_gate.sql`, no statement;
      `server/live/app/cards.py`): N writes a schema card of each allowed table of a live
      source as a knowledge document at `live-card:<source>:<db.table>`. Its catalogue
      provider adds a `registration` line of each live source and an `operation` line of
      each approved operation to `loom.knowledge_catalog_index` only once
-     `machines.fleet_state_cached` says every live process runs migration 339, and a refresh
+     `machines.fleet_state_cached` says every live process runs migration 340, and a refresh
      that cannot read the fleet keeps the lines it has: N-1 has no live provider, and an
      index refresh N-1 runs (its governance pass, or a change to a document source's card)
      turns each line its build did not produce into a tombstone. Until then N's `catalog`
@@ -14204,7 +14204,7 @@ in ClickHouse as before.
      `found: false` where none is stored. A rollback leaves the cards as ordinary
      documents, which N-1 lets any writer change or delete, and N-1's next index refresh
      turns the live lines into tombstones; once N serves again and every live process
-     runs migration 339, N's next refresh of the namespace writes them again, and its next
+     runs migration 340, N's next refresh of the namespace writes them again, and its next
      cards run for a source writes back each card that differs.
      `tests/unit/test_live_cards.py` checks the gate, `tests/unit/test_live_cards_step.py`
      the runs and `tests/unit/test_live_sources.py` the remove; the mixed-version gate does
