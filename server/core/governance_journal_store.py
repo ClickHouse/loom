@@ -1,0 +1,1355 @@
+"""The governance journal: the signed, append-only store the outbox drains into.
+
+Each record is a signed note (`audit_keys.sign_note`) whose text is
+
+    loom/governance-journal/<deployment id>
+    seq <n>
+    prev <base64 of SHA-256 over record n-1's note bytes; 32 zero bytes for record 1>
+    appended_at <RFC 3339 UTC, microseconds>
+    record <canonical JSON, one line>
+
+then a blank line and one signature line per key. `seq` is contiguous from 1, and record 1
+is the genesis. The record holds the outbox row's columns, its body parsed, with each value
+of a `SEALED_KEYS` key, at any depth, sealed under the data key of the append's month
+(`s1:<YYYY-MM>:<base64url(nonce, AES-256-GCM)>`); once that key is destroyed the value no
+longer opens, while the chain still verifies.
+
+Two stores hold it. On the document bucket, under `<root>governance-journal/`: `seq/<n>`
+objects of up to NOTES_PER_OBJECT consecutive notes, each written create-if-absent under
+compliance-mode object lock, then an `id/<record id>` marker per record and a
+`control/<seq>-<object>` marker per genesis, coverage and rotation record. On Postgres:
+`loom.governance_journal`, appended under a lock on its head row, with triggers that refuse
+an update, a delete and a truncate. Either way a writer killed mid-append leaves no hole:
+the bucket's next object number is taken whole or not at all, and Postgres rolls back.
+
+Only the drainer appends (`server/workers/governance_journal_drainer.py`), under the
+journal lease; docs/architecture/governance-journal.md describes the chain and the stores.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import binascii
+import hashlib
+import json
+import logging
+import os
+import re
+import time
+import uuid
+from collections.abc import AsyncIterator, Collection, Mapping, Sequence
+from dataclasses import dataclass, field, replace
+from datetime import UTC, datetime, timedelta
+from typing import Any, Final, Literal, Protocol
+
+from server.core import audit_keys, cell, object_store, pg
+from server.core import governance_journal as journal
+from server.core.errors import BackendUnavailableError
+from server.core.secrets_at_rest import SealingUnavailable, seal, unseal
+from server.settings import settings
+
+log = logging.getLogger(__name__)
+
+StoreKind = Literal["bucket", "postgres"]
+VerifyReason = Literal[
+    "gap",
+    "prev_hash",
+    "signature",
+    "unknown_key",
+    "compromised_key",
+    "appended_at_decreased",
+    "record_id_mismatch",
+    "malformed",
+    "no_genesis",
+]
+
+ORIGIN_PREFIX: Final = "loom/governance-journal/"
+CONTROL_KINDS: Final = frozenset({"genesis", "coverage", "rotation"})
+ZERO_HASH: Final = bytes(32)
+# not a setting: a bound on one bucket object's size, about 64 notes of a few KB
+NOTES_PER_OBJECT: Final = 64
+# not a setting: bucket requests one call keeps in flight (marker writes, `holds`)
+MARKER_BATCH: Final = 16
+# Records one verification page holds.
+VERIFY_PAGE: Final = 1_000
+# How far before a replay start the anchor record was appended: covers the skew between
+# the drainer's clock and the clock that stamps committed_at.
+ANCHOR_SLACK: Final = timedelta(hours=1)
+DATA_KEY_PURPOSE: Final = "governance_journal_data_key"
+SEALED_PREFIX: Final = "s1:"
+_TOKEN: Final = re.compile(r"s1:(\d{4}-\d{2}):([A-Za-z0-9_-]+={0,2})")
+_NONCE_BYTES: Final = 12
+_TIME_FORMAT: Final = "%Y-%m-%dT%H:%M:%S.%fZ"
+_SIG_PREFIX: Final = "\u2014 "
+# not a setting: parsed bucket objects one process keeps; objects never change
+_OBJECT_CACHE: Final = 64
+# not a setting: how long a writer waits on an object number another write holds open
+_CONFLICT_TRIES: Final = 20
+_CONFLICT_WAIT_S: Final = 0.1
+# How long a read-only bucket store keeps the key history it read.
+HISTORY_TTL_S: Final = 60.0
+
+
+class JournalUnavailable(BackendUnavailableError):
+    """The journal store did not answer or refused; the text names the store and the
+    error's class, never a host or a key."""
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message, reason="governance_journal_unavailable", retry_after_s=5)
+
+
+class JournalReadOnly(RuntimeError):
+    """An append, a repair or a data key write on a store opened read-only."""
+
+
+class DataKeyDestroyed(Exception):
+    """A sealed value whose month data key no longer exists."""
+
+    def __init__(self, period: str) -> None:
+        super().__init__(f"the governance journal data key of {period} was destroyed")
+        self.period = period
+
+
+@dataclass(frozen=True)
+class Head:
+    seq: int
+    object: int  # bucket: the seq/ object holding the head record; postgres: seq
+    record_hash: bytes  # SHA-256 of the head note's bytes
+    appended_at: datetime
+    committed_at: datetime | None
+
+
+@dataclass(frozen=True)
+class StoredRecord:
+    seq: int  # 0 for a pending record of a restored outbox
+    record_id: str
+    note: bytes  # the signed note as stored
+    prev_hash: bytes  # hash of record seq-1 as stored (record 1: 32 zero bytes)
+    key_id: str  # the first signature line's key id
+    kind: str
+    effect: Literal["restrictive", "widening"]
+    org: str
+    namespace: str
+    filed_on: Literal["namespace", "org", "deployment"]
+    committed_at: datetime
+    appended_at: datetime
+    body: bytes  # the record's canonical JSON, sealed values as s1: tokens
+
+
+@dataclass(frozen=True)
+class KeyEntry:
+    kid: str
+    public_key: bytes
+    from_seq: int  # 1 for the genesis keys, else the rotation record's from_seq
+    compromised_after: int | None  # the last trusted seq of a key rotated for compromise
+
+
+@dataclass(frozen=True)
+class KeyHistory:
+    entries: tuple[KeyEntry, ...] = ()  # the genesis keys, then one per rotation, in order
+    records: tuple[StoredRecord, ...] = ()  # the genesis and rotation records
+
+    def current_kid(self) -> str:
+        """The key a new record is signed under: the last entry's."""
+        if not self.entries:
+            raise LookupError("the governance journal has no genesis")
+        return self.entries[-1].kid
+
+    def kid_for(self, seq: int) -> str | None:
+        """The key record `seq` is signed under: the last entry from at or before it."""
+        found = None
+        for entry in self.entries:
+            if entry.from_seq <= seq:
+                found = entry.kid
+        return found
+
+    def entry(self, kid: str) -> KeyEntry | None:
+        return next((e for e in reversed(self.entries) if e.kid == kid), None)
+
+
+@dataclass(frozen=True)
+class Pending:
+    """A record before the store appends it: unsealed, with no seq."""
+
+    record_id: str
+    committed_at: datetime
+    record: Mapping[str, Any]
+
+    @classmethod
+    def from_row(cls, row: Mapping[str, Any]) -> Pending:
+        """An outbox row, as `governance_outbox.read_since` returns it."""
+        committed_at = _utc(row["committed_at"])
+        record = {
+            "record_id": str(row["record_id"]),
+            "committed_at": format_time(committed_at),
+            "org": str(row["org"]),
+            "namespace": str(row["namespace"]),
+            "kind": str(row["kind"]),
+            "effect": str(row["effect"]),
+            "filed_on": str(row["filed_on"]),
+            "change_id": str(row["change_id"]),
+            "actor": str(row["actor"]),
+            "config_generation": str(row["config_generation"]),
+            "agent": str(row["agent"]),
+            "user_id": str(row["user_id"]),
+            "session_id": str(row["session_id"]),
+            "body": json.loads(row["body"]),
+        }
+        return cls(str(row["record_id"]), committed_at, record)
+
+
+def control(kind: str, record_id: str, committed_at: datetime, body: Mapping[str, Any]) -> Pending:
+    """A genesis, coverage or rotation record: restrictive, filed on the deployment."""
+    record = {
+        "record_id": record_id,
+        "committed_at": format_time(committed_at),
+        "org": "",
+        "namespace": "",
+        "kind": kind,
+        "effect": "restrictive",
+        "filed_on": "deployment",
+        "change_id": "",
+        "actor": "",
+        "config_generation": "",
+        "agent": "-",
+        "user_id": "-",
+        "session_id": "-",
+        "body": dict(body),
+    }
+    return Pending(record_id, _utc(committed_at), record)
+
+
+def genesis_id() -> str:
+    return str(uuid.uuid5(journal.OUTBOX_NS, "genesis:" + cell.deployment_id()))
+
+
+def coverage_id(since: int) -> str:
+    return str(uuid.uuid5(journal.OUTBOX_NS, f"coverage:{since}"))
+
+
+def rotation_id(kid: str) -> str:
+    return str(uuid.uuid5(journal.OUTBOX_NS, "rotation:" + kid))
+
+
+@dataclass(frozen=True)
+class Verification:
+    ok: bool
+    first: int  # the range checked
+    last: int
+    broken_seq: int | None = None  # the first record that fails, None when ok
+    broken_record: str = ""  # its record id, '' when ok
+    reason: VerifyReason | Literal[""] = ""
+
+
+# -- the note ------------------------------------------------------------------------------
+
+
+def format_time(value: datetime) -> str:
+    """RFC 3339 in UTC with microseconds: 2026-03-01T10:00:00.000000Z."""
+    return _utc(value).strftime(_TIME_FORMAT)
+
+
+def parse_time(text: str) -> datetime:
+    return datetime.strptime(text, _TIME_FORMAT).replace(tzinfo=UTC)
+
+
+def _utc(value: datetime) -> datetime:
+    return value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
+
+
+def origin() -> str:
+    return ORIGIN_PREFIX + cell.deployment_id()
+
+
+def note_text(seq: int, prev: bytes, appended_at: datetime, record_json: str) -> str:
+    """A record's note text, before its signatures; it ends in a newline."""
+    return (
+        f"{origin()}\nseq {seq}\nprev {base64.b64encode(prev).decode()}\n"
+        f"appended_at {format_time(appended_at)}\nrecord {record_json}\n"
+    )
+
+
+@dataclass(frozen=True)
+class ParsedNote:
+    origin: str
+    seq: int
+    prev: bytes
+    appended_at: datetime
+    record_json: str
+    record: dict[str, Any]
+    text: str  # the signed text
+    signers: tuple[int, ...]  # each signature line's key hash, in order
+
+
+def parse_note(note: str) -> ParsedNote:
+    """The parts of a stored note; ValueError for one that is not a journal note."""
+    split = note.find("\n\n")
+    if split < 0 or not note.endswith("\n"):
+        raise ValueError("no signature block")
+    text, block = note[: split + 1], note[split + 2 :]
+    lines = text[:-1].split("\n")
+    if len(lines) != 5 or not lines[0].startswith(ORIGIN_PREFIX):
+        raise ValueError("not a journal note")
+    fields = {}
+    for line, name in zip(lines[1:], ("seq", "prev", "appended_at", "record"), strict=True):
+        label, _, value = line.partition(" ")
+        if label != name:
+            raise ValueError(f"no {name} line")
+        fields[name] = value
+    try:
+        prev = base64.b64decode(fields["prev"], validate=True)
+        record = json.loads(fields["record"])
+        seq = int(fields["seq"])
+        appended_at = parse_time(fields["appended_at"])
+    except (binascii.Error, ValueError) as e:
+        raise ValueError(f"a field does not parse: {type(e).__name__}") from None
+    if not isinstance(record, dict) or len(prev) != 32 or seq < 1:
+        raise ValueError("a field is out of range")
+    signers = []
+    for line in block[:-1].split("\n"):
+        name, _, encoded = line.removeprefix(_SIG_PREFIX).partition(" ")
+        if not line.startswith(_SIG_PREFIX) or not name:
+            raise ValueError("a signature line does not parse")
+        try:
+            raw = base64.b64decode(encoded, validate=True)
+        except binascii.Error:
+            raise ValueError("a signature line does not parse") from None
+        if len(raw) < 5:
+            raise ValueError("a signature line does not parse")
+        if name == audit_keys.KEY_NAME:
+            signers.append(int.from_bytes(raw[:4], "big"))
+    return ParsedNote(
+        lines[0], seq, prev, appended_at, fields["record"], record, text, tuple(signers)
+    )
+
+
+def _stored(
+    note: str,
+    *,
+    seq: int,
+    record_id: str | None = None,
+    key_id: str = "",
+    prev_hash: bytes | None = None,
+) -> StoredRecord:
+    """A note as a StoredRecord. One that does not parse keeps the given fields and an
+    empty record, so `verify` reports it as malformed rather than a read failing."""
+    try:
+        parsed = parse_note(note)
+    except ValueError:
+        never = datetime.min.replace(tzinfo=UTC)
+        return StoredRecord(
+            seq, record_id or "", note.encode(), prev_hash or b"", key_id, "", "restrictive",
+            "", "", "deployment", never, never, b"",
+        )  # fmt: skip
+    rec = parsed.record
+    try:
+        committed_at = parse_time(str(rec.get("committed_at")))
+    except ValueError:
+        committed_at = datetime.min.replace(tzinfo=UTC)
+    return StoredRecord(
+        seq=seq,
+        record_id=str(rec.get("record_id", "")) if record_id is None else record_id,
+        note=note.encode(),
+        prev_hash=parsed.prev if prev_hash is None else prev_hash,
+        key_id=key_id,
+        kind=str(rec.get("kind", "")),
+        effect="widening" if rec.get("effect") == "widening" else "restrictive",
+        org=str(rec.get("org", "")),
+        namespace=str(rec.get("namespace", "")),
+        filed_on=_filed_on(rec.get("filed_on")),
+        committed_at=committed_at,
+        appended_at=parsed.appended_at,
+        body=parsed.record_json.encode(),
+    )
+
+
+def _filed_on(value: Any) -> Literal["namespace", "org", "deployment"]:
+    if value == "namespace":
+        return "namespace"
+    return "org" if value == "org" else "deployment"
+
+
+def control_body(record: StoredRecord) -> dict[str, Any]:
+    """The body of a genesis, coverage or rotation record, which holds no sealed value."""
+    parsed = json.loads(record.body)
+    body = parsed.get("body") if isinstance(parsed, dict) else None
+    if not isinstance(body, dict):
+        raise ValueError(f"governance journal record {record.seq} has no body")
+    return body
+
+
+# -- sealing -------------------------------------------------------------------------------
+
+
+def _left_plain(value: Any) -> bool:
+    return value is None or value in ("-", "") or value == [] or value == {}
+
+
+def seal_record(record: Mapping[str, Any], *, key: bytes, period: str) -> dict[str, Any]:
+    """`record` with the value of every SEALED_KEYS key, at any depth, as one s1: token
+    under `key`, bound to the record id and the key's name."""
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+    aead = AESGCM(key)
+    record_id = str(record["record_id"])
+
+    def token(name: str, value: Any) -> str:
+        nonce = os.urandom(_NONCE_BYTES)
+        data = journal.dumps(value).encode("utf-8", "surrogatepass")
+        sealed = aead.encrypt(nonce, data, f"{record_id}\n{name}".encode())
+        return f"{SEALED_PREFIX}{period}:{base64.urlsafe_b64encode(nonce + sealed).decode()}"
+
+    def walk(value: Any) -> Any:
+        if isinstance(value, Mapping):
+            return {
+                k: token(k, v) if k in journal.SEALED_KEYS and not _left_plain(v) else walk(v)
+                for k, v in value.items()
+            }
+        if isinstance(value, list | tuple):
+            return [walk(v) for v in value]
+        return value
+
+    return dict(walk(record))
+
+
+def _periods(value: Any, out: set[str]) -> set[str]:
+    if isinstance(value, dict):
+        for k, v in value.items():
+            if k in journal.SEALED_KEYS and isinstance(v, str) and (m := _TOKEN.fullmatch(v)):
+                out.add(m[1])
+            else:
+                _periods(v, out)
+    elif isinstance(value, list):
+        for v in value:
+            _periods(v, out)
+    return out
+
+
+def open_record(record: Mapping[str, Any], keys: Mapping[str, bytes]) -> dict[str, Any]:
+    """`record` with each s1: token opened under its month's key in `keys`; ValueError
+    naming the record for a token that does not open."""
+    from cryptography.exceptions import InvalidTag
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+    record_id = str(record.get("record_id", ""))
+
+    def opened(name: str, text: str) -> Any:
+        m = _TOKEN.fullmatch(text)
+        if m is None:
+            return text
+        raw = base64.urlsafe_b64decode(m[2])
+        try:
+            plain = AESGCM(keys[m[1]]).decrypt(
+                raw[:_NONCE_BYTES], raw[_NONCE_BYTES:], f"{record_id}\n{name}".encode()
+            )
+        except (InvalidTag, ValueError):
+            raise ValueError(
+                f"governance journal record {record_id}: {name} does not open"
+            ) from None
+        return json.loads(plain.decode("utf-8", "surrogatepass"))
+
+    def walk(value: Any) -> Any:
+        if isinstance(value, dict):
+            return {
+                k: opened(k, v) if k in journal.SEALED_KEYS and isinstance(v, str) else walk(v)
+                for k, v in value.items()
+            }
+        if isinstance(value, list):
+            return [walk(v) for v in value]
+        return value
+
+    return dict(walk(record))
+
+
+def new_data_key() -> str:
+    """A fresh month data key, sealed for storage."""
+    return seal(DATA_KEY_PURPOSE, base64.b64encode(os.urandom(32)).decode())
+
+
+def opened_data_key(sealed: str) -> bytes:
+    """A stored month data key, opened; JournalUnavailable when no root opens it."""
+    try:
+        text = unseal(DATA_KEY_PURPOSE, sealed, warn=False)
+    except SealingUnavailable as e:
+        raise JournalUnavailable("the sealing root is not available") from e
+    if not text:
+        raise JournalUnavailable("a journal data key does not open under the sealing roots")
+    return base64.b64decode(text)
+
+
+async def open_body(st: JournalStore, record: StoredRecord) -> dict[str, Any]:
+    """The record's JSON with each sealed value opened; DataKeyDestroyed for a month
+    whose key no longer exists. A pending record (seq 0) is returned as it is."""
+    parsed = json.loads(record.body)
+    if record.seq == 0:
+        return dict(parsed)
+    keys: dict[str, bytes] = {}
+    for period in sorted(_periods(parsed, set())):
+        key = await st.existing_data_key(period)
+        if key is None:
+            raise DataKeyDestroyed(period)
+        keys[period] = key
+    return open_record(parsed, keys)
+
+
+# -- the stores ----------------------------------------------------------------------------
+
+
+class JournalStore(Protocol):
+    kind: StoreKind
+    shown: str  # names the store for a reader; never a host or a key
+
+    async def ping(self) -> None: ...
+    async def head(self) -> Head | None: ...
+    async def holds(self, record_ids: Collection[str]) -> set[str]: ...
+    async def append(
+        self, items: Sequence[Pending], *, kids: Sequence[str] | None = None
+    ) -> Head | None: ...
+    async def repair(self) -> int: ...
+    def read(self, first: int = 1, last: int | None = None) -> AsyncIterator[StoredRecord]: ...
+    async def genesis(self) -> StoredRecord | None: ...
+    async def key_history(self) -> KeyHistory: ...
+    async def coverage(self) -> list[StoredRecord]: ...
+    async def data_key_for_seal(self, period: str) -> bytes: ...
+    async def existing_data_key(self, period: str) -> bytes | None: ...
+
+
+def history_of(records: Sequence[StoredRecord]) -> KeyHistory:
+    """The key history the genesis and rotation records in `records` state: the genesis
+    keys from record 1 (its current key last), then each rotation's key from its
+    from_seq. A rotation for compromise marks the key it replaces."""
+    entries: list[KeyEntry] = []
+    kept: list[StoredRecord] = []
+    for record in sorted(records, key=lambda r: r.seq):
+        if record.kind not in ("genesis", "rotation"):
+            continue
+        body = control_body(record)
+        kept.append(record)
+        if record.kind == "genesis":
+            current = str(body["current_kid"])
+            keys = sorted(body["keys"], key=lambda k: k["kid"] == current)
+            entries.extend(
+                KeyEntry(str(k["kid"]), base64.b64decode(k["public_key"]), 1, None) for k in keys
+            )
+            continue
+        if body.get("compromised_after") is not None:
+            entries = [
+                replace(e, compromised_after=int(body["compromised_after"]))
+                if e.kid == body.get("previous_kid")
+                else e
+                for e in entries
+            ]
+        from_seq = int(body.get("from_seq") or record.seq)
+        entries.append(
+            KeyEntry(str(body["kid"]), base64.b64decode(body["public_key"]), from_seq, None)
+        )
+    return KeyHistory(tuple(entries), tuple(kept))
+
+
+async def _build_notes(
+    items: Sequence[Pending],
+    *,
+    seq: int,
+    prev: bytes,
+    appended_at: datetime,
+    kids: Sequence[str] | None,
+    history: KeyHistory,
+    data_key: bytes,
+) -> list[tuple[Pending, str, str]]:
+    """(item, signed note, first signer's kid) for each item from record `seq` on, chained
+    from `prev`. With `kids` None a genesis is signed under the key it names current and
+    any other record under the history's current key."""
+    period = appended_at.strftime("%Y-%m")
+    out: list[tuple[Pending, str, str]] = []
+    for n, item in enumerate(items, start=seq):
+        record = dict(item.record)
+        if record.get("kind") == "rotation" and isinstance(record.get("body"), Mapping):
+            body = dict(record["body"])
+            if body.get("from_seq") is None:
+                body["from_seq"] = n  # the rotation record is the new key's first
+            record["body"] = body
+        signers = list(kids) if kids is not None else None
+        if signers is None:
+            if record.get("kind") == "genesis":
+                signers = [str(record["body"]["current_kid"])]
+            else:
+                signers = [history.current_kid()]
+        sealed = seal_record(record, key=data_key, period=period)
+        text = note_text(n, prev, appended_at, journal.dumps(sealed))
+        note = await audit_keys.sign_note(text, kids=signers)
+        out.append((item, note, signers[0]))
+        prev = hashlib.sha256(note.encode()).digest()
+        if record.get("kind") == "genesis":
+            history = history_of([_stored(note, seq=n)])
+    return out
+
+
+def _now() -> datetime:
+    return datetime.now(UTC)
+
+
+def _error_name(e: BaseException) -> str:
+    """The class of what failed, or the store's error code: never its text."""
+    cause = e.__cause__ if isinstance(e, BackendUnavailableError) and e.__cause__ else e
+    code = str((getattr(cause, "response", None) or {}).get("Error", {}).get("Code", ""))
+    return code or type(cause).__name__
+
+
+def reason(e: BaseException) -> str:
+    """The store failure as a reader is told it: "bucket unreachable
+    (EndpointConnectionError)"; never a host."""
+    if isinstance(e, JournalUnavailable):
+        return e.message
+    if isinstance(e, audit_keys.AuditKeyUnavailable):
+        return "the audit key is not available"
+    if isinstance(e, object_store.ObjectStoreError):
+        return f"bucket unreachable ({_error_name(e)})"
+    return f"{configured() or 'store'} unreachable ({_error_name(e)})"
+
+
+class BucketStore:
+    """The journal on the document bucket."""
+
+    kind: StoreKind = "bucket"
+    shown = "bucket journal (document bucket)"
+
+    def __init__(self, *, read_only: bool = False) -> None:
+        self.read_only = read_only
+        self._head: Head | None = None
+        self._head_read = False
+        self._probed = False
+        self._history: KeyHistory | None = None
+        self._history_at = 0.0
+        self._objects: dict[int, list[StoredRecord]] = {}
+        self._first: dict[int, int] = {}
+        self._kids: dict[int, str] = {}  # key hash -> kid, from the history
+        self._last_absent: set[str] = set()
+        self._seal_keys: dict[str, bytes] = {}
+
+    # The object I/O, one method per request kind (the unit fixture keeps them in memory).
+
+    def _loc(self, key: str) -> object_store.Location:
+        return object_store.journal_location(key)
+
+    async def _put(self, key: str, data: bytes, *, locked: bool) -> bool:
+        until = _now() + timedelta(days=settings.governance_journal_object_lock_days)
+        async with object_store.transfer() as lease:
+            return await object_store.put_if_absent(
+                self._loc(key), data, retain_until=until if locked else None, lease=lease
+            )
+
+    async def _exists(self, key: str) -> bool:
+        return await object_store.exists(self._loc(key))
+
+    async def _get(self, key: str) -> bytes | None:
+        return await object_store.read(self._loc(key))
+
+    async def _list(self, prefix: str) -> list[str]:
+        loc = self._loc(prefix)
+        root = self._loc("").key
+        return [k.removeprefix(root) for k in await object_store.keys_under(loc.bucket, loc.key)]
+
+    async def _drop(self, key: str) -> None:
+        await object_store.delete_versions(self._loc(key))
+
+    # The interface.
+
+    def _writable(self) -> None:
+        if self.read_only:
+            raise JournalReadOnly("the governance journal store is open read-only")
+
+    async def ping(self) -> None:
+        await self._exists(f"seq/{1:020d}")
+        if self._probed or self.read_only:
+            return
+        probe = f"probe/{uuid.uuid4().hex}"
+        first = await self._put(probe, b"", locked=False)
+        second = await self._put(probe, b"", locked=False)
+        await self._drop(probe)
+        if not first or second:
+            raise JournalUnavailable("the bucket does not refuse a second create-if-absent write")
+        self._probed = True
+
+    async def _object(self, n: int) -> list[StoredRecord] | None:
+        """The records of object `n`, None when it does not exist."""
+        if n in self._objects:
+            return self._objects[n]
+        data = await self._get(f"seq/{n:020d}")
+        if data is None:
+            return None
+        records = self._parse_object(n, data)
+        if len(self._objects) >= _OBJECT_CACHE:
+            self._objects.pop(next(iter(self._objects)))
+        self._objects[n] = records
+        if records:
+            self._first[n] = records[0].seq
+        return records
+
+    def _parse_object(self, n: int, data: bytes) -> list[StoredRecord]:
+        text = data.decode("utf-8", "replace")
+        header, _, rest = text.partition("\n\n")
+        first = header.removeprefix("first-seq ")
+        expected = self._first.get(n - 1, 0)
+        seq = int(first) if header.startswith("first-seq ") and first.isdigit() else expected
+        notes = split_notes(rest)
+        out = []
+        for i, note in enumerate(notes or [rest]):
+            record = _stored(note, seq=seq + i)
+            out.append(replace(record, key_id=self._kid_of(record)))
+        return out
+
+    def _kid_of(self, record: StoredRecord) -> str:
+        try:
+            signers = parse_note(record.note.decode()).signers
+        except ValueError:
+            return ""
+        if not signers:
+            return ""
+        return self._kids.get(signers[0], f"{audit_keys.KEY_NAME}+{signers[0]:08x}")
+
+    async def head(self) -> Head | None:
+        if self._head_read:
+            return self._head
+        if not await self._exists(f"seq/{1:020d}"):
+            self._head, self._head_read = None, True
+            return None
+        hi = 2
+        while await self._exists(f"seq/{hi:020d}"):
+            hi *= 2
+        lo = hi // 2  # exists; hi does not
+        while hi - lo > 1:
+            mid = (lo + hi) // 2
+            if await self._exists(f"seq/{mid:020d}"):
+                lo = mid
+            else:
+                hi = mid
+        records = await self._object(lo)
+        self._head = self._head_of(lo, records or [])
+        self._head_read = True
+        return self._head
+
+    @staticmethod
+    def _head_of(n: int, records: Sequence[StoredRecord]) -> Head:
+        if not records:
+            raise JournalUnavailable(f"journal object {n} holds no record")
+        last = records[-1]
+        return Head(
+            seq=last.seq,
+            object=n,
+            record_hash=hashlib.sha256(last.note).digest(),
+            appended_at=last.appended_at,
+            committed_at=last.committed_at,
+        )
+
+    async def _many(self, keys: Sequence[str]) -> list[bool]:
+        out: list[bool] = []
+        for i in range(0, len(keys), MARKER_BATCH):
+            out += await asyncio.gather(*(self._exists(k) for k in keys[i : i + MARKER_BATCH]))
+        return out
+
+    async def holds(self, record_ids: Collection[str]) -> set[str]:
+        ids = list(dict.fromkeys(record_ids))
+        found = await self._many([f"id/{i}" for i in ids])
+        held = {i for i, yes in zip(ids, found, strict=True) if yes}
+        self._last_absent = set(ids) - held
+        return held
+
+    async def _mark(self, n: int, records: Sequence[StoredRecord]) -> int:
+        """Write the missing markers of object `n`'s records; how many it wrote."""
+        wanted = [(f"id/{r.record_id}", str(r.seq).encode()) for r in records]
+        wanted += [
+            (f"control/{r.seq:020d}-{n:020d}", b"") for r in records if r.kind in CONTROL_KINDS
+        ]
+        written = 0
+        for i in range(0, len(wanted), MARKER_BATCH):
+            chunk = wanted[i : i + MARKER_BATCH]
+            done = await asyncio.gather(*(self._put(k, v, locked=True) for k, v in chunk))
+            written += sum(done)
+        return written
+
+    async def append(
+        self, items: Sequence[Pending], *, kids: Sequence[str] | None = None
+    ) -> Head | None:
+        self._writable()
+        head = await self.head()
+        unknown = [p.record_id for p in items if p.record_id not in self._last_absent]
+        held = await self.holds(unknown) if unknown else set()
+        pending = [
+            p for p in dict((p.record_id, p) for p in items).values() if p.record_id not in held
+        ]
+        refused = 0
+        while pending:
+            batch = pending[:NOTES_PER_OBJECT]
+            n = (head.object if head else 0) + 1
+            seq = (head.seq if head else 0) + 1
+            now = _now()
+            appended_at = max(now, head.appended_at) if head else now
+            history = KeyHistory() if head is None else await self.key_history()
+            notes = await _build_notes(
+                batch,
+                seq=seq,
+                prev=head.record_hash if head else ZERO_HASH,
+                appended_at=appended_at,
+                kids=kids,
+                history=history,
+                data_key=await self.data_key_for_seal(appended_at.strftime("%Y-%m")),
+            )
+            data = object_bytes(seq, [note for _, note, _ in notes])
+            if not await self._put(f"seq/{n:020d}", data, locked=True):
+                log.info("governance journal: object %d was written by another writer", n)
+                was = head
+                head, theirs = await self._advance(head)
+                pending = [p for p in pending if p.record_id not in theirs]
+                if head == was:  # still being written: a 409 before the object shows
+                    refused += 1
+                    if refused >= _CONFLICT_TRIES:
+                        raise JournalUnavailable(f"journal object {n} stays in another write")
+                    await asyncio.sleep(_CONFLICT_WAIT_S)
+                continue
+            refused = 0
+            records = self._parse_object(n, data)
+            self._objects[n], self._first[n] = records, seq
+            await self._mark(n, records)
+            head = self._head_of(n, records)
+            self._head, self._head_read = head, True
+            if any(r.kind in ("genesis", "rotation") for r in records):
+                self._history = None
+            pending = pending[len(batch) :]
+        return head
+
+    async def _advance(self, head: Head | None) -> tuple[Head | None, set[str]]:
+        """Read the objects after `head` that another writer wrote: the new head and the
+        record ids they hold."""
+        theirs: set[str] = set()
+        n = (head.object if head else 0) + 1
+        while (records := await self._object(n)) is not None:
+            theirs |= {r.record_id for r in records}
+            if any(r.kind in ("genesis", "rotation") for r in records):
+                self._history = None
+            head = self._head_of(n, records)
+            n += 1
+        self._head, self._head_read = head, True
+        return head, theirs
+
+    async def repair(self) -> int:
+        """Re-read the head, then write the markers the tail lacks: walking back from the
+        head object, up to two objects or the first whose markers are all there."""
+        self._writable()
+        self._head_read, self._history = False, None
+        head = await self.head()
+        if head is None:
+            return 0
+        written = 0
+        for n in range(head.object, max(head.object - 2, 0), -1):
+            records = await self._object(n) or []
+            keys = [f"id/{r.record_id}" for r in records]
+            keys += [f"control/{r.seq:020d}-{n:020d}" for r in records if r.kind in CONTROL_KINDS]
+            if all(await self._many(keys)):
+                break
+            written += await self._mark(n, records)
+        if written:
+            log.info("governance journal: repaired %d markers", written)
+        return written
+
+    async def _object_of(self, seq: int, head: Head) -> int:
+        """The object holding record `seq`: the last whose first record is at or before it."""
+        lo, hi = 1, head.object
+        while lo < hi:
+            mid = (lo + hi + 1) // 2
+            if mid not in self._first:
+                await self._object(mid)
+            if self._first.get(mid, 0) <= seq:
+                lo = mid
+            else:
+                hi = mid - 1
+        return lo
+
+    async def read(self, first: int = 1, last: int | None = None) -> AsyncIterator[StoredRecord]:
+        head = await self.head()
+        if head is None:
+            return
+        last = head.seq if last is None else min(last, head.seq)
+        if first > last:
+            return
+        n = await self._object_of(max(first, 1), head)
+        while n <= head.object:
+            for record in await self._object(n) or []:
+                if record.seq > last:
+                    return
+                if record.seq >= first:
+                    yield record
+            n += 1
+
+    async def genesis(self) -> StoredRecord | None:
+        records = await self._object(1)
+        return records[0] if records else None
+
+    async def _control(self) -> list[StoredRecord]:
+        found: list[StoredRecord] = []
+        for key in sorted(await self._list("control/")):
+            seq_text, _, obj_text = key.removeprefix("control/").partition("-")
+            if not (seq_text.isdigit() and obj_text.isdigit()):
+                continue
+            seq, n = int(seq_text), int(obj_text)
+            found += [r for r in await self._object(n) or [] if r.seq == seq]
+        return found
+
+    async def key_history(self) -> KeyHistory:
+        # A writer's history changes only through its own appends and repairs; a reader
+        # reads it again after HISTORY_TTL_S, so it sees another process's rotation.
+        stale = self.read_only and time.monotonic() - self._history_at > HISTORY_TTL_S
+        if self._history is None or stale:
+            self._history_at = time.monotonic()
+            history = history_of(await self._control())
+            self._kids = {audit_keys.key_hash(e.public_key): e.kid for e in history.entries}
+            self._objects.clear()  # parsed before the key ids were known
+            self._history = history
+        return self._history
+
+    async def coverage(self) -> list[StoredRecord]:
+        return [r for r in await self._control() if r.kind == "coverage"]
+
+    async def data_key_for_seal(self, period: str) -> bytes:
+        self._writable()
+        if period not in self._seal_keys:
+            stored = await self._get(f"keys/data/{period}")
+            if stored is None:
+                await self._put(f"keys/data/{period}", new_data_key().encode(), locked=False)
+                stored = await self._get(f"keys/data/{period}")
+            if stored is None:
+                raise JournalUnavailable("a journal data key was written and is not there")
+            self._seal_keys = {period: opened_data_key(stored.decode())}
+        return self._seal_keys[period]
+
+    async def existing_data_key(self, period: str) -> bytes | None:
+        stored = await self._get(f"keys/data/{period}")
+        return None if stored is None else opened_data_key(stored.decode())
+
+
+def object_bytes(first_seq: int, notes: Sequence[str]) -> bytes:
+    """A bucket object: its first record's seq, a blank line, then the notes, each after
+    a blank line."""
+    return (f"first-seq {first_seq}\n\n" + "\n".join(notes)).encode()
+
+
+def split_notes(text: str) -> list[str]:
+    """The notes of an object's text after its header; [] when it does not split."""
+    lines = text.split("\n")
+    notes: list[str] = []
+    i = 0
+    while i < len(lines) - 1:
+        body = lines[i : i + 5]
+        i += 5
+        if len(body) != 5 or i >= len(lines) or lines[i] != "":
+            return []
+        i += 1
+        signatures = []
+        while i < len(lines) and lines[i].startswith(_SIG_PREFIX):
+            signatures.append(lines[i])
+            i += 1
+        if not signatures or i >= len(lines) or lines[i] != "":
+            return []
+        notes.append("\n".join(body) + "\n\n" + "\n".join(signatures) + "\n")
+        i += 1
+    return notes
+
+
+# The Postgres store's statements (schemas/pg_migrations/145_governance_journal.sql).
+PG_HEAD: Final = """
+SELECT h.seq, h.record_hash, h.appended_at, j.committed_at
+FROM loom.governance_journal_head h
+LEFT JOIN loom.governance_journal j ON j.seq = h.seq
+WHERE h.id = 1
+"""
+PG_HEAD_LOCK: Final = (
+    "SELECT seq, record_hash, appended_at FROM loom.governance_journal_head WHERE id = 1 FOR UPDATE"
+)
+PG_HELD: Final = "SELECT record_id FROM loom.governance_journal WHERE record_id = ANY($1::uuid[])"
+PG_INSERT: Final = """
+INSERT INTO loom.governance_journal
+    (seq, record_id, kind, committed_at, appended_at, key_id, prev_hash, record_hash, note)
+SELECT * FROM unnest($1::bigint[], $2::uuid[], $3::text[], $4::timestamptz[],
+                     $5::timestamptz[], $6::text[], $7::bytea[], $8::bytea[], $9::text[])
+"""
+PG_MOVE_HEAD: Final = (
+    "UPDATE loom.governance_journal_head SET seq = $1, record_hash = $2, appended_at = $3 "
+    "WHERE id = 1"
+)
+_PG_COLUMNS: Final = "seq, record_id, key_id, prev_hash, note"
+PG_READ: Final = (
+    f"SELECT {_PG_COLUMNS} FROM loom.governance_journal "
+    "WHERE seq >= $1 AND seq <= $2 ORDER BY seq LIMIT $3"
+)
+# Through the partial index governance_journal_control.
+PG_CONTROL: Final = (
+    f"SELECT {_PG_COLUMNS} FROM loom.governance_journal "
+    "WHERE kind IN ('genesis', 'coverage', 'rotation') ORDER BY seq"
+)
+PG_KEY_INSERT: Final = (
+    "INSERT INTO loom.governance_journal_keys (period, sealed_key) VALUES ($1, $2) "
+    "ON CONFLICT (period) DO NOTHING"
+)
+PG_KEY_READ: Final = "SELECT sealed_key FROM loom.governance_journal_keys WHERE period = $1"
+
+
+def _pg_failure(e: BaseException) -> JournalUnavailable | None:
+    if isinstance(e, pg.PostgresUnavailableError | pg.PgSessionBusyError | OSError | TimeoutError):
+        return JournalUnavailable(f"postgres unreachable ({_error_name(e)})")
+    return None
+
+
+class PostgresStore:
+    """The journal in `loom.governance_journal`, under the Postgres authority."""
+
+    kind: StoreKind = "postgres"
+    shown = "postgres journal"
+
+    def __init__(self, *, read_only: bool = False) -> None:
+        self.read_only = read_only
+        self._seal_keys: dict[str, bytes] = {}
+
+    def _writable(self) -> None:
+        if self.read_only:
+            raise JournalReadOnly("the governance journal store is open read-only")
+
+    async def _call(self, method: str, sql: str, *args: Any) -> Any:
+        try:
+            return await getattr(pg, method)(sql, *args)
+        except Exception as e:
+            if (failure := _pg_failure(e)) is not None:
+                raise failure from e
+            raise
+
+    async def ping(self) -> None:
+        await self._call("fetchval", "SELECT seq FROM loom.governance_journal_head WHERE id = 1")
+
+    async def head(self) -> Head | None:
+        row = await self._call("fetchrow", PG_HEAD)
+        if row is None or int(row["seq"]) == 0:
+            return None
+        committed = row["committed_at"]
+        return Head(
+            seq=int(row["seq"]),
+            object=int(row["seq"]),
+            record_hash=bytes(row["record_hash"]),
+            appended_at=_utc(row["appended_at"]),
+            committed_at=None if committed is None else _utc(committed),
+        )
+
+    async def holds(self, record_ids: Collection[str]) -> set[str]:
+        ids = list(dict.fromkeys(record_ids))
+        if not ids:
+            return set()
+        rows = await self._call("fetch", PG_HELD, ids)
+        return {str(r["record_id"]) for r in rows}
+
+    async def append(
+        self, items: Sequence[Pending], *, kids: Sequence[str] | None = None
+    ) -> Head | None:
+        self._writable()
+        unique = list(dict((p.record_id, p) for p in items).values())
+        if not unique:
+            return await self.head()
+        history = await self.key_history()
+        month = _now().strftime("%Y-%m")
+        keys = {month: await self.data_key_for_seal(month)}
+        try:
+            async with pg.transaction() as conn:
+                row = await conn.fetchrow(PG_HEAD_LOCK)
+                seq0 = int(row["seq"])
+                held = {
+                    str(r["record_id"])
+                    for r in await conn.fetch(PG_HELD, [p.record_id for p in unique])
+                }
+                todo = [p for p in unique if p.record_id not in held]
+                if not todo:
+                    return await self.head()
+                now = _now()
+                appended_at = max(now, _utc(row["appended_at"])) if seq0 else now
+                period = appended_at.strftime("%Y-%m")
+                if period not in keys:
+                    keys[period] = await self.data_key_for_seal(period)
+                prev = bytes(row["record_hash"]) if seq0 else ZERO_HASH
+                notes = await _build_notes(
+                    todo,
+                    seq=seq0 + 1,
+                    prev=prev,
+                    appended_at=appended_at,
+                    kids=kids,
+                    history=history,
+                    data_key=keys[period],
+                )
+                hashes = [hashlib.sha256(note.encode()).digest() for _, note, _ in notes]
+                await conn.execute(
+                    PG_INSERT,
+                    list(range(seq0 + 1, seq0 + 1 + len(notes))),
+                    [p.record_id for p, _, _ in notes],
+                    [str(p.record["kind"]) for p, _, _ in notes],
+                    [p.committed_at for p, _, _ in notes],
+                    [appended_at] * len(notes),
+                    [kid for _, _, kid in notes],
+                    [prev, *hashes[:-1]],
+                    hashes,
+                    [note for _, note, _ in notes],
+                )
+                last = seq0 + len(notes)
+                await conn.execute(PG_MOVE_HEAD, last, hashes[-1], appended_at)
+        except Exception as e:
+            if (failure := _pg_failure(e)) is not None:
+                raise failure from e
+            raise
+        return Head(last, last, hashes[-1], appended_at, todo[-1].committed_at)
+
+    async def repair(self) -> int:
+        self._writable()
+        return 0
+
+    def _record(self, row: Mapping[str, Any]) -> StoredRecord:
+        return _stored(
+            str(row["note"]),
+            seq=int(row["seq"]),
+            record_id=str(row["record_id"]),
+            key_id=str(row["key_id"]),
+            prev_hash=bytes(row["prev_hash"]),
+        )
+
+    async def read(self, first: int = 1, last: int | None = None) -> AsyncIterator[StoredRecord]:
+        if last is None:
+            head = await self.head()
+            if head is None:
+                return
+            last = head.seq
+        at = first
+        while at <= last:
+            rows = await self._call("fetch", PG_READ, at, last, VERIFY_PAGE)
+            if not rows:
+                return
+            for row in rows:
+                yield self._record(row)
+            at = int(rows[-1]["seq"]) + 1
+
+    async def genesis(self) -> StoredRecord | None:
+        rows = await self._call("fetch", PG_READ, 1, 1, 1)
+        return self._record(rows[0]) if rows else None
+
+    async def _control(self) -> list[StoredRecord]:
+        return [self._record(r) for r in await self._call("fetch", PG_CONTROL)]
+
+    async def key_history(self) -> KeyHistory:
+        return history_of(await self._control())
+
+    async def coverage(self) -> list[StoredRecord]:
+        return [r for r in await self._control() if r.kind == "coverage"]
+
+    async def data_key_for_seal(self, period: str) -> bytes:
+        self._writable()
+        if period not in self._seal_keys:
+            await self._call("execute", PG_KEY_INSERT, period, new_data_key())
+            stored = await self._call("fetchval", PG_KEY_READ, period)
+            if stored is None:
+                raise JournalUnavailable("a journal data key was written and is not there")
+            self._seal_keys = {period: opened_data_key(str(stored))}
+        return self._seal_keys[period]
+
+    async def existing_data_key(self, period: str) -> bytes | None:
+        stored = await self._call("fetchval", PG_KEY_READ, period)
+        return None if stored is None else opened_data_key(str(stored))
+
+
+def configured() -> Literal["bucket", "postgres", ""]:
+    """The journal store this deployment uses (`governance_journal.store`); '' for none."""
+    return journal.store() or ""
+
+
+@dataclass
+class _Opened:
+    stores: dict[tuple[StoreKind, bool], JournalStore] = field(default_factory=dict)
+
+
+_OPENED = _Opened()
+
+
+def open_store(kind: StoreKind | None = None, *, read_only: bool = False) -> JournalStore | None:
+    """The store of `kind`, or the configured one when None; None when there is none. One
+    instance per kind and mode in a process, so a bucket's head is probed once."""
+    chosen = kind or configured()
+    if not chosen:
+        return None
+    key = (chosen, read_only)
+    if key not in _OPENED.stores:
+        store: JournalStore = (
+            BucketStore(read_only=read_only)
+            if chosen == "bucket"
+            else PostgresStore(read_only=read_only)
+        )
+        _OPENED.stores[key] = store
+    return _OPENED.stores[key]
+
+
+def _reset_for_tests() -> None:
+    _OPENED.stores.clear()
+
+
+# -- verification --------------------------------------------------------------------------
+
+
+def _check_keys(
+    record: StoredRecord, parsed: ParsedNote, history: KeyHistory
+) -> VerifyReason | None:
+    """Why the record's signatures fail under the history, or None."""
+    note = record.note.decode("utf-8", "replace")
+    known = {audit_keys.key_hash(e.public_key) for e in history.entries}
+    kid = history.kid_for(record.seq)
+    entry = history.entry(kid) if kid else None
+    if entry is None:
+        return "unknown_key"
+    required = [entry]
+    if parsed.record.get("kind") == "rotation":
+        body = parsed.record.get("body") or {}
+        previous = history.entry(str(body.get("previous_kid", "")))
+        if previous is None:
+            return "unknown_key"
+        required.append(previous)
+    if entry.compromised_after is not None and record.seq > entry.compromised_after:
+        return "compromised_key"
+    for wanted in required:
+        if not audit_keys.verify_note(note, [audit_keys.vkey(wanted.public_key)]):
+            return "signature" if any(h in known for h in parsed.signers) else "unknown_key"
+    return None
+
+
+def verify(
+    records: Sequence[StoredRecord], history: KeyHistory, *, prev: StoredRecord | None
+) -> Verification:
+    """One page of records in seq order, chained to `prev` (the record before the page;
+    None only when the page starts at record 1). Pure; it stops at the first fault:
+    record 1 is a genesis (no_genesis); each seq follows the one before (gap); `prev` is the
+    hash of the note before (prev_hash); the note parses (malformed) and states the record
+    id it is stored under (record_id_mismatch); it verifies under the key the history
+    assigns its seq, a rotation also under the key it replaces (signature), a key the
+    history does not hold failing unknown_key and a compromised key past its last trusted
+    seq compromised_key; appended_at never decreases (appended_at_decreased). The order of
+    committed_at is not checked, and no sealed value is opened."""
+    if not records:
+        at = prev.seq if prev else 0
+        return Verification(True, at + 1, at)
+    first, last = records[0].seq, records[-1].seq
+    before = prev
+    before_at: datetime | None = None
+    if before is not None:
+        try:
+            before_at = parse_note(before.note.decode("utf-8", "replace")).appended_at
+        except ValueError:
+            before_at = None
+    for record in records:
+
+        def broken(why: VerifyReason, record: StoredRecord = record) -> Verification:
+            return Verification(False, first, last, record.seq, record.record_id, why)
+
+        try:
+            parsed = parse_note(record.note.decode("utf-8", "strict"))
+        except (UnicodeDecodeError, ValueError):
+            return broken("malformed")
+        if record.seq == 1 and parsed.record.get("kind") != "genesis":
+            return broken("no_genesis")
+        if before is None and record.seq != 1:
+            return broken("gap")
+        if before is not None and record.seq != before.seq + 1:
+            return broken("gap")
+        expected = hashlib.sha256(before.note).digest() if before is not None else ZERO_HASH
+        if parsed.prev != expected or (record.prev_hash and record.prev_hash != expected):
+            return broken("prev_hash")
+        if parsed.seq != record.seq:  # a note stored at another record's place
+            return broken("malformed")
+        if str(parsed.record.get("record_id", "")) != record.record_id:
+            return broken("record_id_mismatch")
+        if (why := _check_keys(record, parsed, history)) is not None:
+            return broken(why)
+        if before_at is not None and parsed.appended_at < before_at:
+            return broken("appended_at_decreased")
+        before, before_at = record, parsed.appended_at
+    return Verification(True, first, last)
+
+
+def verify_history(history: KeyHistory) -> Verification:
+    """The key history whole: a genesis at record 1 under the key it names current, and
+    each rotation signed by its outgoing and incoming keys."""
+    records = history.records
+    if not records or records[0].seq != 1 or records[0].kind != "genesis":
+        broken = records[0] if records else None
+        return Verification(
+            False, 1, 1, broken.seq if broken else 1, broken.record_id if broken else "",
+            "no_genesis",
+        )  # fmt: skip
+    for record in records:
+        try:
+            parsed = parse_note(record.note.decode("utf-8", "strict"))
+        except (UnicodeDecodeError, ValueError):
+            return Verification(False, 1, record.seq, record.seq, record.record_id, "malformed")
+        if (why := _check_keys(record, parsed, history)) is not None:
+            return Verification(False, 1, record.seq, record.seq, record.record_id, why)
+    return Verification(True, 1, records[-1].seq)
+
+
+async def verify_range(
+    st: JournalStore, *, first: int = 1, last: int | None = None
+) -> Verification:
+    """The key history whole, then records first..last (the head when None) in pages of
+    VERIFY_PAGE; with first > 1 record first - 1 is read for its hash only. Stops at the
+    first fault."""
+    head = await st.head()
+    if head is None:
+        return Verification(True, first, first - 1)
+    history = await st.key_history()
+    checked = verify_history(history)
+    if not checked.ok:
+        return checked
+    last = head.seq if last is None else min(last, head.seq)
+    prev = None
+    if first > 1:
+        prev = await anext(aiter(st.read(first - 1, first - 1)), None)
+        if prev is None:
+            return Verification(False, first, last, first - 1, "", "gap")
+    page: list[StoredRecord] = []
+    reached = first - 1
+    async for record in st.read(first, last):
+        page.append(record)
+        if len(page) == VERIFY_PAGE:
+            result = verify(page, history, prev=prev)
+            if not result.ok:
+                return replace(result, first=first, last=last)
+            prev, page = page[-1], []
+        reached = record.seq
+    result = verify(page, history, prev=prev)
+    if not result.ok:
+        return replace(result, first=first, last=last)
+    if reached < last:  # the store ends before its head: a record is missing
+        return Verification(False, first, last, reached + 1, "", "gap")
+    return Verification(True, first, last)
+
+
+async def _appended(st: JournalStore, seq: int) -> datetime:
+    record = await anext(aiter(st.read(seq, seq)), None)
+    if record is None:
+        raise JournalUnavailable(f"governance journal record {seq} was not read")
+    return record.appended_at
+
+
+async def anchor_seq(st: JournalStore, replay_start: datetime) -> int:
+    """The last record appended at least ANCHOR_SLACK before `replay_start`, 1 when none:
+    a bisection over seq, since appended_at never decreases."""
+    head = await st.head()
+    if head is None:
+        return 1
+    bound = _utc(replay_start) - ANCHOR_SLACK
+    if await _appended(st, 1) > bound:
+        return 1
+    lo, hi = 1, head.seq
+    while lo < hi:
+        mid = (lo + hi + 1) // 2
+        if await _appended(st, mid) <= bound:
+            lo = mid
+        else:
+            hi = mid - 1
+    return lo

@@ -1,0 +1,295 @@
+"""Whether the governance journal keeps the recovery target: a store, outside ClickHouse's
+failure domain, reachable, with a drainer that passed in the last minute and no outbox row
+waiting past a minute. Read by readiness (not required: an outage keeps serving), by
+`ops.health` for a platform admin, by `loom doctor` and by the Health dashboard's row."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from typing import Any, Final, Literal
+
+from server.core import governance_journal_store as journal_store
+from server.core import readiness
+from server.settings import settings
+from server.workers import status, status_store
+
+WORKER: Final = "governance_journal_drainer"
+# A drainer pass older than this, or an outbox row waiting longer, fails the check.
+STALE_S: Final = 60
+STORE_DOCS: Final = "docs/operations/backup-and-recovery.md#governance-journal-store"
+ALERT_DOCS: Final = "docs/operations/alerts.md#loomgovernancejournalfailing"
+UNAVAILABLE: Final = "governance_journal_unavailable"
+NO_STORE: Final = "recovery target not met: no governance journal store"
+NO_DOMAIN: Final = (
+    "recovery target not met: the journal store's failure domain is not declared "
+    "(governance_journal_failure_domain)"
+)
+SHARED_DOMAIN: Final = (
+    "recovery target not met: the journal store shares ClickHouse's failure domain "
+    "(governance_journal_failure_domain)"
+)
+NO_PASS: Final = f"{UNAVAILABLE}: no drainer pass in the last {STALE_S} s"
+UNREAD_PASS: Final = f"{NO_PASS} (the worker status store could not be read)"
+POSTGRES_LIMITATION: Final = (
+    "covers restores of ClickHouse only; a restore of this Postgres to an earlier point "
+    "replays no journal"
+)
+REPAIRS: Final = {
+    NO_STORE: "set governance_journal_store, or configure the document bucket "
+    f"(document_object_store) so the journal can use it; see {STORE_DOCS}",
+    NO_DOMAIN: "set governance_journal_failure_domain to the zone, account or cluster the "
+    f"journal store runs in, outside ClickHouse's; see {STORE_DOCS}",
+    SHARED_DOMAIN: "move the journal store outside ClickHouse's failure domain, then set "
+    f"governance_journal_failure_domain to where it runs; see {STORE_DOCS}",
+    "unreachable": "check the journal store's credentials and network from this server; "
+    f"see {STORE_DOCS}",
+    "no_pass": "check that the workers process runs (LOOM_BACKGROUND_WORKERS) and holds the "
+    f"journal lease; see {ALERT_DOCS}",
+    "waiting": "the drainer cannot append: check the store's reachability and object lock; "
+    f"see {ALERT_DOCS}",
+}
+
+
+@dataclass(frozen=True)
+class JournalHealth:
+    store: Literal["bucket", "postgres"] | None
+    ok: bool
+    reason: str  # '' when the recovery target is met and the journal drains
+    repair: str  # what to do about `reason`, with the docs anchor; '' with no reason
+    failure_domain: str
+    genesis_appended_at: datetime | None
+    coverage_start: datetime | None
+    current_kid: str | None
+    head_seq: int | None
+    oldest_undrained_seconds: int | None
+    lag_seconds: int | None
+    first_covered_point: datetime | None  # the first backup after the coverage start
+    recovery_target: Literal["met", "not_met"]
+    limitation: str
+
+    def status(self) -> Literal["ok", "warn", "fail"]:
+        """`fail` when the journal is unavailable, `warn` for a recovery target not met."""
+        if self.reason.startswith(UNAVAILABLE):
+            return "fail"
+        return "warn" if self.reason else "ok"
+
+    def detail(self) -> str:
+        """One sentence for a reader: where the journal is, its genesis and coverage, the
+        failure domain and the first covered restore point."""
+        if self.store is None:
+            return self.reason
+        where = "the document bucket" if self.store == "bucket" else "Postgres"
+        parts = [f"journal on {where}"]
+        if self.genesis_appended_at is not None:
+            parts.append(f"genesis {_minute(self.genesis_appended_at)}")
+        else:
+            parts.append("no genesis yet")
+        if self.coverage_start is not None:
+            parts.append(f"coverage from {_minute(self.coverage_start)}")
+        parts.append(f"failure domain {self.failure_domain or 'not declared'}")
+        point = _minute(self.first_covered_point) if self.first_covered_point else "none yet"
+        text = ", ".join(parts) + f"; first covered restore point: {point}"
+        return f"{text}; {self.reason}" if self.reason else text
+
+
+def _minute(value: datetime) -> str:
+    return value.astimezone(UTC).strftime("%Y-%m-%dT%H:%MZ")
+
+
+@dataclass
+class _Genesis:
+    """The genesis as this process read it once, by store kind."""
+
+    appended_at: datetime
+    coverage_start: datetime | None
+
+
+_GENESIS: dict[str, _Genesis] = {}
+
+
+def _reset_for_tests() -> None:
+    _GENESIS.clear()
+
+
+async def _genesis(st: journal_store.JournalStore) -> _Genesis | None:
+    if st.kind in _GENESIS:
+        return _GENESIS[st.kind]
+    record = await st.genesis()
+    if record is None:
+        return None
+    start = journal_store.control_body(record).get("coverage_start")
+    found = _Genesis(
+        record.appended_at, journal_store.parse_time(start) if isinstance(start, str) else None
+    )
+    _GENESIS[st.kind] = found
+    return found
+
+
+def _domain_reason(domain: str) -> str:
+    if not domain.strip():
+        return NO_DOMAIN
+    return SHARED_DOMAIN if domain.strip().lower() == "clickhouse" else ""
+
+
+async def health(*, ch: Any = None) -> JournalHealth:
+    """The journal's state now. Never raises: a failed read is the reason."""
+    kind = journal_store.configured()
+    domain = settings.governance_journal_failure_domain
+    base: dict[str, Any] = {
+        "failure_domain": domain,
+        "genesis_appended_at": None,
+        "coverage_start": None,
+        "current_kid": None,
+        "head_seq": None,
+        "oldest_undrained_seconds": None,
+        "lag_seconds": None,
+        "first_covered_point": None,
+        "limitation": POSTGRES_LIMITATION if kind == "postgres" else "",
+    }
+    if not kind:
+        return JournalHealth(
+            store=None,
+            ok=False,
+            reason=NO_STORE,
+            repair=REPAIRS[NO_STORE],
+            recovery_target="not_met",
+            **base,
+        )
+    domain_reason = _domain_reason(domain)
+    target: Literal["met", "not_met"] = "not_met" if domain_reason else "met"
+
+    def answer(ok: bool, reason: str, repair: str) -> JournalHealth:
+        return JournalHealth(
+            store=kind or None,
+            ok=ok,
+            reason=reason,
+            repair=repair,
+            recovery_target=target,
+            **base,
+        )
+
+    st = journal_store.open_store(kind, read_only=True)
+    assert st is not None  # a configured kind opens
+    try:
+        await st.ping()
+        genesis = await _genesis(st)
+        if genesis is not None:
+            base["current_kid"] = (await st.key_history()).current_kid()
+    except Exception as e:  # noqa: BLE001 — an unreachable store is this check's answer
+        return answer(False, f"{UNAVAILABLE}: {journal_store.reason(e)}", REPAIRS["unreachable"])
+    if genesis is not None:
+        base["genesis_appended_at"] = genesis.appended_at
+        base["coverage_start"] = genesis.coverage_start
+    try:
+        finished, detail = await status_store.newest_pass(WORKER, ch=ch)
+    except Exception:  # noqa: BLE001 — an unread status store fails closed
+        return answer(False, UNREAD_PASS, REPAIRS["no_pass"])
+    counts = status.stored_public_counts(WORKER, detail)
+    base["head_seq"] = counts.get("head_seq")
+    base["oldest_undrained_seconds"] = counts.get("oldest_undrained_seconds")
+    base["lag_seconds"] = counts.get("lag_seconds")
+    if finished is None or (datetime.now(UTC) - finished).total_seconds() > STALE_S:
+        return answer(False, NO_PASS, REPAIRS["no_pass"])
+    waited = counts.get("oldest_undrained_seconds") or 0
+    if waited > STALE_S:
+        reason = f"{UNAVAILABLE}: an outbox row has waited {waited} s"
+        return answer(False, reason, REPAIRS["waiting"])
+    if domain_reason:
+        return answer(True, domain_reason, REPAIRS[domain_reason])
+    return answer(True, "", "")
+
+
+async def readiness_check() -> readiness.CheckResult:
+    h = await health()
+    return readiness.result(h.ok, h.reason)
+
+
+# The store's own setup, which `loom doctor` checks beside `health`.
+PG_TRIGGERS: Final = (
+    "SELECT tgname FROM pg_trigger "
+    "WHERE tgrelid = 'loom.governance_journal'::regclass AND NOT tgisinternal"
+)
+PG_OWNER: Final = (
+    "SELECT tableowner = current_user AS owned FROM pg_tables "
+    "WHERE schemaname = 'loom' AND tablename = 'governance_journal'"
+)
+_TRIGGERS: Final = ("governance_journal_no_change", "governance_journal_no_truncate")
+
+
+async def store_setup(kind: Literal["bucket", "postgres"]) -> list[tuple[str, str]]:
+    """(FAIL, WARN or PASS, text) for each part of the store's setup: on a bucket, object
+    lock with no default retention, the noncurrent-version lifecycle on the document
+    prefix and the create-if-absent refusal; on Postgres, both append-only triggers and a
+    table owner that is not the server's role."""
+    if kind == "postgres":
+        return await _postgres_setup()
+    return await _bucket_setup()
+
+
+async def _postgres_setup() -> list[tuple[str, str]]:
+    from server.core import pg
+
+    found = {str(r["tgname"]) for r in await pg.fetch(PG_TRIGGERS)}
+    missing = [t for t in _TRIGGERS if t not in found]
+    lines = [
+        ("FAIL", f"append-only triggers missing: {', '.join(missing)}")
+        if missing
+        else ("PASS", "append-only triggers present")
+    ]
+    if await pg.fetchval(PG_OWNER):
+        lines.append(
+            (
+                "WARN",
+                "the server's role owns loom.governance_journal and could disable its "
+                f"triggers: give ownership to the migration role; see {STORE_DOCS}",
+            )
+        )
+    lines.append(("PASS", POSTGRES_LIMITATION))
+    return lines
+
+
+async def _bucket_setup() -> list[tuple[str, str]]:
+    import asyncio
+
+    from server.core import object_store
+
+    bucket = settings.document_s3_bucket
+    lines: list[tuple[str, str]] = []
+    lock = await asyncio.to_thread(object_store.object_lock, bucket)
+    if lock.get("ObjectLockEnabled") != "Enabled":
+        lines.append(("FAIL", f"object lock is not enabled on the bucket; see {STORE_DOCS}"))
+    elif lock.get("Rule"):
+        lines.append(
+            (
+                "FAIL",
+                "the bucket has a default retention rule, which would lock document "
+                f"originals; remove it; see {STORE_DOCS}",
+            )
+        )
+    else:
+        lines.append(("PASS", "object lock enabled, no default retention"))
+    rules = await asyncio.to_thread(object_store.bucket_rules, bucket, object_store.root_prefix())
+    if rules.error:
+        lines.append(("WARN", f"the bucket's lifecycle was not read ({rules.error})"))
+    elif rules.days is None:
+        lines.append(
+            (
+                "WARN",
+                "no lifecycle rule expires noncurrent versions on the document prefix, so "
+                f"an erased original stays as a version; see {STORE_DOCS}",
+            )
+        )
+    else:
+        lines.append(
+            (
+                "PASS",
+                f"noncurrent versions expire after {rules.days} day(s): an erased original "
+                f"is gone within {object_store.bound_hours(rules.days)} h",
+            )
+        )
+    st = journal_store.open_store("bucket")
+    assert st is not None
+    await st.ping()  # the first ping of a process checks the create-if-absent refusal
+    lines.append(("PASS", "the bucket refuses a second create-if-absent write"))
+    return lines

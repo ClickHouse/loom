@@ -185,6 +185,9 @@ def _cmd_reconcile(args: argparse.Namespace) -> int:
     steps: list[StepTime] = []
 
     async def _go(ch: Any) -> int:
+        refused = await verify_journal(point)
+        if refused is not None:
+            return refused
         return await reconcile(
             args.restored, point, apply=not args.dry_run, live=args.allow_live, ch=ch, steps=steps
         )
@@ -210,6 +213,43 @@ def _bulk_deadline(args: argparse.Namespace) -> contextlib.AbstractContextManage
     from server.memory.store.restore_backlog import STATEMENT_TIMEOUT_S
 
     return statement_timeout(STATEMENT_TIMEOUT_S)
+
+
+async def verify_journal(point: datetime) -> int | None:
+    """Verify the governance journal before any step, when the deployment has one: its key
+    history whole, then its records from the last one appended an hour before the point
+    less `margin()` through the head, so every record a reconcile may apply lies in the
+    verified range. The exit code when it does not verify (4) or cannot be read (2), else
+    None."""
+    from server.core import governance_journal_store as journal_store
+    from server.core.errors import BackendUnavailableError
+
+    st = journal_store.open_store(read_only=True)
+    if st is None:
+        return None
+    try:
+        first = await journal_store.anchor_seq(st, point - margin())
+        result = await journal_store.verify_range(st, first=first)
+    except BackendUnavailableError as e:
+        print(
+            f"loom reconcile: the governance journal ({st.shown}) could not be read: "
+            f"{journal_store.reason(e)}; nothing was applied",
+            file=sys.stderr,
+        )
+        return 2
+    if not result.ok:
+        print(
+            f"governance journal record {result.broken_seq} ({result.broken_record}): "
+            f"{result.reason}",
+            file=sys.stderr,
+        )
+        print(
+            "loom reconcile: the governance journal does not verify; nothing was applied",
+            file=sys.stderr,
+        )
+        return 4
+    print(f"governance journal verified from record {result.first} to {result.last}")
+    return None
 
 
 def margin() -> timedelta:

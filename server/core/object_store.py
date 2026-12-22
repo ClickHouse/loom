@@ -34,6 +34,7 @@ import asyncio
 import base64
 import contextvars
 import functools
+import hashlib
 import importlib.util
 import logging
 import re
@@ -417,6 +418,87 @@ async def put(loc: Location, data: bytes, sha: str, lease: Lease) -> None:
         )
     except _store_errors() as e:
         raise _failed("write", loc.uri(), e) from e
+
+
+def journal_location(key: str) -> Location:
+    """An object of the governance journal (`server/core/governance_journal_store.py`), under
+    the originals' root, where no original's key can be (`scope_of` reads none there)."""
+    return Location(settings.document_s3_bucket, f"{root_prefix()}governance-journal/{key}")
+
+
+# The error codes of a create-if-absent write refused because the object is there, or is
+# being written by another request.
+_PRESENT = ("412", "PreconditionFailed", "409", "ConditionalRequestConflict")
+
+
+async def put_if_absent(
+    loc: Location, data: bytes, *, retain_until: datetime | None, lease: Lease
+) -> bool:
+    """Create `loc` only where no object is: False when the store refuses because one is
+    (412, or 409 for a write racing another). With `retain_until` the object is kept under
+    compliance-mode object lock until then. Any other refusal is ObjectStoreError. The
+    store checks the bytes against their SHA-256, which a locked write must carry."""
+    args: dict[str, Any] = {
+        "Bucket": loc.bucket,
+        "Key": loc.key,
+        "Body": data,
+        "IfNoneMatch": "*",
+        "ChecksumSHA256": base64.b64encode(hashlib.sha256(data).digest()).decode(),
+    }
+    if retain_until is not None:
+        args |= {"ObjectLockMode": "COMPLIANCE", "ObjectLockRetainUntilDate": retain_until}
+    try:
+        await _s3("put_object", lease=lease, **args)
+    except _store_errors() as e:
+        if _code(e) in _PRESENT:
+            return False
+        raise _failed("conditional write", loc.uri(), e) from e
+    return True
+
+
+async def exists(loc: Location) -> bool:
+    """Whether an object is at `loc`."""
+    async with transfer() as lease:
+        try:
+            await _s3("head_object", lease=lease, Bucket=loc.bucket, Key=loc.key)
+        except _store_errors() as e:
+            if _code(e) in _MISSING:
+                return False
+            raise _failed("head", loc.uri(), e) from e
+    return True
+
+
+async def delete_versions(loc: Location) -> None:
+    """Delete every version of the object at `loc`; for an object written with no lock."""
+    try:
+        listed = await _listing_or_delete("list_object_versions", Bucket=loc.bucket, Prefix=loc.key)
+    except _store_errors() as e:
+        raise _failed("list versions", loc.uri(), e) from e
+    versions = [
+        {"Key": v["Key"], "VersionId": v["VersionId"]}
+        for v in (*listed.get("Versions", []), *listed.get("DeleteMarkers", []))
+        if v.get("Key") == loc.key
+    ]
+    if not versions:
+        return
+    try:
+        await _listing_or_delete(
+            "delete_objects", Bucket=loc.bucket, Delete={"Objects": versions, "Quiet": True}
+        )
+    except _store_errors() as e:
+        raise _failed("delete versions", loc.uri(), e) from e
+
+
+def object_lock(bucket: str) -> dict[str, Any]:
+    """The bucket's object lock configuration (`ObjectLockEnabled`, `Rule`); {} when none is
+    set. Raises the store's error."""
+    try:
+        answer = _client().get_object_lock_configuration(Bucket=bucket)
+    except _store_errors() as e:
+        if _code(e) == "ObjectLockConfigurationNotFoundError":
+            return {}
+        raise
+    return dict(answer.get("ObjectLockConfiguration") or {})
 
 
 async def put_by(loc: Location, data: bytes, sha: str, lease: Lease, landed_by: float) -> bool:

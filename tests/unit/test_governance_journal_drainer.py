@@ -1,0 +1,379 @@
+"""The governance journal drainer (server/workers/governance_journal_drainer.py) over a
+fake outbox and the bucket store's in-memory stand-in: it waits for the fleet before the
+genesis, appends each row once in commit order across passes that read the hold window
+again, finds a straggler by the window count, survives an outage without dropping a row,
+drops an outbox day only once the journal holds it, rotates and covers, and two drainers
+on one bucket keep one gap-free chain."""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+from collections.abc import AsyncIterator, Callable, Iterator
+from datetime import UTC, date, datetime, timedelta
+from typing import Any
+
+import pytest
+
+from server.core import audit_keys, leases, replica_shape
+from server.core import governance_journal as journal
+from server.core import governance_journal_store as journal_store
+from server.core.governance_fields import OUTBOX_MIGRATION
+from server.core.store import governance_outbox as outbox
+from server.workers import governance_journal_drainer as drainer
+from server.workers import pass_context
+from tests.fixtures.governance import (
+    AuditKeyRing,
+    MemoryJournalStore,
+    journal_env,
+    outbox_row,
+)
+
+HOLD = timedelta(seconds=30)
+
+
+class FakeOutbox:
+    """The outbox rows the drainer's statements read, with the store's clock."""
+
+    def __init__(self) -> None:
+        self.rows: list[dict[str, Any]] = []
+        self.now = datetime.now(UTC)
+        self.dropped: list[date] = []
+        self.calls: list[str] = []
+
+    def add(self, committed_at: datetime, **kw: Any) -> dict[str, Any]:
+        row = outbox_row(committed_at, **kw)
+        self.rows.append(row)
+        return row
+
+    def _sorted(self) -> list[dict[str, Any]]:
+        return sorted(self.rows, key=lambda r: (r["committed_at"], r["record_id"]))
+
+    async def read_since(self, from_t: datetime, after: Any, limit: int, **_: Any) -> list[Any]:
+        self.calls.append("read_since")
+        return [
+            dict(r)
+            for r in self._sorted()
+            if r["committed_at"] >= from_t and (r["committed_at"], r["record_id"]) > after
+        ][:limit]
+
+    def _window(self, a: datetime, b: datetime) -> list[dict[str, Any]]:
+        return [r for r in self._sorted() if a <= r["committed_at"] < b]
+
+    async def window_count(self, a: datetime, b: datetime, **_: Any) -> int:
+        self.calls.append("window_count")
+        return len(self._window(a, b))
+
+    async def window_ids(self, a: datetime, b: datetime, **_: Any) -> list[Any]:
+        self.calls.append("window_ids")
+        return [(r["record_id"], r["committed_at"]) for r in self._window(a, b)]
+
+    async def rows_by_id(self, a: datetime, b: datetime, ids: list[str], **_: Any) -> list[Any]:
+        return [dict(r) for r in self._window(a, b) if r["record_id"] in ids]
+
+    async def oldest_day(self, **_: Any) -> date | None:
+        return min((r["committed_at"].date() for r in self.rows), default=None)
+
+    async def day_ids(self, day: date, after: str, limit: int, **_: Any) -> list[Any]:
+        found = sorted(
+            (r["record_id"], r["committed_at"])
+            for r in self.rows
+            if r["committed_at"].date() == day and r["record_id"] > after
+        )
+        return found[:limit]
+
+    async def drop_day(self, day: date, **_: Any) -> None:
+        self.dropped.append(day)
+        self.rows = [r for r in self.rows if r["committed_at"].date() != day]
+
+    async def undrained(self, watermark: datetime, **_: Any) -> tuple[int, datetime | None]:
+        after = [r["committed_at"] for r in self.rows if r["committed_at"] > watermark]
+        return len(after), min(after, default=None)
+
+    async def store_now(self, **_: Any) -> datetime:
+        return self.now
+
+    async def replica_delay(self, **_: Any) -> float:
+        return 0.0
+
+    def install(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        for name in (
+            "read_since",
+            "window_count",
+            "window_ids",
+            "rows_by_id",
+            "oldest_day",
+            "day_ids",
+            "drop_day",
+            "undrained",
+            "store_now",
+            "replica_delay",
+        ):
+            monkeypatch.setattr(outbox, name, getattr(self, name))
+
+
+class Env:
+    def __init__(self, ring: AuditKeyRing, st: MemoryJournalStore, box: FakeOutbox) -> None:
+        self.ring, self.st, self.box = ring, st, box
+        self.counts: dict[str, int] = {}
+        self.held: set[str] = set()
+
+    def run(self) -> dict[str, int]:
+        self.counts = {}
+        asyncio.run(drainer.run_pass())
+        return self.counts
+
+    def records(self, st: MemoryJournalStore | None = None) -> list[journal_store.StoredRecord]:
+        async def go() -> list[journal_store.StoredRecord]:
+            return [r async for r in (st or self.st).read()]
+
+        return asyncio.run(go())
+
+    def journalled(self) -> list[str]:
+        return [r.record_id for r in self.records() if r.kind not in journal_store.CONTROL_KINDS]
+
+
+@pytest.fixture
+def env(monkeypatch: pytest.MonkeyPatch, patched_fleet_at: Callable[..., Any]) -> Iterator[Env]:
+    ring = journal_env(monkeypatch)
+    st, box = MemoryJournalStore(), FakeOutbox()
+    box.install(monkeypatch)
+    e = Env(ring, st, box)
+    patched_fleet_at({OUTBOX_MIGRATION: True})
+
+    @contextlib.asynccontextmanager
+    async def lease(name: str, **_: Any) -> AsyncIterator[None]:
+        if name in e.held:
+            raise leases.LeaseBusy(name)
+        e.held.add(name)
+        try:
+            yield
+        finally:
+            e.held.discard(name)
+
+    async def shape(_ch: Any) -> replica_shape.ReplicaShape:
+        return replica_shape.ReplicaShape("single_server", 1, 1)
+
+    monkeypatch.setattr(leases, "cluster_lease", lease)
+    monkeypatch.setattr(replica_shape, "read_shape", shape)
+    monkeypatch.setattr(journal_store, "open_store", lambda *a, **k: e.st)
+    monkeypatch.setattr(journal, "outbox_store", lambda: "clickhouse")
+    monkeypatch.setattr(drainer, "get_client", lambda: object())
+    monkeypatch.setattr("server.cli.restore.margin", lambda: HOLD)
+    monkeypatch.setattr(pass_context, "public_counts", lambda **c: e.counts.update(c))
+    drainer._reset_for_tests()
+    yield e
+    drainer._reset_for_tests()
+
+
+def test_no_store_reads_nothing(env: Env, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(journal_store, "open_store", lambda *a, **k: None)
+    assert env.run() == {"configured": 0}
+    assert env.box.calls == []
+
+
+def test_the_genesis_waits_for_the_fleet_and_takes_the_outbox_clock(
+    env: Env, patched_fleet_at: Callable[..., Any]
+) -> None:
+    patched_fleet_at({OUTBOX_MIGRATION: False})
+    assert env.run()["genesis_waiting"] == 1
+    assert env.st.objects == {}
+
+    patched_fleet_at({OUTBOX_MIGRATION: True})
+    env.box.now = datetime(2026, 3, 1, 9, 58, tzinfo=UTC)
+    env.run()
+    genesis = env.records()[0]
+    body = journal_store.control_body(genesis)
+    assert genesis.kind == "genesis"
+    assert body["coverage_start"] == "2026-03-01T09:58:00.000000Z"
+    assert body["outbox_migration"] == OUTBOX_MIGRATION
+    assert body["current_kid"] == "ak-1"
+
+
+def test_rows_land_once_in_commit_order_across_passes(env: Env) -> None:
+    now = datetime.now(UTC)
+    first = [env.box.add(now - timedelta(seconds=s)) for s in (50, 40, 20)]
+    env.run()
+    late = env.box.add(now - timedelta(seconds=25))  # inside the hold window
+    newer = env.box.add(now - timedelta(seconds=5))
+    env.run()
+    env.run()
+    ordered = sorted(first, key=lambda r: r["committed_at"])
+    assert env.journalled() == [r["record_id"] for r in ordered] + [
+        late["record_id"],
+        newer["record_id"],
+    ]
+    assert asyncio.run(journal_store.verify_range(env.st)).ok
+
+
+def test_a_straggler_past_the_hold_is_found_by_the_window_count(env: Env) -> None:
+    now = datetime.now(UTC)
+    env.box.add(now - timedelta(seconds=1))
+    env.run()
+    env.box.calls.clear()
+    env.run()
+    assert "window_ids" not in env.box.calls  # the counts agree: no id is read
+
+    straggler = env.box.add(drainer.state().watermark - 3 * HOLD)
+    counts = env.run()
+    assert straggler["record_id"] in env.journalled()
+    assert counts["stragglers"] == 1
+    assert drainer.state().stragglers_total == 1
+    assert counts["oldest_undrained_seconds"] >= int(3 * HOLD.total_seconds())
+
+
+def test_an_outage_keeps_every_row_and_each_lands_once_on_return(env: Env) -> None:
+    now = datetime.now(UTC)
+    env.box.add(now - timedelta(minutes=5))
+    env.run()
+    env.st.down = True
+    rows = [env.box.add(now - timedelta(seconds=90 - i)) for i in range(3)]
+    counts = env.run()
+    assert counts["undrained"] == 3
+    assert counts["oldest_undrained_seconds"] >= 87
+    assert drainer.state().store_error.startswith("bucket unreachable")
+    env.run()
+    assert env.box.dropped == []
+
+    env.st.down = False
+    env.run()
+    env.run()
+    ids = env.journalled()
+    assert all(ids.count(r["record_id"]) == 1 for r in rows)
+    assert len(ids) == len(set(ids)) == 4
+
+
+def test_a_day_past_the_keep_period_drops_only_once_the_journal_holds_it(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(drainer, "DROP_CHECKS_PER_PASS", 1)
+    now = datetime.now(UTC)
+    old = now - timedelta(days=9)
+    held = env.box.add(old, record_id="00000000-0000-4000-8000-000000000001")
+    env.box.add(now - timedelta(seconds=2))
+    env.run()  # appends both and checks the old day's first id
+    assert env.box.dropped == []
+    # A row of the old day that shows up only now, far behind the watermark and the
+    # straggler window: the day's check finds it and appends it first.
+    missed = env.box.add(
+        old + timedelta(seconds=1), record_id="00000000-0000-4000-8000-000000000002"
+    )
+    env.run()
+    assert env.box.dropped == []
+    assert missed["record_id"] in env.journalled()
+    env.run()
+    assert env.box.dropped == [old.date()]
+    ids = env.journalled()
+    assert held["record_id"] in ids and ids.count(missed["record_id"]) == 1
+
+
+def test_an_outage_freezes_the_watermark_so_nothing_undrained_is_dropped(env: Env) -> None:
+    now = datetime.now(UTC)
+    env.st.down = True
+    env.box.add(now - timedelta(days=9))
+    for _ in range(3):
+        env.run()
+    assert env.box.dropped == []
+    assert drainer.state().watermark == drainer.START
+
+
+def test_a_new_audit_key_appends_one_rotation_signed_by_both(env: Env) -> None:
+    env.run()
+    env.ring.add("ak-2")
+    env.run()
+    env.run()
+    rotations = [r for r in env.records() if r.kind == "rotation"]
+    assert len(rotations) == 1
+    signers = journal_store.parse_note(rotations[0].note.decode()).signers
+    assert signers == tuple(
+        audit_keys.key_hash(env.ring.keys[k].public_key) for k in ("ak-1", "ak-2")
+    )
+    assert asyncio.run(env.st.key_history()).current_kid() == "ak-2"
+
+
+def test_a_migration_the_fleet_reaches_appends_one_coverage_record(
+    env: Env, patched_fleet_at: Callable[..., Any]
+) -> None:
+    steps = drainer.coverage_steps(OUTBOX_MIGRATION)
+    assert steps, "a governed field added after the outbox migration"
+    since = min(steps)
+    env.run()
+    assert not [r for r in env.records() if r.kind == "coverage"]
+    patched_fleet_at({since: True})
+    env.run()
+    env.run()
+    covered = [r for r in env.records() if r.kind == "coverage"]
+    assert len(covered) == 1
+    assert journal_store.control_body(covered[0])["since"] == since
+
+
+def test_two_drainers_on_one_bucket_keep_one_chain(env: Env) -> None:
+    now = datetime.now(UTC)
+    other = env.st.twin()
+    stores = [env.st, other]
+    states = [drainer._State(), drainer._State()]
+    for i in range(6):
+        for _ in range(3):
+            env.box.add(now - timedelta(seconds=40 - i))
+        which = i % 2
+        env.st = stores[which]
+        drainer._STATE = states[which]
+        env.run()
+    ids = env.journalled()
+    assert len(ids) == len(set(ids)) == 18
+    assert asyncio.run(journal_store.verify_range(env.st.twin(read_only=True))).ok
+
+
+def test_a_writer_killed_before_its_markers_is_repaired_by_the_next_holder(env: Env) -> None:
+    now = datetime.now(UTC)
+    env.run()
+    row = env.box.add(now - timedelta(seconds=1))
+    env.st.crash_after = "seq/"
+    with pytest.raises(RuntimeError, match="killed"):
+        env.run()
+    assert f"id/{row['record_id']}" not in env.st.objects
+    env.st = env.st.twin()
+    drainer._reset_for_tests()
+    env.run()
+    assert f"id/{row['record_id']}" in env.st.objects
+    assert env.journalled().count(row["record_id"]) == 1
+
+
+class _RecordingCH:
+    """Every ClickHouse statement the outbox reads send, answered empty."""
+
+    def __init__(self) -> None:
+        self.sent: list[str] = []
+
+    def _record(self, sql: str, args: tuple[Any, ...], kwargs: dict[str, Any]) -> None:
+        self.sent.append(f"{sql} {args!r} {kwargs!r}")
+
+    async def query_all(self, sql: str, *args: Any, **kwargs: Any) -> list[dict[str, Any]]:
+        self._record(sql, args, kwargs)
+        return []
+
+    async def query_one(self, sql: str, *args: Any, **kwargs: Any) -> dict[str, Any] | None:
+        self._record(sql, args, kwargs)
+        return {"now": datetime.now(UTC)} if "now" in sql.lower() else None
+
+
+def test_no_outbox_read_asks_for_sequential_consistency() -> None:
+    # The hold-back, not sequential consistency, covers a row a replica shows late: with
+    # parallel quorum inserts that setting promises no visibility.
+    ch: Any = _RecordingCH()
+    t = datetime(2026, 3, 1, tzinfo=UTC)
+
+    async def go() -> None:
+        await outbox.read_since(t, (t, outbox.FIRST_ID), 10, in_pg=False, ch=ch)
+        await outbox.window_count(t, t + HOLD, in_pg=False, ch=ch)
+        await outbox.window_ids(t, t + HOLD, in_pg=False, ch=ch)
+        await outbox.rows_by_id(t, t + HOLD, [outbox.FIRST_ID], in_pg=False, ch=ch)
+        await outbox.oldest_day(in_pg=False, ch=ch)
+        await outbox.day_ids(t.date(), outbox.FIRST_ID, 10, in_pg=False, ch=ch)
+        await outbox.undrained(t, in_pg=False, ch=ch)
+        await outbox.store_now(in_pg=False, ch=ch)
+        await outbox.replica_delay(ch=ch)
+
+    asyncio.run(go())
+    assert len(ch.sent) == 9
+    assert not [s for s in ch.sent if "sequential_consistency" in s]

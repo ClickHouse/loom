@@ -8,10 +8,12 @@ same rows out again. A change of a governance table (a grant, a namespace's acce
 revocation, a legal hold and the other tables that decide who reads what and how long rows
 stay) writes a record of its effect the same way. This page covers the write rule, the
 outbox, the quorum writes, the three classes of delete path, governance field changes and
-the guard, the evidence records, the shape with no journal store, and what an erasure
-leaves in the outbox. The code is `server/core/governance_journal.py` and
-`server/core/governance_fields.py`; the tables of paths and governed fields are generated
-in the [governance journal reference](../reference/governance-journal.md).
+the guard, the evidence records, the shape with no journal store, the journal store the
+outbox drains into, its notes, chain and sealing, the drainer, verification, and what an
+erasure leaves in the outbox and the journal. The code is `server/core/governance_journal.py`,
+`server/core/governance_fields.py`, `server/core/governance_journal_store.py` and
+`server/workers/governance_journal_drainer.py`; the tables of paths and governed fields are
+generated in the [governance journal reference](../reference/governance-journal.md).
 
 ## The write rule
 
@@ -100,8 +102,9 @@ The outbox follows the memory authority, whatever table a removal touches:
 The ClickHouse table is partitioned by day and takes no TTL, mutation or lightweight
 delete, so rows leave only as whole day partitions; an org's deletion keeps its rows
 (build N-1's excepted, see [rolling upgrades](#rolling-upgrades)).
-Nothing reads or drops outbox rows yet. The default store (`''`) is on wherever originals
-go to the document bucket or Postgres holds live memory, so those deployments write rows
+The [drainer](#the-drainer) copies each row into the journal store and drops a day once it
+ended 8 days ago and the journal holds each of its rows. The default store (`''`) is on
+wherever originals go to the document bucket or Postgres holds live memory, so those deployments write rows
 from the upgrade on, with nothing set: one row per removal (one per page of ids), of
 some 200 bytes plus a body of ids, usually under 1 KB. A deployment that serves ten
 removals a second adds under a million rows, a few hundred MB before compression, a day.
@@ -407,17 +410,129 @@ else none. A store the deployment lacks stops the process at startup. With none,
 outbox row is written, and the write rule holds all the same: a removal's ClickHouse
 writes are quorum writes.
 
+## The journal store
+
+The outbox lives in the deployment's own databases, so a restore of one takes it back
+with the rows. The journal is the copy that survives: a signed, append-only sequence of
+notes on the document bucket or in Postgres, outside ClickHouse's failure domain
+(`governance_journal_failure_domain` declares where; see [the store's
+setup](../operations/backup-and-recovery.md#governance-journal-store)).
+
+On the bucket, under `<prefix>governance-journal/`:
+
+| Key                      | Holds                                                                                       |
+| ------------------------ | ------------------------------------------------------------------------------------------- |
+| `seq/<n>`                | up to 64 consecutive notes from record `n`, under compliance-mode object lock               |
+| `id/<record id>`         | the record's seq, under the same lock: whether the journal holds a record                   |
+| `control/<seq>-<object>` | one marker per genesis, coverage and rotation record, so the key history is read by listing |
+| `keys/data/<YYYY-MM>`    | the month's data key, sealed under the secrets root, outside the lock                       |
+| `probe/<id>`             | a ping's write, deleted after it                                                            |
+
+Each object is written once with create-if-absent (`If-None-Match: *`), so two writers
+cannot both take object `n`: the loser reads the head again and appends after it. The
+first ping of a process checks that the bucket refuses a second create-if-absent write. A
+writer killed between the objects and the markers leaves markers missing; the drainer
+repairs the last two objects' markers when it takes the lease. The head is found by an
+exponential probe over object numbers and a bisection, then cached.
+
+In Postgres, `loom.governance_journal` holds one row per note (`seq`, `record_id` unique,
+`kind`, `committed_at`, `appended_at`, `key_id`, the hashes and the note), appended in one
+transaction under a lock on `loom.governance_journal_head`; `loom.governance_journal_keys`
+holds the month data keys. Triggers refuse every update, delete and truncate. A Postgres
+store covers ClickHouse restores only: a restore of that Postgres takes its journal back too.
+
+## Notes and the chain
+
+Each record is a note in the signed-note format, signed by the deployment's
+[audit key](security.md#audit-key), as an audit checkpoint is:
+
+```text
+loom/governance-journal/<deployment id>
+seq <n>
+prev <base64 of SHA-256 over record n-1's note; 32 zero bytes for record 1>
+appended_at <RFC 3339 UTC, microseconds>
+record <canonical JSON, one line>
+
+— loom.audit <base64 of key hash and signature>
+```
+
+`seq` is contiguous from 1 and `prev` chains each note to the one before, so a removed,
+reordered or altered note breaks the chain at that seq. The record is the outbox row, its
+body parsed. Three control kinds hold no person data:
+
+- `genesis`, record 1: the coverage start (the outbox store's clock when every live
+  replica runs the outbox migration), the store, the failure domain, and every audit key
+  with the one that signs from here on;
+- `coverage`: a migration that brought governed fields, appended once every live replica
+  runs it, with the fields it covers;
+- `rotation`: a new audit key from the record it is appended at, signed by the key it
+  replaces and the new one. A key the history already names is never rotated to again.
+
+## Sealing
+
+The person fields of a record (actor, user and subject ids, emails, scope values, a
+blacklist pattern and the org-salted person hashes, at any depth of the body) are sealed
+before signing: each value becomes `s1:<YYYY-MM>:<base64url of nonce and AES-256-GCM
+ciphertext>`, bound to the record id and the field's name, under the data key of the month
+the record is appended in. `'-'`, empty values and the other fields stay plain. The data key
+is 32 random bytes, created on a month's first append and sealed under the secrets root.
+Destroying a month's key leaves its notes whole, so the chain still verifies, and its sealed
+values unreadable; a read then names the month (`DataKeyDestroyed`).
+
+## The drainer
+
+`governance_journal_drainer` runs every 5 seconds in the workers process, under the
+cluster lease `governance_journal_drain`, so one process appends at a time. A pass:
+
+1. with no genesis yet, waits until every live replica runs the outbox migration, then
+   appends it;
+2. appends a rotation when the active audit key is new, and a coverage record for each
+   governed-field migration every replica now runs;
+3. reads the outbox in `(committed_at, record_id)` order from its watermark, the head
+   record's `committed_at`, less a hold-back: the longest a write may draw its time before
+   it commits, or the outbox's most delayed replica. It appends each row the journal does
+   not hold, in batches of 500, up to 5,000 rows a page;
+4. counts the rows of the window behind the hold-back and, when the count differs from what
+   it saw, appends the late rows (stragglers);
+5. checks the oldest outbox day that ended 8 days ago and lies behind the watermark, 2,000
+   record ids a pass, appending any the journal lacks, and drops the day once the journal
+   holds each: a whole ClickHouse partition, or one fenced Postgres delete.
+
+The watermark comes from the journal, never a local file, so any process can take the
+lease over. While the store is down, removals and governance changes are served, their
+rows wait in the outbox, and the watermark stays put, so no undrained row leaves. The pass
+reports the undrained rows and the oldest one's age; `LoomGovernanceJournalFailing` fires
+when that age passes 60 seconds ([alerts](../operations/alerts.md#loomgovernancejournalfailing)).
+
+## Verification
+
+A verification reads the key history from the genesis and rotation records, then each note
+in seq order, and stops at the first fault: record 1 is not a genesis (`no_genesis`), a seq
+is missing (`gap`), `prev` is not the hash of the note before (`prev_hash`), a note does not
+parse (`malformed`) or names another record id (`record_id_mismatch`), a signature fails
+under the key the history assigns its seq (`signature`, `unknown_key`, `compromised_key`),
+or `appended_at` decreases (`appended_at_decreased`). No sealed value is opened.
+
+`loom reconcile` verifies the journal from the last note appended an hour before its replay
+start through the head before any step, and exits 4 when it does not verify.
+`loom governance-journal export` writes the notes and the audit keys for an offline check
+with a standard signed-note verifier.
+
+Readiness lists `governance_journal` as not required: it fails when the store is
+unreachable, when no drainer pass finished in the last 60 seconds or when an outbox row
+has waited longer, and warns when the store's failure domain is undeclared or shared with
+ClickHouse. `ops.health` and `loom doctor` show the same, with the repair.
+
 ## Erasure
 
 The outbox holds no memory content, and is classified as such in the erasure census
 (`NO_MEMORY_CONTENT` and `PG_NO_MEMORY_CONTENT`). An erasure leaves its rows: actor, user
 and subject ids, an erasure's scope and a blacklist pattern stay plain in a row until the
-row is journalled and sealed. Nothing journals, seals or drops outbox rows yet, and an
-org's deletion keeps them, so an erased person's ids stay in the outbox with no bound.
-Once rows are journalled, a row stays for at most the keep period (the longest backup
-interval plus 7 days) after it, when its day leaves the outbox. The erasure saga's own
-record goes to the outbox before the saga's first write, and its receipt before its
-completed row.
+row is journalled and sealed, and an org's deletion keeps them: a row stays until its day
+ended 8 days ago and the journal holds each of its rows, when the day leaves the outbox. In
+the journal those values are sealed under the month's data key, and the journal's tables
+are classified with no memory content. The erasure saga's own record goes to the outbox
+before the saga's first write, and its receipt before its completed row.
 `loom reconcile` writes an erasure's record before it runs the erasure again or requeues
 it (after a Postgres restore, once the erasure's refusal rows are copied back), and a
 redaction it runs again writes a `memory.redact` record before it scrubs a version,
@@ -430,9 +545,10 @@ The migrations add a table to each store; build N-1 never reads either
 reader of the outbox counts on full coverage only once every server runs a build that
 writes them (`machines.fleet_at` of `OUTBOX_MIGRATION`). N-1's org deletion lists the
 ClickHouse tables with an `org` column and does not keep this one, so an org deletion N-1
-runs deletes that org's outbox rows, the `org.delete` record N wrote among them. Nothing
-reads the outbox yet, and a reader counts on its records only from that fleet check on,
-when no N-1 runs: a record lost in the window is one more of the records N-1 never writes.
+runs deletes that org's outbox rows, the `org.delete` record N wrote among them. The
+drainer appends the genesis only from that fleet check on, when no N-1 runs, so the
+journal's coverage starts there: a record lost in the window is one more of the records
+N-1 never writes. The journal's Postgres tables are new and N-1 never reads them.
 
 N-1 writes no evidence record: an erasure it completes has no receipt and a pack it
 exports no record. Its audit verifier writes its progress row without

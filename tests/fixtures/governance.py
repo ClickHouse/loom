@@ -1,0 +1,364 @@
+"""In-memory stand-ins for the governance journal's stores and keys.
+
+- `AuditKeyRing`: Ed25519 audit keys by kid, signing notes in the signed-note format as
+  `audit_keys.sign_note` does, and answering `audit_keys.active` and `audit_keys.keys`.
+- `MemoryJournalStore`: the bucket store (`BucketStore`) over a dict, with the bucket's
+  create-if-absent refusal and compliance lock: a second write of a key is refused, and a
+  locked object cannot be deleted. Two stores over one `objects` dict are two writers.
+- `JournalPg`: `loom.governance_journal`, its head row and its key table, answering the
+  statements `PostgresStore` sends, with the head row's lock and a rolled-back
+  transaction leaving nothing.
+- `journal_env`: a deployment id, the signing root for sealing, and the ring installed."""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import contextlib
+import struct
+import uuid
+from collections.abc import AsyncIterator, Sequence
+from datetime import UTC, datetime
+from typing import Any
+
+import pytest
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+from server.core import audit_keys, cell, secrets_at_rest
+from server.core import governance_journal_store as journal_store
+from server.core.audit_keys import AuditKey
+from server.core.governance_journal_store import BucketStore, JournalUnavailable
+from server.settings import settings
+
+DEPLOYMENT = "acme-deployment"
+SIGNING = "j" * 40
+
+
+class AuditKeyRing:
+    def __init__(self) -> None:
+        self.private: dict[str, Ed25519PrivateKey] = {}
+        self.keys: dict[str, AuditKey] = {}
+        self.active_kid = ""
+
+    def add(self, kid: str, *, activate: bool = True) -> AuditKey:
+        private = Ed25519PrivateKey.generate()
+        public = private.public_key().public_bytes(
+            serialization.Encoding.Raw, serialization.PublicFormat.Raw
+        )
+        key = AuditKey(kid, public, datetime(2026, 1, 1), None)
+        self.private[kid], self.keys[kid] = private, key
+        if activate:
+            self.active_kid = kid
+        return key
+
+    def vkey(self, kid: str) -> str:
+        return audit_keys.vkey(self.keys[kid].public_key)
+
+    async def sign_note(self, body: str, *, kids: Sequence[str] | None = None) -> str:
+        assert body.endswith("\n")
+        lines = []
+        for kid in kids if kids is not None else [self.active_kid]:
+            key = self.keys[kid]
+            sig = self.private[kid].sign(body.encode())
+            blob = struct.pack(">I", audit_keys.key_hash(key.public_key)) + sig
+            lines.append(f"\u2014 {audit_keys.KEY_NAME} {base64.b64encode(blob).decode()}\n")
+        return body + "\n" + "".join(lines)
+
+    async def active(self) -> AuditKey:
+        return self.keys[self.active_kid]
+
+    async def all_keys(self) -> list[AuditKey]:
+        return list(self.keys.values())
+
+    def install(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(audit_keys, "sign_note", self.sign_note)
+        monkeypatch.setattr(audit_keys, "active", self.active)
+        monkeypatch.setattr(audit_keys, "keys", self.all_keys)
+
+
+class MemoryJournalStore(BucketStore):
+    def __init__(
+        self,
+        objects: dict[str, bytes] | None = None,
+        *,
+        read_only: bool = False,
+        locked: dict[str, datetime] | None = None,
+    ) -> None:
+        super().__init__(read_only=read_only)
+        self.objects: dict[str, bytes] = {} if objects is None else objects
+        self.locked: dict[str, datetime] = {} if locked is None else locked
+        self.down = False  # every request fails, as an unreachable bucket does
+        self.refuses_twice = True  # a bucket without create-if-absent writes over
+        self.crash_after: str = ""  # raise once after the write of a key with this prefix
+        self.requests: list[tuple[str, str]] = []
+
+    def twin(self, *, read_only: bool = False) -> MemoryJournalStore:
+        """Another process's store over the same bucket."""
+        other = MemoryJournalStore(self.objects, read_only=read_only, locked=self.locked)
+        other.refuses_twice = self.refuses_twice
+        return other
+
+    def _check(self, op: str, key: str) -> None:
+        self.requests.append((op, key))
+        if self.down:
+            raise JournalUnavailable("bucket unreachable (EndpointConnectionError)")
+
+    async def _put(self, key: str, data: bytes, *, locked: bool) -> bool:
+        await asyncio.sleep(0)
+        self._check("put", key)
+        if key in self.objects and self.refuses_twice:
+            return False
+        self.objects[key] = data
+        if locked:
+            self.locked[key] = datetime.now(UTC)
+        if self.crash_after and key.startswith(self.crash_after):
+            self.crash_after = ""
+            raise RuntimeError("killed after " + key)
+        return True
+
+    async def _exists(self, key: str) -> bool:
+        self._check("head", key)
+        return key in self.objects
+
+    async def _get(self, key: str) -> bytes | None:
+        self._check("get", key)
+        return self.objects.get(key)
+
+    async def _list(self, prefix: str) -> list[str]:
+        self._check("list", prefix)
+        return sorted(k for k in self.objects if k.startswith(prefix))
+
+    async def _drop(self, key: str) -> None:
+        self._check("delete", key)
+        if key in self.locked:
+            raise PermissionError(f"{key} is under object lock")
+        self.objects.pop(key, None)
+
+    def drop_data_key(self, period: str) -> None:
+        """Destroy a month's data key, as a key retirement does."""
+        self.objects.pop(f"keys/data/{period}", None)
+
+    def rewrite(self, key: str, data: bytes) -> None:
+        """Change an object behind the store's back (a tamper the lock would refuse)."""
+        self.objects[key] = data
+        self._objects.clear()
+
+
+class _Tx:
+    """One transaction of `JournalPg`: its writes apply at commit."""
+
+    def __init__(self, db: JournalPg) -> None:
+        self.db = db
+        self.rows: dict[int, dict[str, Any]] = {}
+        self.head: dict[str, Any] | None = None
+
+    async def fetchrow(self, sql: str, *args: Any) -> Any:
+        rows = await self.fetch(sql, *args)
+        return rows[0] if rows else None
+
+    async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
+        if sql == journal_store.PG_HEAD_LOCK:
+            return [dict(self.db.head)]
+        return await self.db.fetch(sql, *args)
+
+    async def execute(self, sql: str, *args: Any) -> None:
+        if sql == journal_store.PG_INSERT:
+            for seq, rid, kind, committed, appended, kid, prev, rhash, note in zip(
+                *args, strict=True
+            ):
+                if seq in self.db.rows or any(
+                    str(r["record_id"]) == rid for r in self.db.rows.values()
+                ):
+                    raise RuntimeError("duplicate key value violates unique constraint")
+                self.rows[seq] = {
+                    "seq": seq,
+                    "record_id": uuid.UUID(rid),
+                    "kind": kind,
+                    "committed_at": committed,
+                    "appended_at": appended,
+                    "key_id": kid,
+                    "prev_hash": prev,
+                    "record_hash": rhash,
+                    "note": note,
+                }
+            if self.db.fail_insert:
+                raise RuntimeError("killed inside the append")
+            return
+        if sql == journal_store.PG_MOVE_HEAD:
+            self.head = {"id": 1, "seq": args[0], "record_hash": args[1], "appended_at": args[2]}
+            return
+        raise AssertionError(sql)
+
+
+class JournalPg:
+    def __init__(self) -> None:
+        self.rows: dict[int, dict[str, Any]] = {}
+        self.head: dict[str, Any] = {
+            "id": 1,
+            "seq": 0,
+            "record_hash": bytes(32),
+            "appended_at": datetime.min.replace(tzinfo=UTC),
+        }
+        self.keys: dict[str, str] = {}
+        self.lock = asyncio.Lock()
+        self.fail_insert = False
+        self.down = False
+
+    def _check(self) -> None:
+        if self.down:
+            raise OSError("connection refused")
+
+    @contextlib.asynccontextmanager
+    async def transaction(self) -> AsyncIterator[_Tx]:
+        self._check()
+        async with self.lock:
+            tx = _Tx(self)
+            yield tx
+            self.rows.update(tx.rows)
+            if tx.head is not None:
+                self.head = tx.head
+
+    async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
+        self._check()
+        await asyncio.sleep(0)
+        if sql == journal_store.PG_HEAD:
+            head = dict(self.head)
+            row = self.rows.get(head["seq"])
+            head["committed_at"] = row["committed_at"] if row else None
+            return [head]
+        if sql == journal_store.PG_HELD:
+            wanted = {str(i) for i in args[0]}
+            return [
+                {"record_id": r["record_id"]}
+                for r in self.rows.values()
+                if str(r["record_id"]) in wanted
+            ]
+        if sql == journal_store.PG_READ:
+            first, last, limit = args
+            return [self.rows[s] for s in sorted(self.rows) if first <= s <= last][:limit]
+        if sql == journal_store.PG_CONTROL:
+            kinds = journal_store.CONTROL_KINDS
+            return [self.rows[s] for s in sorted(self.rows) if self.rows[s]["kind"] in kinds]
+        raise AssertionError(sql)
+
+    async def fetchrow(self, sql: str, *args: Any) -> Any:
+        rows = await self.fetch(sql, *args)
+        return rows[0] if rows else None
+
+    async def fetchval(self, sql: str, *args: Any) -> Any:
+        self._check()
+        if sql == journal_store.PG_KEY_READ:
+            return self.keys.get(args[0])
+        if "governance_journal_head" in sql:
+            return self.head["seq"]
+        raise AssertionError(sql)
+
+    async def execute(self, sql: str, *args: Any) -> None:
+        self._check()
+        if sql == journal_store.PG_KEY_INSERT:
+            self.keys.setdefault(args[0], args[1])
+            return
+        raise AssertionError(sql)
+
+    def install(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from server.core import pg
+
+        for name in ("fetch", "fetchrow", "fetchval", "execute", "transaction"):
+            monkeypatch.setattr(pg, name, getattr(self, name))
+
+
+def journal_env(monkeypatch: pytest.MonkeyPatch) -> AuditKeyRing:
+    """A deployment id, the signing root alone for sealing, and a ring with one active key
+    `ak-1`, installed."""
+    monkeypatch.setattr(cell, "_deployment_id", DEPLOYMENT)
+    monkeypatch.setattr(settings, "jwt_secret", SIGNING)
+    monkeypatch.setattr(settings, "jwt_secret_previous", "")
+    for name in ("sealing_secret", "sealing_secret_previous", "sealing_kms_key"):
+        monkeypatch.setattr(settings, name, "")
+    secrets_at_rest._reset_for_tests()
+    journal_store._reset_for_tests()
+    ring = AuditKeyRing()
+    ring.add("ak-1")
+    ring.install(monkeypatch)
+    return ring
+
+
+def outbox_row(
+    committed_at: datetime,
+    *,
+    body: dict[str, Any] | None = None,
+    record_id: str | None = None,
+    kind: str = "memory.delete",
+    actor: str = "alice@example.com",
+    user_id: str = "-",
+) -> dict[str, Any]:
+    """An outbox row as `governance_outbox.read_since` returns it."""
+    import json
+
+    return {
+        "record_id": record_id or str(uuid.uuid4()),
+        "committed_at": committed_at,
+        "org": "acme",
+        "namespace": "team",
+        "kind": kind,
+        "effect": "restrictive",
+        "filed_on": "namespace",
+        "change_id": "req-1",
+        "actor": actor,
+        "config_generation": "",
+        "agent": "-",
+        "user_id": user_id,
+        "session_id": "-",
+        "body": json.dumps(body if body is not None else {"keys": ["k1"]}),
+    }
+
+
+def genesis_pending(
+    ring: AuditKeyRing, *, store: str = "bucket", at: datetime | None = None
+) -> journal_store.Pending:
+    """The genesis the drainer appends, naming every key of `ring`."""
+    body = {
+        "coverage_start": "2026-03-01T09:58:00.000000Z",
+        "outbox_migration": 279,
+        "store": store,
+        "failure_domain": "zone-b",
+        "current_kid": ring.active_kid,
+        "keys": [
+            {
+                "kid": k.kid,
+                "public_key": base64.b64encode(k.public_key).decode(),
+                "retired_at": None,
+            }
+            for k in ring.keys.values()
+        ],
+        "previous_store": None,
+    }
+    start = at or datetime(1970, 1, 1, tzinfo=UTC)
+    return journal_store.control("genesis", journal_store.genesis_id(), start, body)
+
+
+def rotation_pending(ring: AuditKeyRing, old: str, new: str) -> journal_store.Pending:
+    body = {
+        "kid": new,
+        "public_key": base64.b64encode(ring.keys[new].public_key).decode(),
+        "previous_kid": old,
+        "from_seq": None,
+        "compromised_after": None,
+    }
+    at = datetime(1970, 1, 1, tzinfo=UTC)
+    return journal_store.control("rotation", journal_store.rotation_id(new), at, body)
+
+
+class Clock:
+    """`governance_journal_store._now`, moved by the test."""
+
+    def __init__(self, at: datetime) -> None:
+        self.at = at
+
+    def __call__(self) -> datetime:
+        return self.at
+
+    def install(self, monkeypatch: pytest.MonkeyPatch) -> Clock:
+        monkeypatch.setattr(journal_store, "_now", self)
+        return self

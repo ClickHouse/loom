@@ -3789,6 +3789,19 @@
           "type": "string",
           "description": "Where git-history reads (blame, citation commit checks, PR history, commit coverage) come from. local = this host's mirrors; none = an edge host with no mirrors: those reads answer without history."
         },
+        "governance_journal_failure_domain": {
+          "default": "",
+          "maxLength": 200,
+          "type": "string",
+          "description": "The failure domain the journal store sits in, as the operator declares it (another zone or account for a bucket, another cluster for Postgres). Shown by Health and loom doctor; empty or \"clickhouse\" reports the recovery target as not met. Read at startup."
+        },
+        "governance_journal_object_lock_days": {
+          "default": 400,
+          "maximum": 36500,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Days each bucket journal object is kept under compliance-mode object lock: at least the longest backup retention. Read at startup."
+        },
         "governance_journal_store": {
           "default": "",
           "enum": [

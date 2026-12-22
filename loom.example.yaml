@@ -7525,6 +7525,16 @@ settings:
   # none, and no governance outbox row is written. Read at startup. [restart]
   # governance_journal_store: ""
 
+  # The failure domain the journal store sits in, as the operator declares it (another
+  # zone or account for a bucket, another cluster for Postgres). Shown by Health and
+  # loom doctor; empty or "clickhouse" reports the recovery target as not met. Read at
+  # startup. [restart]
+  # governance_journal_failure_domain: ""
+
+  # Days each bucket journal object is kept under compliance-mode object lock: at least
+  # the longest backup retention. Read at startup. [restart]
+  # governance_journal_object_lock_days: 400
+
   # --- retention ---
   # Opt-in retention, applied as idempotent ALTER TABLE MODIFY TTL by
   # server/storage/retention_overrides.py: a retention_*_days setting deletes a table's

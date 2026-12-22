@@ -1067,6 +1067,7 @@ def _doctor_ch_read_checks(settings: Any | None) -> list[tuple[str, str, str]]:
                     "session_search",
                     "sources_capped",
                     "settings_notices",
+                    "governance_journal",
                 )
             ),
         ]
@@ -1084,7 +1085,62 @@ def _doctor_ch_read_checks(settings: Any | None) -> list[tuple[str, str, str]]:
         *_doctor_session_search_checks(),
         _doctor_sources_capped_check(),
         _doctor_settings_notices_check(),
+        _doctor_governance_journal_check(),
     ]
+
+
+_GOVERNANCE_JOURNAL_READ_S = 30.0  # not a setting: a bound on one diagnostic read
+_DOCTOR_GRADE = {"ok": PASS, "warn": WARN, "fail": FAIL}
+
+
+def _doctor_governance_journal_check() -> tuple[str, str, str]:
+    """The `governance_journal` doctor line: the journal's health as `ops.health` reports
+    it (the store, the genesis, the failure domain, the coverage start and the first
+    covered restore point), then the store's setup. FAIL when the store is unreachable or
+    misconfigured, WARN when the recovery target is not met, else PASS."""
+    import asyncio
+
+    from server.core import governance_journal_store as journal_store
+    from server.core import pg
+    from server.core.ch import get_client
+    from server.workers import governance_journal_health as journal_health
+
+    async def go() -> tuple[Any, list[tuple[str, str]]]:
+        client = get_client()
+        try:
+            await connect_declared(
+                client, org_free=reads("loom doctor reads the governance journal")
+            )
+            h = await journal_health.health(ch=client)
+            setup = await journal_health.store_setup(h.store) if h.store and h.ok else []
+            return h, setup
+        finally:
+            first = sys.exception()
+            try:
+                await disconnect(client)
+            except BaseException:  # keep the diagnostic failure when close also fails
+                if first is None:
+                    raise
+            finally:
+                # No pool keyed by this loop stays behind once it closes.
+                if journal_store.configured() == "postgres":
+                    await pg.close_pool()
+
+    try:
+        h, setup = asyncio.run(asyncio.wait_for(go(), timeout=_GOVERNANCE_JOURNAL_READ_S))
+    except Exception as e:  # noqa: BLE001 — a doctor line must never crash the doctor
+        return ("governance_journal", FAIL, f"not checked: {type(e).__name__}")
+    grade = _DOCTOR_GRADE[h.status()]
+    lines = [h.detail()]
+    if h.repair:
+        lines.append(h.repair)
+    for line_grade, text in setup:
+        lines.append(text)
+        if line_grade == FAIL or (line_grade == WARN and grade == PASS):
+            grade = line_grade
+    if h.limitation and h.limitation not in lines:
+        lines.append(h.limitation)
+    return ("governance_journal", grade, "; ".join(lines))
 
 
 _GRADE_BY_SEVERITY = {"error": FAIL, "warn": WARN, "info": PASS}

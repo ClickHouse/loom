@@ -363,6 +363,11 @@ def verify_note(note: str, vkeys: Sequence[str]) -> bool:
     return checked > 0
 
 
+async def keys() -> list[AuditKey]:
+    """Every key, retired ones included, oldest first."""
+    return [r.key for r in (await _current()).rows]
+
+
 async def public_keys() -> list[tuple[str, str]]:
     """(kid, vkey) for every key, retired ones included, oldest first."""
     return [(r.key.kid, vkey(r.key.public_key)) for r in (await _current()).rows]

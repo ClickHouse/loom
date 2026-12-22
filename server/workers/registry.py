@@ -271,6 +271,12 @@ _WORKERS: tuple[_Worker, ...] = (
         behind_interval="audit_verifier_behind_interval_seconds",
     ),
     _Worker(
+        "governance_journal_drainer",
+        "server.workers.governance_journal_drainer",
+        None,
+        5,
+    ),
+    _Worker(
         "credential_upkeep",
         "server.identity.workers.credential_upkeep",
         None,
@@ -1409,6 +1415,7 @@ ORG_FREE_WORKERS: dict[str, str] = {
     "adoption_telemetry": "sends the deployment's adoption counts; writes no org's rows",
     "recalibration": "probes the embedder for one deployment-wide row",
     "audit_verifier": "checks the audit log's hashes; its alarm rows are its own findings",
+    "governance_journal_drainer": "reads every org's outbox rows, in commit order",
     "credential_upkeep": "counts the deployment's overdue credentials; writes no org's rows",
     "retention_reconcile": "sets table TTLs, which delete by age",
     "retention_recalc": "recalculates the expiry parts record, so TTLs delete by age",
@@ -1836,6 +1843,9 @@ LEADER_WRITES: dict[str, tuple[str, ...]] = {
     "server.memory.store.pg_journal.trim_redactions": (
         "server.memory.workers.pg_journal_partitions",
     ),
+    "server.core.store.governance_outbox.delete_journalled": (
+        "server.workers.governance_journal_drainer",
+    ),
 }
 
 # The Postgres writes leader-run code sends that LEADER_WRITES leaves out, and why: (a) a
@@ -1843,6 +1853,10 @@ LEADER_WRITES: dict[str, tuple[str, ...]] = {
 # claim of its own orders it against a later writer; (c) DDL whose overlapping passes are
 # harmless. A new leader-only write is fenced, or named here with its reason.
 UNFENCED_LEADER_WRITES: dict[str, str] = {
+    "server.core.governance_journal_store.PostgresStore.append": (
+        "(b) the head row's lock orders it against a later writer, which appends after it "
+        "or finds its ids held"
+    ),
     "server.auth.pg_attempts._expire_sql": (
         "(b) each row's lock: an overlapping pass skips the rows this one deletes"
     ),

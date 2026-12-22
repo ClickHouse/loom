@@ -144,6 +144,19 @@ def _numbers_and_flags(outcome: Any) -> dict[str, Any]:
 # pass may declare with `pass_context.public_counts`. A private pass's row carries them
 # beside its code, so a key here holds a number that names no org, namespace or source.
 PUBLIC_COUNTS: dict[str, frozenset[str]] = {
+    "governance_journal_drainer": frozenset(
+        {
+            "configured",
+            "appended",
+            "stragglers",
+            "dropped_days",
+            "genesis_waiting",
+            "undrained",
+            "oldest_undrained_seconds",
+            "lag_seconds",
+            "head_seq",
+        }
+    ),
     "knowledge_source_retire": frozenset({"expired_silent", "expired_waiting", "silent_over_day"}),
     "decision_cascade": frozenset(
         {

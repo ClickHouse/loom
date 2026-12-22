@@ -2388,6 +2388,8 @@ Storage: document originals, per-table retention and warm-tier moves.
 | Variable | Type | Default | Live | Meaning |
 | --- | --- | --- | --- | --- |
 | `LOOM_GOVERNANCE_JOURNAL_STORE` | `'' \| 'bucket' \| 'postgres'` | `''` |  | Where the governance journal lives: '' picks the document bucket when document_object_store is s3, else Postgres under the Postgres memory authority, else none, and no governance outbox row is written. Read at startup. |
+| `LOOM_GOVERNANCE_JOURNAL_FAILURE_DOMAIN` | `str` | `''` |  | The failure domain the journal store sits in, as the operator declares it (another zone or account for a bucket, another cluster for Postgres). Shown by Health and loom doctor; empty or "clickhouse" reports the recovery target as not met. Read at startup. |
+| `LOOM_GOVERNANCE_JOURNAL_OBJECT_LOCK_DAYS` | `int` | `400` |  | Days each bucket journal object is kept under compliance-mode object lock: at least the longest backup retention. Read at startup. |
 
 ### Retention
 

@@ -46,7 +46,7 @@ access ([worker status](monitoring.md#worker-status)).
   `timeoutSeconds`, 15 minutes by default), so a
   release that exports nothing pages once, as LoomTelemetryAbsent.
 - **Groups.** `requests`, `objectives`, `clickhouse`, `process`, `workers`, `code-tiers`,
-  `vector-index`, `auth`, `retention`, `meter`, `sources` and `access` always render; `postgres` and `delivery`
+  `vector-index`, `auth`, `retention`, `meter`, `sources`, `access` and `governance` always render; `postgres` and `delivery`
   render with `postgres.host`, under the Postgres memory authority. The thresholds are
   starting values: the ones the chart takes from `alerts.prometheusRule` state their formula
   in `values.yaml`.
@@ -1613,6 +1613,35 @@ not be read: check that the source's credential may read the items' sharing, and
 source's group reads ([`LoomAccessListStale`](#loomaccessliststale)). `cut_off` rows
 point at an upstream slower than the search's deadline. Setting
 `knowledge_search_recheck_max_items` to 0 turns rechecks off while the source is fixed.
+
+## LoomGovernanceJournalFailing
+
+A governance outbox row has waited more than 60 seconds for the governance journal
+([governance journal](../architecture/governance-journal.md)). Every change is still
+served: its row waits in the outbox, and the `governance_journal_drainer` worker appends it
+once the store takes it, exactly once. Until then a restore to a point after the change
+would not replay it. The drainer reports
+`loom.governance.outbox_oldest_undrained_seconds` from the workers-lease holder; with no
+journal store it reports nothing and the rule stays quiet.
+
+First step: read the reason `/v1/health/ready` lists for the not-required check
+`governance_journal`, or run `loom doctor`, whose `governance_journal` line names the
+store, the failure and its repair:
+
+- `governance_journal_unavailable: bucket unreachable (…)` or `postgres unreachable (…)`:
+  check the store's credentials and network from a workers pod, and for a bucket that
+  object lock is on with no default retention
+  ([store setup](backup-and-recovery.md#governance-journal-store));
+- `no drainer pass in the last 60 s`: check that a workers process runs
+  (`LOOM_BACKGROUND_WORKERS`) and holds the workers lease, and the
+  `governance_journal_drainer` row on Health → Workers;
+- `an outbox row has waited <n> s` with a reachable store: the drainer's last error is on
+  its row in `/v1/admin/workers.status`.
+
+The alert clears once the backlog drains; `loom.governance.outbox_undrained` falls to 0
+and `loom.governance.journal_lag_seconds` shows how long the last records waited. No
+outbox day is dropped before the journal holds each of its rows, however long the
+outage.
 
 ## LoomUpstreamThrottled
 
