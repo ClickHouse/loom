@@ -106,6 +106,7 @@ CONTEXT_HIDDEN: Mapping[str, frozenset[str]] = {
             "block_types",
             "brute_force",
             "include_per_item",
+            "body_budget_tokens",
         }
     ),
     "loom_fetch": frozenset(
@@ -131,7 +132,7 @@ CONTEXT_HIDDEN: Mapping[str, frozenset[str]] = {
 # Fixed-set options no op input holds yet: the listing keeps their place and budget, and
 # lists each once its op takes it.
 CONTEXT_RESERVED: frozenset[str] = frozenset(
-    {"linked_to", "not_linked", "facets", "facet_counts", "links", "fresh"}
+    {"linked_to", "not_linked", "facets", "facet_counts", "links"}
 )
 
 # The order a `context` listing shows its tools in: the typed tools in the roster's order,

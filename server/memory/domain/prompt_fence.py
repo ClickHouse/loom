@@ -190,10 +190,13 @@ UNTRUSTED_EXACT_FIELDS: Final = frozenset(
 )
 # The fields fenced only on a record held under one key: the display name and email of a
 # meeting's or chat's participant, which its upstream or the uploader sets, an email being
-# any text up to 320 characters. Not every `name`: a source's, a coverage note's or a code
-# place's name is Loom's.
+# any text up to 320 characters; and the revision stamp and permalink a fresh read serves
+# of a copied item (`server.core.fresh.Fresh`), which its upstream sets, up to 256 and
+# 4096 characters. Not every `name` or `revision`: a source's, a coverage note's or a code
+# place's name is Loom's, and so is a document's revision number.
 UNTRUSTED_FIELDS_UNDER: Final[Mapping[str, frozenset[str]]] = {
     "participants": frozenset({"name", "email"}),
+    "fresh": frozenset({"revision", "permalink"}),
 }
 # The fields of `UNTRUSTED_TEXT_FIELDS` left as they are on a record held under one key:
 # the title of an outline's entry, which is the section's heading, held as written in its

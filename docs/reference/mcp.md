@@ -794,6 +794,7 @@ does.
 | `block_types`        | hidden | Only document passages of these block types.                                                      |
 | `brute_force`        | hidden | Rank documents by brute force where an index is on.                                               |
 | `include_per_item`   | hidden | Per-item content: `false` serves none, `own` the rows you wrote, `true` all your access admits.   |
+| `body_budget_tokens` | hidden | At most this many tokens of whole memory values under `bodies: "unit"`.                           |
 
 #### `loom_fetch` on `context`
 
@@ -804,6 +805,7 @@ does.
 | `items`              | yes    | Several documents in one call.                                                                  |
 | `chars`              | yes    | A span of the text in characters.                                                               |
 | `lines`              | yes    | A range of the text's lines.                                                                    |
+| `fresh`              | yes    | Also each document's state at its source now, never stored.                                     |
 | `revision`           | yes    | The document at this published revision.                                                        |
 | `fields`             | yes    | Only these answer fields.                                                                       |
 | `reply_chars`        | hidden | At most this many characters in the reply.                                                      |
