@@ -532,7 +532,7 @@ async def _absorb(row: dict[str, Any], run: _LedgerRun | _JobRun) -> dict[str, A
     opened = unseal(SEALED_PURPOSE, row["sealed"]) if row["sealed"] else ""
     if not opened:
         raise TransferRefused(
-            "its credentials do not open with this deployment's root secret: ask for it again"
+            "its credentials do not open under this deployment's sealing root: ask for it again"
         )
     secrets = json.loads(opened)
     request = ia.Request(

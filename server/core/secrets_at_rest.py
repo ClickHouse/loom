@@ -278,17 +278,16 @@ def under_target(purpose: str, enc: str) -> bool:
 
 
 def sealed_from(purpose: str, enc: str, root: str) -> str | None:
-    """`enc`, sealed under another deployment's root secret `root`, sealed again under this
-    one's current seal root: what an absorb writes for a value it brings
-    (`server/cli/instance_absorb.py`). None when `root` does not open it."""
+    """`enc`, sealed under another deployment's sealing root `root`, sealed again under this
+    one's: what an absorb writes for a value it brings (`server/cli/instance_absorb.py`).
+    None when `root` does not open it."""
     from cryptography.fernet import InvalidToken
 
     try:
         plain = _fernet(purpose, root).decrypt(enc.encode())
     except InvalidToken:
         return None
-    _, secret = _target()
-    return str(_fernet(purpose, secret).encrypt(plain).decode())
+    return str(_fernet(purpose, _seal_root()).encrypt(plain).decode())
 
 
 def resealed(purpose: str, enc: str) -> str | None:

@@ -8051,10 +8051,8 @@ export interface InstanceAbsorbInput {
   postgres_password?: string;
   /** The source's orgs to bring, new here; empty brings every org it holds. */
   orgs?: string[];
-  /** The source's root secret (its LOOM_JWT_SECRET): the credentials it sealed under it are sealed again here; without the source's roots they stay behind. Kept seal */
+  /** The source's sealing root (its LOOM_SEALING_SECRET, or the root its key manager unwraps): the credentials it sealed are sealed again here; without it they stay  */
   source_secret?: string;
-  /** The source's sealing root (its LOOM_SEALING_SECRET, or the root its key manager unwraps), when it has one: the credentials it sealed under it are sealed again h */
-  source_sealing_secret?: string;
   /** Copy while the source serves, holding back its accounts, bots, grants and sign-in links; run it as often as wanted, then once with false and the source stopped. */
   live?: boolean;
   /** Copy; false (the default) only plans, reporting what the orgs hold and what the source still owes. */

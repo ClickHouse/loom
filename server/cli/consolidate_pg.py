@@ -200,7 +200,7 @@ KNOWN_TRIGGERS: Mapping[str, str] = {
     "task_counts_update": "no copy updates a task",
     "task_counts_delete": "uncounts the rows an earlier run that stopped had committed",
 }
-# A sealed column the copy cannot open without the source's root secret, and what else of
+# A sealed column the copy cannot open without the source's sealing root, and what else of
 # its row changes then: an enabled sign-in connection whose secret is gone would close the
 # org's other ways in.
 _UNSEALED_ALSO = {"org_oidc_connections": {"enabled": False}}
@@ -577,8 +577,9 @@ async def _copy_resealed(
             got = reseal(purpose, enc) if reseal is not None else None
             if reseal is not None and got is None:
                 raise MoveRefused(
-                    f"{table.name}.{column}: a value the source's root secret does not open: "
-                    "pass the secret the source ran with"
+                    f"{table.name}.{column}: a value the source's sealing root does not open: "
+                    "give the root it seals under, once a reseal there left none under its "
+                    "previous one"
                 )
             row[column] = got or ""
             lost = lost or got is None

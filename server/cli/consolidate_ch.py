@@ -86,7 +86,7 @@ CLEARED: Mapping[tuple[str, str], str] = {
     ("knowledge_sources", "approval_enc"): "approve each crawled source again",
 }
 # What a unit's record adds to its orgs when the pass left its sealed values out, without
-# the source's root secret (`_Unit._rewrite`): a pass with the secret copies it again.
+# the source's sealing root (`_Unit._rewrite`): a pass with the root copies it again.
 UNSEALED = "+unsealed"
 # Columns set to this value on each row copied here (`tests/unit/test_absorb_tables.py`):
 # - a column a refreshable view reads its watermark from across every org (`max(col)` of
@@ -105,7 +105,7 @@ RESET: Mapping[tuple[str, str], str] = {
 
 @dataclass
 class Sealed:
-    """The columns of a table that hold a value sealed under a root secret."""
+    """The columns of a table that hold a value sealed under a sealing root."""
 
     columns: dict[str, str]  # column: purpose
 
@@ -529,7 +529,7 @@ class _Unit:
         left_out: set[str] = set()
         for pid, sets in {**units, **gone}.items():
             # A unit an earlier pass copied with its sealed values left out is copied again
-            # by a pass with the source's root secret, whatever its tally (which leaves the
+            # by a pass with the source's sealing root, whatever its tally (which leaves the
             # rewritten columns out), until the Postgres copy commits: the orgs are served
             # here from then on, so it keeps how it was copied, and the pass names its
             # table. One not copied again keeps how it was copied.
@@ -566,7 +566,7 @@ class _Unit:
         if left_out:
             self.a.progress(
                 f"  ! {self.a.key(self.table.name)}: an earlier pass copied "
-                f"{', '.join(sorted(left_out)[:5])} without the source's root secret, leaving "
+                f"{', '.join(sorted(left_out)[:5])} without the source's sealing root, leaving "
                 "its sealed values out, and the Postgres copy has committed since, so no pass "
                 "copies it again: set those credentials again here"
             )
@@ -849,12 +849,13 @@ class _Unit:
             return ""
         assert self.sealed is not None
         if self.a.reseal is None:
-            return ""  # without the source's root secret the value is left out
+            return ""  # without the source's sealing root the value is left out
         got = self.a.reseal(self.sealed.columns[column], str(value))
         if got is None:
             raise RuntimeError(
-                f"{self.table.name}.{column}: a value the source's root secret does not open: "
-                "pass the secret the source ran with"
+                f"{self.table.name}.{column}: a value the source's sealing root does not open: "
+                "give the root it seals under, once a reseal there left none under its previous "
+                "one"
             )
         return got
 

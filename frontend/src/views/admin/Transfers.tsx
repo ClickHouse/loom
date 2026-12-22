@@ -554,7 +554,7 @@ function AbsorbDialog({ onClose }: { onClose: () => void }) {
           />
           <PasswordField
             id="absorb-secret"
-            label="The source's root secret (optional): its stored credentials are sealed again here"
+            label="The source's sealing root (optional): its stored credentials are sealed again here"
             value={form.sourceSecret}
             onChange={field("sourceSecret")}
             autoComplete="off"

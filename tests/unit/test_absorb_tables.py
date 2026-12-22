@@ -258,23 +258,64 @@ def test_a_filter_joins_the_org_condition() -> None:
 def test_a_value_sealed_under_the_source_root_is_sealed_again_under_this_one(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """The source's sealing root opens what it sealed, and the value lands under this
+    deployment's sealing root, never its signing root."""
     from server.core import secrets_at_rest as sar
     from server.settings import settings
 
-    monkeypatch.setattr(settings, "jwt_secret", "source-root-0123456789abcdef")
-    enc = sar._fernet("code_repos.token", "source-root-0123456789abcdef").encrypt(b"ghp_x")
-    monkeypatch.setattr(settings, "jwt_secret", "central-root-0123456789abcdef")
-    again = sar.sealed_from("code_repos.token", enc.decode(), "source-root-0123456789abcdef")
-    assert again is not None and again != enc.decode()
-    assert (
-        sar._fernet("code_repos.token", "central-root-0123456789abcdef").decrypt(again.encode())
-        == b"ghp_x"
-    )
-    assert sar.sealed_from("code_repos.token", enc.decode(), "another-root-0123456789") is None
+    source = "source-sealing-0123456789abcdef"
+    enc = sar._fernet("code_repos.token", source).encrypt(b"ghp_x").decode()
+    monkeypatch.setattr(settings, "jwt_secret", "central-signing-0123456789abcdef")
+    monkeypatch.setattr(settings, "sealing_secret", "central-sealing-0123456789abcdef")
+    again = sar.sealed_from("code_repos.token", enc, source)
+    assert again is not None and again != enc
+    assert sar.sealed_root("code_repos.token", again) == "sealing"
+    assert sar.unseal("code_repos.token", again) == "ghp_x"
+    assert sar.sealed_from("code_repos.token", enc, "another-root-0123456789") is None
     # One purpose's value never opens as another's.
-    assert (
-        sar.sealed_from("qa_sources.password", enc.decode(), "source-root-0123456789abcdef") is None
+    assert sar.sealed_from("qa_sources.password", enc, source) is None
+    # With no sealing root here, nothing is sealed.
+    monkeypatch.setattr(settings, "sealing_secret", "")
+    with pytest.raises(sar.NoSealingRoot):
+        sar.sealed_from("code_repos.token", enc, source)
+
+
+def test_an_applying_absorb_with_the_source_s_root_refuses_where_nothing_seals(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A pass that brings sealed values refuses before it copies a row when this
+    deployment has no sealing root; a dry run seals nothing and runs."""
+    from server.settings import settings
+
+    root = tmp_path / "source.key"
+    root.write_text("source-sealing-0123456789abcdef\n")
+    ran: list[bool] = []
+    monkeypatch.setattr(instance_absorb, "absorb", lambda r: ran.append(r.dry_run) or _Out())
+    monkeypatch.setattr(instance_absorb, "_refuse_this_deployment", lambda r: None)
+    monkeypatch.setattr(instance_absorb, "_refuse_before_rollout", lambda: None)
+    monkeypatch.setattr(settings, "sealing_secret", "")
+    monkeypatch.setattr(settings, "sealing_kms_key", "")
+    args = argparse.Namespace(
+        from_clickhouse="https://h",
+        from_postgres=None,
+        orgs=["globex"],
+        source_secret_file=root,
+        live=True,
+        dry_run=False,
+        abandon=None,
     )
+    with pytest.raises(instance_absorb.AbsorbRefused, match="no sealing root is set"):
+        instance_absorb.run_absorb(args)
+    assert ran == []
+    args.dry_run = True
+    instance_absorb.run_absorb(args)
+    assert ran == [True]
+
+
+@dataclasses.dataclass
+class _Out:
+    landed: bool = False
+    orgs: tuple[str, ...] = ()
 
 
 def instance_absorb_pg() -> object:
@@ -1319,7 +1360,7 @@ def _absorb_units(
 ) -> dict[str, list[str]]:
     """Drive one table's absorb over `units`, by partition id: what it copied from the
     source, attached here, recorded and deleted here; `sealed`, the table's sealed columns,
-    which a pass converts with `reseal` (None: without the source's root secret)."""
+    which a pass converts with `reseal` (None: without the source's sealing root)."""
     src = object()
     out: dict[str, list[str]] = {"copied": [], "attached": [], "recorded": [], "dropped": []}
     if sealed is not None:
@@ -1395,7 +1436,7 @@ _TOKENS = cc.Sealed({"github_token_enc": "code-repo-token"})
 def test_a_pass_with_the_source_s_secret_copies_again_the_units_one_without_it_left_unsealed(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """A pass without the source's root secret writes a sealed column empty; the tally
+    """A pass without the source's sealing root writes a sealed column empty; the tally
     leaves rewritten columns out, so a later pass with the secret finds the unit unchanged
     and would keep it, with the tokens never landing."""
     units = {
@@ -1421,7 +1462,7 @@ def test_a_pass_with_the_source_s_secret_copies_again_the_units_one_without_it_l
     )
     assert got["copied"] == got["dropped"] == got["recorded"] == []
     said = capsys.readouterr().out
-    assert "code_repos: an earlier pass copied unsealed without the source's root secret" in said
+    assert "code_repos: an earlier pass copied unsealed without the source's sealing root" in said
     assert "set those credentials again here" in said
 
 
@@ -1696,7 +1737,7 @@ def test_an_absorb_leaves_the_entity_records_behind_as_an_export_does() -> None:
 def test_the_plan_names_the_sealed_tables_the_absorb_copies(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Without the source's root secret the plan names the tables whose credentials stay
+    """Without the source's sealing root the plan names the tables whose credentials stay
     behind: those the absorb copies, never a deployment's own key table, which no absorb
     copies with the secret or without it."""
     copied = {"knowledge_sources": object(), "memory": object()}
@@ -1708,7 +1749,7 @@ def test_the_plan_names_the_sealed_tables_the_absorb_copies(
     source = argparse.Namespace(database="loom", describe="team-a")
     request = instance_absorb.Request(clickhouse="https://h")
     instance_absorb._plan(None, source, ["acme"], request, False, lines.append, sli=None)
-    (held,) = [line for line in lines if "without the source's root secret" in line]
+    (held,) = [line for line in lines if "without the source's sealing root" in line]
     assert held.endswith("the credentials in knowledge_sources")
 
 

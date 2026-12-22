@@ -827,6 +827,22 @@ def _print_next(source: Side, target: Side, steps: Steps) -> None:
         )
     else:
         print("  LOOM_JWT_SECRET=<the same root secret as the source>")
+    # A stored credential opens only under the sealing root it was sealed under.
+    if settings.sealing_kms_key and not settings.sealing_secret:
+        print("  LOOM_SEALING_KMS_KEY=<the same as the source's>")
+        print("  LOOM_SEALING_KMS_COMMAND=<the same as the source's>")
+    elif (
+        source.shape == LITE
+        and settings.sealing_secret
+        and settings.sealing_secret == settings.jwt_secret
+    ):
+        # Lite with auth off and no sealing root seals under its root secret.
+        print(
+            "  LOOM_SEALING_SECRET=<the same value as LOOM_JWT_SECRET, which sealed Lite's "
+            "saved credentials; to turn auth on, keep it and give LOOM_JWT_SECRET a new value>"
+        )
+    elif settings.sealing_secret:
+        print("  LOOM_SEALING_SECRET=<the same sealing root as the source>")
     if steps.copy_clickhouse:
         release = (
             moved_away.lite_release(settings.chdb_path)

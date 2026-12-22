@@ -510,11 +510,11 @@ _INSTEAD: dict[str, str] = {
     "deployment.status": operator_read(
         "on the dashboard's Stores and moves page", "`loom deployment status`"
     ),
-    # The source's passwords and root secret: an absorb's credentials never pass a chat.
+    # The source's passwords and sealing root: an absorb's credentials never pass a chat.
     "instance.absorb": _credential_instead(
         "a platform admin enters them in Absorb a deployment on the dashboard's Instance "
         "transfers page, or runs `loom instance absorb`, which reads the passwords from "
-        "LOOM_ABSORB_CH_PASSWORD and LOOM_ABSORB_PG_PASSWORD and the root secret from "
+        "LOOM_ABSORB_CH_PASSWORD and LOOM_ABSORB_PG_PASSWORD and the sealing root from "
         "--source-secret-file"
     ),
     "erasure.suppressions_remove": (

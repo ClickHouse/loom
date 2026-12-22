@@ -1277,6 +1277,39 @@ def test_the_settings_after_a_move_clear_the_source_s_second_compute(
         assert (line in capsys.readouterr().out.splitlines()) is named
 
 
+def test_the_settings_after_a_move_name_the_sealing_root(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A stored credential opens only under the sealing root it was sealed under, so the
+    settings after a move name the source's: Lite's root secret when Lite sealed under it
+    (auth off and no sealing root, where Lite's child runs with one equal to it), a key
+    manager's wrapped root, or none when the source had none."""
+    target = _side(dm.CLICKHOUSE, "b")
+    root = "r" * 40
+    monkeypatch.setattr(settings, "jwt_secret", root)
+    monkeypatch.setattr(settings, "sealing_kms_key", "")
+    cases = [
+        (dm.LITE, root, "  LOOM_SEALING_SECRET=<the same value as LOOM_JWT_SECRET, which"),
+        (dm.LITE, "s" * 40, "  LOOM_SEALING_SECRET=<the same sealing root as the source>"),
+        (dm.CLICKHOUSE, "s" * 40, "  LOOM_SEALING_SECRET=<the same sealing root as the source>"),
+        (dm.CLICKHOUSE, "", None),
+    ]
+    for shape, sealing, line in cases:
+        monkeypatch.setattr(settings, "sealing_secret", sealing)
+        source = _side(shape, "a") if shape != dm.LITE else _side(dm.LITE)
+        dm._print_next(source, target, dm.steps_for(source, target))
+        named = [x for x in capsys.readouterr().out.splitlines() if "LOOM_SEALING" in x]
+        assert [x.startswith(line) for x in named] == ([True] if line else []), (shape, named)
+    monkeypatch.setattr(settings, "sealing_secret", "")
+    monkeypatch.setattr(settings, "sealing_kms_key", "wrapped")
+    dm._print_next(
+        _side(dm.CLICKHOUSE, "a"), target, dm.steps_for(_side(dm.CLICKHOUSE, "a"), target)
+    )
+    out = capsys.readouterr().out
+    assert "  LOOM_SEALING_KMS_KEY=<the same as the source's>" in out
+    assert "  LOOM_SEALING_KMS_COMMAND=<the same as the source's>" in out
+
+
 def test_the_settings_after_a_move_name_the_release_the_source_takes(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

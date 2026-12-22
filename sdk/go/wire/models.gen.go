@@ -10104,16 +10104,15 @@ type InspectView struct {
 
 // InstanceAbsorbInput is the request to instance.absorb.
 type InstanceAbsorbInput struct {
-	FromClickhouse      *string   `json:"from_clickhouse,omitempty"`
-	ClickhousePassword  *string   `json:"clickhouse_password,omitempty"`
-	FromPostgres        *string   `json:"from_postgres,omitempty"`
-	PostgresPassword    *string   `json:"postgres_password,omitempty"`
-	Orgs                *[]string `json:"orgs,omitempty"`
-	SourceSecret        *string   `json:"source_secret,omitempty"`
-	SourceSealingSecret *string   `json:"source_sealing_secret,omitempty"`
-	Live                *bool     `json:"live,omitempty"`
-	Apply               *bool     `json:"apply,omitempty"`
-	Abandon             *string   `json:"abandon,omitempty"`
+	FromClickhouse     *string   `json:"from_clickhouse,omitempty"`
+	ClickhousePassword *string   `json:"clickhouse_password,omitempty"`
+	FromPostgres       *string   `json:"from_postgres,omitempty"`
+	PostgresPassword   *string   `json:"postgres_password,omitempty"`
+	Orgs               *[]string `json:"orgs,omitempty"`
+	SourceSecret       *string   `json:"source_secret,omitempty"`
+	Live               *bool     `json:"live,omitempty"`
+	Apply              *bool     `json:"apply,omitempty"`
+	Abandon            *string   `json:"abandon,omitempty"`
 }
 
 // InstanceAbsorbOutput is the response from instance.absorb.

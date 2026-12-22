@@ -35,8 +35,8 @@ from tests.integration._pg_database import own_database
 
 pytestmark = pytest.mark.asyncio
 
-SOURCE_ROOT = "absorbed-root-secret-0123456789abcdef"
-TARGET_ROOT = "central-root-secret-0123456789abcdef"
+SOURCE_ROOT = "absorbed-sealing-root-0123456789abcdef"
+TARGET_ROOT = "central-sealing-root-0123456789abcdef"
 ORG = "acme"
 ABSORB = f"absorb:source-deployment:{ORG}"
 
@@ -133,7 +133,7 @@ async def test_an_absorb_lands_sealed_values_under_this_deployments_root(
             (),
         ),
     )
-    monkeypatch.setattr(settings, "jwt_secret", TARGET_ROOT)
+    monkeypatch.setattr(settings, "sealing_secret", TARGET_ROOT)
     resealer = lambda purpose, enc: secrets_at_rest.sealed_from(purpose, enc, SOURCE_ROOT)  # noqa: E731
     report = await absorb_postgres(
         source, target, [ORG], reseal=resealer, progress=_quiet, absorb_id=ABSORB
@@ -214,7 +214,7 @@ async def test_the_orgs_grants_groups_and_collections_land_in_this_deployments_h
     await _execute(
         source, (_GRANTS, (ORG,)), (_GROUPS, (ORG,)), (_MEMBERS, (ORG,)), (_COLLECTIONS, (ORG,))
     )
-    monkeypatch.setattr(settings, "jwt_secret", TARGET_ROOT)
+    monkeypatch.setattr(settings, "sealing_secret", TARGET_ROOT)
     resealer = lambda purpose, enc: secrets_at_rest.sealed_from(purpose, enc, SOURCE_ROOT)  # noqa: E731
     report = await absorb_postgres(
         source, target, [ORG], reseal=resealer, progress=_quiet, absorb_id=ABSORB
@@ -263,7 +263,7 @@ async def test_the_orgs_retention_is_read_from_its_postgres_and_its_row_lands(
             await conn.close()
 
     assert await own() == []
-    monkeypatch.setattr(settings, "jwt_secret", TARGET_ROOT)
+    monkeypatch.setattr(settings, "sealing_secret", TARGET_ROOT)
     resealer = lambda purpose, enc: secrets_at_rest.sealed_from(purpose, enc, SOURCE_ROOT)  # noqa: E731
     report = await absorb_postgres(
         source, target, [ORG], reseal=resealer, progress=_quiet, absorb_id=ABSORB
@@ -296,7 +296,7 @@ async def test_the_orgs_scim_tokens_land_revoked_ones_too(
         (insert, (ORG, "b" * 64, True)),
         (insert, ("other", "c" * 64, False)),
     )
-    monkeypatch.setattr(settings, "jwt_secret", TARGET_ROOT)
+    monkeypatch.setattr(settings, "sealing_secret", TARGET_ROOT)
     resealer = lambda purpose, enc: secrets_at_rest.sealed_from(purpose, enc, SOURCE_ROOT)  # noqa: E731
     report = await absorb_postgres(
         source, target, [ORG], reseal=resealer, progress=_quiet, absorb_id=ABSORB
@@ -336,7 +336,7 @@ async def test_the_orgs_record_heads_land_one_for_each_writer_with_their_fields(
         ),
         *((field, (org, rid, json.dumps(user))) for org, rid, _, user in [*writers, other]),
     )
-    monkeypatch.setattr(settings, "jwt_secret", TARGET_ROOT)
+    monkeypatch.setattr(settings, "sealing_secret", TARGET_ROOT)
     resealer = lambda purpose, enc: secrets_at_rest.sealed_from(purpose, enc, SOURCE_ROOT)  # noqa: E731
     report = await absorb_postgres(
         source, target, [ORG], reseal=resealer, progress=_quiet, absorb_id=ABSORB
@@ -382,7 +382,7 @@ async def test_the_orgs_knowledge_reports_land_with_their_words_and_person_keys(
             for org, who in ((ORG, "alice"), (ORG, "bob"), ("other", "carol"))
         ),
     )
-    monkeypatch.setattr(settings, "jwt_secret", TARGET_ROOT)
+    monkeypatch.setattr(settings, "sealing_secret", TARGET_ROOT)
     resealer = lambda purpose, enc: secrets_at_rest.sealed_from(purpose, enc, SOURCE_ROOT)  # noqa: E731
     report = await absorb_postgres(
         source, target, [ORG], reseal=resealer, progress=_quiet, absorb_id=ABSORB
@@ -424,7 +424,7 @@ async def test_the_orgs_corrections_land_with_their_words_and_person_keys(
             for org, who in ((ORG, "alice"), (ORG, "bob"), ("other", "carol"))
         ),
     )
-    monkeypatch.setattr(settings, "jwt_secret", TARGET_ROOT)
+    monkeypatch.setattr(settings, "sealing_secret", TARGET_ROOT)
     resealer = lambda purpose, enc: secrets_at_rest.sealed_from(purpose, enc, SOURCE_ROOT)  # noqa: E731
     report = await absorb_postgres(
         source, target, [ORG], reseal=resealer, progress=_quiet, absorb_id=ABSORB
@@ -521,7 +521,7 @@ async def test_the_orgs_revocations_land_past_this_deployments_revocation_counte
     finally:
         await src.close()
         await dst.close()
-    monkeypatch.setattr(settings, "jwt_secret", TARGET_ROOT)
+    monkeypatch.setattr(settings, "sealing_secret", TARGET_ROOT)
     resealer = lambda purpose, enc: secrets_at_rest.sealed_from(purpose, enc, SOURCE_ROOT)  # noqa: E731
     report = await absorb_postgres(
         source, target, [ORG], reseal=resealer, progress=_quiet, absorb_id=ABSORB
@@ -560,9 +560,9 @@ async def test_a_value_the_source_root_does_not_open_refuses_the_copy(
 ) -> None:
     source, target = pair
     await _seed(source, "a-root-this-absorb-was-not-given-0123")
-    monkeypatch.setattr(settings, "jwt_secret", TARGET_ROOT)
+    monkeypatch.setattr(settings, "sealing_secret", TARGET_ROOT)
     resealer = lambda purpose, enc: secrets_at_rest.sealed_from(purpose, enc, SOURCE_ROOT)  # noqa: E731
-    with pytest.raises(MoveRefused, match="the source's root secret does not open"):
+    with pytest.raises(MoveRefused, match="the source's sealing root does not open"):
         await absorb_postgres(
             source, target, [ORG], reseal=resealer, progress=_quiet, absorb_id=ABSORB
         )
@@ -580,7 +580,7 @@ async def test_a_copy_an_earlier_run_committed_is_taken_or_refused_and_never_del
     copy recorded, and deletes nothing of theirs on either side."""
     source, target = pair
     await _seed(source, SOURCE_ROOT)
-    monkeypatch.setattr(settings, "jwt_secret", TARGET_ROOT)
+    monkeypatch.setattr(settings, "sealing_secret", TARGET_ROOT)
     resealer = lambda purpose, enc: secrets_at_rest.sealed_from(purpose, enc, SOURCE_ROOT)  # noqa: E731
     first = await absorb_postgres(
         source, target, [ORG], reseal=resealer, progress=_quiet, absorb_id=ABSORB
@@ -622,7 +622,7 @@ async def test_a_bot_name_another_org_saved_while_the_copy_ran_refuses_its_commi
             (),
         ),
     )
-    monkeypatch.setattr(settings, "jwt_secret", TARGET_ROOT)
+    monkeypatch.setattr(settings, "sealing_secret", TARGET_ROOT)
     resealer = lambda purpose, enc: secrets_at_rest.sealed_from(purpose, enc, SOURCE_ROOT)  # noqa: E731
     held = consolidate_pg.held_bots
 
@@ -654,7 +654,7 @@ async def test_a_bot_save_that_waited_on_the_copy_refuses_a_name_it_brought(
 
     source, target = pair
     await _seed(source, SOURCE_ROOT)
-    monkeypatch.setattr(settings, "jwt_secret", TARGET_ROOT)
+    monkeypatch.setattr(settings, "sealing_secret", TARGET_ROOT)
     await pg.close_pool()
     monkeypatch.setattr(settings, "storage_authority", "postgres")
     monkeypatch.setattr(settings, "pg_dsn", target)
@@ -726,7 +726,7 @@ async def test_a_rerun_compares_only_the_bots_the_copy_brought(
             (),
         ),
     )
-    monkeypatch.setattr(settings, "jwt_secret", TARGET_ROOT)
+    monkeypatch.setattr(settings, "sealing_secret", TARGET_ROOT)
     resealer = lambda purpose, enc: secrets_at_rest.sealed_from(purpose, enc, SOURCE_ROOT)  # noqa: E731
     await absorb_postgres(source, target, [ORG], reseal=resealer, progress=_quiet, absorb_id=ABSORB)
     (row,) = await _fetch(target, "SELECT held_bots, tallies::text FROM loom.absorb_copies")
@@ -757,7 +757,7 @@ async def test_rows_of_the_orgs_no_absorb_copy_wrote_refuse_the_copy(
             (ORG,),
         ),
     )
-    monkeypatch.setattr(settings, "jwt_secret", TARGET_ROOT)
+    monkeypatch.setattr(settings, "sealing_secret", TARGET_ROOT)
     resealer = lambda purpose, enc: secrets_at_rest.sealed_from(purpose, enc, SOURCE_ROOT)  # noqa: E731
     with pytest.raises(MoveRefused, match="no absorb copy wrote .machine_identities 1"):
         await absorb_postgres(
@@ -788,7 +788,7 @@ async def test_the_vector_state_this_deployments_workers_wrote_is_written_over_a
         (_STATE, (ORG, "team", "method", "brute_force")),
         (_STATE, (ORG, "notes", "terms", "swept")),
     )
-    monkeypatch.setattr(settings, "jwt_secret", TARGET_ROOT)
+    monkeypatch.setattr(settings, "sealing_secret", TARGET_ROOT)
     resealer = lambda purpose, enc: secrets_at_rest.sealed_from(purpose, enc, SOURCE_ROOT)  # noqa: E731
     first = await absorb_postgres(
         source, target, [ORG], reseal=resealer, progress=_quiet, absorb_id=ABSORB
@@ -840,7 +840,7 @@ async def test_an_offload_lands_naming_its_object_s_copy_beside_this_deployments
         object_store, "copy_between", lambda src, dst: copies.append((src.uri(), dst.uri()))
     )
     monkeypatch.setattr(settings, "document_blob_min_age_seconds", 3600)
-    monkeypatch.setattr(settings, "jwt_secret", TARGET_ROOT)
+    monkeypatch.setattr(settings, "sealing_secret", TARGET_ROOT)
     report = await absorb_postgres(
         source,
         target,

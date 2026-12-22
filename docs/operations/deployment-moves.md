@@ -104,9 +104,13 @@ by default (ClickHouse Cloud), `http` plain on 8123; the database defaults to `l
 the bundled container of the standalone install, the URL is
 `http://loom@localhost:8123/loom`.
 
-At the end the move prints the settings that start Loom on the target, in place of
-Lite's. The root secret is the one in Lite's `loom.key` (unless `LOOM_JWT_SECRET` was set
-for Lite): set it as `LOOM_JWT_SECRET`, so every token Lite issued still verifies.
+At the end the move prints the settings that start Loom on the target, in place of Lite's.
+The root secret is the one in Lite's `loom.key` (unless `LOOM_JWT_SECRET` was set for
+Lite): set it as `LOOM_JWT_SECRET`, so every token Lite issued still verifies. Lite with
+auth off and no `LOOM_SEALING_SECRET` seals the credentials saved in it under that root
+secret, so the settings name it as `LOOM_SEALING_SECRET` too, and the target opens them;
+to turn auth on there, keep `LOOM_SEALING_SECRET` and give `LOOM_JWT_SECRET` a new value.
+A Lite that set a sealing root names that one.
 
 ## A self-managed ClickHouse to ClickHouse Cloud
 
@@ -125,7 +129,9 @@ Then point the deployment at the printed settings (`LOOM_CH_HOST`, `LOOM_CH_PORT
 steps run with it empty, and the printed settings say to clear it, or to name a compute
 on the target's storage. The root secret and the embedding model stay as they were: the
 target holds the deployment's published configuration, and a process with another one
-refuses to start.
+refuses to start. The sealing root (`LOOM_SEALING_SECRET`, or `LOOM_SEALING_KMS_KEY` with
+its command) stays as it was too: a stored credential opens only under the root that
+sealed it.
 
 ## Adding Postgres
 

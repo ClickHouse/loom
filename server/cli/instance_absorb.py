@@ -61,7 +61,7 @@ class Request:
     postgres: str | None = None  # the source's Postgres DSN, under the Postgres authority
     postgres_password: str | None = None
     orgs: tuple[str, ...] = ()  # empty: every org the source holds
-    source_root: str | None = None  # the source's root secret: what it sealed is sealed again
+    source_root: str | None = None  # the source's sealing root: what it sealed is sealed again
     live: bool = False
     dry_run: bool = True
     actor: str = ACTOR
@@ -107,8 +107,9 @@ def add_absorb_parser(isub: Any) -> None:
         "--source-secret-file",
         type=Path,
         default=None,
-        help="A file holding the source's root secret (its LOOM_JWT_SECRET): the credentials "
-        "it sealed are sealed again here; without it they stay behind",
+        help="A file holding the source's sealing root (its LOOM_SEALING_SECRET, or the root "
+        "its key manager unwraps): the credentials it sealed are sealed again here; without it "
+        "they stay behind",
     )
     p.add_argument(
         "--live",
@@ -169,6 +170,8 @@ def run_absorb(args: argparse.Namespace) -> int:
     if not (request.dry_run or request.live):
         _refuse_this_deployment(request)
         _refuse_before_rollout()
+    if request.source_root is not None and not request.dry_run:
+        _refuse_unsealable()
     out = absorb(request)
     if out.landed:
         _announce(out.orgs)
@@ -199,6 +202,22 @@ def _refuse_before_rollout() -> None:
             "orgs' bots with their flags, which a build before the flags leaves out of a bot's "
             "tokens. Finish the rollout, with a server of this build serving, and run it again"
         )
+
+
+def _refuse_unsealable() -> None:
+    """Refuse before a row is copied when this process cannot seal what the source sealed:
+    no sealing root here, one readiness refuses, or one the key manager does not unwrap,
+    which a server's boot unwraps and a command unwraps here."""
+    from server.auth import sealing
+    from server.core.secrets_at_rest import NoSealingRoot, SealingUnavailable, require_sealable
+
+    if refusal := sealing.configuration_refusal():
+        raise AbsorbRefused(refusal)
+    asyncio.run(sealing.unwrap_once())
+    try:
+        require_sealable()
+    except (NoSealingRoot, SealingUnavailable) as e:
+        raise AbsorbRefused(str(e)) from None
 
 
 def source_orgs(request: Request) -> list[str]:
@@ -1620,7 +1639,7 @@ def _plan(
     sealed = sorted(set(cc.sealed_columns()) & set(tables))
     if request.source_root is None:
         held = ", ".join(sealed)
-        say(f"  stays behind without the source's root secret: the credentials in {held}")
+        say(f"  stays behind without the source's sealing root: the credentials in {held}")
     say("  stays behind: tokens and sign-in sessions (people sign in again), crawl approvals,")
     say("  caches, leases, entity records (each comes back when its origin writes it again),")
     say("  and bots whose name another org holds here or that wield platform_admin; this")
@@ -1632,7 +1651,7 @@ def _plan(
 
 
 def _root(path: Path | None) -> str | None:
-    """The source's root secret, from `--source-secret-file`."""
+    """The source's sealing root, from `--source-secret-file`."""
     if path is None:
         return None
     try:

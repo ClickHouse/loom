@@ -50090,12 +50090,6 @@ pub struct InstanceAbsorbInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
-    pub source_sealing_secret: Option<String>,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "present_value"
-    )]
     pub live: Option<bool>,
     #[serde(
         default,
@@ -50124,7 +50118,6 @@ impl InstanceAbsorbInput {
             postgres_password: None,
             orgs: None,
             source_secret: None,
-            source_sealing_secret: None,
             live: None,
             apply: None,
             abandon: None,
@@ -50152,10 +50145,6 @@ impl InstanceAbsorbInput {
     }
     pub fn source_secret(mut self, source_secret: impl Into<String>) -> Self {
         self.source_secret = Some(source_secret.into());
-        self
-    }
-    pub fn source_sealing_secret(mut self, source_sealing_secret: impl Into<String>) -> Self {
-        self.source_sealing_secret = Some(source_sealing_secret.into());
         self
     }
     pub fn live(mut self, live: bool) -> Self {

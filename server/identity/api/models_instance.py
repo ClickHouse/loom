@@ -171,9 +171,9 @@ class InstanceAbsorbInput(BaseModel):
     source_secret: str = Field(
         default="",
         max_length=4096,
-        description="The source's root secret (its LOOM_JWT_SECRET): the credentials it "
-        "sealed are sealed again here; without it they stay behind. Kept sealed until the "
-        "pass ends, never returned.",
+        description="The source's sealing root (its LOOM_SEALING_SECRET, or the root its key "
+        "manager unwraps): the credentials it sealed are sealed again here; without it they "
+        "stay behind. Kept sealed until the pass ends, never returned.",
         json_schema_extra=CREDENTIAL,
     )
     live: bool = Field(

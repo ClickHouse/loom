@@ -115,15 +115,15 @@ write of their grants.
 | Orgs that are new here     | each team's org lands under its own name; to merge into an org that exists, or to rename one, use `loom instance merge`; an org with any row here (a token minted here for it left one) is refused too; so is an org another team's absorb brings here before it lands, which no merge, import or new org may take meanwhile: bring yours under another name with `loom instance merge --from-env <the team's settings file> --org <org>=<name>` and the others with `--org`, and one the team took on after its absorb began is also deleted on the team's deployment (suspended with `org.update`, deleted with `org.delete` and `immediate`, and the absorb run again once `org.get` reads it `deleted`); under the Postgres authority, where an absorb brings every org and the team's deployment lets none go, merge all of the team's orgs instead |
 | No retention of their own  | an org or namespace with its own retention is refused: this deployment's TTLs would apply its defaults until its reconcile ran                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | First-boot steps passed    | under the Postgres authority, each deployment's one-time steps of its first Postgres-mode boot: the copy carries the team's Postgres rows as those steps left them. The team's memory rows must be sealed too, which a server's boot of this build does once and `loom migrate` does not. Start a server on the team's deployment and wait until it serves; here, this build's `loom migrate` or a server start runs the steps                                                                                                                                                                                                                                                                                                                                                                                                                           |
-| The team's root secret     | `--source-secret-file`: the credentials the team saved (repository tokens, source passwords) are sealed again here; a pass without it leaves them out, and a later pass with it copies them again, the last one included. Once the last pass's Postgres copy commits, the orgs are served here and nothing is copied again: its report names each table whose credentials to set again                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| The team's sealing root    | `--source-secret-file`, a file holding the team's `LOOM_SEALING_SECRET` (or the root its key manager unwraps): the credentials the team saved (repository tokens, source passwords) are sealed again under this deployment's sealing root; a pass without it leaves them out, and a later pass with it copies them again, the last one included. Values still under the team's `LOOM_SEALING_SECRET_PREVIOUS` do not open: finish its reseal first. Once the last pass's Postgres copy commits, the orgs are served here and nothing is copied again: its report names each table whose credentials to set again                                                                                                                                                                                                                                         |
 | A bucket for its objects   | an original or a context offload the team keeps as an object (`document_object_store: s3`) is copied, inside the store, into this deployment's bucket under its own prefix, before the row naming it lands: this deployment needs `document_s3_bucket`, credentials that read the team's bucket, and a prefix whose roots (the originals' and the offloads' beside them, `<prefix>-offloads`) neither hold nor sit under the team's, since an erasure deletes an org's objects by prefix under both                                                                                                                                                                                                                                                                                                                                                      |
 
 ```bash
 export LOOM_ABSORB_CH_PASSWORD=...           # the team's ClickHouse password
-loom instance absorb --from-clickhouse https://loom@team-a-ch:8443/loom --source-secret-file team-a.key --live
-loom instance absorb --from-clickhouse https://loom@team-a-ch:8443/loom --source-secret-file team-a.key --live --apply
+loom instance absorb --from-clickhouse https://loom@team-a-ch:8443/loom --source-secret-file team-a-sealing.key --live
+loom instance absorb --from-clickhouse https://loom@team-a-ch:8443/loom --source-secret-file team-a-sealing.key --live --apply
 # stop every process of team A, then:
-loom instance absorb --from-clickhouse https://loom@team-a-ch:8443/loom --source-secret-file team-a.key --apply
+loom instance absorb --from-clickhouse https://loom@team-a-ch:8443/loom --source-secret-file team-a-sealing.key --apply
 ```
 
 - **While the team works.** `--live --apply` copies while the source serves, its
@@ -203,7 +203,7 @@ loom instance absorb --from-clickhouse https://loom@team-a-ch:8443/loom --source
   ```bash
   export LOOM_ABSORB_PG_PASSWORD=...         # the team's Postgres password
   loom instance absorb --from-clickhouse https://loom@team-a-ch:8443/loom \
-    --from-postgres postgres://loom@team-a-pg:5432/loom --source-secret-file team-a.key --live
+    --from-postgres postgres://loom@team-a-pg:5432/loom --source-secret-file team-a-sealing.key --live
   ```
 
   A team on ClickHouse alone moves to ClickHouse and Postgres first
@@ -439,18 +439,18 @@ source alone, and the source must list the target dashboard's origin in
 **Absorb a deployment**, on the central deployment's Instance transfers page, runs the
 [absorb](#absorb-a-whole-installation) on its servers: give the team's ClickHouse address
 and password, its Postgres address and password under the Postgres authority, the orgs
-(every org it holds when empty) and, optionally, its root secret. **Plan** reports what the
-orgs hold and what the source still owes, **Copy while it serves** runs a pass that holds
-back accounts, bots, grants and sign-in links, and **Finish**, with every process of the team
-stopped, runs the last pass, which lands them and fences the source. The page keeps what
-was typed while it is open, so each step runs without typing the passwords again, and it
-shows each pass's report as the worker saves it, every 30 seconds.
+(every org it holds when empty) and, optionally, its sealing root. **Plan** reports what
+the orgs hold and what the source still owes, **Copy while it serves** runs a pass that
+holds back accounts, bots, grants and sign-in links, and **Finish**, with every process of
+the team stopped, runs the last pass, which lands them and fences the source. The page
+keeps what was typed while it is open, so each step runs without typing the passwords
+again, and it shows each pass's report as the worker saves it, every 30 seconds.
 
 Each step is an `instance.absorb` call (`from_clickhouse`, `clickhouse_password`,
 `from_postgres`, `postgres_password`, `orgs`, `source_secret`, `live`, `apply`), a
 transfer of kind `absorb` the `instance_transfers` worker runs with the engine
 `loom instance absorb` runs. Its `source` shows the addresses with no password; the
-passwords and the root secret are sealed with this deployment's root secret in the
+passwords and the sealing root are sealed under this deployment's sealing root in the
 transfer, and cleared, with every earlier version of its row, once the pass ends, fails or
 is deleted. The `result` holds the report's `lines`, the `rows` copied, whether the orgs
 `landed` here and what the source still `owed`. A refusal fails the transfer with what
@@ -821,7 +821,7 @@ operation.
   **Abandon** under Deployment › Stores and moves;
   `loom instance absorb`, which copies from this host, or `loom call instance.absorb`, which
   queues the pass for the server's worker. Not served over MCP: it takes the source's
-  passwords and root secret, and a credential never passes through a chat.
+  passwords and sealing root, and a credential never passes through a chat.
 
 ## Related
 

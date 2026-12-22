@@ -847,12 +847,12 @@ async def test_a_refused_absorb_fails_with_its_report_and_keeps_no_credentials(
     ]
 
 
-async def test_credentials_the_root_secret_no_longer_opens_fail_the_absorb(
+async def test_credentials_the_sealing_root_no_longer_opens_fail_the_absorb(
     fleet: _Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     t = await h.handle_absorb(InstanceAbsorbInput(from_clickhouse=URL, orgs=["globex"]))
-    monkeypatch.setattr(settings, "jwt_secret", "another-root-secret-0123456789abcdef")
-    monkeypatch.setattr(settings, "jwt_secret_previous", "")
+    monkeypatch.setattr(settings, "sealing_secret", "another-sealing-root-0123456789abcdef")
+    monkeypatch.setattr(settings, "sealing_secret_previous", "")
     monkeypatch.setattr(ia, "absorb", lambda *a: pytest.fail("the engine ran"))
     await _pass()
     row = fleet.rows[t.id]

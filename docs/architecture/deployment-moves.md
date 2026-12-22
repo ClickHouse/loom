@@ -348,11 +348,11 @@ instead of replacing:
   absorb copies. Each pass refuses before any copy where this deployment holds no SLI
   roll-up and the source does, or where more than one database's view folds either
   side's ledger (`instance_absorb._check_roll_ups`).
-- **Values tied to a deployment.** A credential sealed under the source's root secret is
-  opened with it and sealed again under this one's (`secrets_at_rest.sealed_from`); the
-  crawl approval names the source's scope and signing authority and is cleared. A pass
-  without the source's secret leaves those values out, and its unit's record says so
-  (`UNSEALED`): a later pass with the secret copies the unit again until the Postgres copy
+- **Values tied to a deployment.** A credential sealed under the source's sealing root is
+  opened with it and sealed again under this deployment's (`secrets_at_rest.sealed_from`);
+  the crawl approval names the source's scope and signing authority and is cleared. A pass
+  without the source's sealing root leaves those values out, and its unit's record says so
+  (`UNSEALED`): a later pass with the root copies the unit again until the Postgres copy
   commits; from then on the orgs are served here, so the unit keeps how it was copied and
   the pass names its table, whose credentials are set again here. A bot is keyed by name
   across the deployment, so one is copied only under a name no other org's bot holds here,
@@ -547,10 +547,10 @@ merge`.
   `instance_absorb.absorb` in a thread: the engine takes the request whole
   (`instance_absorb.Request`) and reports each line to a callback, which the worker saves
   in the transfer's `result` every 30 seconds. The transfer keeps the source's addresses
-  with no password in `source` and the passwords and root secret in `sealed`, sealed under
-  this deployment's root secret (`absorb_source.SEALED_PURPOSE`). A pass that ends, done
-  or failed, writes `sealed` empty and drops the row's earlier versions; a delete and an
-  erasure blank it as they blank an import's map. The thread asks `Absorb.stop` before
+  with no password in `source` and the passwords and sealing root in `sealed`, sealed
+  under this deployment's sealing root (`absorb_source.SEALED_PURPOSE`). A pass that ends,
+  done or failed, writes `sealed` empty and drops the row's earlier versions; a delete and
+  an erasure blank it as they blank an import's map. The thread asks `Absorb.stop` before
   each table and partition: when the worker's wait ends early (its pass cut off, its claim
   lost), the stop turns true and the worker waits for the thread, so no claim is let go
   while a copy runs, and the next run resumes from the record. The source's orgs are named
@@ -559,13 +559,13 @@ merge`.
   of another version is refused for it before a table it may lack is read. An org held
   back here (suspended) holds back no absorb, though it holds back an export of it: the
   worker's scan takes the absorb (`instance_transfers.open_transfers`), and its own check
-  refuses an org held here in any state. No replica
-  serves or runs an absorb until every replica runs the migration that adds the two
-  columns (`ABSORB_MIGRATION`): an older worker would read one as an upload. The CLI's
-  last pass refuses while a live replica runs below that migration or no heartbeat is
-  read, since it lands the orgs' bots with their flags, which a build before the flags
-  leaves out of a bot's tokens (`instance_absorb._refuse_before_rollout`); a pass with
-  `--live` or `--dry-run` lands no bot and reads no fleet.
+  refuses an org held here in any state. No replica serves or runs an absorb until every
+  replica runs the migration that adds the two columns (`ABSORB_MIGRATION`): an older
+  worker would read one as an upload. The CLI's last pass refuses while a live replica
+  runs below that migration or no heartbeat is read, since it lands the orgs' bots with
+  their flags, which a build before the flags leaves out of a bot's tokens
+  (`instance_absorb._refuse_before_rollout`); a pass with `--live` or `--dry-run` lands no
+  bot and reads no fleet.
 - **Originals and offloads in a bucket.** An original the source's catalog names as an
   object (`document_blobs` under the ClickHouse authority, `document_catalog` under the
   Postgres one) is copied, inside the store, into this deployment's bucket under its own

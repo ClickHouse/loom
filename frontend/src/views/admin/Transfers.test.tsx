@@ -145,7 +145,7 @@ describe("Transfers", () => {
     });
     fireEvent.change(screen.getAllByLabelText("Its password")[0], { target: { value: "ch-pw" } });
     fireEvent.change(screen.getByLabelText(/^Orgs \(optional/), { target: { value: "globex" } });
-    fireEvent.change(screen.getByLabelText(/root secret/), { target: { value: "team-a-root" } });
+    fireEvent.change(screen.getByLabelText(/sealing root/), { target: { value: "team-a-root" } });
     const sent = {
       fromClickhouse: " https://loom@ch.team-a:8443/loom ",
       clickhousePassword: "ch-pw",
