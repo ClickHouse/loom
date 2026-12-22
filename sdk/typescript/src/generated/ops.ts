@@ -87,6 +87,10 @@ export interface AssistantMessage {
   role: "user" | "assistant";
   /** What was said, as text, at most 20,000 characters. */
   content: string;
+  /** A display name for who said it, at most 64 characters: an untrusted label the model sees inside the history fence, never identity or authority; '' for none. */
+  name?: string;
+  /** Who said it, an untrusted label: asker (the default for user), person, bot, or assistant (the default and only value for assistant). */
+  speaker?: "asker" | "person" | "bot" | "assistant" | null;
 }
 
 export interface AssistantAskInput {
@@ -96,7 +100,7 @@ export interface AssistantAskInput {
   namespace: string;
   /** The question about this namespace, answered as the caller, at most 20,000 characters. */
   question: string;
-  /** Earlier turns of the conversation, oldest first, at most 50; empty by default. Loom stores none. */
+  /** Earlier turns of the conversation, oldest first, at most 50; empty by default. Loom fits them into a budget of UTF-8 bytes and stores none. */
   history?: AssistantMessage[];
   /** About how many characters (not bytes) the answer should be, a hint the model is told and never a cut; none by default. */
   answer_chars?: number | null;
@@ -519,6 +523,8 @@ export interface AssistantAskOutput {
   wrapped_up?: boolean;
   /** The calls the answer asked for after it began wrapping up, which were not sent, in call order, at most 64; empty by default. */
   not_checked?: AssistantNotChecked[];
+  /** How many earlier messages with text the model read, whole or cut, how many were left out to fit the history budget, and how many it read were cut. */
+  history_used?: AssistantHistoryUsed;
   /** How the answer ran: its cost, time, usage, ids and outcome. */
   completion?: AssistantCompletion | null;
 }
@@ -560,6 +566,98 @@ export interface AuditListOutput {
   rows: AuditListRow[];
   next_cursor?: string | null;
   document_sha256s?: string[] | null;
+}
+
+export interface ItemFilter {
+  kind: string;
+  key: string;
+}
+
+export interface AuditReadsInput {
+  reply_chars?: number | null;
+  org: string;
+  namespace?: string | null;
+  /** Only receipts whose reader is exactly one of these principals, at most 20; unset: every reader. */
+  actor?: string[] | null;
+  bot?: string | null;
+  /** Only receipts naming this person as the reader, the person read for or a member of the audience: a subject or an email address, matched under every spelling the */
+  person?: string | null;
+  source_id?: string | null;
+  item?: ItemFilter | null;
+  request_id?: string | null;
+  /** The window's start, inclusive; unset: 24 hours before `until`. One earlier than the receipt retention is read from the oldest receipt kept, and the answer's `si */
+  since?: string | null;
+  until?: string | null;
+  limit?: number;
+  cursor?: string | null;
+}
+
+export interface Applied {
+  field: string;
+  requested: unknown;
+  served: unknown;
+  setting?: string | null;
+  reason?: string | null;
+  left_out?: number | null;
+}
+
+export interface Cut {
+  reason: "deadline" | "cap" | "limit" | "hub" | "nodes" | "reply_budget" | "transport_ceiling";
+  dropped?: number | null;
+  clipped?: number | null;
+  remaining?: number | null;
+  next?: NextCall | null;
+  next_live?: NextCall | null;
+}
+
+export interface NextCall {
+  op: string;
+  arguments?: Record<string, unknown>;
+}
+
+export interface ReceiptRow {
+  ts: string; // date-time
+  receipt_id: string;
+  store: "ordinary" | "private";
+  request_id: string;
+  operation: string;
+  namespace: string;
+  kind: string;
+  item_key: string;
+  version?: number | null;
+  content_sha256?: string | null;
+  chunk_idx?: number;
+  source_id?: string;
+  leg?: string;
+  credential_mode?: string;
+  op_digest?: string;
+  rows?: number;
+  bytes?: number;
+  actor?: string;
+  bot?: string;
+  person?: string;
+  audience?: string[];
+  agent?: string;
+  user_id?: string;
+  session_id?: string;
+  run_id?: string;
+  token_id?: string;
+  consumer?: string;
+}
+
+export interface AuditReadsOutput {
+  coverage?: Coverage | null;
+  applied?: Applied[];
+  truncated?: boolean;
+  cut?: Cut | null;
+  ignored_args?: string[] | null;
+  namespaces_unread_count?: number | null;
+  set_changed?: boolean | null;
+  rows: ReceiptRow[];
+  since: string; // date-time
+  until: string; // date-time
+  private_read?: boolean;
+  next?: NextCall | null;
 }
 
 export interface BlacklistAddInput {
@@ -5143,15 +5241,6 @@ export interface VocabularyKey {
   alias?: string;
 }
 
-export interface Applied {
-  field: string;
-  requested: unknown;
-  served: unknown;
-  setting?: string | null;
-  reason?: string | null;
-  left_out?: number | null;
-}
-
 export interface ContextPackOutput {
   audience?: string | null;
   rendered: string;
@@ -8706,20 +8795,6 @@ export interface KnowledgeCatalogInput {
   lint?: boolean;
   cursor?: string | null;
   include_per_item?: boolean | "own" | null;
-}
-
-export interface Cut {
-  reason: "deadline" | "cap" | "limit" | "hub" | "nodes" | "reply_budget" | "transport_ceiling";
-  dropped?: number | null;
-  clipped?: number | null;
-  remaining?: number | null;
-  next?: NextCall | null;
-  next_live?: NextCall | null;
-}
-
-export interface NextCall {
-  op: string;
-  arguments?: Record<string, unknown>;
 }
 
 export interface CatalogCard {
@@ -15319,6 +15394,7 @@ export interface LiveCallIn {
   op?: string | null;
   source?: string | null;
   sql?: string | null;
+  promql?: string | null;
   params?: Record<string, string | number | boolean | Array<string | number | boolean | null> | null>;
   fields?: string[] | null;
   estimate_only?: boolean;
@@ -15421,6 +15497,7 @@ export interface LiveCallEstimate {
   ceiling: number;
   estimable: boolean;
   counts_withheld?: boolean;
+  points?: number | null;
 }
 
 export interface LiveReceipt {
@@ -15463,6 +15540,28 @@ export interface LiveLimits {
   permission_lag_s?: number;
 }
 
+export interface PromqlOptions {
+  /** The path before /api/v1, such as /prometheus; default none. */
+  path_prefix?: string;
+  /** bearer: the credential is a token; basic: login and the credential as password; none: no credential. Default bearer. */
+  auth?: "bearer" | "basic" | "none";
+  /** A header naming the tenant every request reads, such as X-Scope-OrgID; default none. */
+  tenant_header?: string;
+  /** The tenant header's value, printable ASCII; with tenant_header. */
+  tenant_value?: string;
+  /** Label matchers added to every selector of every query; a returned series a matcher contradicts is withheld. */
+  enforced_matchers?: Matcher[];
+}
+
+export interface Matcher {
+  /** The label name; not __name__. */
+  label: string;
+  /** How the label is matched: =, !=, =~ or !~ (an RE2 regular expression matched whole); default =. */
+  op?: "=" | "!=" | "=~" | "!~";
+  /** The value or regular expression. */
+  value: string;
+}
+
 export interface LiveSourceAddInput {
   /** Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read */
   audience?: string | null;
@@ -15470,13 +15569,13 @@ export interface LiveSourceAddInput {
   namespace: string;
   /** The source's name in the namespace. */
   name: string;
-  /** The database engine; default clickhouse. */
-  engine?: "clickhouse" | "postgres";
+  /** The engine: clickhouse or postgres for a database, or promql for a Prometheus-compatible query API; default clickhouse. */
+  engine?: "clickhouse" | "postgres" | "promql";
   /** Whose credential the source reads with; default service. */
   credential_mode?: "service" | "connected" | "obo" | "none";
   /** The database's host name or IP literal. */
   host?: string | null;
-  /** The port: ClickHouse's HTTP interface, default 8443, or Postgres's, default 5432. */
+  /** The port: ClickHouse's HTTP interface, default 8443, Postgres's, default 5432, or a PromQL API's, default 443. */
   port?: number | null;
   /** Whether the connection uses TLS; default true. */
   secure?: boolean;
@@ -15498,8 +15597,10 @@ export interface LiveSourceAddInput {
   value_columns?: string[] | null;
   /** `{table: column}` every statement over the table must filter on; the table must be one of `objects`. */
   required_filters?: Record<string, string> | null;
-  /** Let readers run read-only SQL on the source; left out keeps the stored value, null turns it off. */
+  /** Let readers run read-only SQL, or PromQL on a promql source, on the source; left out keeps the stored value, null turns it off. */
   ad_hoc_sql?: boolean | null;
+  /** A promql source's options; required on its first add, kept when a re-add leaves it out. */
+  promql?: PromqlOptions | null;
   include_per_item?: boolean | "own" | null;
 }
 
@@ -15607,6 +15708,9 @@ export interface LiveSourceRow {
   attested_objects?: string[] | null;
   value_columns?: string[] | null;
   required_filters?: Record<string, string> | null;
+  hop_grant_public_key?: string | null;
+  hop_grant_issuer?: string | null;
+  promql?: PromqlOptions | null;
   ad_hoc_sql_stored?: boolean | null;
   ad_hoc_sql_off?: "deployment" | "role" | null;
   pending?: LivePendingSpec | null;
@@ -24307,6 +24411,7 @@ export interface LiveSearchHit {
   content?: string;
   live?: true;
   source_class?: "external";
+  source?: LiveSourceRef | null;
 }
 
 export interface LiveRowHit {
@@ -26439,6 +26544,7 @@ export type OpName =
   | "agents.connected"
   | "assistant.ask"
   | "audit.list"
+  | "audit.reads"
   | "blacklist.add"
   | "blacklist.list"
   | "blacklist.remove"
@@ -26611,6 +26717,7 @@ export type OpName =
   | "help.get"
   | "help.search"
   | "hypothesis.record"
+  | "identity.members_in"
   | "inbox.list"
   | "inbox.policy_list"
   | "inbox.policy_set"
@@ -27031,6 +27138,7 @@ export interface OpMap {
   "agents.connected": { input: AgentsConnectedInput; output: AgentsConnectedOutput };
   "assistant.ask": { input: AssistantAskInput; output: AssistantAskOutput };
   "audit.list": { input: AuditListInput; output: AuditListOutput };
+  "audit.reads": { input: AuditReadsInput; output: AuditReadsOutput };
   "blacklist.add": { input: BlacklistAddInput; output: BlacklistAddOutput };
   "blacklist.list": { input: BlacklistListInput; output: BlacklistListOutput };
   "blacklist.remove": { input: BlacklistRemoveInput; output: BlacklistRemoveOutput };
@@ -27203,6 +27311,7 @@ export interface OpMap {
   "help.get": { input: HelpGetInput; output: HelpGetOutput };
   "help.search": { input: HelpSearchInput; output: HelpSearchOutput };
   "hypothesis.record": { input: HypothesisRecordInput; output: HypothesisRecordOutput };
+  "identity.members_in": { input: IdentityMembersInInput; output: IdentityMembersInOutput };
   "inbox.list": { input: InboxListInput; output: InboxListOutput };
   "inbox.policy_list": { input: InboxPolicyListInput; output: InboxPolicyListOutput };
   "inbox.policy_set": { input: InboxPolicySetInput; output: InboxPolicySetOutput };
@@ -27623,6 +27732,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "agents.connected", group: "agents", method: "connected", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 120, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
   { name: "assistant.ask", group: "assistant", method: "ask", idempotent: false, role: "viewer", maturity: "experimental", budgetP99Ms: 30000, audit: false, readOnly: false, replays: false, appliedFields: {"audience": "audience"} },
   { name: "audit.list", group: "audit", method: "list", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 200, audit: false, readOnly: true, appliedFields: {"document": "", "document_day": "", "document_source": "", "reply_offset": ""} },
+  { name: "audit.reads", group: "audit", method: "reads", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 2000, audit: false, readOnly: true },
   { name: "blacklist.add", group: "blacklist", method: "add", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 50, audit: true, readOnly: false },
   { name: "blacklist.list", group: "blacklist", method: "list", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 80, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "blacklist.remove", group: "blacklist", method: "remove", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 80, audit: true, readOnly: false },
@@ -27808,6 +27918,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "help.search", group: "help", method: "search", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 50, audit: false, readOnly: true },
   { name: "hypothesis.record", group: "hypothesis", method: "record", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 3100, audit: true, readOnly: false },
   { name: "inbox.list", group: "inbox", method: "list", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 800, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
+  { name: "identity.members_in", group: "identity", method: "membersIn", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: true },
   { name: "inbox.list", group: "inbox", method: "list", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 800, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "inbox.policy_list", group: "inbox", method: "policyList", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 800, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
   { name: "inbox.policy_set", group: "inbox", method: "policySet", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false },
