@@ -61,8 +61,6 @@ from typing import Any, Final
 # Reasoning efforts from least to most; the lowest a model accepts is used
 # unless a deployment pins one.
 EFFORT_ORDER = ("none", "minimal", "low", "medium", "high", "xhigh")
-# Refusals one request of the bench agent loop may spend learning what its model takes.
-MAX_NEGOTIATION = 4
 # The refused-field name of a prompt-cache lifetime: a model that refused it is sent the
 # provider's default lifetime, which is no `ttl`.
 CACHE_TTL_FIELD: Final = "cache_control.ttl"

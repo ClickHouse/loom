@@ -71,6 +71,8 @@ PAUSED_AT_CAP = "the provider still paused the turn at the turn cap"
 REQUEST_ATTEMPTS = 6
 REQUEST_WAITS_429 = 12
 REQUEST_TIMEOUT_S = 300.0
+# Refusals one request may spend learning what its model takes, each a rebuilt send.
+MAX_NEGOTIATION = 4
 
 # Lists a JSON tool result may be trimmed in when they sit one level down.
 _NESTED_LIST_KEYS = ("results", "hits", "messages", "turns", "items")
@@ -496,9 +498,9 @@ async def _post_negotiated(
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """(the payload sent, the reply). A 400 that teaches the model's traits something (a
     field it refuses, its output limit) rebuilds the payload and sends it again, at most
-    traits.MAX_NEGOTIATION times; any other error raises."""
+    MAX_NEGOTIATION times; any other error raises."""
     payload = build()
-    for _ in range(traits.MAX_NEGOTIATION):
+    for _ in range(MAX_NEGOTIATION):
         try:
             return payload, await _post(client, payload, model_sem)
         except httpx.HTTPStatusError as e:
