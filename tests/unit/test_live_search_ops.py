@@ -6,6 +6,7 @@ the hit budget; the rows' bytes are given back when the search returns."""
 from __future__ import annotations
 
 import asyncio
+import re
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
@@ -426,7 +427,7 @@ def test_a_leg_that_did_not_search_serves_none_of_its_rows() -> None:
 # ---- the section
 
 
-def _plan(bodies: str = "excerpt") -> Any:
+def _plan(bodies: str = "excerpt", selection: Any = None) -> Any:
     return SimpleNamespace(
         namespaces=["team"],
         repo_namespace="",
@@ -434,6 +435,7 @@ def _plan(bodies: str = "excerpt") -> Any:
         query="timeout",
         top_k=5,
         live_deadline_s=1.0,
+        selection=selection,
         input=SimpleNamespace(bodies=bodies),
     )
 
@@ -509,6 +511,27 @@ async def test_the_section_lists_connected_legs_before_search_legs(
     assert result.value is not None and result.value.rows[0].content == ""
 
 
+async def test_a_source_filter_runs_no_search_operation(
+    sources: _Sources, upstream: _Upstream, caller: ScriptedReach, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Under a source filter only the selected connected sources are asked, and no live
+    source is one of them: no live source is read and no search operation runs."""
+    selections: list[Any] = []
+
+    async def search(*_a: Any, selection: Any = None, **_kw: Any) -> None:
+        selections.append(selection)
+
+    monkeypatch.setattr(live_search, "search", search)
+    sources.add("logs", _op())
+    upstream.rows = {"logs": [_row(0)]}
+    picked = SimpleNamespace(sources=(SimpleNamespace(namespace="team", name="drive"),))
+    result = await _LiveSection().run(_plan(selection=picked))
+    assert selections == [[("team", "drive")]]
+    assert sources.asked == [] and upstream.legs == []
+    assert result.value is None
+    assert (result.leg.state, result.leg.reason) == ("skipped", "not_configured")
+
+
 # ---- the wire and the MCP text
 
 
@@ -529,7 +552,12 @@ def test_a_row_hit_is_bounded_and_takes_no_other_field() -> None:
         "title": "Event 0",
         "url": "https://events.example.com/0",
     }
-    assert LiveRowHit.model_validate(hit).model_dump() == {**hit, "content": "", "live": True}
+    assert LiveRowHit.model_validate(hit).model_dump() == {
+        **hit,
+        "content": "",
+        "live": True,
+        "source_class": "external",
+    }
     for field, limit in (("id", 1024), ("title", 1024), ("url", 4096), ("content", 200)):
         LiveRowHit.model_validate({**hit, field: "x" * limit})
         with pytest.raises(ValidationError):
@@ -539,7 +567,12 @@ def test_a_row_hit_is_bounded_and_takes_no_other_field() -> None:
             LiveRowHit.model_validate(invalid)
 
 
-def test_mcp_renders_rows_under_the_live_hits() -> None:
+def test_mcp_renders_rows_under_the_live_hits_fenced() -> None:
+    """A row's line names its operation, then holds its title, link and excerpt in one
+    fence under the note; a client whose model reads `structuredContent` gets the row's
+    title and excerpt fenced there."""
+    from server.memory.domain.prompt_fence import UNTRUSTED_NOTE
+    from server.transport import lean_results
     from server.transport.mcp_tools import search_answer
 
     row = {
@@ -552,12 +585,20 @@ def test_mcp_renders_rows_under_the_live_hits() -> None:
         "content": "upstream  timed out",
     }
     payload = _payload([row])
-    text = search_answer(payload, {"query": "timeout"}, "team")["content"][0]["text"]
-    assert (
-        "Live source hits:\n  - Gateway timeout (team/logs/find) "
-        "https://events.example.com/0 upstream timed out"
-    ) in text
+    answer = search_answer(payload, {"query": "timeout"}, "team")
+    text = answer["content"][0]["text"]
+    assert text.startswith(UNTRUSTED_NOTE)
+    line = text.split("Live source hits:\n", 1)[1].splitlines()[0]
+    fenced = re.fullmatch(
+        r"  - \[team/logs/find\] <<data content ([0-9a-f]{8})>> (.*) <</data \1>>", line
+    )
+    assert fenced is not None, line
+    assert fenced[2] == "Gateway timeout https://events.example.com/0 upstream timed out"
+    resp = lean_results.fence_structured({"jsonrpc": "2.0", "id": 1, "result": answer}, "codex")
+    (hit,) = resp["result"]["structuredContent"]["live"]["rows"]
+    assert hit["source_class"] == "external" and hit["url"] == row["url"]
+    assert hit["title"].startswith("<<data title ") and hit["content"].startswith("<<data content ")
     lean = search_answer(payload, {"query": "timeout", "bodies": "none"}, "team")
-    assert "upstream" not in lean["content"][0]["text"]
+    assert "timed out" not in lean["content"][0]["text"]
     assert "content" not in lean["structuredContent"]["live"]["rows"][0]
     assert payload["live"]["rows"][0]["content"] == "upstream  timed out"

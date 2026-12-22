@@ -13885,14 +13885,15 @@ type LiveReceipt struct {
 
 // LiveRowHit is a model used by Loom operations.
 type LiveRowHit struct {
-	Op        string  `json:"op"`
-	Namespace string  `json:"namespace"`
-	Source    string  `json:"source"`
-	ID        string  `json:"id"`
-	Title     string  `json:"title"`
-	URL       string  `json:"url"`
-	Content   *string `json:"content,omitempty"`
-	Live      *bool   `json:"live,omitempty"`
+	Op          string  `json:"op"`
+	Namespace   string  `json:"namespace"`
+	Source      string  `json:"source"`
+	ID          string  `json:"id"`
+	Title       string  `json:"title"`
+	URL         string  `json:"url"`
+	Content     *string `json:"content,omitempty"`
+	Live        *bool   `json:"live,omitempty"`
+	SourceClass *string `json:"source_class,omitempty"`
 }
 
 // LiveSearchHit is a model used by Loom operations.

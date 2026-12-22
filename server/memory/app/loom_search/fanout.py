@@ -970,9 +970,9 @@ class _LiveSection:
         await gather_or_cancel(connected, operations)
         hits, connected_legs, skipped = connected.result()
         rows, row_legs = operations.result()
-        legs = (*connected_legs, *row_legs)
-        if not legs:
+        if skipped and not row_legs:
             return SectionResult(self.name, None, _skipped(self.name, skipped))
+        legs = (*connected_legs, *row_legs)
         state, reason = _live_state(legs)
         value = LiveSearchResults(results=hits, rows=rows) if hits or rows else None
         waits = [r.retry_after_s for r in legs if r.retry_after_s is not None]
@@ -999,10 +999,11 @@ class _LiveSection:
 
     async def _connected(
         self, plan: SearchPlan, namespaces: Sequence[str], bodies: bool
-    ) -> tuple[list[LiveSearchHit], tuple[LegResult, ...], str]:
+    ) -> tuple[list[LiveSearchHit], tuple[LegResult, ...], str | None]:
         """The hits and legs of the asker's connected sources, and the reason the section
-        is skipped for when no source has a leg: `not_permitted` when the request cannot
-        carry the search, else `not_configured`."""
+        is skipped for when it searched none and no search operation has a leg:
+        `not_permitted` when the request cannot carry the search, `not_configured` when the
+        caller has no connected source there; None when they were searched."""
         # Under a source filter only the selected sources are asked.
         found = await live_search.search(
             plan.org,
@@ -1032,7 +1033,7 @@ class _LiveSection:
                 )
                 for hit in found.hits
             ]
-        return hits, found.legs, "not_configured"
+        return hits, found.legs, None
 
     async def _operations(
         self, plan: SearchPlan, namespaces: Sequence[str], bodies: bool

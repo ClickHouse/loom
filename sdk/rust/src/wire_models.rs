@@ -119513,6 +119513,13 @@ impl<'de> Deserialize<'de> for LiveRowHitLive {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum LiveRowHitSourceClass {
+    #[serde(rename = "external")]
+    External,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct LiveRowHit {
@@ -119526,6 +119533,8 @@ pub struct LiveRowHit {
     pub content: String,
     #[serde(default = "default_live_row_hit_live")]
     pub live: LiveRowHitLive,
+    #[serde(default = "default_live_row_hit_source_class")]
+    pub source_class: LiveRowHitSourceClass,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -149768,6 +149777,9 @@ fn default_live_row_hit_content() -> String {
 }
 fn default_live_row_hit_live() -> LiveRowHitLive {
     serde_json::from_str("true").expect("schema default")
+}
+fn default_live_row_hit_source_class() -> LiveRowHitSourceClass {
+    serde_json::from_str("\"external\"").expect("schema default")
 }
 fn default_live_search_results_rows() -> Vec<LiveRowHit> {
     serde_json::from_str("[]").expect("schema default")

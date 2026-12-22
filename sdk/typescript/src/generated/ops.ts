@@ -22682,6 +22682,7 @@ export interface LiveRowHit {
   url: string;
   content?: string;
   live?: true;
+  source_class?: "external";
 }
 
 export interface SearchSection {

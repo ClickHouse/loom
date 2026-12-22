@@ -39716,6 +39716,7 @@ class LiveRowHit(TypedDict, total=False):
     url: Required[str]
     content: NotRequired[str]
     live: NotRequired[Literal[True]]
+    source_class: NotRequired[Literal["external"]]
 
 
 SearchSection = dict[str, Any]
