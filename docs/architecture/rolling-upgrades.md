@@ -14112,6 +14112,44 @@ in ClickHouse as before.
      `tests/unit/test_catalog_probe.py` check N's side; the mixed-version gate does not
      check this rule.
 
+631. **A bot's own quota and a rate limiter that fails** (`338_agent_spend_by_bot.sql`;
+     the runtime override kind `ratelimit.subject`; the setting `ratelimit_on_error`; the
+     `ops.incidents` kind `admission`):
+     - The migration changes only the query of `loom.agent_spend_hourly_refresh`, adding a
+       grouping set that writes a bot's hourly spend as scope `b` rows. The output columns
+       do not change, so it is a plain `MODIFY QUERY` with no view cutover and no pause. A
+       refresh running across the change folds with the old query and writes its mark,
+       and the next folds after that mark with the new one, so no row is counted twice.
+       N-1's budget readers select scopes `n` and `u`, so their figures do not change. The
+       `b` rows start at the migration, so a bot's daily cost reads low for its first day.
+     - N stores a bot's quota as a `ratelimit.subject` override. N-1's `adopt` reads only
+       the namespace and org kinds and ignores the row, so a call served by an N-1
+       replica draws only the org and subject tiers and no daily cost is checked. The
+       quota binds on every call once every replica runs N.
+     - N's `ratelimit.set` takes `{org, subject, …}` without `op_class`. N-1 requires
+       `op_class`, so such a body that reaches an N-1 replica answers 422
+       `VALIDATION_FAILED` and stores nothing; set quotas once the rollout ends, or retry
+       until an N replica answers. N-1's `bots.list` carries no `quota`, and the
+       dashboard hides the Quota column for that answer.
+     - A limiter that raises refuses the call with 503 on N under the default
+       `ratelimit_on_error: refuse`, and is admitted on N-1, so during the roll the same
+       failure is refused or admitted by the build of the replica that answers. N-1 does
+       not know the setting: it ignores an override of it and refuses a change of it, so
+       the setting is set through an N replica. To keep N-1's behaviour across the roll,
+       set it to `admit` as the first N replica serves and back once the rollout ends.
+     - N lists an `admission` entry in `ops.incidents` for its own process's limiter
+       errors; N-1 lists none, so the entry comes and goes as polls reach either build.
+       The Python, TypeScript, Go and Ruby clients read the kind as a plain value, and the
+       Rust crate reads a kind it does not know as `Unknown`.
+     - A rollback leaves the view writing scope `b` rows, which no older build reads and
+       the table's 2-day TTL removes, and leaves the `ratelimit.subject` rows and any
+       `ratelimit_on_error` override, which an older build ignores and N adopts again.
+
+     `tests/unit/test_spend_rollup_bot_scope.py` checks that the migration changes only
+     the query and that the existing readers name their scopes; the mixed-version gate
+     checks that a quota N stores refuses the bot's call on N and that N-1 serves the same
+     bot's calls.
+
 631. **The route format and failure class of an ingest job**
      (`338_ingestion_failure_class_route_format.sql`; additive columns). N queues each
      ingest job with `route_format`, the format its run routes it by
@@ -14252,6 +14290,10 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   base build stops, this build stores its writer's kind and the class, and the base
   build, started again, reads that text (`provenance_waits_for_the_fleet`, rule 613;
   skipped where the base build has the migration);
+- a bot quota this build stores (`daily_requests: 1`) refuses the bot's second call on
+  this build with a 429 `bot_daily_requests`, and a base build that does not read the
+  override kind serves every call of the bot (`bot_quota_across`, rule 631; skipped where
+  the base build carries the bot quota);
 - while a base build without the delegation gate serves, this build answers a bot's
   delegation code redemption and token exchange with a 503 `temporarily_unavailable` and
   a 30-second retry, and once the base build stops answers both `unauthorized_client`, as

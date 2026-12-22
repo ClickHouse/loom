@@ -32,6 +32,8 @@ TABLE = "loom.runtime_overrides"
 # key (namespace, op_class) / (org, op_class) → {"capacity": float, "rate": float}
 RATELIMIT_NAMESPACE = "ratelimit.namespace"
 RATELIMIT_ORG = "ratelimit.org"
+# key (org, bot) → a bot's own quota, the `server.core.bot_quota.BotQuota` fields it sets
+RATELIMIT_SUBJECT = "ratelimit.subject"
 # key (op,) / (consumer, op) → milliseconds, or "<n>x"
 BUDGET_OP = "budget.op"
 BUDGET_CONSUMER = "budget.consumer"

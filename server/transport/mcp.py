@@ -46,7 +46,12 @@ from server.auth import bot_flags
 from server.auth.context import caller_org
 from server.core import admission, per_item_scope, ratelimit, request_tail, request_work
 from server.core.admission import ServerBusyError
-from server.core.errors import LoomServerError, RateLimitedError, classified
+from server.core.errors import (
+    BackendUnavailableError,
+    LoomServerError,
+    RateLimitedError,
+    classified,
+)
 from server.core.listed_names import quoted_name, shown_name
 from server.core.ttl_cache import TtlCache
 from server.observability import invocation, otel
@@ -73,7 +78,7 @@ from server.transport.mcp_auth import (
     _token_refused,
     _verify_bearer,
 )
-from server.transport.mcp_call import _call_tool
+from server.transport.mcp_call import _call_tool, gate_unavailable
 from server.transport.mcp_config import (
     _LOOM_ACTIVATE_TOOL_NAME,
     _TRANSPORT_ERROR_ID,
@@ -616,8 +621,12 @@ def _busy_answer(req: Any, e: LoomServerError) -> dict[str, Any] | None:
 def _initialize_refusal(req: dict[str, Any], auth: Any) -> dict[str, Any] | None:
     """The answer to an `initialize` entry past its caller's rate limit
     (`gates.initialize_rate_limit`), None for one that is admitted. The refusal is sent
-    at once, with no server-side wait: MCP hosts do not retry a handshake."""
-    limited = gates.initialize_rate_limit(auth, caller_org(auth) or "")
+    at once, with no server-side wait: MCP hosts do not retry a handshake. A limiter that
+    fails and that `ratelimit_on_error` refuses answers its 503 the same way."""
+    try:
+        limited = gates.initialize_rate_limit(auth, caller_org(auth) or "")
+    except BackendUnavailableError as e:
+        return _busy_answer(req, e)
     if limited is None or limited.allowed:
         return None
     wait = gates.retry_after_s(limited)
@@ -691,13 +700,15 @@ async def _charged_call(
     org or namespace name is past its bound (`unservable_name`), is refused before either
     reads the field, in the op's arguments and in the keys of a `loom_op` call itself."""
     op, args = op_of(req)
-    charge = gates.charge_call(op.name if op is not None else "", auth, args)
+    try:
+        charge = gates.charge_call(op.name if op is not None else "", auth, args)
+    except BackendUnavailableError as e:  # the limiter failed and its setting refuses
+        name = _tool_name(req, op)
+        emit_token_refusal(name, auth, error_code=e.code)
+        return classify_tool_errors(_with_op_detail(gate_unavailable(req["id"], name, e), op))
     if charge.refused:
         name = _tool_name(req, op)
-        error = RateLimitedError(
-            f"{name} rate limit exceeded", retry_after_s=charge.retry_after_s, tier=charge.tier
-        )
-        return _early_refused(req, op, auth, error)
+        return _early_refused(req, op, auth, charge.refusal(f"{name} rate limit exceeded"))
     with ExitStack() as slots:
         slots.enter_context(ratelimit.charged(charge))
         if ratelimit.caller_org(auth):
@@ -1015,7 +1026,13 @@ def attach(app: FastAPI) -> None:
 
         set_current_auth(auth)  # the run's close counts against the caller's quota
         org = caller_org(auth) or ""
-        rl = gates.session_end_rate_limit(auth, org)
+        try:
+            rl = gates.session_end_rate_limit(auth, org)
+        except BackendUnavailableError as e:  # the limiter failed and its setting refuses
+            response.status_code = e.status_code
+            response.headers.update(e.headers() or {})
+            # The 429's shape below: the text under `error`.
+            return classified({"error": e.message, "code": e.code, **e.extra}, e.status_code)
         if rl is not None and not rl.allowed:
             wait = gates.retry_after_s(rl)
             response.status_code = 429

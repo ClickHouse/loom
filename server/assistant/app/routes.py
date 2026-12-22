@@ -26,6 +26,7 @@ from starlette.requests import ClientDisconnect
 
 from server.assistant.api.models import AskOptions
 from server.assistant.app import outcomes, runtime
+from server.auth import agents
 from server.auth.authz import ActedForRefused, check_acted_for
 from server.auth.bearer import missing_bearer, verify_bearer_header
 from server.auth.context import set_current_auth
@@ -52,7 +53,7 @@ from server.core.request_ids import bind_request, request_id_from
 from server.identity.app.caller_home import default_namespace
 from server.identity.app.restricted_access import note_restricted_access
 from server.identity.app.traffic_class_registry import classify, classify_cached
-from server.observability import cost_accumulator, genai, sli
+from server.observability import budget, cost_accumulator, genai, sli
 from server.observability.budgets import ledger_budget_ms
 from server.observability.ledger import acting_party, emit_agent_event
 from server.observability.run_context import set_ledger_run
@@ -387,7 +388,9 @@ def _charge(
     context than this one, and the answer's tool calls must not read this charge as
     theirs (`ratelimit.org_charged`)."""
     early_class, _source = classify_cached(_classed(auth), auth.org, namespace or None, payload)
-    charge = ratelimit.charge_route(runtime.ASSISTANT_OP, auth, traffic_class=early_class)
+    charge = ratelimit.charge_route(
+        runtime.ASSISTANT_OP, auth, traffic_class=early_class, bot=agents.bot_of(auth)
+    )
     slots.callback(charge.settle)
     return charge
 
@@ -447,6 +450,7 @@ async def chat_completions(request: Request) -> Any:
             traffic_class=current_traffic_class(),
             org_tier=not charge.drew_org,
         )
+        await budget.admit_bot_of(auth, org)  # the daily cost of a bot behind the call
         slots.enter_context(tenant_slots.hold(org))
         ticket = await runtime.open_answer(auth, org, namespace, turn_key=options.turn_key)
         charge.kept = True  # the answer opened: the early charge is spent

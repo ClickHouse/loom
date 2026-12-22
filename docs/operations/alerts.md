@@ -105,6 +105,24 @@ First step: the server log's `read_receipts` lines (`rows dropped past the queue
 column a migration has not added, a full disk); a slow one points at the ClickHouse server
 that ran it. Rows already lost do not come back.
 
+## LoomRateLimiterAdmittedOnError
+
+Calls were admitted in the last 15 minutes while the rate limiter raised
+(`loom.ratelimit.admitted_on_error` rose). `ratelimit_on_error` is `admit`, or
+`admit_interactive` and a person's own interactive read met the error, so those calls ran
+with no bucket drawn: no namespace, org, caller or bot limit held them. Under the default,
+`refuse`, a limiter error answers 503 `BACKEND_UNAVAILABLE` with reason
+`rate_limiter_unavailable` instead, which `loom.ratelimit.refused_on_error` counts and the
+server-fault rules read
+([rate limits](../architecture/failure-and-recovery.md#rate-limits)).
+
+First step: `ops.incidents` lists an `admission` entry per limiter gate with the error's
+kind, and the server log holds one `rate limiter failed at the <gate> gate` line per gate
+every 15 minutes with the counts. A shared bucket table that cannot be opened or written
+(the host's `ratelimit_shared_path`, its disk) is the usual cause; fix it, or set
+`ratelimit_on_error` back to `refuse` (`/v1/admin/settings.set`, applied on the next error)
+to stop admitting unmetered calls while it is fixed.
+
 ## LoomLatencyBudgetFastBurn
 
 Over the last hour and the last 5 minutes, more than 14.4% of one SLO class's `ok` requests
