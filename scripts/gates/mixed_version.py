@@ -137,6 +137,8 @@ Then it writes from each build and reads from the other, and checks:
 - a `knowledge.search` with `glossary` is answered with a `glossary` block by a
   build that knows the field and named in `ignored_args` by one that does not, and
   neither refuses the request;
+- a `search.query` with `rerank` is served by every build: N takes the field, and a
+  base build that does not know it names it in `ignored_args`;
 - a lexical `knowledge.search` with `order: "recent"` over one document is
   answered with that document as one unscored hit by a build that knows the
   field and named in `ignored_args` by one that does not, and neither refuses
@@ -802,6 +804,7 @@ class Scenario:
         self.unknown_column_survives(ids)
         self.live_selection_across()
         self.glossary_across()
+        self.search_rerank_across()
         self.search_by_date_across()
         self.search_cursor_across()
         self.parked_pages_across()
@@ -2775,6 +2778,31 @@ class Scenario:
                 answered or ignored,
                 f"{label} answers a glossary block or names both glossary fields in ignored_args",
             )
+
+    def search_rerank_across(self) -> None:
+        """A `search.query` with `rerank`: every build serves it, N names it in no
+        `ignored_args`, and a base build that does not know it names it there. A base
+        build that knows it answers as N does."""
+        models = self.builds["N-1"].tree / "server" / "memory" / "api" / "models_loom_search.py"
+        base_knows = "    rerank:" in models.read_text()
+        body = {
+            "org": self.org,
+            "namespace": self.ident["namespace"],
+            "query": "mixed-version rerank",
+            "rerank": "none",
+        }
+        for label in self.builds:
+            try:
+                out: dict[str, Any] | None = self.call(label, "search.query", body)
+            except AssertionError as e:
+                print(f"  {e}")
+                out = None
+            self.check(out is not None, f"{label} serves a search.query that names rerank")
+            ignored = "rerank" in ((out or {}).get("ignored_args") or [])
+            if label == "N" or base_knows:
+                self.check(not ignored, f"{label} takes search.query's rerank")
+            else:
+                self.check(ignored, "N-1 names search.query's rerank in ignored_args")
 
     def search_by_date_across(self) -> None:
         """A lexical `knowledge.search` with `order: "recent"` over one document N wrote:

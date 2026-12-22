@@ -71,8 +71,6 @@ SEARCH_RESERVE_S = 0.3
 # spent the budget still serves the sections that answer at once.
 # not a setting: the op's latency budget is the knob; this only keeps the sections a window
 SECTION_MIN_WINDOW_S = 0.5
-# not a setting: how often the wait reads the deadline again, which provider waits extend
-_RECHECK_S = 0.25
 # not a setting: how long a cancelled section gets to unwind before the answer leaves
 _CANCEL_WAIT_S = 0.1
 
@@ -422,14 +420,15 @@ async def finish_section(
 async def _wait_until(
     tasks: Collection[asyncio.Task[SectionResult]], deadline: Deadline
 ) -> set[asyncio.Task[SectionResult]]:
-    """Wait for `tasks` until `deadline`, read again every `_RECHECK_S`, then stop the
-    ones still running and return them. A caller's cancellation stops every task and is
-    raised: `wait` leaves its tasks running."""
+    """Wait for `tasks` until `deadline`, read again every `cut_deadline.RECHECK_S` since
+    provider waits extend it, then stop the ones still running and return them. A
+    caller's cancellation stops every task and is raised: `wait` leaves its tasks
+    running."""
     # A step started eagerly may be done already, deadline or not.
     pending = {task for task in tasks if not task.done()}
     try:
         while pending and (left := deadline.left()) > 0:
-            _, pending = await asyncio.wait(pending, timeout=min(left, _RECHECK_S))
+            _, pending = await asyncio.wait(pending, timeout=min(left, cut_deadline.RECHECK_S))
     except BaseException:
         await _stop(tasks)
         raise

@@ -5130,13 +5130,52 @@ sections collapse and the page is cut. `builtin:local` orders at most the first 
 scores fewer when the time left is short, which it names
 `rerank:local: partly_reranked (first K of N scored)` in `degraded`
 ([a short head](../operations/deployment.md#providers)). The rest follow in fused order.
-`reranked_by` on the response names the reranker that produced the order; it is empty
-when no reranker ran, it failed (fail-open), it took longer than
-`LOOM_KNOWLEDGE_SEARCH_RERANK_TIMEOUT_S` (8 s), as a `builtin:local` batch slower than
-expected can, or it kept the fused order. A model call the gateway holds or refuses
-fails the search instead. An LLM-free read (`LOOM_READS_LLM_FREE`) reranks only as its
-request names, never with `builtin:openai`. A rerank is one more model call per search:
-`builtin:openai` adds about two seconds, so it is off unless asked for.
+A hit the request's literal matched
+([identifiers in the query](#identifiers-in-the-query)) leads the page and is not sent;
+the head is the next hits, or the first hits when every hit is one (a `contains`
+search). `reranked_by` on the response names the reranker that produced the order, an
+order that agrees with the fused one included, and each hit it ordered carries
+`ranked_by: "rerank:<name>"` and its `rerank_score`. A rerank that does not run keeps the
+fused order, `reranked_by` is empty, and the coverage's `knowledge` leg names it in
+`rerank` (`endpoint`, `state: "skipped"`, `reason`, `words`):
+
+| `reason`         | When                                                                                                                                                                                                                                          |
+| ---------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `timeout`        | The call outlasted the endpoint's `timeout_s`, else `LOOM_KNOWLEDGE_SEARCH_RERANK_TIMEOUT_S` (8 s), as a `builtin:local` batch slower than expected can, or a `search.query` section had 50 ms or less left, before the call or while it ran. |
+| `error`          | The reranker failed, or answered no order it could read.                                                                                                                                                                                      |
+| `unavailable`    | The reranker took no call: a `builtin:local` model still loading, failed to load, busy or left too little time to start, or a call refused before it was sent (its endpoint's posture, the outbound hosts or the gateway).                    |
+| `too_few`        | Fewer than two hits to order.                                                                                                                                                                                                                 |
+| `not_configured` | No such reranker runs here: Cohere without its key, a `builtin:local` alias this server does not serve, or an endpoint removed from the URL map after the request was checked.                                                                |
+| `order_recent`   | The search is [ordered by date](#ordering-by-date).                                                                                                                                                                                           |
+
+`words` is the one sentence a client prints for the skip, as sent ("Rerank skipped:
+timed out."). A model call the gateway holds or refuses fails the search instead. An
+LLM-free read (`LOOM_READS_LLM_FREE`) reranks only as its request names, never with
+`builtin:openai`. A rerank is one more model call per search: `builtin:openai` adds
+about two seconds, so it is off unless asked for.
+
+**Rerank endpoints.** `LOOM_RERANK_ENDPOINTS_JSON` maps a name to an endpoint's URL
+(http or https, with no credential, query string or fragment). An admin also adds or
+changes it with `loom settings set rerank_endpoints_json`, which the next request
+reads, as each search does `LOOM_RERANK_ENDPOINT_OPTIONS_JSON`: per name, `shape` and
+`timeout_s` (0.05 to 60 seconds). Shape `loom`, the default, posts Loom's own request
+and reads a `ranked` list of keys; shape `common` posts `{"query", "documents",
+"top_n"}` and reads `{"results": [{"index", "relevance_score"}]}`, each index a place in
+the documents sent. The documents go out shortest first, so a model server pads each
+batch less. An endpoint with no `timeout_s` waits the calling op's rerank timeout.
+`LOOM_RERANK_ENDPOINT_TOKENS_JSON` maps an endpoint's URL to its bearer token, sent as
+`Authorization: Bearer <token>`; it is a secret, read at startup, and keyed by URL, a
+trailing `/` aside, so that a live change of the URL map sends no token to another host.
+A live write is refused when it would leave a token's URL, an options name or a
+default's endpoint name (`LOOM_CODE_SEARCH_RERANK_DEFAULT`,
+`LOOM_KNOWLEDGE_SEARCH_RERANK_DEFAULT`) naming no endpoint, so the map keeps the endpoint
+a default names. An entry or a default the environment sets with no matching endpoint is
+not used and is reported as the health finding `rerank_endpoint_unmatched`.
+`loom.rerank.calls`, `loom.rerank.skips` and `loom.rerank.duration` count each endpoint's
+calls, skips by reason and call time ([monitoring](../operations/monitoring.md)). A call
+that a `search.query` section's cut stopped, or that its section had no time left to
+make, counts neither a call nor a skip, and `degraded` names it:
+`rerank: input_order_kept (section cut)`.
 
 **Fan-out and private-first.** Under `all_mine` the namespaces are the caller's
 namespaces of the kinds in `LOOM_KNOWLEDGE_SEARCH_FANOUT_KINDS` (default

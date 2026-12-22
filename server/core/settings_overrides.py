@@ -36,9 +36,9 @@ from server.core import runtime_overrides as ro
 from server.core.errors import LoomServerError, ValidationError
 from server.core.governance_fields import UNREAD
 from server.core.repo_base import _CHClient
-from server.settings import Settings, settings
+from server.settings import RERANK_JOINED_LIVE, Settings, rerank_unmatched, settings
 from server.settings._env import is_secret_field
-from server.settings._live import coerce, is_live, to_json
+from server.settings._live import coerce, is_live, is_unechoed, to_json
 
 log = logging.getLogger(__name__)
 
@@ -60,6 +60,8 @@ _left_out: dict[str, str] = {}
 _adopted = False
 # source -> the fields code outside this module set on `settings` (`register_source`).
 _assigned: dict[str, Callable[[], Iterable[str]]] = {}
+# Called after each adopt, the overrides in force (`on_adopt`).
+_adopt_hooks: list[Callable[[], None]] = []
 # A URL's userinfo may end at any `@` after its `//`: one span runs to the next whitespace (a
 # password may hold an unencoded `/`), the other to the next `/` (it may hold whitespace).
 # Each is masked up to its last `@` and a refusal counts an `@` in either, so a display hides
@@ -83,6 +85,9 @@ def _has_url_at(value: Any) -> bool:
 
 
 _LIVE = frozenset(n for n, f in Settings.model_fields.items() if is_live(f))
+# The LIVE fields whose rules name the faulty entry and never its value: a refused value
+# may carry a credential `_redacted` does not mask (a URL's query string or fragment).
+_VALUE_UNSHOWN = frozenset(n for n, f in Settings.model_fields.items() if is_unechoed(f))
 
 
 class SettingMovedError(LoomServerError):
@@ -123,7 +128,7 @@ def check_field(name: str, value: Any) -> Any:
     try:
         return coerce(Settings, name, value)
     except PydanticValidationError as e:
-        raise ValidationError(_redacted(f"{name}: {_rule(e)}, not {value!r}")) from e
+        raise _refused(name, value, e) from e
 
 
 def _redacted(value: Any) -> Any:
@@ -177,7 +182,14 @@ def _refusal(
         _whole(base)
     except PydanticValidationError as broken:
         return ValidationError(_redacted(f"{name}: not judged, {_unheld(broken)}"))
-    return ValidationError(_redacted(f"{name}: {_rule(e)}, not {value!r}"))
+    return _refused(name, value, e)
+
+
+def _refused(name: str, value: Any, e: PydanticValidationError) -> ValidationError:
+    """`value` of `name` refused for the rule it breaks, shown unless `name` is one of
+    `_VALUE_UNSHOWN`."""
+    shown = "" if name in _VALUE_UNSHOWN else f", not {value!r}"
+    return ValidationError(_redacted(f"{name}: {_rule(e)}{shown}"))
 
 
 def _unheld(e: PydanticValidationError) -> str:
@@ -267,7 +279,9 @@ async def check_change(
 
 def _judged(name: str, value: Any, clear: bool, snapshot: ro.Snapshot) -> Any:
     if not clear:
-        return check(name, value)
+        checked = check(name, value)
+        _rerank_names_kept(name, checked)
+        return checked
     if (name,) not in snapshot.get(KIND, {}):
         raise ValidationError(f"{name} has no override to reset")
     if name in _applied:
@@ -276,7 +290,24 @@ def _judged(name: str, value: Any, clear: bool, snapshot: ro.Snapshot) -> Any:
             _whole({name: _started_with[name]})
         except PydanticValidationError as e:
             raise _refusal(name, _started_with[name], e, {}) from e
+        _rerank_names_kept(name, _started_with[name])
     return None
+
+
+def _rerank_names_kept(name: str, value: Any) -> None:
+    """Refuse a live write of the rerank URL map, its options or the knowledge search's
+    default reranker that leaves a token or options entry, or a default, naming no
+    endpoint (`rerank_unmatched`): a default with none would rerank nothing and name no
+    skip. A write of any other setting passes. Not a model validator: the token map is
+    read at startup only, before the stored URL map is laid over the environment. An entry
+    already unmatched is not this write's: the health finding reports it."""
+    if name not in RERANK_JOINED_LIVE:
+        return
+    before = set(rerank_unmatched(settings))
+    # The settings in force with this write: a copy, validated field by field already.
+    after = rerank_unmatched(settings.model_copy(update={name: value}))
+    if added := [s for s in after if s not in before]:
+        raise ValidationError(f"{name}: {added[0]}; add the endpoint first, or clear the entry")
 
 
 def adopted() -> bool:
@@ -310,6 +341,17 @@ def adopt(snapshot: ro.Snapshot) -> None:
         _restore(name)
     _derived = set(wanted.keys() - fields.keys())
     _adopted = True
+    for hook in _adopt_hooks:
+        hook()
+
+
+def on_adopt(hook: Callable[[], None]) -> None:
+    """Call `hook` after each adopt, the overrides in force: state outside the settings
+    that follows a LIVE setting (a metric series per rerank endpoint) follows it at once,
+    before a request reads the value. A hook does not raise; one registered again is
+    called once."""
+    if hook not in _adopt_hooks:
+        _adopt_hooks.append(hook)
 
 
 def reset() -> None:

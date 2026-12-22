@@ -40,8 +40,9 @@ from itertools import product
 from typing import Any, get_args
 
 from server.core.diagnostics import public_only
-from server.core.read_envelope import Coverage, NoteReason, selected_legs
+from server.core.read_envelope import RERANK_CALL_SKIPS, Coverage, NoteReason, selected_legs
 from server.observability.token_estimate import estimate_value
+from server.settings import rerank_endpoint_map
 from server.settings import settings as _settings
 
 log = logging.getLogger(__name__)
@@ -264,6 +265,7 @@ def init_domain_metrics(meter: Any) -> None:
         _init_org_identity_instruments(meter)
         _init_task_instruments(meter)
         _init_read_batch_instruments(meter)
+        _init_rerank_instruments(meter)
         _init_live_instruments(meter)
         _init_upstream_budget_instruments(meter)
         from server.observability import pg_pipeline
@@ -2914,6 +2916,83 @@ def record_read_batch_drop(table: str, rows: int) -> None:
         return
     try:
         _read_batch_dropped.add(rows, attributes={"table": table})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+_rerank_calls: Any = None
+_rerank_skips: Any = None
+_rerank_duration: Any = None
+# The endpoints whose call and skip series started at zero in this process.
+_rerank_started: set[str] = set()
+
+
+def _init_rerank_instruments(meter: Any) -> None:
+    """Calls to each reranker, its skips by reason and its calls' time. `endpoint` is a
+    configured name or a builtin's kind, never a URL (`rerank.metric_endpoint`)."""
+    global _rerank_calls, _rerank_skips, _rerank_duration
+    _rerank_calls = meter.create_counter(
+        name="loom.rerank.calls",
+        description="Calls a search made to a reranker, by endpoint",
+        unit="1",
+    )
+    _rerank_skips = meter.create_counter(
+        name="loom.rerank.skips",
+        description="Reranks that kept the fused order, by endpoint and reason: timeout, "
+        "error, unavailable, not_configured or too_few",
+        unit="1",
+    )
+    _rerank_duration = meter.create_histogram(
+        name="loom.rerank.duration",
+        description="Time of a call to a reranker, by endpoint",
+        unit="ms",
+    )
+    _rerank_started.clear()
+    _start_configured_rerank_series()
+    from server.core import settings_overrides
+
+    settings_overrides.on_adopt(_start_configured_rerank_series)
+
+
+def _start_configured_rerank_series() -> None:
+    """A zero per endpoint of the URL map in force, at startup and after each adopt of the
+    setting overrides, so the first window after a start, or after an endpoint is added
+    live, divides by a series that exists, and an export before the endpoint's first call
+    holds the zero its first count is measured from. Never raises."""
+    if _rerank_calls is None:
+        return
+    try:
+        for name in rerank_endpoint_map(_settings.rerank_endpoints_json):
+            _start_rerank_series(name)
+    except Exception:  # noqa: BLE001 — telemetry must never fail an adopt
+        pass
+
+
+def _start_rerank_series(endpoint: str) -> None:
+    """Start `endpoint`'s call series and the skip series the alert reads (a call's skips,
+    `RERANK_CALL_SKIPS`) at zero, once; a builtin, which the URL map does not name, starts
+    at its first call."""
+    if endpoint in _rerank_started:
+        return
+    _rerank_started.add(endpoint)
+    _rerank_calls.add(0, attributes={"endpoint": endpoint})
+    for reason in sorted(RERANK_CALL_SKIPS):
+        _rerank_skips.add(0, attributes={"endpoint": endpoint, "reason": reason})
+
+
+@public_only
+def record_rerank(endpoint: str, *, called: bool, skipped: str | None, ms: int) -> None:
+    """Count one rerank of `endpoint`: a call and its time when one was made, and a skip
+    with its reason when the fused order was kept. Never raises."""
+    if _rerank_calls is None:
+        return
+    try:
+        _start_rerank_series(endpoint)
+        if called:
+            _rerank_calls.add(1, attributes={"endpoint": endpoint})
+            _rerank_duration.record(ms, attributes={"endpoint": endpoint})
+        if skipped is not None:
+            _rerank_skips.add(1, attributes={"endpoint": endpoint, "reason": skipped})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 

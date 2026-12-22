@@ -244,6 +244,7 @@ export interface RerankLeg {
   endpoint: string;
   state: "applied" | "skipped";
   reason?: string | null;
+  words?: string | null;
 }
 
 export interface SourceCoverage {
@@ -21917,6 +21918,7 @@ export interface SearchQueryInput {
   formats?: string[];
   block_types?: string[];
   brute_force?: boolean;
+  rerank?: string;
   include_per_item?: boolean | "own" | null;
 }
 

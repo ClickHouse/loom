@@ -833,7 +833,6 @@ class KnowledgeSearchInput(ReplyChars, PerItemInput):
         "glossary": "A block of definitions after the hits, which a fused answer has no place for.",
         "glossary_namespaces": "The namespaces the glossary compares.",
         "include_hidden": "A person's HTTP-only option, refused to agents and over MCP.",
-        "rerank": "search.query reranks its documents by the deployment's default.",
         "machine_authored": "search.query ranks passages bots or agents wrote after the rest.",
     }
 

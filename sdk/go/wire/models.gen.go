@@ -21421,6 +21421,7 @@ type RerankLeg struct {
 	Endpoint string           `json:"endpoint"`
 	State    string           `json:"state"`
 	Reason   Optional[string] `json:"reason,omitempty"`
+	Words    Optional[string] `json:"words,omitempty"`
 }
 
 // ResolutionActionWire is a model used by Loom operations.
@@ -22641,6 +22642,7 @@ type SearchInput struct {
 	Formats           *[]string          `json:"formats,omitempty"`
 	BlockTypes        *[]string          `json:"block_types,omitempty"`
 	BruteForce        *bool              `json:"brute_force,omitempty"`
+	Rerank            *string            `json:"rerank,omitempty"`
 	IncludePerItem    json.RawMessage    `json:"include_per_item,omitempty"`
 }
 

@@ -568,11 +568,14 @@ async def search_past(input: KnowledgeSearchInput) -> KnowledgeSearchOutput:
             kept, heads = await _kept(input, asked, query.embedding_model, hits, restores)
             results = live._as_search_hits([(ns, kept)], literal=input.contains is not None)
             results.sort(key=lambda hit: (hit.score, hit.similarity), reverse=True)
-            reranked_by, ordered = "", 0
-            if endpoint and len(results) > 1:
-                results, ordered = await live._rerank(endpoint, input.query, results, pool, org=org)
-                reranked_by = endpoint if ordered else ""
-            hit_evidence.label_ranking(results, reranked_by, ordered)
+            reranked_by = ""
+            reranked: list[_SearchHit] = []
+            if endpoint:
+                # The past-time block names no leg: a skip shows as an empty `reranked_by`.
+                step = await live._rerank(endpoint, input.query, results, pool, org=org)
+                results, reranked = step.hits, step.reranked
+                reranked_by = endpoint if step.leg.state == "applied" else ""
+            hit_evidence.label_ranking(results, endpoint, reranked)
             if input.collapse_sections:
                 results = live._collapse_by_section(results)
             # No document row is read before the cut: only the same text folds.

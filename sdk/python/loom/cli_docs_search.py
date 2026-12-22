@@ -4,9 +4,9 @@ first, with the stored session.
   loom docs search QUERY [--top-k N] [--tag T ... | --all-tags T ...] [--since DATE]
       [--until DATE] [--date modified|created] [--folder PREFIX ...] [--source NAME ...]
       [--exact TEXT [--whole]] [--order relevance|recent]
-      [--machine-authored demote|include|exclude] [--cursor C] [--reply-chars N]
-      [--page HANDLE] [--explain] [--namespace NS] [--org O] [--server URL] [--profile P]
-      [--json] [name=value ...]
+      [--machine-authored demote|include|exclude] [--cursor C] [--rerank NAME]
+      [--reply-chars N] [--page HANDLE] [--explain] [--namespace NS] [--org O]
+      [--server URL] [--profile P] [--json] [name=value ...]
 
   loom docs search 'token validation'
   loom docs search 'token validation' --all-tags adr --all-tags security --since 2026-12-01
@@ -15,6 +15,7 @@ first, with the stored session.
   loom docs search 'release notes' --source wiki --source drive --date created --since 2026-12-01
   loom docs search 'release notes' --order recent
   loom docs search 'release notes' --order recent --cursor <the cursor the page before printed>
+  loom docs search 'token validation' --rerank none
   loom docs search 'token validation' --top-k 20 --reply-chars 4000
   loom docs search 'token validation' --reply-chars 4000 --page <the page the answer printed>
   loom docs search 'refund policy' --machine-authored exclude
@@ -33,8 +34,11 @@ cat` reads.
 
 After the hits, `ranked by:` names what ranked them: a namespace's vector index or the
 exact scan (brute force) with why an indexed namespace was scanned, what ranked the
-words, and the reranker. `brute_force=true` ranks by the exact scan where a namespace has
-an index. A page ordered by date ends with `more: --cursor <cursor>` when another follows.
+words, and the reranker, or the server's sentence for a reranker it skipped (`Rerank
+skipped: timed out.`), when the fused order was served instead. `--rerank` names the
+reranker (a builtin or an endpoint an admin configured; `none` turns the default off).
+`brute_force=true` ranks by the exact scan where a namespace has an index. A page
+ordered by date ends with `more: --cursor <cursor>` when another follows.
 An answer cut to `--reply-chars` ends with `more: --page <handle>`: the same search with
 that `--page` prints the passages it left out, in their order, each read again under your
 access now. When the answer is not complete (a source behind, a part of the search that
@@ -44,7 +48,7 @@ summary are printed on standard error, also with `--json`.
 default) after the rest, `include` where they rank, `exclude` not at all.
 
 Every other field of the operation is a `name=value` token after the query, such as
-`match=all`, `search_mode=lexical`, `rerank=none`, `formats=sql formats=toml` or
+`match=all`, `search_mode=lexical`, `formats=sql formats=toml` or
 `known_as_of=<time>`; `loom call knowledge.search --help` lists them. A field a flag
 sets is given once, by the flag. A day (`YYYY-MM-DD`) is read in UTC: `--since` from its
 first second, `--until` to its last; `--date created` compares them with when each item
@@ -169,6 +173,12 @@ def add_search_parser(actions: Any, common: argparse.ArgumentParser) -> None:
         help="the next page of a search ordered by date: the cursor the page before printed",
     )
     p.add_argument(
+        "--rerank",
+        metavar="NAME",
+        help="the reranker of the fused head: a builtin or an endpoint an admin configured; "
+        "none turns the deployment's default off",
+    )
+    p.add_argument(
         "--reply-chars",
         type=int,
         metavar="N",
@@ -205,6 +215,7 @@ def _search_body(args: argparse.Namespace, agent: Agent) -> dict[str, Any]:
         "cursor": args.cursor,
         "order": args.order,
         "machine_authored": args.machine_authored,
+        "rerank": args.rerank,
         "reply_chars": args.reply_chars,
         "page": args.page,
     }
@@ -434,10 +445,10 @@ def coverage_lines(answer: Mapping[str, Any], *, record_time: bool) -> list[str]
 
 def rank_line(answer: Mapping[str, Any], *, recent: bool) -> str:
     """`ranked by: ...`: what ranked the vector leg and why an indexed namespace was
-    scanned, what ranked the words, the reranker, and that a tie of the words was cut by
-    meaning. A method or a reason this build has no words for is printed as sent. With
-    none of them: that the order is by date for `recent`, else "" (a server that names
-    no method)."""
+    scanned, what ranked the words, the reranker or the server's sentence for one it
+    skipped, and that a tie of the words was cut by meaning. A method or a reason this
+    build has no words for is printed as sent. With none of them: that the order is by
+    date for `recent`, else "" (a server that names no method)."""
     parts: list[str] = []
     if methods := answer.get("vector_methods") or []:
         reasons = ", ".join(
@@ -454,11 +465,26 @@ def rank_line(answer: Mapping[str, Any], *, recent: bool) -> str:
         parts.append(CLI_TEXT["cli.search.lexical"].format(methods=named))
     if answer.get("reranked_by"):
         parts.append(CLI_TEXT["cli.search.reranked"].format(name=answer["reranked_by"]))
+    elif skipped := _rerank_skip(answer):
+        parts.append(skipped)
     if answer.get("tie_shortlisted_legs"):
         parts.append(CLI_TEXT["cli.search.tie"])
     if parts:
         return CLI_TEXT["cli.search.ranked"].format(parts="; ".join(parts))
     return CLI_TEXT["cli.search.ranked_recent"] if recent else ""
+
+
+def _rerank_skip(answer: Mapping[str, Any]) -> str:
+    """The sentence of the knowledge leg's skipped reranker, as the server words it
+    (`coverage.legs[].rerank.words`); "" when the leg names no skip."""
+    coverage = answer.get("coverage")
+    legs = coverage.get("legs") if isinstance(coverage, Mapping) else None
+    for leg in legs or []:
+        if isinstance(leg, Mapping) and leg.get("leg") == "knowledge":
+            rerank = leg.get("rerank")
+            if isinstance(rerank, Mapping) and rerank.get("state") == "skipped":
+                return str(rerank.get("words") or "")
+    return ""
 
 
 def _words(prefix: str, word: object) -> str:
