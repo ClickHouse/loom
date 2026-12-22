@@ -2193,12 +2193,12 @@ def sources_moved_for(
     that of a config it holds, from any of its files, one whose nearest `package.json` is
     another, or one the compiler reads as `{}`, among them: the configs the package
     holds innermost, whose directory holds it, or whose `include` or `files`, its own or
-    those its `extends` chain gives it, reach into it, reach it so, a package in a
-    dot-directory, which the walk of the checkout passes over, as one in a plain directory
-    (`_self_named`, `_included_elsewhere`, `_DotWalks`), each with its own suffixes, and
-    the window moves their projects' imports where it adds or
-    deletes a file such an import can take (`_resolution_moved`, `by_name`), each form an
-    export can be emitted from among them, or changes a link on the way to one."""
+    those its `extends` chain gives it, reach into it, reach it so, whether it lies in a
+    plain directory or in a dot-directory (`_self_named`, `_included_elsewhere`,
+    `_DotWalks`), each with its own suffixes, and the window moves their projects' imports
+    where it adds or deletes a file such an import can take (`_resolution_moved`,
+    `by_name`), each form an export can be emitted from among them, or changes a link on
+    the way to one."""
     deleted = frozenset(map(posix_path, deleted))
     changed = frozenset(map(posix_path, changed))
     added = _added_at(checkout, base, changed)
@@ -2244,7 +2244,12 @@ def sources_moved_for(
     unknown: set[Path] = set()
     bare: set[Path] = set()
     dots = _DotWalks(root, rewrite, tree.hidden)  # what the dot-directories hold
-    links = _Links(root, tree.linking, packages, dots)  # what each `node_modules` leads to
+    # the named packages in dot-directories: a link leads to one as to any other, while the
+    # rewrite, whose walk passes over them, writes no alias of one
+    dotted = [pkg for pkg in dots.scopes(root) if pkg[0]]
+    unaliased = {pkg_dir for _name, pkg_dir, _data in dotted}
+    exporting = real | unaliased
+    links = _Links(root, tree.linking, [*packages, *dotted], dots)  # where node_modules lead
     parent_reads: _ParentReads = {}  # what each node_modules gives an `extends` entry
     patched = {
         config_file
@@ -2308,14 +2313,16 @@ def sources_moved_for(
             tried = None if own is None else frozenset(own)
             tries = (tried, _emitted(config, pkg_dir, options), by_link)
             named.setdefault(pkg_dir, (pkg, {}))[1].setdefault(tries, set()).add(project)
-        # the rewrite gives a config the aliases of each package but its holder (`received`)
-        for pkg in seen:
-            if pkg[1] == holder or pkg[1] not in real:  # a stub exports nothing
+        # the rewrite gives a config the aliases of each package but its holder (`received`);
+        # the compiler resolves one it gives none of through a link alone
+        for pkg in [*seen, *dotted]:
+            if pkg[1] == holder or pkg[1] not in exporting:  # a stub exports nothing
                 continue
-            if left and pkg[1] not in reaching:
+            through = left or pkg[1] in unaliased
+            if through and pkg[1] not in reaching:
                 continue
             aliased[pkg[1]] = pkg
-            if left:
+            if through:
                 linked[pkg[1]] = None
             else:
                 patching.setdefault(pkg[1], []).append((reaching, options, shape_id))
@@ -2602,8 +2609,8 @@ def _naming_themselves(
     name in a comment, one that begins another package's, or one a literal begins to
     spell where the grep's text of it ends inside an escape or at a line continuation,
     counts too, and a source with a line that begins with a UTF-16 byte order mark, as
-    one the compiler decodes as UTF-16 does, names each of `packages`, as no byte pattern
-    spells its text (`_UTF16_MARKED`), which rebuilds more, never less."""
+    one the compiler decodes as UTF-16 does, names each of `packages`, as the grep's
+    pattern spells UTF-8 text alone (`_UTF16_MARKED`), which rebuilds more, never less."""
     specs: dict[str, set[Path]] = {}
     for name, pkg_dir, data in packages:
         imports = ["#"] if isinstance(data.get("imports"), dict) else []
@@ -3126,9 +3133,11 @@ class _Links:
         return frozenset(out)
 
     def _below(self, directory: Path) -> list[str]:
-        """The directories in or below `directory` that hold a `node_modules`."""
+        """The directories in or below `directory` that hold a `node_modules`, those below
+        a dot-directory by its real path, as `_DotWalks` reads them."""
         dotted = sorted(str(d) for tree in self.dots.trees(directory) for d in tree.linking)
-        return [*_in_or_below(self.linking, str(directory)), *_in_or_below(dotted, str(directory))]
+        below = _in_or_below(dotted, os.path.realpath(directory)) if dotted else []
+        return [*_in_or_below(self.linking, str(directory)), *below]
 
     def reaching(self, config: Path, elsewhere: Iterable[Path]) -> frozenset[Path]:
         """The packages a file of the config in `config`, whose files can also lie in
@@ -3141,14 +3150,15 @@ class _Links:
 
 
 class _DotWalks:
-    """The walks of the dot-directories of the checkout `root` but `.git`, which holds no
-    file of the checkout, and a link, which the walk of the checkout follows into no
-    plain directory either. The walk of the package scopes passes over each and records
-    it (`hidden`, `scip_ts_paths.package_tree`, of the module `rewrite`), and the walk of
-    each, the same, once, records those below it. A file can lie in one as in a plain
-    directory, joining a project through an `include` or `files` entry that names it or
-    through another file's import, have its nearest `package.json` there (`_self_named`)
-    and resolve a package's name through a `node_modules` there (`_Links`)."""
+    """The walks of the dot-directories of the checkout `root`. The walk of its package
+    scopes (`scip_ts_paths.package_tree`, of the module `rewrite`) goes into none of them
+    and lists each it passes (`hidden`); each is walked here once, the same way, and that
+    walk lists those below it in turn. `.git`, which holds no file of the checkout, is
+    not walked, nor is a link, which the walk of the checkout does not follow into a
+    plain directory either, nor anything whose real path lies outside the checkout. A file
+    in a dot-directory joins a project as one in a plain directory does, has its nearest
+    `package.json` there (`_self_named`) and resolves a package's name through a
+    `node_modules` there (`_Links`)."""
 
     def __init__(self, root: Path, rewrite: Any, hidden: Iterable[Path]) -> None:
         self.root, self.rewrite = root, rewrite
@@ -3160,10 +3170,13 @@ class _DotWalks:
         """The walks of each dot-directory in or below `directory`, and of each on the way
         to it from the root, which find the package scopes and the `node_modules` there:
         each of the checkout's for a directory that holds the root, and none for one
-        beside it. Each directory's are read once."""
+        beside it. A directory whose path names a dot-directory is read by its real path,
+        as the walks go into that path. Each directory's are read once."""
         if (found := self.found.get(directory)) is None:
-            text, inside = str(directory), directory.is_relative_to(self.root)
-            parts = directory.relative_to(self.root).parts if inside else ()
+            named = f"{os.sep}." in str(directory)
+            real = Path(os.path.realpath(directory)) if named else directory
+            text, inside = str(real), real.is_relative_to(self.root)
+            parts = real.relative_to(self.root).parts if inside else ()
             found = [
                 self._walk(self.root.joinpath(*parts[: at + 1]))
                 for at, part in enumerate(parts)

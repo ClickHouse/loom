@@ -3502,31 +3502,76 @@ def test_a_file_a_config_imports_from_a_dot_directory_resolves_as_in_a_plain_one
     assert out.returncode == 0, out.stderr
 
 
-@pytest.mark.parametrize("include", ["../**/.storybook/**/*", "../outside/.storybook/**/*"])
+@pytest.mark.parametrize(
+    "include",
+    [
+        "../../../**/.storybook/**/*",
+        "../../../outside/.storybook/**/*",
+        "../../.up/outside/.storybook/**/*",
+        "../../up/outside/.storybook/**/*",
+        "../../.up/**/*",
+    ],
+    ids=["above", "beside", "through-a-dot-link", "through-a-plain-link", "the-link"],
+)
 def test_the_config_check_walks_no_directory_outside_the_checkout(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, include: str
 ) -> None:
-    """The checkout's `tsconfig.json` includes `include`, which reaches the directory above
-    the checkout, beside which `outside/.storybook` lies, and its `.up` is a link to that
-    directory. The check reads no file outside the checkout but its `node_modules`
-    chain, so a window that adds `src/g.ts` walks no directory there: a dot-directory
-    below one that holds the checkout is one of the checkout's, which the walk of its
-    package scopes records, and one that is a link is not walked."""
+    """`app`'s config includes `include`, which reaches the directory above the checkout,
+    beside which `outside/.storybook` lies, by its path or through `.up` or `up`, links
+    at the checkout's root to that directory. The check reads no file outside the
+    checkout but its `node_modules` chain, so a window that adds `src/g.ts` walks no
+    directory there: a directory that holds the checkout reads the dot-directories the
+    walk of its package scopes records, and one that lies outside it, as its real path
+    says, none."""
     repo = tmp_path / "repo"
     _write(tmp_path, "outside/.storybook/deep/use.ts", "export const a = 1;\n")
     config = {"compilerOptions": _NATIVE, "include": ["src", include]}
-    _write(repo, "tsconfig.json", json.dumps(config))
-    _write(repo, "src/a.ts", "export const a = 1;\n")
+    _write(repo, "packages/app/package.json", json.dumps({"name": "@x/app"}))
+    _write(repo, "packages/app/tsconfig.json", json.dumps(config))
+    _write(repo, "packages/app/src/a.ts", "export const a = 1;\n")
     _write(repo, ".storybook/main.ts", "export const m = 1;\n")
     (repo / ".up").symlink_to("..")
+    (repo / "up").symlink_to("..")
     base = _commit(repo, "base")
-    _write(repo, "src/g.ts", "export const g = 1;\n")
+    added = "packages/app/src/g.ts"
+    _write(repo, added, "export const g = 1;\n")
     _commit(repo, "g")
     walked: list[str] = []
     walk = os.walk
     monkeypatch.setattr(os, "walk", lambda top, *a, **k: walked.append(top) or walk(top, *a, **k))
-    assert not _MOD.sources_moved(repo, base, ["src/g.ts"], [], [])
+    assert not _MOD.sources_moved(repo, base, [added], [], ["packages/app"])
     assert walked and all(Path(top).resolve().is_relative_to(repo.resolve()) for top in walked)
+
+
+@pytest.mark.parametrize("rewrite", [False, True], ids=["linked", "rewrite"])
+@pytest.mark.parametrize("where", [".storybook", "sb"], ids=["dot-directory", "plain"])
+def test_a_link_to_a_package_in_a_dot_directory_counts_as_one_to_a_plain_one(
+    tmp_path: Path, rewrite: bool, where: str
+) -> None:
+    """`app`'s `src/a.ts` imports `@x/sb` through `app`'s `node_modules/@x/sb`, a link to
+    the package `<where>` at the checkout's root, in a dot-directory the walk of the
+    package scopes does not go into or in a plain one, which exports `./src/index.js`.
+    Under NodeNext and `[".native", ""]` adding `<where>/src/index.native.ts` moves the
+    import (tsc 5.9.3), with the rewrite, which writes no alias of a package in a
+    dot-directory, or without it, which the config check counts."""
+    _write(tmp_path, ".gitignore", "node_modules/\n")
+    sb = {"name": "@x/sb", "type": "module", "exports": {".": "./src/index.js"}}
+    _write(tmp_path, f"{where}/package.json", json.dumps(sb))
+    _write(tmp_path, f"{where}/src/index.ts", "export const f = 1;\n")
+    options = {"module": "NodeNext", "moduleResolution": "NodeNext"}
+    config = {"compilerOptions": {**options, "moduleSuffixes": [".native", ""]}}
+    _write(tmp_path, "packages/app/package.json", json.dumps({"name": "@x/app"}))
+    _write(tmp_path, "packages/app/tsconfig.json", json.dumps(config))
+    _write(tmp_path, "packages/app/src/a.ts", 'export { f } from "@x/sb";\n')
+    (tmp_path / "packages/app/node_modules/@x").mkdir(parents=True)
+    (tmp_path / "packages/app/node_modules/@x/sb").symlink_to(f"../../../../{where}")
+    base = _commit(tmp_path, "base")
+    added = f"{where}/src/index.native.ts"
+    _write(tmp_path, added, "export const f = 2;\n")
+    _commit(tmp_path, "native")
+    paths = ["--workspace-paths"] if rewrite else []
+    out = _run("has-config", tmp_path, added, "--base", base, *paths, "packages/app")
+    assert out.returncode == 0, out.stderr
 
 
 def test_the_config_check_counts_a_linked_package_s_earlier_source_without_the_rewrite(
@@ -4927,7 +4972,7 @@ def test_an_own_name_import_counts_in_a_source_behind_a_utf16_byte_order_mark(
     behind a byte order mark, little- or big-endian, and its NodeNext config sets
     `[".native", ""]`. The compiler decodes a source behind a UTF-16 mark as UTF-16
     (tsc 5.9.3), so adding `src/index.native.ts` moves the import in each encoding, which
-    the config check counts, though no byte pattern spells the import's UTF-16 text."""
+    the config check counts, though the grep's pattern spells UTF-8 text alone."""
     manifest = {"name": "@x/lib", "type": "module", "exports": {".": "./src/index.js"}}
     manifest["imports"] = {"#feature": "./src/index.js"}
     _write(tmp_path, "packages/lib/package.json", json.dumps(manifest))
